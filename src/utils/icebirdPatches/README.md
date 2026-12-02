@@ -1,6 +1,6 @@
 # Local icebird patches
 
-This folder holds the local patches for defects in [icebird](https://github.com/hyparam/icebird) and the libraries that it uses. The icebird maintainers do not plan to fix these defects upstream.
+The local patches for defects in [icebird](https://github.com/hyparam/icebird) and the libraries that it uses are in this folder, because the icebird maintainers do not plan to fix these defects upstream.
 
 Each patch wraps the icebird resolver. The resolver is the object that icebird uses to read every file of a table. `index.js` applies the patches in order. `src/utils/iceberg.js` gets its resolver from `patchedResolver` in `index.js` and from no other place. No other code imports a patch module.
 
@@ -12,7 +12,7 @@ Each patch wraps the icebird resolver. The resolver is the object that icebird u
 | `short-reads` | `shortReads.js` | hyparquet 1.33.0 | None filed | A range read that a network hop cuts short fails with "Invalid typed array length" or a similar parse error. |
 | `avro-deflate` | `avroDeflate.js` | hyparquet-compressors 1.1.3 `gunzip` | [hyparam/hyparquet-compressors#4](https://github.com/hyparam/hyparquet-compressors/issues/4) | A table that Apache Iceberg Go writes fails with "offset is out of bounds". |
 
-The order in `ICEBIRD_PATCHES` is the wrap order, innermost first. `rebase-location` must be innermost, because the other patches see the paths that icebird asks for. `avro-deflate` must be outermost, because it reads each `.avro` file in full through the other patches.
+The order in `ICEBIRD_PATCHES` is the wrap order, innermost first. `rebase-location` must be innermost, because the other patches see the paths that icebird passes to the resolver. `avro-deflate` must be outermost, because it reads each `.avro` file in full through the other patches.
 
 ## Check if a patch is still necessary
 
@@ -30,7 +30,7 @@ Do this check after each upgrade of icebird, hyparquet, or hyparquet-compressors
 
 The default catalog is the [Iceberg geospatial test fixtures](https://data.source.coop/c-loftus/iceberg-geo-test-fixtures/catalog.json) on Source Cooperative. Use `--catalog <url>` to read a different catalog.
 
-The check cannot prove that two of the patches are unnecessary:
+The fixture tables cannot show that two of the patches are unnecessary:
 
 - `rebase-location`: the fixture tables have `https://` locations. Use `--catalog` with a catalog whose tables have `s3://` locations on a host that is not Amazon S3. Also read the linked issue.
 - `short-reads`: the defect depends on the network, not on the table. Remove this patch only when hyparquet checks the length of each range read itself.
