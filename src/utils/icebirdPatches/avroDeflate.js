@@ -1,14 +1,21 @@
-/**
- * Workaround for a decoder bug in hyparquet-compressors `gunzip`.
- *
- * icebird decompresses Avro `deflate` blocks with `gunzip`. That function throws
- * "offset is out of bounds" on valid raw-deflate blocks that Apache Iceberg Go writes.
- * This module rewrites such a file to the `null` codec with the native
- * `DecompressionStream`. icebird then reads the file without the broken path.
- *
- * Remove this module when the upstream fix ships in hyparquet-compressors.
- * This module has no heavy imports and stays out of the entry chunk.
- */
+// icebird patch: avro-deflate
+//
+// Upstream: hyparquet-compressors 1.1.3 `gunzip`, which icebird 0.9.9 uses to
+// decompress Avro `deflate` blocks.
+// Issue: https://github.com/hyparam/hyparquet-compressors/issues/4
+//
+// Defect: `gunzip` throws "offset is out of bounds" on valid raw-deflate
+// blocks. Apache Iceberg Go writes such blocks in its manifest files. A second
+// defect: a manifest list can state a `manifest_length` that is shorter than
+// the real file. icebird passes that length on as a read hint, and the
+// truncated file breaks the inflate step.
+//
+// Patch: read every `.avro` file in full and ignore the length hint. Inflate
+// each block with the platform `DecompressionStream`. Rewrite the file to the
+// `null` codec, so icebird does not call `gunzip`.
+//
+// Removal: see README.md in this folder. This module has no heavy imports and
+// stays out of the entry chunk.
 
 const AVRO_MAGIC = [0x4f, 0x62, 0x6a, 0x01]; // "Obj" + version 1
 const SYNC_LENGTH = 16;

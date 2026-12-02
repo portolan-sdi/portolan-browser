@@ -10,13 +10,13 @@ import {
   streamRowBatches,
   urlResolver,
 } from 'icebird';
-import { avroSafeResolver } from './avroInflate.js';
 import {
   createDomainGuard,
   createLonLatTransform,
   MAP_RENDERABLE_CRS,
   reprojectGeometry,
 } from './crs.js';
+import { locationPrefix, patchedResolver } from './icebirdPatches/index.js';
 import { MAX_ICEBERG_MAP_ROWS, MAX_ICEBERG_PREVIEW_ROWS, splitMetadataUrl } from './icebergShared.js';
 import { VECTOR_NOTICE_NO_GEOMETRY } from './parquetShared.js';
 
@@ -101,74 +101,6 @@ function pinnedSnapshot(metadata, declared) {
   return known ? BigInt(id) : undefined;
 }
 
-/**
- * Wrap an icebird resolver so paths under the table's own `location` are read
- * from the URL the table was loaded from.
- *
- * The metadata names every file by absolute path, under `location`. A writer
- * that used object storage names them `s3://bucket/path`. icebird turns an
- * `s3://` path into an Amazon host, which is wrong for any other S3-compatible
- * host, such as MinIO, R2 or a lakehouse service. The metadata file was fetched
- * from a URL the browser can use, and every file of the table sits beside it,
- * so a path under `location` maps onto the same place under that URL. The
- * `target` object is filled in once the metadata is read, because `location`
- * is not known before.
- *
- * @param {{reader: (path: string, byteLength?: number) => any}} base
- * @param {{from: string | null, to: string}} target
- * @returns {{reader: (path: string, byteLength?: number) => any}}
- */
-export function rebasedResolver(base, target) {
-  return {
-    ...base,
-    reader(path, byteLength) {
-      const mapped = target.from && path.startsWith(target.from)
-        ? target.to + path.slice(target.from.length)
-        : path;
-      return base.reader(mapped, byteLength);
-    },
-  };
-}
-
-// How many more times a short range read is tried before it fails.
-const SHORT_READ_RETRIES = 2;
-
-/**
- * Wrap an icebird resolver so a range read must return every byte it asked for.
- *
- * A range request can come back with `206` and the right headers and still
- * deliver fewer bytes than the range holds, when a network hop cuts a large
- * body short. hyparquet does not check the length. It parses the short buffer
- * and fails far from the cause, with a message such as "Invalid typed array
- * length". This wrapper reads the range again, up to SHORT_READ_RETRIES more
- * times, and then fails with a message that names the file and the range.
- *
- * @param {{reader: (path: string, byteLength?: number) => any}} base
- * @returns {{reader: (path: string, byteLength?: number) => any}}
- */
-export function verifiedResolver(base) {
-  return {
-    ...base,
-    async reader(path, byteLength) {
-      const source = await base.reader(path, byteLength);
-      return {
-        ...source,
-        async slice(start, end) {
-          const wanted = Math.min(end ?? source.byteLength, source.byteLength) - start;
-          let received = 0;
-          for (let attempt = 0; attempt <= SHORT_READ_RETRIES; attempt++) {
-            // eslint-disable-next-line no-await-in-loop -- each try follows the one that came up short
-            const buffer = await source.slice(start, end);
-            received = buffer.byteLength;
-            if (received === wanted) {return buffer;}
-          }
-          throw new Error(`Short read from ${path}: asked for ${wanted} bytes at ${start} and got ${received}`);
-        },
-      };
-    },
-  };
-}
-
 // Split the metadata URL, build the resolver and read the table metadata. Both
 // loaders start here, so they address the table and handle Avro the same way.
 async function openTable(url, signal) {
@@ -177,22 +109,15 @@ async function openTable(url, signal) {
     throw new Error(`Iceberg metadata URL must end in /metadata/<file>.metadata.json: ${url}`);
   }
   const { tableUrl, metadataFileName } = location;
-  // icebird reads a deflate-compressed Avro manifest through a decoder that
-  // fails on some writers' output. avroSafeResolver rewrites those files first.
-  // `rebase.from` stays empty until the metadata names the table's location.
-  const rebase = { from: null, to: tableUrl };
-  const resolver = avroSafeResolver(verifiedResolver(rebasedResolver(
+  // The resolver carries the local icebird patches (see icebirdPatches/README.md).
+  const { resolver, rebase } = patchedResolver(
     urlResolver({ requestInit: signal ? { signal } : undefined }),
-    rebase,
-  )));
+    tableUrl,
+  );
 
   const metadata = await icebergMetadata({ tableUrl, metadataFileName, resolver });
   if (signal?.aborted) {throw abortError();}
-  // A location that is already an http(s) URL needs no mapping. Any other scheme
-  // (s3://, s3a://, gs://) is not a URL a browser can fetch.
-  if (typeof metadata.location === 'string' && !/^https?:\/\//i.test(metadata.location)) {
-    rebase.from = metadata.location.replace(/\/+$/, '');
-  }
+  rebase.from = locationPrefix(metadata);
   return { tableUrl, resolver, metadata, schema: currentSchema(metadata) };
 }
 

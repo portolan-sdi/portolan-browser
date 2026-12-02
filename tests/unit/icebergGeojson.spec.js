@@ -12,8 +12,9 @@ vi.mock('icebird', () => icebird)
 
 import {
   geometryBbox, geometryColumns, loadGeoJsonFromIceberg, loadIcebergRows, loadIcebergSnapshots, summarizeSnapshots,
-  rebasedResolver, verifiedResolver,
 } from '../../src/utils/iceberg.js'
+import { rebasedResolver } from '../../src/utils/icebirdPatches/rebaseLocation.js'
+import { verifiedResolver } from '../../src/utils/icebirdPatches/shortReads.js'
 
 const URL = 'https://example.com/wh/tbl/metadata/v1.metadata.json'
 

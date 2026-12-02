@@ -3,7 +3,7 @@
   "stac_version": "1.1.0",
   "id": "iceberg-test-catalog",
   "title": "Iceberg rendering test catalog",
-  "description": "Temporary local test catalog for Iceberg support. Serve this catalog with node tests/fixtures/serve-catalogs.mjs, which puts it on port 8082.",
+  "description": "Local entry point for the Iceberg test tables. Serve this catalog with node tests/fixtures/serve-catalogs.mjs, which puts it on port 8082. The child is the Iceberg geospatial test fixtures catalog on Source Cooperative.",
   "links": [
     {
       "rel": "root",
@@ -13,9 +13,9 @@
     },
     {
       "rel": "child",
-      "href": "https://s3.lakehousebox.com/carto-sdi--berlin-geoportal--blobs/berlin_geoportal/adressen/adressen-rbs/collection.json",
+      "href": "https://data.source.coop/c-loftus/iceberg-geo-test-fixtures/catalog.json",
       "type": "application/json",
-      "title": "Adressen Regionales Bezugssystem (RBS)"
+      "title": "Iceberg v3 geospatial test fixtures"
     }
   ]
 }

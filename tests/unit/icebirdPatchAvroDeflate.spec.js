@@ -1,7 +1,7 @@
 // @vitest-environment node
 import { describe, it, expect, vi } from 'vitest'
 import zlib from 'node:zlib'
-import { avroDeflateToNull, avroSafeResolver, hasAvroMagic } from '../../src/utils/avroInflate.js'
+import { avroDeflateToNull, avroSafeResolver, hasAvroMagic } from '../../src/utils/icebirdPatches/avroDeflate.js'
 
 const SYNC = Uint8Array.from({ length: 16 }, (_, i) => i + 1)
 
