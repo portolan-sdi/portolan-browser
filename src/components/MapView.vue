@@ -9,6 +9,12 @@
         :legend="activeLegend"
         @change="applyStyleAtIndex"
       />
+      <SnapshotPicker
+        v-if="drawsIceberg && icebergSnapshots"
+        :snapshots="icebergSnapshots.snapshots"
+        :selected="icebergSnapshots.selected"
+        @select="$emit('select-snapshot', $event)"
+      />
       <TextControl v-if="empty" :text="$t('mapping.nodata')" />
       <TextControl v-else-if="!hasBasemap" :text="$t('mapping.nobasemap')" />
       <TextControl v-else-if="vectorNoticeText" :text="vectorNoticeText" />
@@ -38,10 +44,11 @@ import LayerControl from './maps/LayerControl.vue';
 import TextControl from './maps/TextControl.vue';
 import TerrainControl from './maps/TerrainControl.vue';
 import StylePicker from './maps/StylePicker.vue';
+import SnapshotPicker from './maps/SnapshotPicker.vue';
 import StacMapLayer from './maps/StacMapLayer.js';
 import { resolveStyles, loadStyleJson, extractLegend, extractStyleFields } from '../utils/portolanStyles.js';
 import {
-  VECTOR_NOTICE_NO_GEOMETRY, VECTOR_NOTICE_NO_GEOMETRY_IN_ROWS, VECTOR_NOTICE_REPROJECTION, VECTOR_NOTICE_TOO_BIG, VECTOR_NOTICE_TOO_LARGE,
+  VECTOR_NOTICE_NO_GEOMETRY, VECTOR_NOTICE_NO_GEOMETRY_IN_ROWS, VECTOR_NOTICE_NO_TILES, VECTOR_NOTICE_REPROJECTION, VECTOR_NOTICE_TOO_BIG, VECTOR_NOTICE_TOO_LARGE,
 } from '../utils/parquetShared.js';
 import {
   ZARR_NOTICE_CHUNK_SHAPE, ZARR_NOTICE_CODEC, ZARR_NOTICE_CRS, ZARR_NOTICE_NO_GEO,
@@ -68,6 +75,7 @@ export default {
     TextControl,
     TerrainControl,
     StylePicker,
+    SnapshotPicker,
   },
   mixins: [
     MapMixin
@@ -96,9 +104,15 @@ export default {
     hideFootprint: {
       type: Boolean,
       default: false
+    },
+    // The snapshots of the Iceberg table in the data preview, `{ snapshots,
+    // selected }`, or null. The picker shows them while the map draws that table.
+    icebergSnapshots: {
+      type: Object,
+      default: null
     }
   },
-  emits: ['empty', 'changed'],
+  emits: ['empty', 'changed', 'select-snapshot'],
   data() {
     return {
       selection: null,
@@ -113,6 +127,9 @@ export default {
       // over a selection the user made while the assets were still loading.
       styleApplied: false,
       vectorNotice: null,
+      // Whether the map draws an Iceberg table now, as it does when no tiles are
+      // linked or a query asks for the table.
+      drawsIceberg: false,
     };
   },
   computed: {
@@ -125,6 +142,7 @@ export default {
     vectorNoticeText() {
       if (!this.vectorNotice) {return null;}
       if (this.vectorNotice.format === 'zarr') {return this.zarrNoticeText;}
+      if (this.vectorNotice.reason === VECTOR_NOTICE_NO_TILES) {return this.noTilesText;}
       if (this.vectorNotice.format === 'iceberg') {return this.icebergNoticeText;}
       if (this.vectorNotice.reason === VECTOR_NOTICE_TOO_LARGE) {
         return this.$t('mapping.vectorFallback.tooLarge', {
@@ -145,6 +163,19 @@ export default {
         });
       }
       return this.$t('mapping.vectorFallback.loadError');
+    },
+    // The map draws a table or a file directly, and a tile asset would show it better.
+    noTilesText() {
+      const notice = this.vectorNotice;
+      const count = notice.count.toLocaleString(this.$i18n.locale);
+      if (notice.format !== 'iceberg') {return this.$t('mapping.noTiles.geoparquet', { count });}
+      if (notice.offset > 0) {
+        return this.$t('mapping.noTiles.icebergPage', {
+          from: (notice.offset + 1).toLocaleString(this.$i18n.locale),
+          to: (notice.offset + notice.count).toLocaleString(this.$i18n.locale),
+        });
+      }
+      return this.$t('mapping.noTiles.iceberg', { count });
     },
     // Why an Iceberg table is not on the map.
     icebergNoticeText() {
@@ -262,6 +293,7 @@ export default {
         this.activeLegend = [];
         this.styleApplied = false;
         this.vectorNotice = null;
+        this.drawsIceberg = false;
         if (this.stacLayer) {
           this.stacLayer.remove();
           this.stacLayer = null;
@@ -331,6 +363,7 @@ export default {
       // isEmpty() reads asset-backed state (_cogList, _overlayLayerIds), so
       // it must wait for the load above.
       this.empty = this.stacLayer.isEmpty();
+      this.drawsIceberg = Boolean(this.stacLayer.isDrawingIceberg?.());
 
       this.$emit('changed', this.getShownData());
 
@@ -754,6 +787,7 @@ export default {
     refreshAfterQuery() {
       if (!this.stacLayer) {return;}
       this.empty = this.stacLayer.isEmpty();
+      this.drawsIceberg = Boolean(this.stacLayer.isDrawingIceberg?.());
       this.$emit('changed', this.getShownData());
     },
 

@@ -22,9 +22,6 @@
       </span>
     </div>
     <b-collapse v-model="open">
-      <div v-if="showTilesWarning" class="parquet-no-tiles alert alert-warning m-2">
-        {{ $t('query.noTilesWarning', { limit: mapLimit.toLocaleString($i18n.locale) }) }}
-      </div>
       <div v-if="queryColumns.length > 0" class="parquet-query">
         <button type="button" class="btn btn-sm btn-outline-secondary parquet-query-toggle" @click="queryOpen = !queryOpen">
           {{ $t('query.toggle') }}
@@ -95,7 +92,6 @@ import {
 import { readPartitionMetadata } from '../utils/partitionList';
 import { isLoadableIcebergAsset } from '../utils/icebergShared';
 import { hasTileAsset } from '../utils/mapAssets';
-import { MAX_MAP_FEATURES } from '../utils/parquetShared';
 import {
   completeConditions, filterableColumns, validateConditions,
 } from '../utils/queryBuilder';
@@ -210,14 +206,6 @@ export default {
     },
     hasTiles() {
       return hasTileAsset(this.assets);
-    },
-    mapLimit() {
-      return MAX_MAP_FEATURES;
-    },
-    // One warning serves both previews. The Iceberg preview shows it when the
-    // collection has an Iceberg table.
-    showTilesWarning() {
-      return !this.hasTiles && !this.assets.some(isLoadableIcebergAsset);
     },
     queryColumns() {
       return filterableColumns(this.columnFields);

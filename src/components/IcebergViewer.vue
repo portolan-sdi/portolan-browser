@@ -24,9 +24,6 @@
     <b-collapse v-model="open">
       <b-tabs v-model="activeTab" small class="iceberg-tabs">
         <b-tab :id="TAB_DATA" :title="$t('iceberg.tabs.data')">
-          <div v-if="!hasTiles" class="iceberg-no-tiles alert alert-warning m-2">
-            {{ $t('query.noTilesWarning', { limit: pageSize.toLocaleString($i18n.locale) }) }}
-          </div>
           <p v-if="where || snapshotId" class="iceberg-filter">
             <span>
               <span v-if="snapshotId" class="iceberg-filter-snapshot">
@@ -209,7 +206,7 @@ export default {
       required: true
     }
   },
-  emits: ['zoom-to-bbox', 'highlight-bbox', 'page-change'],
+  emits: ['zoom-to-bbox', 'highlight-bbox', 'page-change', 'snapshots-change'],
   data() {
     return {
       open: true,
@@ -295,6 +292,15 @@ export default {
       const snapshot = this.snapshots?.find(s => s.id === (this.querySnapshot || this.defaultSnapshotId));
       return filterableColumns(snapshot?.fields ?? this.columnInfo);
     },
+    // What the snapshot picker on the map shows: the snapshots, newest first,
+    // and the one the table is read at now. Null until the snapshots load.
+    snapshotChoices() {
+      if (!this.snapshots) {return null;}
+      return {
+        snapshots: this.snapshots.map(snapshot => ({ id: snapshot.id, label: this.snapshotLabel(snapshot) })),
+        selected: this.snapshotId || this.defaultSnapshotId || '',
+      };
+    },
     // A failed query shows its message where the reader edits the query. The
     // Data tab shows the same message beside its Retry button.
     queryError() {
@@ -338,6 +344,12 @@ export default {
     }
   },
   watch: {
+    snapshotChoices: {
+      immediate: true,
+      handler(choices) {
+        this.$emit('snapshots-change', choices);
+      }
+    },
     // The drop-down starts on the default snapshot once the snapshots are known.
     defaultSnapshotId(id) {
       if (id && !this.snapshots.some(snapshot => snapshot.id === this.querySnapshot)) {
@@ -441,6 +453,15 @@ export default {
       if (!this.where && !this.snapshotId) {return;}
       this.where = '';
       this.snapshotId = '';
+      this.offset = 0;
+      this.loadData();
+    },
+    // Read the table at another snapshot, from the map's snapshot picker. The
+    // filter stays. The default snapshot is stored as empty, as a run does.
+    selectSnapshot(id) {
+      if (!this.snapshots?.some(snapshot => snapshot.id === id)) {return;}
+      this.querySnapshot = id;
+      this.snapshotId = id !== this.defaultSnapshotId ? id : '';
       this.offset = 0;
       this.loadData();
     },

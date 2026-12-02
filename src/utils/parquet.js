@@ -15,7 +15,8 @@ import {
   VECTOR_NOTICE_TOO_BIG,
   VECTOR_NOTICE_TOO_LARGE,
 } from './parquetShared.js';
-import { completeConditions, conditionColumns, conditionsToPredicate } from './queryBuilder.js';
+import { collect, executeSql } from 'squirreling';
+import { completeConditions, conditionColumns, conditionsToSql } from './queryBuilder.js';
 import {
   createPartitionPlaceholder,
   GLOB_UNRESOLVED,
@@ -410,10 +411,13 @@ export async function loadParquetMetadata(url, { signal } = {}) {
   const columnElements = new Map(schema.children.map(e => [e.element.name, e.element]));
   const totalRows = Number(metadata.num_rows);
   const geoInfo = detectGeometryInfo(metadata, columnNames);
-  // The columns the query builder offers. The geometry is not one of them.
-  const columnFields = schema.children
-    .filter(e => e.element.name !== geoInfo?.geometryColumn)
-    .map(e => ({ name: e.element.name, type: parquetColumnType(e.element) }));
+  // The columns the query builder offers. The geometry column is one of them,
+  // typed with its CRS, and the builder takes it only when it is lon/lat.
+  const columnFields = schema.children.map((e) => {
+    const { name } = e.element;
+    if (name !== geoInfo?.geometryColumn) {return { name, type: parquetColumnType(e.element) };}
+    return { name, type: MAP_RENDERABLE_CRS.includes(geoInfo.crs) ? 'geometry' : `geometry(${geoInfo.crs})` };
+  });
   const standaloneBbox = geoInfo?.bboxMapping || detectBboxColumns(columnNames);
 
   return {
@@ -498,6 +502,9 @@ function toStyleValue(value, { dateOnly = false, stringInts = false } = {}) {
   return undefined;
 }
 
+// The column that carries a row's position in the file through the query.
+const ROW_INDEX = '__portolan_row';
+
 /**
  * Read the rows that match a query, up to `limit` of them, one row group at a
  * time, so the read stops as soon as it has enough. Returns `{ rows, indexes,
@@ -506,29 +513,34 @@ function toStyleValue(value, { dateOnly = false, stringInts = false } = {}) {
  * geometry of a row later. `more` says that a row past `limit` matches.
  */
 async function readMatchingRows({ file, metadata, columns, conditions, limit, signal }) {
-  const predicate = conditionsToPredicate(conditions);
+  // The same SQL condition that an Iceberg read uses, run on the rows of one
+  // row group at a time. A row keeps its position in the file under ROW_INDEX.
+  const query = `SELECT * FROM t WHERE (${conditionsToSql(conditions)})`;
   const wanted = [...new Set([...columns, ...conditionColumns(conditions)])];
   const rows = [];
   const indexes = [];
-  let groupStart = 0;
+  let nextStart = 0;
   for (const group of metadata.row_groups) {
     if (signal?.aborted) {
       const err = new Error('Aborted');
       err.name = 'AbortError';
       throw err;
     }
+    const groupStart = nextStart;
     const groupEnd = groupStart + Number(group.num_rows);
+    nextStart = groupEnd;
     // eslint-disable-next-line no-await-in-loop -- row groups are read in order so the read can stop early
     const groupRows = await parquetReadObjects({
       file, metadata, compressors, columns: wanted, rowStart: groupStart, rowEnd: groupEnd,
     });
-    for (let i = 0; i < groupRows.length; i++) {
-      if (!predicate(groupRows[i])) {continue;}
+    const tagged = groupRows.map((row, i) => ({ ...row, [ROW_INDEX]: groupStart + i }));
+    // eslint-disable-next-line no-await-in-loop -- see above
+    const matches = await collect(executeSql({ tables: { t: tagged }, query, signal }));
+    for (const match of matches) {
       if (rows.length >= limit) {return { rows, indexes, more: true };}
-      rows.push(groupRows[i]);
-      indexes.push(groupStart + i);
+      rows.push(match);
+      indexes.push(match[ROW_INDEX]);
     }
-    groupStart = groupEnd;
   }
   return { rows, indexes, more: false };
 }

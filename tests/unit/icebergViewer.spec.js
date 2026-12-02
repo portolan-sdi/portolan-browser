@@ -651,12 +651,13 @@ describe('IcebergViewer', () => {
     }
     const firstPage = (extra = {}) => tableData({ loadedRows: 1000, totalRows: 205915, ...extra })
 
-    it('offers the columns of the table and leaves out the geometry', async () => {
+    it('offers the columns of the table, a lon/lat geometry among them', async () => {
       loadIcebergRows.mockResolvedValue(tableData())
       const wrapper = viewer()
       await flushPromises()
 
       expect(wrapper.findComponent({ name: 'QueryBuilder' }).props('columns')).toEqual([
+        { name: 'geom', type: 'geometry', kind: 'geometry' },
         { name: 'id', type: 'long', kind: 'number' },
         { name: 'name', type: 'string', kind: 'text' },
       ])
@@ -685,20 +686,11 @@ describe('IcebergViewer', () => {
       expect(loadIcebergRows).toHaveBeenCalledTimes(1)
     })
 
-    it('warns that the map draws only the first rows when no tile asset is linked', async () => {
-      loadIcebergRows.mockResolvedValue(tableData())
-      const wrapper = viewer()
-      await flushPromises()
-
-      expect(wrapper.find('.iceberg-no-tiles').text()).toContain('No PMTiles asset is linked')
-    })
-
-    it('shows no warning when a PMTiles asset is linked, and says a query overrides it', async () => {
+    it('says that a query overrides a linked PMTiles asset', async () => {
       loadIcebergRows.mockResolvedValue(tableData())
       const tiles = { getKey: () => 'tiles', href: 'https://example.com/a.pmtiles', type: 'application/vnd.pmtiles' }
       const wrapper = viewer([icebergAsset(), tiles])
       await flushPromises()
-      expect(wrapper.find('.iceberg-no-tiles').exists()).toBe(false)
       expect(wrapper.find('.iceberg-tiles-note').exists()).toBe(false)
 
       await run(wrapper, 'id > 1')
@@ -1155,6 +1147,65 @@ describe('IcebergViewer', () => {
 
       expect(shownPane(wrapper).attributes('id')).toBe('iceberg-tab-data')
       wrapper.unmount()
+    })
+  })
+
+  describe('snapshot choices for the map', () => {
+    const two = () => ({
+      snapshots: [snapshot('2', { current: true }), snapshot('1')],
+      currentSnapshotId: '2',
+    })
+
+    it('tells the map the snapshots and the one the table is read at', async () => {
+      loadIcebergRows.mockResolvedValue(tableData())
+      loadIcebergSnapshots.mockResolvedValue(two())
+      const wrapper = viewer()
+      await flushPromises()
+
+      const choices = wrapper.emitted('snapshots-change').at(-1)[0]
+      expect(choices.selected).toBe('2')
+      expect(choices.snapshots.map(s => s.id)).toEqual(['2', '1'])
+      expect(choices.snapshots[0].label).toContain('table current')
+    })
+
+    it('reads the table at the snapshot the map picks, with no query', async () => {
+      loadIcebergRows.mockResolvedValue(tableData())
+      loadIcebergSnapshots.mockResolvedValue(two())
+      const wrapper = viewer()
+      await flushPromises()
+
+      wrapper.vm.selectSnapshot('1')
+      await flushPromises()
+
+      expect(loadIcebergRows.mock.calls.at(-1)[1]).toMatchObject({ snapshotId: '1', where: '', offset: 0 })
+      expect(wrapper.emitted('page-change').at(-1)).toEqual([{ offset: 0, where: '', snapshotId: '1' }])
+      expect(wrapper.emitted('snapshots-change').at(-1)[0].selected).toBe('1')
+    })
+
+    it('leaves the default snapshot to the loader when the map picks it again', async () => {
+      loadIcebergRows.mockResolvedValue(tableData())
+      loadIcebergSnapshots.mockResolvedValue(two())
+      const wrapper = viewer()
+      await flushPromises()
+      wrapper.vm.selectSnapshot('1')
+      await flushPromises()
+
+      wrapper.vm.selectSnapshot('2')
+      await flushPromises()
+
+      expect(wrapper.emitted('page-change').at(-1)).toEqual([{ offset: 0, where: '', snapshotId: '' }])
+    })
+
+    it('ignores a snapshot the table does not have', async () => {
+      loadIcebergRows.mockResolvedValue(tableData())
+      loadIcebergSnapshots.mockResolvedValue(two())
+      const wrapper = viewer()
+      await flushPromises()
+
+      wrapper.vm.selectSnapshot('99')
+      await flushPromises()
+
+      expect(loadIcebergRows).toHaveBeenCalledTimes(1)
     })
   })
 })

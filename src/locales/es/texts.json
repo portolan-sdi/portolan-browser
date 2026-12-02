@@ -281,6 +281,11 @@
     },
     "fit": "Encajar en la extensión",
     "focusHint": "Haz clic o toca el mapa para acercar y desplazar",
+    "iceberg": {
+      "loadError": "No se pudo cargar la tabla Iceberg para mostrarla.",
+      "noGeometry": "La tabla Iceberg no tiene ninguna columna de geometría ni de geografía, por lo que el navegador no puede colocarla en el mapa.",
+      "noGeometryInRows": "Ninguna de estas filas tiene geometría, por lo que el mapa no tiene nada que dibujar."
+    },
     "layers": {
       "base": "Capas base",
       "footprint": "Huella",
@@ -288,16 +293,19 @@
       "title": "Capas",
       "unnamed": "Sin nombre #{id}"
     },
-    "iceberg": {
-      "loadError": "No se pudo cargar la tabla Iceberg para mostrarla.",
-      "noGeometry": "La tabla Iceberg no tiene ninguna columna de geometría ni de geografía, por lo que el navegador no puede colocarla en el mapa.",
-      "noGeometryInRows": "Ninguna de estas filas tiene geometría, por lo que el mapa no tiene nada que dibujar."
-    },
     "location": {
       "description": "Ve a tu ubicación"
     },
+    "noTiles": {
+      "geoparquet": "Se muestran {count} entidades del archivo GeoParquet. Añade un recurso PMTiles para una mejor visualización.",
+      "iceberg": "Se muestran las primeras {count} filas de la tabla Iceberg. Añade un recurso PMTiles para una mejor visualización.",
+      "icebergPage": "Se muestran las filas {from}–{to} de la tabla Iceberg. Añade un recurso PMTiles para una mejor visualización."
+    },
     "nobasemap": "No hay mapas base disponibles.",
     "nodata": "No hay información espacial en los metadatos.",
+    "snapshots": {
+      "title": "Instantánea de Iceberg"
+    },
     "styles": {
       "legend": "Leyenda",
       "select": "Seleccionar estilo del mapa"
@@ -599,10 +607,12 @@
   },
   "query": {
     "add": "Añadir condición",
+    "bboxPlaceholder": "oeste, sur, este, norte (lon/lat)",
     "clear": "Borrar",
     "column": "Columna",
     "datePlaceholder": "2024-01-31",
     "errors": {
+      "invalidBbox": "La condición {row} necesita un cuadro de cuatro números: oeste, sur, este, norte.",
       "invalidDate": "La condición {row} necesita una fecha, como 2024-01-31.",
       "invalidNumber": "La condición {row} necesita un número."
     },
@@ -611,20 +621,22 @@
     "matchingRows": "{count} fila coincidente | {count} filas coincidentes",
     "matchingRowsCapped": "Primeras {count} filas coincidentes",
     "noColumns": "Esta tabla no tiene columnas que una consulta pueda filtrar.",
-    "noTilesWarning": "No hay ningún recurso PMTiles enlazado a estos datos. El mapa dibuja solo las primeras {limit} filas. Añade un recurso PMTiles para mostrar todos los datos.",
     "numberPlaceholder": "10",
     "operator": "Operador",
     "operators": {
       "contains": "contiene",
       "eq": "es",
+      "geoContains": "contiene el cuadro",
       "gt": "es mayor que",
       "gte": "es al menos",
+      "intersects": "interseca el cuadro",
       "isNull": "está vacío",
       "lt": "es menor que",
       "lte": "es como máximo",
       "ne": "no es",
       "notNull": "no está vacío",
-      "starts": "empieza por"
+      "starts": "empieza por",
+      "within": "está dentro del cuadro"
     },
     "overridesTiles": "El mapa muestra el resultado de esta consulta. No muestra los PMTiles hasta que borres la consulta.",
     "remove": "Quitar condición",

@@ -2,7 +2,8 @@
   <div :class="{cc: true, [cssStacType]: true, empty: !hasCatalogs && !hasItems}" :key="data.id">
     <section v-if="isCollection" class="hero-map">
       <MapView
-        ref="mapView" :stac="data" v-bind="mapData" @changed="dataChanged"
+        ref="mapView" :stac="data" v-bind="mapData" :icebergSnapshots="icebergSnapshots"
+        @select-snapshot="selectIcebergSnapshot" @changed="dataChanged"
         @empty="handleEmptyMap" popover
         hideFootprint
       />
@@ -45,7 +46,11 @@
         <Assets v-if="hasItemAssets && !hasItems" :assets="itemAssets" :definition="true" />
         <div class="data-previews">
           <ParquetViewer v-if="hasAssets" :assets="assets" @zoom-to-bbox="zoomToBbox" @highlight-bbox="highlightBbox" @query-change="setParquetQuery" />
-          <IcebergViewer v-if="hasAssets" :assets="assets" @zoom-to-bbox="zoomToBbox" @highlight-bbox="highlightBbox" @page-change="setIcebergView" />
+          <IcebergViewer
+            v-if="hasAssets" ref="icebergViewer" :assets="assets" @zoom-to-bbox="zoomToBbox"
+            @highlight-bbox="highlightBbox" @page-change="setIcebergView"
+            @snapshots-change="icebergSnapshots = $event"
+          />
         </div>
         <Providers v-if="providers" :providers="providers" />
         <MetadataGroups class="mb-4" :type="data.type" :data="data" :ignoreFields="ignoredMetadataFields" />
@@ -131,6 +136,8 @@ export default defineComponent({
   data() {
     return {
       thumbnailOpen: false,
+      // The snapshots of the Iceberg table in the data preview, for the map's picker.
+      icebergSnapshots: null,
       filters: {},
       loadingCollections: null,
       isSearchingCollections: false,
@@ -353,6 +360,9 @@ export default defineComponent({
       if (this.$refs.mapView?.zoomToBbox) {
         this.$refs.mapView.zoomToBbox(bbox, crs, crsDefinition);
       }
+    },
+    selectIcebergSnapshot(id) {
+      this.$refs.icebergViewer?.selectSnapshot?.(id);
     },
     setIcebergView(view) {
       if (this.$refs.mapView?.setIcebergView) {

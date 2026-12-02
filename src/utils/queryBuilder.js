@@ -20,6 +20,9 @@ export const OPERATORS = {
   starts: 'starts',
   isNull: 'isNull',
   notNull: 'notNull',
+  intersects: 'intersects',
+  within: 'within',
+  geoContains: 'geoContains',
 };
 
 const NULL_CHECKS = [OPERATORS.isNull, OPERATORS.notNull];
@@ -30,15 +33,23 @@ export const OPERATORS_BY_KIND = {
   number: ORDERED,
   date: ORDERED,
   boolean: [OPERATORS.eq, OPERATORS.ne, ...NULL_CHECKS],
+  // A box in lon/lat. See `parseBbox`.
+  geometry: [OPERATORS.intersects, OPERATORS.within, OPERATORS.geoContains, ...NULL_CHECKS],
 };
 
 // Reasons a condition is not valid. They are locale keys under `query.errors`.
 export const QUERY_ERROR_NUMBER = 'invalidNumber';
 export const QUERY_ERROR_DATE = 'invalidDate';
+export const QUERY_ERROR_BBOX = 'invalidBbox';
 
 const NUMBER_TYPE = /^(?:int|integer|long|bigint|smallint|tinyint|float|double|number|decimal(?:\(.*\))?)$/;
 const DATE_TYPE = /^(?:date|timestamp|timestamptz|timestamp_ns|timestamptz_ns)$/;
 const TEXT_TYPE = /^(?:string|uuid)$/;
+const GEOMETRY_TYPE = /^geometry(?:\((.*)\))?$/;
+// The CRS values that mean lon/lat. The box the reader types is in lon/lat, so
+// the builder offers a geometry column only when its coordinates are too. A
+// column in another CRS would be compared with a box in other units.
+const LON_LAT_CRS = ['', 'OGC:CRS84', 'CRS84', 'EPSG:4326', 'SRID:4326'];
 
 /**
  * The kind of a column from its type label, for both the Iceberg type names
@@ -52,6 +63,10 @@ export function columnKind(type) {
   if (DATE_TYPE.test(label)) {return 'date';}
   if (TEXT_TYPE.test(label)) {return 'text';}
   if (label === 'boolean') {return 'boolean';}
+  // A `geography` column is not offered. Its edges follow the sphere and the
+  // engine measures on a plane.
+  const geometry = label.match(GEOMETRY_TYPE);
+  if (geometry && LON_LAT_CRS.includes((geometry[1] ?? '').trim().toUpperCase())) {return 'geometry';}
   return 'other';
 }
 
@@ -84,6 +99,19 @@ function parseNumber(value) {
   return text !== '' && Number.isFinite(number) ? number : null;
 }
 
+/**
+ * A box from text: `xmin, ymin, xmax, ymax` in lon/lat, split by commas or
+ * spaces. Returns the four numbers or null when the text is not a box.
+ */
+export function parseBbox(value) {
+  const parts = String(value).trim().split(/[\s,]+/);
+  if (parts.length !== 4) {return null;}
+  const box = parts.map(Number);
+  if (!box.every(Number.isFinite)) {return null;}
+  const [xmin, ymin, xmax, ymax] = box;
+  return xmin <= xmax && ymin <= ymax ? box : null;
+}
+
 function parseDate(value) {
   const time = Date.parse(String(value).trim());
   return Number.isNaN(time) ? null : time;
@@ -105,6 +133,9 @@ export function validateConditions(conditions) {
     if (kind === 'date' && parseDate(value) === null) {
       return { index, reason: QUERY_ERROR_DATE };
     }
+    if (kind === 'geometry' && parseBbox(value) === null) {
+      return { index, reason: QUERY_ERROR_BBOX };
+    }
   }
   return null;
 }
@@ -123,6 +154,10 @@ function sqlValue({ kind, value }) {
   return quoteText(String(value).trim());
 }
 
+function envelope(value) {
+  return `ST_MAKEENVELOPE(${parseBbox(value).join(', ')})`;
+}
+
 const SQL_COMPARE = { eq: '=', ne: '<>', gt: '>', gte: '>=', lt: '<', lte: '<=' };
 
 function sqlCondition(condition) {
@@ -135,73 +170,22 @@ function sqlCondition(condition) {
       return `STRPOS(LOWER(${column}), LOWER(${quoteText(condition.value)})) > 0`;
     case OPERATORS.starts:
       return `STRPOS(LOWER(${column}), LOWER(${quoteText(condition.value)})) = 1`;
+    case OPERATORS.intersects: return `ST_INTERSECTS(${column}, ${envelope(condition.value)})`;
+    case OPERATORS.within: return `ST_WITHIN(${column}, ${envelope(condition.value)})`;
+    case OPERATORS.geoContains: return `ST_CONTAINS(${column}, ${envelope(condition.value)})`;
     default:
       return `${column} ${SQL_COMPARE[condition.op]} ${sqlValue(condition)}`;
   }
 }
 
 /**
- * The condition that follows WHERE, for the Iceberg SQL engine. An empty list
- * gives an empty string, which means no filter. Run `validateConditions` first.
+ * The condition that follows WHERE. icebird runs it on an Iceberg table, and
+ * the GeoParquet loader runs it with the same engine (squirreling) on the rows
+ * it reads, so both formats answer a query the same way. An empty list gives an
+ * empty string, which means no filter. Run `validateConditions` first.
  */
 export function conditionsToSql(conditions) {
   return completeConditions(conditions).map(sqlCondition).join(' AND ');
-}
-
-function comparable(kind, value) {
-  if (value === null || value === undefined) {return null;}
-  // A 64-bit column reads as a BigInt, which does not compare equal to a Number.
-  if (kind === 'number') {return Number(value);}
-  if (kind === 'date') {return value instanceof Date ? value.getTime() : Date.parse(String(value));}
-  return value;
-}
-
-function predicateFor(condition) {
-  const { column, kind, op } = condition;
-  if (op === OPERATORS.isNull) {return row => row[column] === null || row[column] === undefined;}
-  if (op === OPERATORS.notNull) {return row => row[column] !== null && row[column] !== undefined;}
-
-  if (op === OPERATORS.contains || op === OPERATORS.starts) {
-    const needle = String(condition.value).toLowerCase();
-    return (row) => {
-      const cell = row[column];
-      if (cell === null || cell === undefined) {return false;}
-      const at = String(cell).toLowerCase().indexOf(needle);
-      return op === OPERATORS.contains ? at >= 0 : at === 0;
-    };
-  }
-
-  let target;
-  if (kind === 'number') {target = parseNumber(condition.value);}
-  else if (kind === 'date') {target = parseDate(condition.value);}
-  else if (kind === 'boolean') {target = String(condition.value) === 'true';}
-  else {target = String(condition.value).trim();}
-
-  return (row) => {
-    const cell = comparable(kind, row[column]);
-    // As in SQL, a null matches no comparison.
-    if (cell === null || Number.isNaN(cell)) {return false;}
-    switch (op) {
-      case OPERATORS.eq: return cell === target;
-      case OPERATORS.ne: return cell !== target;
-      case OPERATORS.gt: return cell > target;
-      case OPERATORS.gte: return cell >= target;
-      case OPERATORS.lt: return cell < target;
-      case OPERATORS.lte: return cell <= target;
-      default: return true;
-    }
-  };
-}
-
-/**
- * A function that tells whether a row object matches all the conditions, for
- * the GeoParquet loader, which reads the rows and filters them in the browser.
- * It follows the same rules as the SQL: a null matches only `is empty`, and a
- * text match ignores case. Run `validateConditions` first.
- */
-export function conditionsToPredicate(conditions) {
-  const predicates = completeConditions(conditions).map(predicateFor);
-  return row => predicates.every(predicate => predicate(row));
 }
 
 // The columns the conditions read.

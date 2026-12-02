@@ -6,6 +6,11 @@ import { describe, it, expect, beforeEach, vi } from 'vitest'
 // calls; null hooks fall back to instant defaults. The Protocol double keeps
 // MapMixin's module-level `new Protocol()` + `addProtocol` happy.
 const pmtilesTestHooks = vi.hoisted(() => ({ header: null, metadata: null }))
+// The no-tiles warning is on the map beside a table that drew. A test that
+// looks for a failure reads the notices without it.
+const failureNotices = list => list.filter(n => n?.reason !== 'noTiles')
+const failureNotice = notice => (notice?.reason === 'noTiles' ? null : notice)
+
 vi.mock('pmtiles', () => {
   class PMTiles {
     constructor(url) {
@@ -1233,7 +1238,7 @@ describe('StacMapLayer', () => {
         expect(map.layers.get(id)['source-layer']).toBeUndefined()
         expect(map.layers.get(id).source).toBe('stac-parquet-0')
       }
-      expect(notices).toEqual([null])
+      expect(failureNotices(notices)).toEqual([null])
     })
 
     it('lists the rendered parquet in the layer picker as a maplibre overlay', async () => {
@@ -1280,7 +1285,7 @@ describe('StacMapLayer', () => {
       expect([...calls]).toEqual(['https://example.com/broken.parquet', 'https://example.com/ok.parquet'])
       expect(map.sources.has('stac-parquet-1')).toBe(true)
       // A later success suppresses the earlier failure's notice.
-      expect(lastNotice()).toBeNull()
+      expect(failureNotice(lastNotice())).toBeNull()
     })
 
     it('refuses non-http(s) parquet hrefs without fetching', async () => {
@@ -1311,7 +1316,7 @@ describe('StacMapLayer', () => {
 
       expect([...calls]).toEqual(['https://example.com/data.parquet'])
       expect(map.sources.has('stac-parquet-0')).toBe(true)
-      expect(notices).toEqual([null])
+      expect(failureNotices(notices)).toEqual([null])
     })
 
     it('refuses an s3 parquet asset that offers no http(s) alternate', async () => {
@@ -1405,7 +1410,7 @@ describe('StacMapLayer', () => {
       }
       // Partial data still renders — and without an error banner over it.
       expect(map.sources.has('stac-parquet-0')).toBe(true)
-      expect(notices).toEqual([null])
+      expect(failureNotices(notices)).toEqual([null])
     })
 
     it('reports an error instead of an empty map when nothing survived reprojection', async () => {
@@ -1762,7 +1767,7 @@ describe('StacMapLayer', () => {
       expect(map.sources.has('stac-parquet-0')).toBe(true)
       // The retry is a new run: its clear-at-start removes the prior error
       // notice, and the successful load never re-emits one.
-      expect(lastNotice()).toBeNull()
+      expect(failureNotice(lastNotice())).toBeNull()
     })
 
     it('still no-ops an identical repeat call after a successful load', async () => {
@@ -1800,7 +1805,7 @@ describe('StacMapLayer', () => {
       await layer.setAssets([xyzVectorAsset()])
 
       expect(map.sources.has('stac-tile-0')).toBe(true)
-      expect(lastNotice()).toBeNull()
+      expect(failureNotice(lastNotice())).toBeNull()
     })
 
     it('a stale run cannot set a notice over a newer successful run', async () => {
@@ -1831,7 +1836,7 @@ describe('StacMapLayer', () => {
       await first
 
       // One synchronous clear per run, and no error notice from stale A.
-      expect(notices).toEqual([null, null])
+      expect(failureNotices(notices)).toEqual([null, null])
       expect(map.sources.has('stac-parquet-0')).toBe(true)
     })
 
@@ -2217,7 +2222,7 @@ describe('StacMapLayer', () => {
       expect(map.sources.get('stac-iceberg-0')).toEqual({ type: 'geojson', data: FEATURE_COLLECTION })
       expect(layer._overlayLayerIds).toHaveLength(3)
       expect(layer.getAssetOverlays()[0]).toMatchObject({ title: 'Test table', visible: true })
-      expect(lastNotice()).toBe(null)
+      expect(failureNotice(lastNotice())).toBeNull()
     })
 
     it('passes the declared primary geometry and snapshot to the loader', async () => {
@@ -2246,6 +2251,75 @@ describe('StacMapLayer', () => {
       expect(iceberg).toHaveLength(1)
       expect(parquet).toHaveLength(0)
       expect(map.sources.has('stac-parquet-0')).toBe(false)
+    })
+
+    describe('the no-tiles warning', () => {
+      const tiles = { href: 'https://example.com/fields.pmtiles', type: 'application/vnd.pmtiles', title: 'Fields' }
+
+      it('says that the map draws the first rows when the table has no tile asset', async () => {
+        injectIcebergDeps(layer, () => ok({ totalRows: 205915 }))
+        await layer.setAssets([icebergAsset()])
+
+        expect(lastNotice()).toEqual({ format: 'iceberg', reason: 'noTiles', count: 1000, offset: 0 })
+      })
+
+      it('counts a small table by its rows', async () => {
+        injectIcebergDeps(layer, () => ok({ totalRows: 12 }))
+        await layer.setAssets([icebergAsset()])
+
+        expect(lastNotice()).toMatchObject({ reason: 'noTiles', count: 12 })
+      })
+
+      it('says that a GeoParquet file is drawn directly when it has no tile asset', async () => {
+        injectParquetDeps(layer)
+        await layer.setAssets([parquetAsset()])
+
+        expect(lastNotice()).toEqual({ format: 'geoparquet', reason: 'noTiles', count: 1, offset: 0 })
+      })
+
+      it('names the rows of the page after the reader pages', async () => {
+        injectIcebergDeps(layer, () => ok({ totalRows: 205915 }))
+        await layer.setAssets([icebergAsset()])
+        map.sources.get('stac-iceberg-0').setData = vi.fn()
+
+        await layer.setIcebergView({ offset: 1000 })
+
+        expect(lastNotice()).toEqual({ format: 'iceberg', reason: 'noTiles', count: 1000, offset: 1000 })
+      })
+
+      it('does not warn when tiles draw', async () => {
+        injectIcebergDeps(layer, () => ok())
+        await layer.setAssets([icebergAsset(), tiles])
+
+        expect(notices.filter(Boolean)).toEqual([])
+      })
+
+      it('drops the warning while a query shows the table, and raises it again after', async () => {
+        injectIcebergDeps(layer, () => ok())
+        await layer.setAssets([icebergAsset()])
+        expect(lastNotice()?.reason).toBe('noTiles')
+
+        map.sources.get('stac-iceberg-0').setData = vi.fn()
+        await layer.setIcebergView({ where: '"id" > 1' })
+        expect(lastNotice()?.reason).not.toBe('noTiles')
+
+        await layer.setIcebergView({ where: '' })
+        expect(lastNotice()?.reason).toBe('noTiles')
+      })
+    })
+
+    describe('isDrawingIceberg', () => {
+      const tiles = { href: 'https://example.com/fields.pmtiles', type: 'application/vnd.pmtiles', title: 'Fields' }
+
+      it('is true while the table draws, and false while tiles draw', async () => {
+        injectIcebergDeps(layer, () => ok())
+        await layer.setAssets([icebergAsset()])
+        expect(layer.isDrawingIceberg()).toBe(true)
+
+        const withTiles = new StacMapLayer(map)
+        await withTiles.setAssets([icebergAsset(), tiles])
+        expect(withTiles.isDrawingIceberg()).toBe(false)
+      })
     })
 
     describe('a query', () => {
@@ -2503,7 +2577,7 @@ describe('StacMapLayer', () => {
 
         await layer.setIcebergView({ offset: 2000 })
 
-        expect(lastNotice()).toBe(null)
+        expect(failureNotice(lastNotice())).toBeNull()
       })
 
       it('draws a page change that arrives while the first draw is still reading', async () => {
@@ -2641,14 +2715,14 @@ describe('StacMapLayer', () => {
 
         await layer.setIcebergView({ where: '' })
 
-        expect(lastNotice()).toBe(null)
+        expect(failureNotice(lastNotice())).toBeNull()
       })
 
       it('does not warn when the rows have a geometry', async () => {
         injectIcebergDeps(layer, byOffset)
         await layer.setAssets([icebergAsset()])
 
-        expect(notices.filter(Boolean)).toEqual([])
+        expect(failureNotices(notices.filter(Boolean))).toEqual([])
       })
 
       it('keeps the rows on screen and posts an error when a filter fails', async () => {

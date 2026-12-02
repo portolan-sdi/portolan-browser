@@ -281,6 +281,11 @@
     },
     "fit": "Fit to extent",
     "focusHint": "Click or tap the map to zoom and pan",
+    "iceberg": {
+      "loadError": "Could not load the Iceberg table for display.",
+      "noGeometry": "The Iceberg table has no geometry or geography column, so the browser cannot place it on the map.",
+      "noGeometryInRows": "None of these rows has a geometry, so the map has nothing to draw."
+    },
     "layers": {
       "base": "Base Layers",
       "footprint": "Footprint",
@@ -288,16 +293,19 @@
       "title": "Layers",
       "unnamed": "Unnamed #{id}"
     },
-    "iceberg": {
-      "loadError": "Could not load the Iceberg table for display.",
-      "noGeometry": "The Iceberg table has no geometry or geography column, so the browser cannot place it on the map.",
-      "noGeometryInRows": "None of these rows has a geometry, so the map has nothing to draw."
-    },
     "location": {
       "description": "Go to your location"
     },
+    "noTiles": {
+      "geoparquet": "Showing {count} features from the GeoParquet file. Add a PMTiles asset for better visualization.",
+      "iceberg": "Showing the first {count} rows of the Iceberg table. Add a PMTiles asset for better visualization.",
+      "icebergPage": "Showing rows {from}–{to} of the Iceberg table. Add a PMTiles asset for better visualization."
+    },
     "nobasemap": "No basemaps available.",
     "nodata": "No spatial information available in the metadata.",
+    "snapshots": {
+      "title": "Iceberg snapshot"
+    },
     "styles": {
       "legend": "Legend",
       "select": "Select map style"
@@ -599,10 +607,12 @@
   },
   "query": {
     "add": "Add condition",
+    "bboxPlaceholder": "west, south, east, north (lon/lat)",
     "clear": "Clear",
     "column": "Column",
     "datePlaceholder": "2024-01-31",
     "errors": {
+      "invalidBbox": "Condition {row} needs a box as four numbers: west, south, east, north.",
       "invalidDate": "Condition {row} needs a date, such as 2024-01-31.",
       "invalidNumber": "Condition {row} needs a number."
     },
@@ -611,20 +621,22 @@
     "matchingRows": "{count} matching row | {count} matching rows",
     "matchingRowsCapped": "First {count} matching rows",
     "noColumns": "This table has no columns that a query can filter.",
-    "noTilesWarning": "No PMTiles asset is linked to this data. The map draws only the first {limit} rows. Add a PMTiles asset to show all of the data.",
     "numberPlaceholder": "10",
     "operator": "Operator",
     "operators": {
       "contains": "contains",
       "eq": "is",
+      "geoContains": "contains the box",
       "gt": "is greater than",
       "gte": "is at least",
+      "intersects": "intersects the box",
       "isNull": "is empty",
       "lt": "is less than",
       "lte": "is at most",
       "ne": "is not",
       "notNull": "is not empty",
-      "starts": "starts with"
+      "starts": "starts with",
+      "within": "is within the box"
     },
     "overridesTiles": "The map shows the result of this query. It does not show the PMTiles until you clear the query.",
     "remove": "Remove condition",

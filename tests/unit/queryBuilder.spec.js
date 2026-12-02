@@ -1,6 +1,7 @@
 import { describe, expect, it } from 'vitest'
+import { collect, executeSql } from 'squirreling'
 import {
-  columnKind, conditionsToPredicate, conditionsToSql, filterableColumns, validateConditions,
+  columnKind, conditionsToSql, filterableColumns, parseBbox, validateConditions,
 } from '../../src/utils/queryBuilder'
 
 const c = (column, kind, op, value = '') => ({ column, kind, op, value })
@@ -10,14 +11,19 @@ describe('columnKind', () => {
     ['long', 'number'], ['int', 'number'], ['double', 'number'], ['decimal(9,2)', 'number'],
     ['string', 'text'], ['uuid', 'text'], ['boolean', 'boolean'],
     ['date', 'date'], ['timestamp', 'date'], ['timestamptz', 'date'],
-    ['geometry', 'other'], ['geography(EPSG:4326)', 'other'], ['struct', 'other'], ['interval', 'other'],
+    ['geometry', 'geometry'], ['geometry(EPSG:4326)', 'geometry'], ['geometry(OGC:CRS84)', 'geometry'],
+    ['geometry(EPSG:3857)', 'other'], ['geography(EPSG:4326)', 'other'], ['struct', 'other'], ['interval', 'other'],
   ])('reads %s as %s', (type, kind) => {
     expect(columnKind(type)).toBe(kind)
   })
 
-  it('offers only the columns a condition can read', () => {
-    expect(filterableColumns([{ name: 'g', type: 'geometry' }, { name: 'id', type: 'long' }]))
-      .toEqual([{ name: 'id', type: 'long', kind: 'number' }])
+  it('offers only the columns a condition can read, a lon/lat geometry among them', () => {
+    expect(filterableColumns([
+      { name: 'g', type: 'geometry' }, { name: 'p', type: 'geometry(EPSG:3857)' }, { name: 'id', type: 'long' },
+    ])).toEqual([
+      { name: 'g', type: 'geometry', kind: 'geometry' },
+      { name: 'id', type: 'long', kind: 'number' },
+    ])
   })
 })
 
@@ -56,35 +62,78 @@ describe('validateConditions', () => {
   })
 })
 
-describe('conditionsToPredicate', () => {
-  const match = (conditions, row) => conditionsToPredicate(conditions)(row)
-
-  it('matches all the conditions, like the SQL', () => {
-    const conditions = [c('n', 'number', 'gt', '5'), c('s', 'text', 'contains', 'AB')]
-    expect(match(conditions, { n: 6, s: 'xabx' })).toBe(true)
-    expect(match(conditions, { n: 5, s: 'xabx' })).toBe(false)
-    expect(match(conditions, { n: 6, s: 'x' })).toBe(false)
+describe('parseBbox', () => {
+  it('reads four numbers split by commas or spaces', () => {
+    expect(parseBbox('-71.2, 42.2, -70.9 42.4')).toEqual([-71.2, 42.2, -70.9, 42.4])
   })
 
-  it('compares a 64-bit integer with a number', () => {
-    expect(match([c('n', 'number', 'eq', '7')], { n: 7n })).toBe(true)
+  it.each(['', '1,2,3', '1,2,3,x', '5,0,1,1', '0,5,1,1'])('refuses "%s"', (text) => {
+    expect(parseBbox(text)).toBeNull()
+  })
+})
+
+describe('a geometry condition', () => {
+  it('compiles to the spatial functions of the engine', () => {
+    expect(conditionsToSql([c('geom', 'geometry', 'intersects', '0, 1, 2, 3')]))
+      .toBe('ST_INTERSECTS("geom", ST_MAKEENVELOPE(0, 1, 2, 3))')
+    expect(conditionsToSql([c('geom', 'geometry', 'within', '0 1 2 3')]))
+      .toBe('ST_WITHIN("geom", ST_MAKEENVELOPE(0, 1, 2, 3))')
+    expect(conditionsToSql([c('geom', 'geometry', 'geoContains', '0,1,2,3')]))
+      .toBe('ST_CONTAINS("geom", ST_MAKEENVELOPE(0, 1, 2, 3))')
   })
 
-  it('compares a date column with a date', () => {
-    const row = { d: new Date('2024-03-01T00:00:00Z') }
-    expect(match([c('d', 'date', 'gte', '2024-03-01')], row)).toBe(true)
-    expect(match([c('d', 'date', 'lt', '2024-03-01')], row)).toBe(false)
+  it('names a box that is not a box', () => {
+    expect(validateConditions([c('geom', 'geometry', 'intersects', '1,2,3')]))
+      .toEqual({ index: 0, reason: 'invalidBbox' })
+  })
+})
+
+// The SQL is what both formats run, so run it on rows the way the loaders do.
+describe('the SQL that a query builds, run on rows', () => {
+  const poly = (x0, y0, x1, y1) => ({
+    type: 'Polygon', coordinates: [[[x0, y0], [x1, y0], [x1, y1], [x0, y1], [x0, y0]]],
+  })
+  const rows = [
+    { id: 1n, name: 'Alpha', flag: true, day: new Date('2024-03-01T00:00:00Z'), geom: { type: 'Point', coordinates: [1, 1] } },
+    { id: 2n, name: 'beta', flag: false, day: new Date('2024-04-01T00:00:00Z'), geom: poly(0, 0, 10, 10) },
+    { id: 3n, name: null, flag: null, day: null, geom: poly(20, 20, 30, 30) },
+    { id: 4n, name: '50% off', flag: true, day: new Date('2024-05-01T00:00:00Z'), geom: null },
+  ]
+  const ids = async (...conditions) => {
+    const where = conditionsToSql(conditions)
+    const result = await collect(executeSql({ tables: { t: rows }, query: `SELECT id FROM t WHERE (${where})` }))
+    return result.map(row => Number(row.id))
+  }
+
+  it('compares numbers, dates and booleans, and a null matches no comparison', async () => {
+    expect(await ids(c('id', 'number', 'gt', '1'))).toEqual([2, 3, 4])
+    expect(await ids(c('day', 'date', 'gte', '2024-04-01'))).toEqual([2, 4])
+    expect(await ids(c('flag', 'boolean', 'eq', 'true'))).toEqual([1, 4])
+    expect(await ids(c('name', 'text', 'ne', 'beta'))).toEqual([1, 4])
   })
 
-  it('matches a null only with the null check', () => {
-    expect(match([c('n', 'number', 'ne', '1')], { n: null })).toBe(false)
-    expect(match([c('n', 'number', 'isNull')], { n: null })).toBe(true)
-    expect(match([c('n', 'number', 'notNull')], { n: null })).toBe(false)
-    expect(match([c('s', 'text', 'starts', 'a')], { s: null })).toBe(false)
+  it('matches text without regard to case, and a % matches itself', async () => {
+    expect(await ids(c('name', 'text', 'contains', 'ALP'))).toEqual([1])
+    expect(await ids(c('name', 'text', 'starts', 'be'))).toEqual([2])
+    expect(await ids(c('name', 'text', 'contains', '%'))).toEqual([4])
   })
 
-  it('reads a boolean', () => {
-    expect(match([c('f', 'boolean', 'eq', 'true')], { f: true })).toBe(true)
-    expect(match([c('f', 'boolean', 'eq', 'true')], { f: false })).toBe(false)
+  it('checks for nulls', async () => {
+    expect(await ids(c('name', 'text', 'isNull'))).toEqual([3])
+    expect(await ids(c('name', 'text', 'notNull'))).toEqual([1, 2, 4])
+  })
+
+  it('requires all the conditions', async () => {
+    expect(await ids(c('id', 'number', 'gt', '1'), c('flag', 'boolean', 'eq', 'true'))).toEqual([4])
+  })
+
+  it('finds the geometries that intersect, lie within, or contain a box', async () => {
+    expect(await ids(c('geom', 'geometry', 'intersects', '0.5, 0.5, 2, 2'))).toEqual([1, 2])
+    expect(await ids(c('geom', 'geometry', 'within', '0, 0, 5, 5'))).toEqual([1])
+    expect(await ids(c('geom', 'geometry', 'geoContains', '1, 1, 2, 2'))).toEqual([2])
+  })
+
+  it('cannot carry SQL out of a text value', async () => {
+    expect(await ids(c('name', 'text', 'eq', "x' OR 1=1 --"))).toEqual([])
   })
 })

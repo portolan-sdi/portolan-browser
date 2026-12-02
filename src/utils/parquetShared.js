@@ -37,6 +37,9 @@ export const VECTOR_NOTICE_ERROR = 'error';
 export const VECTOR_NOTICE_REPROJECTION = 'reprojection';
 // Iceberg only. The table has no geometry or geography column to draw.
 export const VECTOR_NOTICE_NO_GEOMETRY = 'noGeometry';
+// The map draws a table or a file directly because no tile asset is linked. This
+// is a warning and not a failure. Something is on the map beside it.
+export const VECTOR_NOTICE_NO_TILES = 'noTiles';
 // Iceberg only. The table has a geometry column, but no row in the page on
 // screen has a geometry in it, so the map has nothing to draw. A filter can
 // cause this, and so can a stretch of a sparse table.

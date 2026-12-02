@@ -126,6 +126,7 @@ export default {
     },
     placeholderFor(condition) {
       if (condition.kind === 'date') {return this.$t('query.datePlaceholder');}
+      if (condition.kind === 'geometry') {return this.$t('query.bboxPlaceholder');}
       if (condition.kind === 'number') {return this.$t('query.numberPlaceholder');}
       return this.$t('query.textPlaceholder');
     },

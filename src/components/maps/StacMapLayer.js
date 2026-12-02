@@ -32,6 +32,7 @@ import {
   VECTOR_NOTICE_REPROJECTION,
   VECTOR_NOTICE_TOO_BIG,
   VECTOR_NOTICE_NO_GEOMETRY_IN_ROWS,
+  VECTOR_NOTICE_NO_TILES,
   VECTOR_NOTICE_TOO_LARGE,
 } from '../../utils/parquetShared.js';
 // icebergShared is icebird-free for the same reason: icebird stays behind the
@@ -40,6 +41,7 @@ import {
   icebergField,
   icebergMetadataUrl,
   isLoadableIcebergAsset,
+  MAX_ICEBERG_MAP_ROWS,
 } from '../../utils/icebergShared.js';
 import { completeConditions, conditionsKey } from '../../utils/queryBuilder.js';
 // The asset predicates live in utils/mapAssets.js so HrefActions can share
@@ -800,6 +802,7 @@ export default class StacMapLayer {
     let rendered = 0;
     let firstNotice = null;
     let noGeometryNotice = null;
+    let drawnRows = 0;
     const notice = (n) => { if (!firstNotice) {firstNotice = { format: iceberg ? 'iceberg' : 'geoparquet', ...n };} };
 
     for (let i = 0; i < sorted.length && rendered === 0; i++) {
@@ -912,6 +915,10 @@ export default class StacMapLayer {
             noGeometryNotice = { format: 'iceberg', reason: VECTOR_NOTICE_NO_GEOMETRY_IN_ROWS };
           }
         }
+        // The rows the map shows. An Iceberg read is capped, so it reads at most one page.
+        drawnRows = iceberg
+          ? Math.min(result.totalRows ?? MAX_ICEBERG_MAP_ROWS, MAX_ICEBERG_MAP_ROWS)
+          : result.featureCollection.features.length;
         rendered++;
       } catch (err) {
         if (err?.name === 'AbortError') {
@@ -929,6 +936,14 @@ export default class StacMapLayer {
       this._postNotice(firstNotice);
     } else if (rendered > 0 && noGeometryNotice && epoch === this._overlayEpoch) {
       this._postNotice(noGeometryNotice);
+    } else if (rendered > 0 && epoch === this._overlayEpoch && !this._queryFormat()) {
+      // No query and no tiles: the map draws the table itself, and says so.
+      this._postNotice({
+        format: iceberg ? 'iceberg' : 'geoparquet',
+        reason: VECTOR_NOTICE_NO_TILES,
+        count: drawnRows,
+        offset: iceberg ? this._icebergOffset : 0,
+      });
     }
     // The reader paged or filtered the table while this draw was reading. The
     // source holds the old rows now, so bring it to the view that is wanted.
@@ -944,6 +959,12 @@ export default class StacMapLayer {
   // so two views cannot share a key.
   _icebergViewKey() {
     return `${this._icebergOffset}|${this._icebergSnapshotId}|${this._icebergWhere}`;
+  }
+
+  // Whether the map draws an Iceberg table now, as opposed to tiles or a file.
+  isDrawingIceberg() {
+    return this._renderedKind === 'iceberg'
+      && this._overlayAssetMeta.some(meta => meta.sourceId.startsWith('stac-iceberg-'));
   }
 
   // A query is on when the reader filtered the table or chose a snapshot other
@@ -1027,6 +1048,7 @@ export default class StacMapLayer {
     const epoch = this._overlayEpoch;
     const seq = ++this._icebergPageSeq;
     const view = this._icebergViewKey();
+    const viewOffset = this._icebergOffset;
     // True while no newer page request and no teardown has replaced this one.
     const current = () => epoch === this._overlayEpoch && seq === this._icebergPageSeq;
 
@@ -1051,6 +1073,14 @@ export default class StacMapLayer {
         if (this._activeNotice?.format === 'iceberg') {this._postNotice(null);}
         if (result.featureCollection.features.length === 0) {
           this._postNotice({ format: 'iceberg', reason: VECTOR_NOTICE_NO_GEOMETRY_IN_ROWS });
+        } else if (!this._queryFormat()) {
+          const left = result.totalRows == null ? MAX_ICEBERG_MAP_ROWS : result.totalRows - viewOffset;
+          this._postNotice({
+            format: 'iceberg',
+            reason: VECTOR_NOTICE_NO_TILES,
+            count: Math.max(0, Math.min(left, MAX_ICEBERG_MAP_ROWS)),
+            offset: viewOffset,
+          });
         }
       } catch (err) {
         if (err?.name === 'AbortError' || !current()) {return;}

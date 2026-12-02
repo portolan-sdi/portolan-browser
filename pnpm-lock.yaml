@@ -128,6 +128,9 @@ importers:
       shiki:
         specifier: ^3.22.0
         version: 3.23.0
+      squirreling:
+        specifier: 0.17.9
+        version: 0.17.9
       stac-js:
         specifier: ^0.5.8
         version: 0.5.8
