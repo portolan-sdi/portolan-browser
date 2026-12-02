@@ -373,6 +373,8 @@ export default class StacMapLayer {
     this._parquetConditions = [];
     this._renderedKind = 'none';
     this._lastQueried = null;
+    // True from clearForQuery until the next setAssets, while the map holds no data.
+    this._clearedForQuery = false;
     this._autoStac = null;
     this._overlayEpoch = 0;
     this._glStyleLayerIds = [];
@@ -556,6 +558,7 @@ export default class StacMapLayer {
   async setAssets(assets, { auto = false } = {}) {
     // A caller that names the assets ends the automatic choice of them.
     if (!auto) {this._autoStac = null;}
+    this._clearedForQuery = false;
     // Idempotent: MapView calls this from both addStacLayer() and the `assets`
     // watcher, which would otherwise tear down and recreate the deck overlay and
     // abort in-flight COG tiles. Skip when the asset set is unchanged.
@@ -992,19 +995,45 @@ export default class StacMapLayer {
     const candidates = this._autoStac?.getAssets?.() ?? this.assets;
     if (!candidates?.length) {return;}
     const next = renderKind(preferredVisualAssets(candidates, this._queryFormat()));
-    // A GeoParquet read has no in-place refresh, so its query redraws.
-    if (next !== this._renderedKind || (format === 'parquet' && next === 'parquet')) {
-      this._assetsSig = null;
-      if (this._autoStac) {
-        await this.autoLoadVisualAssets(this._autoStac);
-      } else {
-        await this.setAssets(this.assets);
-      }
+    // A GeoParquet read has no in-place refresh, so its query redraws. So does a
+    // map that clearForQuery emptied.
+    if (this._clearedForQuery || next !== this._renderedKind || (format === 'parquet' && next === 'parquet')) {
+      await this._redraw();
       return;
     }
     if (format === 'iceberg' && next === 'iceberg') {
       await this._refreshIcebergPage();
     }
+  }
+
+  // Draw the assets again from nothing, under the query now on.
+  async _redraw() {
+    this._assetsSig = null;
+    if (this._autoStac) {
+      await this.autoLoadVisualAssets(this._autoStac);
+    } else if (this.assets) {
+      await this.setAssets(this.assets);
+    }
+  }
+
+  // The reader runs a query. Take the old data off the map at once, so the map
+  // never shows old data as if it were the answer. The rows that come back are
+  // drawn by setIcebergView or setParquetQuery. A read that fails calls
+  // restoreAfterQuery.
+  clearForQuery() {
+    if (!this.assets?.length && !this._autoStac) {return;}
+    this._clearedForQuery = true;
+    this._abortInflightParquet();
+    this._postNotice(null);
+    this._removeCogLayers();
+    this._removeOverlayLayers();
+    this._renderedKind = 'none';
+  }
+
+  // The query failed, so draw what the map showed before it.
+  async restoreAfterQuery() {
+    if (!this._clearedForQuery) {return;}
+    await this._redraw();
   }
 
   // Draw other rows of the Iceberg table: another page, the rows that match
@@ -1019,7 +1048,7 @@ export default class StacMapLayer {
     const nextOffset = Math.max(0, Number(offset) || 0);
     const nextWhere = typeof where === 'string' ? where.trim() : '';
     const nextSnapshot = snapshotId ? String(snapshotId) : '';
-    if (nextOffset === this._icebergOffset && nextWhere === this._icebergWhere
+    if (!this._clearedForQuery && nextOffset === this._icebergOffset && nextWhere === this._icebergWhere
       && nextSnapshot === this._icebergSnapshotId) {
       return Promise.resolve();
     }
@@ -1034,7 +1063,7 @@ export default class StacMapLayer {
   // complete conditions of the query builder, and an empty list ends the query.
   setParquetQuery(conditions = []) {
     const next = completeConditions(conditions);
-    if (conditionsKey(next) === conditionsKey(this._parquetConditions)) {
+    if (!this._clearedForQuery && conditionsKey(next) === conditionsKey(this._parquetConditions)) {
       return Promise.resolve();
     }
     this._parquetConditions = next;

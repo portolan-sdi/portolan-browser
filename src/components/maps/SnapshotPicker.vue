@@ -85,8 +85,10 @@ export default {
   border: 1px solid #ccc;
   border-radius: 2px;
   max-height: 240px;
-  max-width: 320px;
-  overflow-y: auto;
+  // A label holds a time, a 19-digit id and tags, so the list takes its width.
+  width: max-content;
+  max-width: calc(100vw - 60px);
+  overflow: auto;
 }
 
 .snapshot-option {

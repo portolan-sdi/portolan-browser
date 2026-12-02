@@ -17,6 +17,7 @@ import {
   reprojectGeometry,
 } from './crs.js';
 import { locationPrefix, patchedResolver } from './icebirdPatches/index.js';
+import { cachedResolver, sharedForTable } from './icebergReadCache.js';
 import { MAX_ICEBERG_MAP_ROWS, MAX_ICEBERG_PREVIEW_ROWS, splitMetadataUrl } from './icebergShared.js';
 import { VECTOR_NOTICE_NO_GEOMETRY } from './parquetShared.js';
 
@@ -130,11 +131,14 @@ async function openTable(url, signal) {
     throw new Error(`Iceberg metadata URL must end in /metadata/<file>.metadata.json: ${url}`);
   }
   const { tableUrl, metadataFileName } = location;
-  // The resolver carries the local icebird patches (see icebirdPatches/README.md).
-  const { resolver, rebase } = patchedResolver(
-    urlResolver({ requestInit: signal ? { signal } : undefined }),
-    tableUrl,
-  );
+  // The table preview, the snapshot list and the map read the same files, so they
+  // share one resolver and one cache for the table (see icebergReadCache.js). The
+  // fetches have no abort signal. The signal stops this call, below.
+  const { resolver, rebase } = sharedForTable(tableUrl, () => {
+    // The resolver carries the local icebird patches (see icebirdPatches/README.md).
+    const patched = patchedResolver(urlResolver(), tableUrl);
+    return { resolver: cachedResolver(patched.resolver), rebase: patched.rebase };
+  });
 
   const metadata = await icebergMetadata({ tableUrl, metadataFileName, resolver });
   if (signal?.aborted) {throw abortError();}

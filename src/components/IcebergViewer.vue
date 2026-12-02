@@ -206,7 +206,7 @@ export default {
       required: true
     }
   },
-  emits: ['zoom-to-bbox', 'highlight-bbox', 'page-change', 'snapshots-change'],
+  emits: ['zoom-to-bbox', 'highlight-bbox', 'page-change', 'snapshots-change', 'query-start', 'query-failed'],
   data() {
     return {
       open: true,
@@ -219,6 +219,8 @@ export default {
       snapshotsLoadId: 0,
       snapshotsAbort: null,
       loadAbort: null,
+      // The map holds no data, because a query started and has not answered yet.
+      mapCleared: false,
       tableData: null,
       // Rows before the page the table shows. Page one starts at 0.
       offset: 0,
@@ -413,11 +415,17 @@ export default {
         this.tableData = data;
         this.columnInfo = data.fields;
         // The map draws the geometries of the rows the table now shows.
+        this.mapCleared = false;
         this.$emit('page-change', { offset: data.offset, where, snapshotId });
       } catch (err) {
         // A superseded or unmounted load is not a failure the reader should see.
         if (loadId !== this.loadId || abort.signal.aborted) {return;}
         console.error('IcebergViewer: failed to load', err);
+        // The map was cleared for this read, so it shows what it showed before.
+        if (this.mapCleared) {
+          this.mapCleared = false;
+          this.$emit('query-failed');
+        }
         if (err.message?.includes('Failed to fetch') || err.message?.includes('NetworkError')) {
           this.error = this.$t('parquet.networkError');
         } else {
@@ -439,6 +447,7 @@ export default {
         return;
       }
       this.validationError = null;
+      this.startMapQuery();
       this.where = conditionsToSql(this.conditions);
       // The default snapshot is stored as empty, so the loader picks it the way it always did.
       this.snapshotId = this.querySnapshot && this.querySnapshot !== this.defaultSnapshotId ? this.querySnapshot : '';
@@ -446,11 +455,17 @@ export default {
       this.activeTab = TAB_DATA;
       this.loadData();
     },
+    // Take the old rows off the map while the new ones load.
+    startMapQuery() {
+      this.mapCleared = true;
+      this.$emit('query-start');
+    },
     clearQuery() {
       this.conditions = [];
       this.validationError = null;
       this.querySnapshot = this.defaultSnapshotId ?? '';
       if (!this.where && !this.snapshotId) {return;}
+      this.startMapQuery();
       this.where = '';
       this.snapshotId = '';
       this.offset = 0;
@@ -463,6 +478,7 @@ export default {
       this.querySnapshot = id;
       this.snapshotId = id !== this.defaultSnapshotId ? id : '';
       this.offset = 0;
+      this.startMapQuery();
       this.loadData();
     },
     // The Query button of a snapshot: open the Query tab with that snapshot

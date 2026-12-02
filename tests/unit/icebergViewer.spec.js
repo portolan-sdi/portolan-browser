@@ -1208,4 +1208,65 @@ describe('IcebergViewer', () => {
       expect(loadIcebergRows).toHaveBeenCalledTimes(1)
     })
   })
+
+  describe('clearing the map while a query runs', () => {
+    const two = () => ({
+      snapshots: [snapshot('2', { current: true }), snapshot('1')],
+      currentSnapshotId: '2',
+    })
+
+    it('tells the map to clear when a query runs, before the rows come back', async () => {
+      loadIcebergRows.mockResolvedValue(tableData())
+      const wrapper = viewer()
+      await flushPromises()
+      loadIcebergRows.mockImplementation(() => new Promise(() => {}))
+      wrapper.vm.conditions = [{ id: 1, column: 'id', kind: 'number', op: 'gt', value: '1' }]
+      await nextTick()
+
+      await wrapper.find('.query-run').trigger('click')
+
+      expect(wrapper.emitted('query-start')).toHaveLength(1)
+      expect(wrapper.emitted('page-change')).toHaveLength(1)
+    })
+
+    it('tells the map to clear when the map picks a snapshot', async () => {
+      loadIcebergRows.mockResolvedValue(tableData())
+      loadIcebergSnapshots.mockResolvedValue(two())
+      const wrapper = viewer()
+      await flushPromises()
+
+      wrapper.vm.selectSnapshot('1')
+      await flushPromises()
+
+      expect(wrapper.emitted('query-start')).toHaveLength(1)
+    })
+
+    it('does not clear the map to page, or when a query is invalid', async () => {
+      loadIcebergRows.mockResolvedValue(tableData({ loadedRows: 1000 }))
+      const wrapper = viewer()
+      await flushPromises()
+      await wrapper.find('.iceberg-next').trigger('click')
+      await flushPromises()
+      wrapper.vm.conditions = [{ id: 1, column: 'id', kind: 'number', op: 'gt', value: 'abc' }]
+      await nextTick()
+      await wrapper.find('.query-run').trigger('click')
+
+      expect(wrapper.emitted('query-start')).toBeUndefined()
+    })
+
+    it('tells the map to restore itself when the query fails, and only once', async () => {
+      loadIcebergRows.mockResolvedValueOnce(tableData()).mockRejectedValueOnce(new Error('bad'))
+      vi.spyOn(console, 'error').mockImplementation(() => {})
+      const wrapper = viewer()
+      await flushPromises()
+      wrapper.vm.conditions = [{ id: 1, column: 'id', kind: 'number', op: 'gt', value: '1' }]
+      await nextTick()
+
+      await wrapper.find('.query-run').trigger('click')
+      await flushPromises()
+
+      expect(wrapper.emitted('query-failed')).toHaveLength(1)
+      expect(wrapper.emitted('page-change')).toHaveLength(1)
+    })
+  })
 })

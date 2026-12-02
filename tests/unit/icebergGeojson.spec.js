@@ -15,6 +15,7 @@ import {
 } from '../../src/utils/iceberg.js'
 import { rebasedResolver } from '../../src/utils/icebirdPatches/rebaseLocation.js'
 import { verifiedResolver } from '../../src/utils/icebirdPatches/shortReads.js'
+import { clearReadCache } from '../../src/utils/icebergReadCache.js'
 
 const URL = 'https://example.com/wh/tbl/metadata/v1.metadata.json'
 
@@ -38,6 +39,8 @@ function rowsAre(...batches) {
 }
 
 beforeEach(() => {
+  // The loaders share a read cache per table, and each test builds its own table.
+  clearReadCache()
   vi.clearAllMocks()
   icebird.urlResolver.mockReturnValue({ reader: vi.fn() })
   icebird.icebergDataSource.mockResolvedValue({ source: true })

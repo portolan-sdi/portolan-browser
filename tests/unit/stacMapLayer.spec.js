@@ -2322,6 +2322,58 @@ describe('StacMapLayer', () => {
       })
     })
 
+    describe('clearing for a query', () => {
+      const tiles = { href: 'https://example.com/fields.pmtiles', type: 'application/vnd.pmtiles', title: 'Fields' }
+
+      it('takes the tiles off the map when a query starts, and draws the answer when it comes', async () => {
+        const calls = injectIcebergDeps(layer, () => ok())
+        await layer.setAssets([icebergAsset(), tiles])
+        expect(map.sources.has('stac-tile-0')).toBe(true)
+
+        layer.clearForQuery()
+        expect(map.sources.has('stac-tile-0')).toBe(false)
+        expect(map.sources.has('stac-iceberg-0')).toBe(false)
+
+        await layer.setIcebergView({ where: '"id" > 1' })
+        expect(calls.opts.at(-1).where).toBe('"id" > 1')
+        expect(map.sources.has('stac-iceberg-0')).toBe(true)
+      })
+
+      it('takes the old rows off the map, and draws again when the same query comes back', async () => {
+        const calls = injectIcebergDeps(layer, () => ok())
+        await layer.setAssets([icebergAsset()])
+        await layer.setIcebergView({ where: '"id" > 1' })
+        expect(calls).toHaveLength(2)
+
+        layer.clearForQuery()
+        expect(map.sources.has('stac-iceberg-0')).toBe(false)
+
+        // The query did not change, but the map is empty, so it draws.
+        await layer.setIcebergView({ where: '"id" > 1' })
+        expect(map.sources.has('stac-iceberg-0')).toBe(true)
+      })
+
+      it('draws what it showed before when the query fails', async () => {
+        injectIcebergDeps(layer, () => ok())
+        await layer.setAssets([icebergAsset(), tiles])
+
+        layer.clearForQuery()
+        await layer.restoreAfterQuery()
+
+        expect(map.sources.has('stac-tile-0')).toBe(true)
+      })
+
+      it('does nothing to restore a map that was not cleared', async () => {
+        injectIcebergDeps(layer, () => ok())
+        await layer.setAssets([icebergAsset(), tiles])
+        const source = map.sources.get('stac-tile-0')
+
+        await layer.restoreAfterQuery()
+
+        expect(map.sources.get('stac-tile-0')).toBe(source)
+      })
+    })
+
     describe('a query', () => {
       const tiles = { href: 'https://example.com/fields.pmtiles', type: 'application/vnd.pmtiles', title: 'Fields' }
 

@@ -20,10 +20,14 @@
       <b-col class="left">
         <WidgetHook id="view-item-primary-start" />
         <Assets v-if="hasAssets" :assets="assets" :shown="selectedReferences" @show-asset="showAsset" autoExpand />
-        <ParquetViewer v-if="hasAssets" :assets="assets" @zoom-to-bbox="zoomToBbox" @highlight-bbox="highlightBbox" @query-change="setParquetQuery" />
+        <ParquetViewer
+          v-if="hasAssets" :assets="assets" @zoom-to-bbox="zoomToBbox" @highlight-bbox="highlightBbox"
+          @query-change="setParquetQuery" @query-start="clearMapForQuery"
+          @query-failed="restoreMapAfterQuery"
+        />
         <IcebergViewer
           v-if="hasAssets" ref="icebergViewer" :assets="assets" @zoom-to-bbox="zoomToBbox"
-          @highlight-bbox="highlightBbox" @page-change="setIcebergView"
+          @highlight-bbox="highlightBbox" @page-change="setIcebergView" @query-start="clearMapForQuery" @query-failed="restoreMapAfterQuery"
           @snapshots-change="icebergSnapshots = $event"
         />
         <LinkList v-if="additionalLinks.length > 0" :title="$t('additionalResources')" :links="additionalLinks" />
@@ -117,6 +121,12 @@ export default defineComponent({
         this.$refs.mapView.zoomToBbox(bbox, crs, crsDefinition);
       }
     },
+    clearMapForQuery() {
+      this.$refs.mapView?.clearForQuery?.();
+    },
+    restoreMapAfterQuery() {
+      this.$refs.mapView?.restoreAfterQuery?.();
+    },
     selectIcebergSnapshot(id) {
       this.$refs.icebergViewer?.selectSnapshot?.(id);
     },
@@ -158,7 +168,8 @@ export default defineComponent({
     // The notice sits at the top left of the map, which the site header
     // covers in the hero layout. Push it down by the same offset, or the
     // reason a layer does not draw never reaches the screen.
-    .map-textcontrol {
+    .map-textcontrol,
+    .map-snapshotpicker {
       top: 160px;
     }
 

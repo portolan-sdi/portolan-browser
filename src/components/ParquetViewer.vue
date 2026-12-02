@@ -131,7 +131,7 @@ export default {
       required: true
     }
   },
-  emits: ['zoom-to-bbox', 'highlight-bbox', 'query-change'],
+  emits: ['zoom-to-bbox', 'highlight-bbox', 'query-change', 'query-start', 'query-failed'],
   data() {
     return {
       open: true,
@@ -440,6 +440,8 @@ export default {
       this.loadAbort = abort;
       this.loading = true;
       this.loadingMessage = this.$t('parquet.loadingMetadata');
+      // Take the old data off the map while the new rows load.
+      this.$emit('query-start');
       try {
         const data = await loadParquetRows(
           this.parquetFile, this.parquetMetadata, this.columnNames, this.geoInfo.geometryColumn,
@@ -453,6 +455,7 @@ export default {
       } catch (err) {
         if (loadId !== this.loadId || abort.signal.aborted) {return;}
         console.error('ParquetViewer: query failed', err);
+        this.$emit('query-failed');
         this.validationError = this.$t('parquet.loadFailed', { message: err.message });
       } finally {
         if (loadId === this.loadId && !abort.signal.aborted) {

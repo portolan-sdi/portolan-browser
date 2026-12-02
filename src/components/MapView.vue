@@ -776,6 +776,17 @@ export default {
       this.refreshAfterQuery();
     },
 
+    // A query starts in the data preview. The map drops its old data until the answer comes.
+    clearForQuery() {
+      this.stacLayer?.clearForQuery?.();
+    },
+
+    // The query failed, so the map shows what it showed before.
+    async restoreAfterQuery() {
+      await this.stacLayer?.restoreAfterQuery?.();
+      this.refreshAfterQuery();
+    },
+
     // The data preview ran or cleared a GeoParquet query. The map draws it.
     async setParquetQuery({ conditions } = {}) {
       await this.stacLayer?.setParquetQuery?.(conditions);
