@@ -41,6 +41,7 @@ import {
   icebergMetadataUrl,
   isLoadableIcebergAsset,
 } from '../../utils/icebergShared.js';
+import { completeConditions, conditionsKey } from '../../utils/queryBuilder.js';
 // The asset predicates live in utils/mapAssets.js so HrefActions can share
 // them (its "Show on map" button must track what this layer renders) without
 // importing this module and the map bundle behind it.
@@ -251,9 +252,22 @@ function preferredTileAssets(assets) {
 // autoLoadVisualAssets: tiles beat Iceberg, and Iceberg beats GeoParquet. When
 // any tile asset exists (ranked TileJSON > XYZ > PMTiles by
 // preferredTileAssets), only tiles render. Otherwise a readable Iceberg table
-// renders and GeoParquet is skipped, because the table already represents the
-// Parquet files. GeoParquet is the fallback when neither exists.
-function preferredVisualAssets(assets) {
+// renders its first rows and GeoParquet is skipped, because the table already
+// represents the Parquet files. GeoParquet is the fallback when neither exists.
+//
+// A query the reader runs overrides that order. The tiles and the first rows
+// show the whole table, so they cannot show a filtered result. `queryFormat` is
+// the format of the table the reader queried, 'iceberg' or 'parquet', or null
+// when no query is on. That format alone renders, with the query applied. A
+// query for a format with no readable asset changes nothing.
+function preferredVisualAssets(assets, queryFormat = null) {
+  if (queryFormat === 'iceberg') {
+    const icebergAssets = assets.filter(isLoadableIcebergAsset);
+    if (icebergAssets.length > 0) {return { tileAssets: [], icebergAssets, parquetAssets: [] };}
+  } else if (queryFormat === 'parquet') {
+    const parquetAssets = assets.filter(isLoadableParquetAsset);
+    if (parquetAssets.length > 0) {return { tileAssets: [], icebergAssets: [], parquetAssets };}
+  }
   const tileAssets = preferredTileAssets(assets);
   const icebergAssets = tileAssets.length > 0 ? [] : assets.filter(isLoadableIcebergAsset);
   // isLoadableParquetAsset, not isParquetAsset: the direct renderer downloads
@@ -262,6 +276,13 @@ function preferredVisualAssets(assets) {
     ? []
     : assets.filter(isLoadableParquetAsset);
   return { tileAssets, icebergAssets, parquetAssets };
+}
+
+// What a selection draws, so a layer can tell whether a query changes it.
+function renderKind({ tileAssets, icebergAssets, parquetAssets }) {
+  if (tileAssets.length > 0) {return 'tiles';}
+  if (icebergAssets.length > 0) {return 'iceberg';}
+  return parquetAssets.length > 0 ? 'parquet' : 'none';
 }
 
 export default class StacMapLayer {
@@ -343,6 +364,14 @@ export default class StacMapLayer {
     this._icebergSnapshotId = '';
     this._icebergDrawnView = this._icebergViewKey();
     this._icebergPageSeq = 0;
+    // The conditions of a GeoParquet query, as the viewer builds them. An empty
+    // list means no query. `_renderedKind` is what the last setAssets drew, and
+    // `_autoStac` is the STAC object when autoLoadVisualAssets chose the assets,
+    // so a query can redraw with the assets the new priority picks.
+    this._parquetConditions = [];
+    this._renderedKind = 'none';
+    this._lastQueried = null;
+    this._autoStac = null;
     this._overlayEpoch = 0;
     this._glStyleLayerIds = [];
     this._glStyleSourceIds = [];
@@ -444,10 +473,11 @@ export default class StacMapLayer {
 
   async autoLoadVisualAssets(stac) {
     if (!stac || typeof stac.getAssets !== 'function') {return;}
-    const { tileAssets, icebergAssets, parquetAssets } = preferredVisualAssets(stac.getAssets());
+    const { tileAssets, icebergAssets, parquetAssets } = preferredVisualAssets(stac.getAssets(), this._queryFormat());
     const visualAssets = [tileAssets, icebergAssets, parquetAssets].find(list => list.length > 0) ?? [];
     if (visualAssets.length > 0) {
-      await this.setAssets(visualAssets);
+      this._autoStac = stac;
+      await this.setAssets(visualAssets, { auto: true });
     }
   }
 
@@ -521,7 +551,9 @@ export default class StacMapLayer {
     });
   }
 
-  async setAssets(assets) {
+  async setAssets(assets, { auto = false } = {}) {
+    // A caller that names the assets ends the automatic choice of them.
+    if (!auto) {this._autoStac = null;}
     // Idempotent: MapView calls this from both addStacLayer() and the `assets`
     // watcher, which would otherwise tear down and recreate the deck overlay and
     // abort in-flight COG tiles. Skip when the asset set is unchanged.
@@ -556,7 +588,9 @@ export default class StacMapLayer {
     // tile or Iceberg asset exists. At most one of the two lists is non-empty,
     // so one call handles whichever applies. A single call also keeps the
     // in-flight bookkeeping in one place: an empty list aborts every read.
-    const { tileAssets, icebergAssets, parquetAssets } = preferredVisualAssets(assets);
+    const preferred = preferredVisualAssets(assets, this._queryFormat());
+    const { tileAssets, icebergAssets, parquetAssets } = preferred;
+    this._renderedKind = renderKind(preferred);
     await this._addTileAssets(tileAssets, epoch);
     if (epoch !== this._overlayEpoch) {return;}
     const parquetLoaded = icebergAssets.length > 0
@@ -610,7 +644,9 @@ export default class StacMapLayer {
   _parquetCacheKey(url, kind = 'parquet') {
     const key = `${url}\n${this._styleFields.join(',')}`;
     // A page of an Iceberg table, under one filter, is its own result.
-    return kind === 'iceberg' ? `${key}\n@${this._icebergViewKey()}` : key;
+    if (kind === 'iceberg') {return `${key}\n@${this._icebergViewKey()}`;}
+    // So is a GeoParquet file under one query.
+    return this._parquetConditions.length > 0 ? `${key}\n?${conditionsKey(this._parquetConditions)}` : key;
   }
 
   // Cache read that also refreshes recency, so PARQUET_CACHE_MAX evicts the
@@ -653,6 +689,7 @@ export default class StacMapLayer {
     const offset = this._icebergOffset;
     const where = this._icebergWhere;
     const snapshotOverride = this._icebergSnapshotId;
+    const conditions = this._parquetConditions;
     // `kind` picks the loader. Both resolve to the same result shape, so the
     // cache, the in-flight map and the abort handling serve either one.
     const promise = kind === 'iceberg'
@@ -668,6 +705,7 @@ export default class StacMapLayer {
       : this._loadParquetDeps().then(deps => deps.loadGeoJsonFromParquet(url, {
         signal: controller.signal,
         fields,
+        conditions,
       }));
     const pending = { promise, controller };
     this._parquetInflight.set(key, pending);
@@ -784,7 +822,9 @@ export default class StacMapLayer {
         // byte length and row count live in loadGeoJsonFromParquet.
         // An Iceberg table skips both gates: its row count and size say
         // nothing about how many geometries one capped load returns.
-        const count = iceberg ? null : declaredFeatureCount(asset);
+        // A query can narrow a large file to a few rows, so the declared count
+        // does not gate it. The loader counts the rows that match.
+        const count = iceberg || this._parquetConditions.length > 0 ? null : declaredFeatureCount(asset);
         if (count !== null && count > MAX_MAP_FEATURES) {
           notice({ reason: VECTOR_NOTICE_TOO_LARGE, totalRows: count, max: MAX_MAP_FEATURES });
           continue;
@@ -906,12 +946,54 @@ export default class StacMapLayer {
     return `${this._icebergOffset}|${this._icebergSnapshotId}|${this._icebergWhere}`;
   }
 
+  // A query is on when the reader filtered the table or chose a snapshot other
+  // than the default. A page alone is not a query: it moves through the rows
+  // the map already draws.
+  _icebergQueryActive() {
+    return Boolean(this._icebergWhere || this._icebergSnapshotId);
+  }
+
+  // The format of the table the reader queried last, or null when no query is
+  // on. When both formats hold a query, the later one wins.
+  _queryFormat() {
+    const iceberg = this._icebergQueryActive();
+    const parquet = this._parquetConditions.length > 0;
+    if (iceberg && parquet) {return this._lastQueried;}
+    if (iceberg) {return 'iceberg';}
+    return parquet ? 'parquet' : null;
+  }
+
+  // Draw what the query now asks for. `format` is the format whose query
+  // changed. A query can change which asset type draws (tiles give way to a
+  // table, and the tiles return when the query ends), and that needs a new
+  // setAssets. A table that already draws takes the new rows in place.
+  async _onQueryChanged(format) {
+    const candidates = this._autoStac?.getAssets?.() ?? this.assets;
+    if (!candidates?.length) {return;}
+    const next = renderKind(preferredVisualAssets(candidates, this._queryFormat()));
+    // A GeoParquet read has no in-place refresh, so its query redraws.
+    if (next !== this._renderedKind || (format === 'parquet' && next === 'parquet')) {
+      this._assetsSig = null;
+      if (this._autoStac) {
+        await this.autoLoadVisualAssets(this._autoStac);
+      } else {
+        await this.setAssets(this.assets);
+      }
+      return;
+    }
+    if (format === 'iceberg' && next === 'iceberg') {
+      await this._refreshIcebergPage();
+    }
+  }
+
   // Draw other rows of the Iceberg table: another page, the rows that match
   // another SQL condition, or the table at another snapshot. The data preview
-  // calls this when the reader pages, filters or picks a snapshot. Only the source data changes. The layers, the style and the map
-  // position stay, so the rows swap without a teardown. When the map draws no
-  // Iceberg table now (tiles take its place, or the first draw is still
-  // running), the view is kept for the draw that follows.
+  // calls this when the reader pages, filters or picks a snapshot. A filter or
+  // a snapshot is a query, and it replaces the tiles and the first rows until
+  // the reader clears it. Within one table only the source data changes. The
+  // layers, the style and the map position stay, so the rows swap without a
+  // teardown. When the first draw is still running, the view is kept for the
+  // draw that follows.
   setIcebergView({ offset = 0, where = '', snapshotId = '' } = {}) {
     const nextOffset = Math.max(0, Number(offset) || 0);
     const nextWhere = typeof where === 'string' ? where.trim() : '';
@@ -923,7 +1005,20 @@ export default class StacMapLayer {
     this._icebergOffset = nextOffset;
     this._icebergWhere = nextWhere;
     this._icebergSnapshotId = nextSnapshot;
-    return this._refreshIcebergPage();
+    if (this._icebergQueryActive()) {this._lastQueried = 'iceberg';}
+    return this._onQueryChanged('iceberg');
+  }
+
+  // The reader ran or cleared a query on a GeoParquet file. `conditions` are the
+  // complete conditions of the query builder, and an empty list ends the query.
+  setParquetQuery(conditions = []) {
+    const next = completeConditions(conditions);
+    if (conditionsKey(next) === conditionsKey(this._parquetConditions)) {
+      return Promise.resolve();
+    }
+    this._parquetConditions = next;
+    if (next.length > 0) {this._lastQueried = 'parquet';}
+    return this._onQueryChanged('parquet');
   }
 
   async _refreshIcebergPage() {

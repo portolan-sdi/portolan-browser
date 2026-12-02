@@ -17,7 +17,7 @@
       <b-col class="left">
         <WidgetHook id="view-item-primary-start" />
         <Assets v-if="hasAssets" :assets="assets" :shown="selectedReferences" @show-asset="showAsset" autoExpand />
-        <ParquetViewer v-if="hasAssets" :assets="assets" @zoom-to-bbox="zoomToBbox" @highlight-bbox="highlightBbox" />
+        <ParquetViewer v-if="hasAssets" :assets="assets" @zoom-to-bbox="zoomToBbox" @highlight-bbox="highlightBbox" @query-change="setParquetQuery" />
         <IcebergViewer v-if="hasAssets" :assets="assets" @zoom-to-bbox="zoomToBbox" @highlight-bbox="highlightBbox" @page-change="setIcebergView" />
         <LinkList v-if="additionalLinks.length > 0" :title="$t('additionalResources')" :links="additionalLinks" />
         <WidgetHook id="view-item-primary-end" />
@@ -107,6 +107,11 @@ export default defineComponent({
     setIcebergView(view) {
       if (this.$refs.mapView?.setIcebergView) {
         this.$refs.mapView.setIcebergView(view);
+      }
+    },
+    setParquetQuery(query) {
+      if (this.$refs.mapView?.setParquetQuery) {
+        this.$refs.mapView.setParquetQuery(query);
       }
     },
     highlightBbox({ bbox, crs, crsDefinition }) {

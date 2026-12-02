@@ -182,15 +182,8 @@
     },
     "query": {
       "clear": "Borrar",
-      "columnName": "Nombre",
-      "columnType": "Tipo",
-      "columns": "Columnas",
       "filteredBy": "Filtrado por",
-      "help": "Escribe la condición que sigue a WHERE y la tabla y el mapa mostrarán las filas que coincidan.",
-      "label": "Filtrar filas con SQL",
-      "limit": "La consulta añade LIMIT {limit}; usa los botones de página bajo la tabla para ver más filas.",
-      "placeholder": "columna = 'valor' AND otra_columna > 10",
-      "run": "Ejecutar consulta",
+      "limit": "La tabla y el mapa muestran como máximo {limit} filas de una consulta. Usa los botones de página bajo la tabla para ver más.",
       "snapshot": "Instantánea"
     },
     "rowRange": "Filas {from}–{to}",
@@ -603,5 +596,42 @@
   },
   "widgets": {
     "featured": "Destacados"
+  },
+  "query": {
+    "add": "Añadir condición",
+    "clear": "Borrar",
+    "column": "Columna",
+    "datePlaceholder": "2024-01-31",
+    "errors": {
+      "invalidDate": "La condición {row} necesita una fecha, como 2024-01-31.",
+      "invalidNumber": "La condición {row} necesita un número."
+    },
+    "false": "falso",
+    "help": "Muestra las filas que cumplen todas estas condiciones.",
+    "matchingRows": "{count} fila coincidente | {count} filas coincidentes",
+    "matchingRowsCapped": "Primeras {count} filas coincidentes",
+    "noColumns": "Esta tabla no tiene columnas que una consulta pueda filtrar.",
+    "noTilesWarning": "No hay ningún recurso PMTiles enlazado a estos datos. El mapa dibuja solo las primeras {limit} filas. Añade un recurso PMTiles para mostrar todos los datos.",
+    "numberPlaceholder": "10",
+    "operator": "Operador",
+    "operators": {
+      "contains": "contiene",
+      "eq": "es",
+      "gt": "es mayor que",
+      "gte": "es al menos",
+      "isNull": "está vacío",
+      "lt": "es menor que",
+      "lte": "es como máximo",
+      "ne": "no es",
+      "notNull": "no está vacío",
+      "starts": "empieza por"
+    },
+    "overridesTiles": "El mapa muestra el resultado de esta consulta. No muestra los PMTiles hasta que borres la consulta.",
+    "remove": "Quitar condición",
+    "run": "Ejecutar consulta",
+    "textPlaceholder": "texto",
+    "toggle": "Filtrar filas",
+    "true": "verdadero",
+    "value": "Valor"
   }
 }

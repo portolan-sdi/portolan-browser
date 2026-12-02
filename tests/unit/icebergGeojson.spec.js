@@ -863,3 +863,42 @@ describe('a table whose files are named with s3:// paths', () => {
     }))
   })
 })
+
+describe('schemaForSnapshot', () => {
+  const metadata = {
+    'current-schema-id': 1,
+    schemas: [
+      { 'schema-id': 0, fields: [{ id: 1, name: 'old', type: 'string' }] },
+      { 'schema-id': 1, fields: [{ id: 1, name: 'new', type: 'long' }] },
+    ],
+    snapshots: [
+      { 'snapshot-id': 10, 'schema-id': 0, summary: {} },
+      { 'snapshot-id': 11, summary: {} },
+    ],
+  }
+
+  it('gives the schema a snapshot names, so the columns follow the snapshot', async () => {
+    const { schemaForSnapshot } = await import('../../src/utils/iceberg')
+    expect(schemaForSnapshot(metadata, 10n).fields[0].name).toBe('old')
+    expect(schemaForSnapshot(metadata, '10').fields[0].name).toBe('old')
+  })
+
+  it('gives the current schema for a snapshot with no schema id or an unknown id', async () => {
+    const { schemaForSnapshot } = await import('../../src/utils/iceberg')
+    expect(schemaForSnapshot(metadata, 11).fields[0].name).toBe('new')
+    expect(schemaForSnapshot(metadata, 99).fields[0].name).toBe('new')
+    expect(schemaForSnapshot(metadata, undefined).fields[0].name).toBe('new')
+  })
+
+  it('lists the columns of each snapshot in the snapshot summary', () => {
+    const [newest, oldest] = summarizeSnapshots({
+      ...metadata,
+      snapshots: [
+        { 'snapshot-id': 10, 'schema-id': 0, 'timestamp-ms': 1, summary: {} },
+        { 'snapshot-id': 11, 'timestamp-ms': 2, summary: {} },
+      ],
+    })
+    expect(newest.fields).toEqual([{ name: 'new', type: 'long' }])
+    expect(oldest.fields).toEqual([{ name: 'old', type: 'string' }])
+  })
+})

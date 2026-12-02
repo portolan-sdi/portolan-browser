@@ -44,7 +44,7 @@
         <Assets v-if="hasAssets" :assets="assets" :shown="selectedReferences" @show-asset="showAsset" />
         <Assets v-if="hasItemAssets && !hasItems" :assets="itemAssets" :definition="true" />
         <div class="data-previews">
-          <ParquetViewer v-if="hasAssets" :assets="assets" @zoom-to-bbox="zoomToBbox" @highlight-bbox="highlightBbox" />
+          <ParquetViewer v-if="hasAssets" :assets="assets" @zoom-to-bbox="zoomToBbox" @highlight-bbox="highlightBbox" @query-change="setParquetQuery" />
           <IcebergViewer v-if="hasAssets" :assets="assets" @zoom-to-bbox="zoomToBbox" @highlight-bbox="highlightBbox" @page-change="setIcebergView" />
         </div>
         <Providers v-if="providers" :providers="providers" />
@@ -357,6 +357,11 @@ export default defineComponent({
     setIcebergView(view) {
       if (this.$refs.mapView?.setIcebergView) {
         this.$refs.mapView.setIcebergView(view);
+      }
+    },
+    setParquetQuery(query) {
+      if (this.$refs.mapView?.setParquetQuery) {
+        this.$refs.mapView.setParquetQuery(query);
       }
     },
     highlightBbox({ bbox, crs, crsDefinition }) {

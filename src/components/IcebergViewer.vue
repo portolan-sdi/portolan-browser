@@ -24,6 +24,9 @@
     <b-collapse v-model="open">
       <b-tabs v-model="activeTab" small class="iceberg-tabs">
         <b-tab :id="TAB_DATA" :title="$t('iceberg.tabs.data')">
+          <div v-if="!hasTiles" class="iceberg-no-tiles alert alert-warning m-2">
+            {{ $t('query.noTilesWarning', { limit: pageSize.toLocaleString($i18n.locale) }) }}
+          </div>
           <p v-if="where || snapshotId" class="iceberg-filter">
             <span>
               <span v-if="snapshotId" class="iceberg-filter-snapshot">
@@ -36,6 +39,9 @@
             <button type="button" class="btn btn-sm btn-outline-secondary iceberg-filter-clear" @click="clearQuery">
               {{ $t('iceberg.query.clear') }}
             </button>
+          </p>
+          <p v-if="hasTiles && (where || snapshotId)" class="iceberg-tiles-note text-muted">
+            {{ $t('query.overridesTiles') }}
           </p>
           <div v-if="loading" class="iceberg-loading">
             <div class="spinner-border spinner-border-sm text-primary" role="status">
@@ -143,60 +149,16 @@
                 </option>
               </select>
             </div>
-            <div class="iceberg-query-heading">
-              <label class="form-label" for="iceberg-query-input">{{ $t('iceberg.query.label') }}</label>
-              <span class="iceberg-query-docs">
-                <span class="iceberg-query-help">{{ $t('iceberg.query.help') }}</span>
-                <!-- Each sentence has its own line. Vue drops the whitespace between two
-                     elements, so the space stays explicit, for copying and screen readers. -->
-                {{ ' ' }}
-                <span class="iceberg-query-limit">
-                  {{ $t('iceberg.query.limit', { limit: pageSize }) }}
-                </span>
-              </span>
-            </div>
-            <textarea
-              id="iceberg-query-input"
-              v-model="queryText"
-              class="form-control form-control-sm iceberg-query-input"
-              rows="3"
-              spellcheck="false"
-              :placeholder="$t('iceberg.query.placeholder')"
-              @keydown.ctrl.enter.prevent="runQuery"
-              @keydown.meta.enter.prevent="runQuery"
+            <QueryBuilder
+              v-model="conditions"
+              :columns="queryColumns"
+              :disabled="loading"
+              :canClear="Boolean(where || conditions.length > 0 || snapshotId || snapshotChanged)"
+              :error="queryError || validationError"
+              @run="runQuery"
+              @clear="clearQuery"
             />
-            <div v-if="columnInfo.length > 0" class="iceberg-query-columns">
-              <h4>{{ $t('iceberg.query.columns') }}</h4>
-              <div class="iceberg-columns-scroll">
-                <table class="table table-sm table-striped iceberg-columns">
-                  <thead>
-                    <tr>
-                      <th>{{ $t('iceberg.query.columnName') }}</th>
-                      <th>{{ $t('iceberg.query.columnType') }}</th>
-                    </tr>
-                  </thead>
-                  <tbody>
-                    <tr v-for="column in columnInfo" :key="column.name">
-                      <td class="iceberg-column-name">{{ column.name }}</td>
-                      <td class="iceberg-column-type">{{ column.type }}</td>
-                    </tr>
-                  </tbody>
-                </table>
-              </div>
-            </div>
-            <div class="iceberg-query-actions">
-              <button type="button" class="btn btn-sm btn-primary iceberg-run" :disabled="loading" @click="runQuery">
-                {{ $t('iceberg.query.run') }}
-              </button>
-              <button
-                v-if="where || queryText || snapshotId || snapshotChanged"
-                type="button" class="btn btn-sm btn-outline-secondary iceberg-clear"
-                @click="clearQuery"
-              >
-                {{ $t('iceberg.query.clear') }}
-              </button>
-            </div>
-            <div v-if="queryError" class="iceberg-query-error alert alert-warning mt-2">{{ queryError }}</div>
+            <p class="iceberg-query-limit">{{ $t('iceberg.query.limit', { limit: pageSize }) }}</p>
           </div>
         </b-tab>
       </b-tabs>
@@ -214,6 +176,11 @@ import {
   icebergField, icebergMetadataUrl, isLoadableIcebergAsset, MAX_ICEBERG_PREVIEW_ROWS,
 } from '../utils/icebergShared';
 import { isParquetAsset } from '../utils/parquetShared';
+import { hasTileAsset } from '../utils/mapAssets';
+import {
+  conditionsToSql, filterableColumns, validateConditions,
+} from '../utils/queryBuilder';
+import QueryBuilder from './QueryBuilder.vue';
 
 // The tabs are named by id. The model of a tab group is the id of the tab that
 // shows, and a number matches no tab.
@@ -233,6 +200,7 @@ export default {
     BTab,
     BIconChevronDown,
     BIconChevronRight,
+    QueryBuilder,
     ParquetTable: defineAsyncComponent(() => import('./ParquetTable.vue')),
   },
   props: {
@@ -257,10 +225,12 @@ export default {
       tableData: null,
       // Rows before the page the table shows. Page one starts at 0.
       offset: 0,
-      // The SQL condition the table and the map are filtered by. `queryText` is
-      // what the reader has typed, and `where` is what the last run applied.
+      // The SQL condition the table and the map are filtered by. `where` is what
+      // the last run applied.
       where: '',
-      queryText: '',
+      // The conditions the reader has built, which `where` is made from on a run.
+      conditions: [],
+      validationError: null,
       // The snapshot the table and the map are read at. Empty means the default,
       // which is the snapshot the collection names, or else the table's current
       // one. `querySnapshot` is the drop-down's choice before a run applies it.
@@ -311,6 +281,19 @@ export default {
       if (!this.snapshots || this.pinnedSnapshotId === null) {return false;}
       const current = this.snapshots.find(snapshot => snapshot.current);
       return Boolean(current) && current.id !== this.pinnedSnapshotId;
+    },
+    // The map draws the table from a tile asset when one is linked. Without
+    // one, it draws the first rows of the table and the viewer says so.
+    hasTiles() {
+      return hasTileAsset(this.assets);
+    },
+    // The columns the builder offers. They come from the schema of the snapshot
+    // the reader picked, because a table can change its columns between
+    // snapshots and the STAC metadata lists one schema only. Until the
+    // snapshots load, the columns of the rows already read stand in.
+    queryColumns() {
+      const snapshot = this.snapshots?.find(s => s.id === (this.querySnapshot || this.defaultSnapshotId));
+      return filterableColumns(snapshot?.fields ?? this.columnInfo);
     },
     // A failed query shows its message where the reader edits the query. The
     // Data tab shows the same message beside its Retry button.
@@ -369,7 +352,8 @@ export default {
           // are not the columns of the one before.
           this.offset = 0;
           this.where = '';
-          this.queryText = '';
+          this.conditions = [];
+          this.validationError = null;
           this.snapshotId = '';
           this.querySnapshot = '';
           this.columnInfo = [];
@@ -437,7 +421,13 @@ export default {
     // and the map show them. An empty condition is the same as no filter.
     runQuery() {
       if (this.loading) {return;}
-      this.where = this.queryText.trim();
+      const problem = validateConditions(this.conditions);
+      if (problem) {
+        this.validationError = this.$t(`query.errors.${problem.reason}`, { row: problem.index + 1 });
+        return;
+      }
+      this.validationError = null;
+      this.where = conditionsToSql(this.conditions);
       // The default snapshot is stored as empty, so the loader picks it the way it always did.
       this.snapshotId = this.querySnapshot && this.querySnapshot !== this.defaultSnapshotId ? this.querySnapshot : '';
       this.offset = 0;
@@ -445,7 +435,8 @@ export default {
       this.loadData();
     },
     clearQuery() {
-      this.queryText = '';
+      this.conditions = [];
+      this.validationError = null;
       this.querySnapshot = this.defaultSnapshotId ?? '';
       if (!this.where && !this.snapshotId) {return;}
       this.where = '';
@@ -622,80 +613,17 @@ export default {
     }
   }
 
-  .iceberg-query-input {
-    font-family: $font-family-monospace;
-  }
-
-  // The label and all of its documentation share a block above the box, and the
-  // documentation wraps under the label on a narrow screen.
-  .iceberg-query-heading {
-    display: flex;
-    flex-wrap: wrap;
-    align-items: baseline;
-    gap: 0.1rem 0.75rem;
-    margin-bottom: 0.25rem;
-
-    .form-label {
-      margin: 0;
-    }
-  }
-
-  // One sentence to a line.
-  .iceberg-query-docs {
+  .iceberg-query-limit {
+    margin: 0.75rem 0 0;
     font-size: 0.8rem;
     color: $secondary;
-
-    .iceberg-query-help,
-    .iceberg-query-limit {
-      display: block;
-    }
   }
+}
 
-  .iceberg-query-columns {
-    margin-top: 0.75rem;
-
-    h4 {
-      margin: 0 0 0.25rem;
-      font-size: 0.85rem;
-      color: $secondary;
-    }
-  }
-
-  // A table with many columns scrolls here, so the box does not push the
-  // Run button out of view.
-  .iceberg-columns-scroll {
-    max-height: 14rem;
-    overflow: auto;
-    border: 1px solid rgba(0, 0, 0, 0.1);
-    border-radius: $border-radius;
-  }
-
-  .iceberg-columns {
-    margin: 0;
-    font-size: 0.8rem;
-
-    th {
-      position: sticky;
-      top: 0;
-      background: $light;
-    }
-
-    // One cell holds one name, so a click selects that name and nothing else.
-    .iceberg-column-name {
-      font-family: $font-family-monospace;
-    }
-
-    .iceberg-column-type {
-      color: $secondary;
-      font-family: $font-family-monospace;
-    }
-  }
-
-  .iceberg-query-actions {
-    display: flex;
-    gap: 0.5rem;
-    margin-top: 0.75rem;
-  }
+.iceberg-tiles-note {
+  margin: 0;
+  padding: 0 0.75rem 0.5rem;
+  font-size: 0.8rem;
 }
 
 .iceberg-filter-snapshot {

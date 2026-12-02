@@ -66,3 +66,10 @@ export function isMapRenderableAsset(asset) {
     || isLoadableParquetAsset(asset)
     || isLoadableIcebergAsset(asset);
 }
+
+// Whether the map has a tile asset to draw. Tiles are the default view of a
+// table: they show every row. Without one, the map draws a capped read of the
+// table itself, and the data previews warn about that.
+export function hasTileAsset(assets) {
+  return (assets || []).some(asset => isPmtilesAsset(asset) || isXyzVectorAsset(asset) || isTileJsonAsset(asset));
+}

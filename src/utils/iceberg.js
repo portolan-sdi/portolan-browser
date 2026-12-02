@@ -42,6 +42,22 @@ export function currentSchema(metadata) {
   return metadata.schemas?.find(s => s['schema-id'] === id) ?? metadata.schema ?? { fields: [] };
 }
 
+// The schema a snapshot was written with. A table can change its columns, and
+// each snapshot may name its own schema by id. A snapshot that names none, a
+// table in format v1, and an id the table does not have all give the current
+// schema. The STAC metadata lists the columns of one schema only, so the
+// columns of any other snapshot come from here.
+export function schemaForSnapshot(metadata, snapshotId) {
+  if (snapshotId !== undefined && snapshotId !== null) {
+    const wanted = String(snapshotId);
+    const snapshot = metadata.snapshots?.find(s => String(s['snapshot-id']) === wanted);
+    const schemaId = snapshot?.['schema-id'];
+    const schema = schemaId === undefined ? null : metadata.schemas?.find(s => s['schema-id'] === schemaId);
+    if (schema) {return schema;}
+  }
+  return currentSchema(metadata);
+}
+
 // Columns whose Iceberg type is `geometry` or `geography`, with the CRS the
 // type declares. An Iceberg type without a CRS means OGC:CRS84 (lon/lat), so
 // `crs` is null there, like the GeoParquet loader's lon/lat case.
@@ -71,6 +87,11 @@ function whereClause(where) {
 // the metadata, so its kind stands in for it.
 function typeLabel(type) {
   return typeof type === 'string' ? type : (type?.type ?? '');
+}
+
+// The columns of a schema in order, each with its type as text.
+export function schemaFields(schema) {
+  return (schema.fields ?? []).map(field => ({ name: field.name, type: typeLabel(field.type) }));
 }
 
 // Quote an identifier for the SQL that icebird runs.
@@ -118,7 +139,7 @@ async function openTable(url, signal) {
   const metadata = await icebergMetadata({ tableUrl, metadataFileName, resolver });
   if (signal?.aborted) {throw abortError();}
   rebase.from = locationPrefix(metadata);
-  return { tableUrl, resolver, metadata, schema: currentSchema(metadata) };
+  return { tableUrl, resolver, metadata };
 }
 
 // Rows in a snapshot, from the snapshot summary. The snapshot is `snapshotId`
@@ -166,7 +187,10 @@ export async function loadGeoJsonFromIceberg(url, {
   offset = 0,
   where = '',
 } = {}) {
-  const { tableUrl, resolver, metadata, schema } = await openTable(url, signal);
+  const { tableUrl, resolver, metadata } = await openTable(url, signal);
+  const snapshot = pinnedSnapshot(metadata, snapshotId);
+  // The columns of the snapshot that is read, which may not be the current ones.
+  const schema = schemaForSnapshot(metadata, snapshot);
   const geometries = geometryColumns(schema);
   const geometry = geometries.find(c => c.name === preferredColumn) ?? geometries[0];
   if (!geometry) {
@@ -190,7 +214,6 @@ export async function loadGeoJsonFromIceberg(url, {
   const attributeColumns = requested.filter(name => known.has(name));
   const absentColumns = requested.filter(name => !known.has(name));
 
-  const snapshot = pinnedSnapshot(metadata, snapshotId);
   const source = await icebergDataSource({ tableUrl, metadata, snapshotId: snapshot, resolver });
   // There is no filter on the geometry: the rows must be the same rows the
   // preview table shows for this page.
@@ -330,14 +353,15 @@ export async function loadIcebergRows(url, {
   offset = 0,
   where = '',
 } = {}) {
-  const { tableUrl, resolver, metadata, schema } = await openTable(url, signal);
+  const { tableUrl, resolver, metadata } = await openTable(url, signal);
+  const snapshot = pinnedSnapshot(metadata, snapshotId);
+  const schema = schemaForSnapshot(metadata, snapshot);
   const geometries = geometryColumns(schema);
   const primary = geometries.find(c => c.name === preferredColumn) ?? geometries[0] ?? null;
   const otherGeometries = new Set(geometries.filter(c => c !== primary).map(c => c.name));
   const names = (schema.fields ?? []).map(f => f.name);
   const columns = names.filter(name => name !== primary?.name);
 
-  const snapshot = pinnedSnapshot(metadata, snapshotId);
   const source = await icebergDataSource({ tableUrl, metadata, snapshotId: snapshot, resolver });
   const query = `SELECT ${names.map(quote).join(', ')} FROM t${whereClause(where)} LIMIT ${maxRows} OFFSET ${offset}`;
   const result = await icebergQuery({ tables: { t: source }, query, resolver, signal });
@@ -358,7 +382,7 @@ export async function loadIcebergRows(url, {
   return {
     columns,
     rows,
-    fields: (schema.fields ?? []).map(field => ({ name: field.name, type: typeLabel(field.type) })),
+    fields: schemaFields(schema),
     offset,
     loadedRows: rows.length,
     totalRows: total ?? offset + rows.length,
@@ -386,7 +410,8 @@ function summaryCount(summary, key) {
  * hides rows by value, and the summary cannot say how many, so `total-records`
  * stands in for it there. `files` is `total-data-files`. Each is null when the
  * writer left the summary field out. `current` marks the table's current
- * snapshot.
+ * snapshot. `fields` lists the columns of the table at that snapshot, because
+ * a snapshot can have a schema other than the current one.
  */
 export function summarizeSnapshots(metadata) {
   const currentId = metadata['current-snapshot-id'] != null ? String(metadata['current-snapshot-id']) : null;
@@ -403,6 +428,8 @@ export function summarizeSnapshots(metadata) {
       rows: total !== null && equalityDeletes === 0 ? total - positionDeletes : total,
       files: summaryCount(summary, 'total-data-files'),
       current: currentId !== null && String(snapshot['snapshot-id']) === currentId,
+      // The columns of the table at this snapshot, for the query builder.
+      fields: schemaFields(schemaForSnapshot(metadata, snapshot['snapshot-id'])),
       sequence: Number(snapshot['sequence-number']) || 0,
     };
   });

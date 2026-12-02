@@ -182,15 +182,8 @@
     },
     "query": {
       "clear": "Clear",
-      "columnName": "Name",
-      "columnType": "Type",
-      "columns": "Columns",
       "filteredBy": "Filtered by",
-      "help": "Write the condition that follows WHERE and the table and the map will show the rows that match.",
-      "label": "Filter rows with SQL",
-      "limit": "The query adds LIMIT {limit}; use the page buttons under the table to see more rows.",
-      "placeholder": "column = 'value' AND other_column > 10",
-      "run": "Run query",
+      "limit": "The table and the map show at most {limit} rows of a query. Use the page buttons under the table to see more.",
       "snapshot": "Snapshot"
     },
     "rowRange": "Rows {from}–{to}",
@@ -603,5 +596,42 @@
   },
   "widgets": {
     "featured": "Featured"
+  },
+  "query": {
+    "add": "Add condition",
+    "clear": "Clear",
+    "column": "Column",
+    "datePlaceholder": "2024-01-31",
+    "errors": {
+      "invalidDate": "Condition {row} needs a date, such as 2024-01-31.",
+      "invalidNumber": "Condition {row} needs a number."
+    },
+    "false": "false",
+    "help": "Show the rows that match all of these conditions.",
+    "matchingRows": "{count} matching row | {count} matching rows",
+    "matchingRowsCapped": "First {count} matching rows",
+    "noColumns": "This table has no columns that a query can filter.",
+    "noTilesWarning": "No PMTiles asset is linked to this data. The map draws only the first {limit} rows. Add a PMTiles asset to show all of the data.",
+    "numberPlaceholder": "10",
+    "operator": "Operator",
+    "operators": {
+      "contains": "contains",
+      "eq": "is",
+      "gt": "is greater than",
+      "gte": "is at least",
+      "isNull": "is empty",
+      "lt": "is less than",
+      "lte": "is at most",
+      "ne": "is not",
+      "notNull": "is not empty",
+      "starts": "starts with"
+    },
+    "overridesTiles": "The map shows the result of this query. It does not show the PMTiles until you clear the query.",
+    "remove": "Remove condition",
+    "run": "Run query",
+    "textPlaceholder": "text",
+    "toggle": "Filter rows",
+    "true": "true",
+    "value": "Value"
   }
 }

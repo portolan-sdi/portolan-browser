@@ -2248,6 +2248,78 @@ describe('StacMapLayer', () => {
       expect(map.sources.has('stac-parquet-0')).toBe(false)
     })
 
+    describe('a query', () => {
+      const tiles = { href: 'https://example.com/fields.pmtiles', type: 'application/vnd.pmtiles', title: 'Fields' }
+
+      it('draws the queried table in place of the tiles, and the tiles again when it ends', async () => {
+        const calls = injectIcebergDeps(layer, () => ok())
+        await layer.setAssets([icebergAsset(), tiles])
+        expect(layer.getAssetOverlays().map(o => o.title)).toEqual(['Fields'])
+
+        await layer.setIcebergView({ where: '"id" > 1' })
+
+        expect(calls.opts.at(-1).where).toBe('"id" > 1')
+        expect(map.sources.has('stac-iceberg-0')).toBe(true)
+        expect(map.sources.has('stac-tile-0')).toBe(false)
+
+        await layer.setIcebergView({ where: '' })
+
+        expect(map.sources.has('stac-iceberg-0')).toBe(false)
+        expect(layer.getAssetOverlays().map(o => o.title)).toEqual(['Fields'])
+      })
+
+      it('treats a snapshot other than the default as a query', async () => {
+        const calls = injectIcebergDeps(layer, () => ok())
+        await layer.setAssets([icebergAsset(), tiles])
+
+        await layer.setIcebergView({ snapshotId: '7' })
+
+        expect(calls.opts.at(-1).snapshotId).toBe('7')
+        expect(map.sources.has('stac-tile-0')).toBe(false)
+      })
+
+      it('keeps the tiles when the reader only pages', async () => {
+        const calls = injectIcebergDeps(layer, () => ok())
+        await layer.setAssets([icebergAsset(), tiles])
+
+        await layer.setIcebergView({ offset: 1000 })
+
+        expect(calls).toHaveLength(0)
+        expect(layer.getAssetOverlays().map(o => o.title)).toEqual(['Fields'])
+      })
+
+      it('keeps the tiles when a GeoParquet query has no GeoParquet asset to draw', async () => {
+        await layer.setAssets([icebergAsset(), tiles])
+
+        await layer.setParquetQuery([{ column: 'id', kind: 'number', op: 'gt', value: '1' }])
+
+        expect(layer.getAssetOverlays().map(o => o.title)).toEqual(['Fields'])
+      })
+
+      it('draws the GeoParquet file with the conditions in place of the tiles', async () => {
+        const seen = []
+        layer._loadParquetDeps = async () => ({
+          loadGeoJsonFromParquet: async (url, options) => {
+            seen.push(options.conditions)
+            return ok()
+          },
+        })
+        await layer.setAssets([parquetAsset(), tiles])
+        expect(seen).toHaveLength(0)
+        const conditions = [{ column: 'id', kind: 'number', op: 'gt', value: '1' }]
+
+        await layer.setParquetQuery(conditions)
+
+        expect(seen).toEqual([conditions])
+        expect(map.sources.has('stac-parquet-0')).toBe(true)
+        expect(map.sources.has('stac-tile-0')).toBe(false)
+
+        await layer.setParquetQuery([])
+
+        expect(map.sources.has('stac-parquet-0')).toBe(false)
+      })
+    })
+
     it('prefers tiles over Iceberg and never loads the table', async () => {
       const iceberg = injectIcebergDeps(layer, () => ok())
       await layer.setAssets([

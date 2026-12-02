@@ -738,8 +738,23 @@ export default {
     },
 
     // The data preview paged or filtered an Iceberg table. The map draws the new rows.
-    setIcebergView(view) {
-      return this.stacLayer?.setIcebergView?.(view);
+    async setIcebergView(view) {
+      await this.stacLayer?.setIcebergView?.(view);
+      this.refreshAfterQuery();
+    },
+
+    // The data preview ran or cleared a GeoParquet query. The map draws it.
+    async setParquetQuery({ conditions } = {}) {
+      await this.stacLayer?.setParquetQuery?.(conditions);
+      this.refreshAfterQuery();
+    },
+
+    // A query can swap tiles for a table, so the layer list and the empty
+    // state may have changed.
+    refreshAfterQuery() {
+      if (!this.stacLayer) {return;}
+      this.empty = this.stacLayer.isEmpty();
+      this.$emit('changed', this.getShownData());
     },
 
     async highlightBbox(bbox, sourceCrs, sourceDefinition = null) {
