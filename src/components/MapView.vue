@@ -54,7 +54,7 @@ import {
   ZARR_NOTICE_CHUNK_SHAPE, ZARR_NOTICE_CODEC, ZARR_NOTICE_CRS, ZARR_NOTICE_NO_GEO,
   ZARR_NOTICE_ORDER, ZARR_NOTICE_ZOOM_IN,
 } from '../utils/zarrLayers.js';
-import { createLonLatTransform } from '../utils/crs.js';
+import { createLonLatTransform, ensureCrsDefinition } from '../utils/crs.js';
 import proj4 from 'proj4';
 
 // Every style's fields are read for every feature, though only one style is
@@ -626,19 +626,8 @@ export default {
         }
       }
 
-      if (fromCrs !== 'EPSG:3857' && !proj4.defs(fromCrs)) {
-        const match = fromCrs.match(/^EPSG:(\d+)$/);
-        if (match) {
-          try {
-            const resp = await fetch(`https://epsg.io/${match[1]}.proj4`);
-            if (resp.ok) {
-              const proj4def = await resp.text();
-              proj4.defs(fromCrs, proj4def.trim());
-            }
-          } catch (e) {
-            console.warn('Failed to fetch CRS definition for', fromCrs, e);
-          }
-        }
+      if (fromCrs !== 'EPSG:3857') {
+        await ensureCrsDefinition(fromCrs);
       }
 
       try {
@@ -788,8 +777,8 @@ export default {
     },
 
     // The data preview ran or cleared a GeoParquet query. The map draws it.
-    async setParquetQuery({ conditions } = {}) {
-      await this.stacLayer?.setParquetQuery?.(conditions);
+    async setParquetQuery({ conditions, url } = {}) {
+      await this.stacLayer?.setParquetQuery?.(conditions, url);
       this.refreshAfterQuery();
     },
 

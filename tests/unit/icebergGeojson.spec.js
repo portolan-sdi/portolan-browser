@@ -1,4 +1,4 @@
-import { describe, it, expect, vi, beforeEach } from 'vitest'
+import { describe, it, expect, vi, beforeEach, afterEach } from 'vitest'
 
 // Mock icebird so loadGeoJsonFromIceberg runs without network or a real table.
 const icebird = vi.hoisted(() => ({
@@ -778,6 +778,17 @@ describe('rebasedResolver', () => {
     ])
   })
 
+  it('leaves a sibling path that only shares the prefix alone', async () => {
+    const { reader, wrapped } = resolver({ from: 's3://bucket/table', to: 'https://host.example/bucket/table' })
+    await wrapped.reader('s3://bucket/table-archive/data.parquet')
+    await wrapped.reader('s3://bucket/table/data/part-0.parquet')
+
+    expect(reader.mock.calls.map(c => c[0])).toEqual([
+      's3://bucket/table-archive/data.parquet',
+      'https://host.example/bucket/table/data/part-0.parquet',
+    ])
+  })
+
   it('leaves every path alone while the location is unknown', async () => {
     const { reader, wrapped } = resolver({ from: null, to: 'https://host.example/tbl' })
     await wrapped.reader('s3://bucket/ns/tbl/metadata/v1.metadata.json')
@@ -903,5 +914,51 @@ describe('schemaForSnapshot', () => {
     })
     expect(newest.fields).toEqual([{ name: 'new', type: 'long' }])
     expect(oldest.fields).toEqual([{ name: 'old', type: 'string' }])
+  })
+})
+
+describe('style values of 64-bit integers', () => {
+  const longs = (...ids) => {
+    icebird.icebergMetadata.mockResolvedValue(metadata([
+      { id: 1, name: 'id', type: 'long' },
+      { id: 3, name: 'object_geometry', type: 'geometry' },
+    ]))
+    rowsAre(ids.map((id, i) => ({ id, object_geometry: point(i, i) })))
+  }
+
+  it('keeps safe integers as numbers', async () => {
+    longs(1n, 2n)
+    const { featureCollection } = await loadGeoJsonFromIceberg(URL, { fields: ['id'] })
+
+    expect(featureCollection.features.map(f => f.properties.id)).toEqual([1, 2])
+  })
+
+  it('writes every integer of the column as text when one is past the safe range', async () => {
+    longs(9223372036854775807n, 2n)
+    const { featureCollection } = await loadGeoJsonFromIceberg(URL, { fields: ['id'] })
+
+    expect(featureCollection.features.map(f => f.properties.id)).toEqual(['9223372036854775807', '2'])
+  })
+})
+
+describe('a projected CRS that proj4 does not know', () => {
+  afterEach(() => vi.unstubAllGlobals())
+
+  it('loads the EPSG definition before it decides the table cannot be drawn', async () => {
+    const fetch = vi.fn(async () => ({
+      ok: true,
+      text: async () => '+proj=utm +zone=35 +ellps=GRS80 +towgs84=0,0,0,0,0,0,0 +units=m +no_defs',
+    }))
+    vi.stubGlobal('fetch', fetch)
+    icebird.icebergMetadata.mockResolvedValue(metadata([{ id: 1, name: 'g', type: 'geometry(EPSG:3067)' }]))
+    rowsAre([{ g: point(385000, 6672000) }])
+
+    const result = await loadGeoJsonFromIceberg(URL)
+
+    expect(fetch).toHaveBeenCalledWith('https://epsg.io/3067.proj4')
+    expect(result.reprojectedFrom).toBe('EPSG:3067')
+    const [lon, lat] = result.featureCollection.features[0].geometry.coordinates
+    expect(lon).toBeCloseTo(24.9, 0)
+    expect(lat).toBeCloseTo(60.2, 0)
   })
 })

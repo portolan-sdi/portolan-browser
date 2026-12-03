@@ -136,4 +136,16 @@ describe('the SQL that a query builds, run on rows', () => {
   it('cannot carry SQL out of a text value', async () => {
     expect(await ids(c('name', 'text', 'eq', "x' OR 1=1 --"))).toEqual([])
   })
+
+  it('keeps every digit of an integer past the safe range', async () => {
+    const big = [{ id: 9007199254740993n }, { id: 9007199254740992n }, { id: -9007199254740993n }]
+    const run = async condition => (await collect(executeSql({
+      tables: { t: big }, query: `SELECT id FROM t WHERE (${conditionsToSql([condition])})`,
+    }))).map(row => String(row.id))
+
+    expect(conditionsToSql([c('id', 'number', 'eq', '9007199254740993')])).toBe('"id" = 9007199254740993n')
+    expect(await run(c('id', 'number', 'eq', '9007199254740993'))).toEqual(['9007199254740993'])
+    expect(await run(c('id', 'number', 'eq', '-9007199254740993'))).toEqual(['-9007199254740993'])
+    expect(conditionsToSql([c('id', 'number', 'eq', '12')])).toBe('"id" = 12')
+  })
 })

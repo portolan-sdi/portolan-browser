@@ -148,8 +148,19 @@ function quoteText(value) {
   return `'${String(value).replaceAll('\'', '\'\'')}'`;
 }
 
+// A number as an SQL literal. An integer past the safe range of a JavaScript
+// number gets the `n` suffix, so the engine reads it as a BigInt and keeps every
+// digit. Without the suffix, 9007199254740993 would match 9007199254740992.
+function numberLiteral(value) {
+  const text = String(value).trim();
+  if (/^-?\d+$/.test(text) && !Number.isSafeInteger(Number(text))) {
+    return `${BigInt(text)}n`;
+  }
+  return String(parseNumber(value));
+}
+
 function sqlValue({ kind, value }) {
-  if (kind === 'number') {return String(parseNumber(value));}
+  if (kind === 'number') {return numberLiteral(value);}
   if (kind === 'boolean') {return String(value) === 'true' ? 'TRUE' : 'FALSE';}
   return quoteText(String(value).trim());
 }

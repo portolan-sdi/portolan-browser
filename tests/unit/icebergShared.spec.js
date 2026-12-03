@@ -29,6 +29,12 @@ describe('isIcebergAsset', () => {
 })
 
 describe('isLoadableIcebergAsset', () => {
+  it('refuses a URL that the loader cannot address', () => {
+    expect(isLoadableIcebergAsset(asset({ href: 'https://example.com/v1.metadata.json' }))).toBe(false)
+    expect(isLoadableIcebergAsset(asset({ href: `${HREF}?sig=abc` }))).toBe(false)
+    expect(isLoadableIcebergAsset(asset({ href: 'https://proxy.example.com/read?file=x' }))).toBe(false)
+  })
+
   it('accepts a static catalog and one that does not say', () => {
     expect(isLoadableIcebergAsset(asset())).toBe(true)
     expect(isLoadableIcebergAsset(asset({ 'iceberg:catalog_type': 'static' }))).toBe(true)

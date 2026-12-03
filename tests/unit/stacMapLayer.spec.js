@@ -2322,6 +2322,65 @@ describe('StacMapLayer', () => {
       })
     })
 
+    describe('the table and the file that the preview shows', () => {
+      const SECOND = 'https://example.com/wh/second/metadata/v1.metadata.json'
+      const tiles = { href: 'https://example.com/fields.pmtiles', type: 'application/vnd.pmtiles', title: 'Fields' }
+
+      it('draws the Iceberg table that the preview selected', async () => {
+        const calls = injectIcebergDeps(layer, () => ok())
+        await layer.setAssets([icebergAsset(), icebergAsset({ href: SECOND, title: 'Second' })])
+        expect(calls.at(-1)).toBe(METADATA_URL)
+
+        await layer.setIcebergView({ offset: 0, url: SECOND })
+
+        expect(calls.at(-1)).toBe(SECOND)
+        expect(layer.getAssetOverlays().map(o => o.title)).toEqual(['Second'])
+      })
+
+      it('queries the GeoParquet file that the preview read', async () => {
+        const seen = []
+        layer._loadParquetDeps = async () => ({
+          loadGeoJsonFromParquet: async (url) => { seen.push(url); return ok() },
+        })
+        const other = { href: 'https://example.com/other.parquet', type: 'application/vnd.apache.parquet', roles: ['data'] }
+        await layer.setAssets([parquetAsset(), other, tiles])
+
+        await layer.setParquetQuery([{ column: 'id', kind: 'number', op: 'gt', value: '1' }], other.href)
+
+        expect(seen).toEqual([other.href])
+      })
+
+      it('queries a partition file that no asset names', async () => {
+        const seen = []
+        layer._loadParquetDeps = async () => ({
+          loadGeoJsonFromParquet: async (url) => { seen.push(url); return ok() },
+        })
+        await layer.setAssets([parquetAsset(), tiles])
+        const partition = 'https://example.com/zone=01/part.parquet'
+
+        await layer.setParquetQuery([{ column: 'id', kind: 'number', op: 'gt', value: '1' }], partition)
+
+        expect(seen).toEqual([partition])
+      })
+    })
+
+    describe('a basemap change', () => {
+      const tiles = { href: 'https://example.com/fields.pmtiles', type: 'application/vnd.pmtiles', title: 'Fields' }
+
+      it('keeps the automatic choice of assets, so a later query still replaces the tiles', async () => {
+        injectIcebergDeps(layer, () => ok())
+        const stac = { getAssets: () => [icebergAsset(), tiles], toGeoJSON: () => null }
+        await layer.autoLoadVisualAssets(stac)
+        expect(layer.getAssetOverlays().map(o => o.title)).toEqual(['Fields'])
+
+        await layer.readdAfterStyleChange()
+        await layer.setIcebergView({ where: '"id" > 1' })
+
+        expect(map.sources.has('stac-iceberg-0')).toBe(true)
+        expect(map.sources.has('stac-tile-0')).toBe(false)
+      })
+    })
+
     describe('clearing for a query', () => {
       const tiles = { href: 'https://example.com/fields.pmtiles', type: 'application/vnd.pmtiles', title: 'Fields' }
 

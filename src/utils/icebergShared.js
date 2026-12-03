@@ -56,18 +56,6 @@ export function icebergMetadataUrl(asset) {
   return typeof location === 'string' && /^https?:\/\//i.test(location) ? location : null;
 }
 
-// An Iceberg asset the browser can read: one with a concrete metadata.json URL
-// that a browser can fetch. The catalog type does not matter. The browser reads
-// the table from its files and never talks to a catalog, so a table in a REST,
-// Glue or Hive catalog is as readable as a static one. The extension adds the
-// asset to a managed table only when its metadata file is fetchable, and a
-// metadata file that needs credentials fails at read time with a message.
-export function isLoadableIcebergAsset(asset) {
-  if (!isIcebergAsset(asset)) {return false;}
-  if (hasGlobPattern(hrefOf(asset))) {return false;}
-  return icebergMetadataUrl(asset) !== null;
-}
-
 // icebird addresses a table by its base URL plus a metadata file name, and it
 // joins them as `<table>/metadata/<file>`. Split a metadata.json URL back into
 // those two parts. Returns null for a URL that does not follow that layout.
@@ -77,4 +65,20 @@ export function splitMetadataUrl(url) {
   if (!match) {return null;}
   const [, tableUrl, metadataFileName] = match;
   return { tableUrl, metadataFileName };
+}
+
+// An Iceberg asset the browser can read: one with a concrete metadata.json URL
+// that a browser can fetch. The catalog type does not matter. The browser reads
+// the table from its files and never talks to a catalog, so a table in a REST,
+// Glue or Hive catalog is as readable as a static one. The extension adds the
+// asset to a managed table only when its metadata file is fetchable, and a
+// metadata file that needs credentials fails at read time with a message.
+//
+// The URL must also follow the layout the loader addresses: a query-free
+// `/metadata/<file>.metadata.json` path (see splitMetadataUrl). The preview and
+// the map do not offer an asset that every read would fail on.
+export function isLoadableIcebergAsset(asset) {
+  if (!isIcebergAsset(asset)) {return false;}
+  if (hasGlobPattern(hrefOf(asset))) {return false;}
+  return splitMetadataUrl(icebergMetadataUrl(asset)) !== null;
 }

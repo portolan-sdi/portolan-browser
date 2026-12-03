@@ -252,3 +252,43 @@ export function reprojectGeometry(geometry, transform, guard = null) {
   return coordinates === null ? null : { ...geometry, coordinates };
 }
 
+// Loads in progress or done, by CRS. A failed load is removed, so a later call
+// tries again.
+const definitionLoads = new Map();
+
+/**
+ * Make sure that proj4 knows an `EPSG:<code>` CRS. proj4 has a few codes built
+ * in. For any other code, this loads the proj4 definition from epsg.io and
+ * registers it. A table or a file that names only the code, such as an Iceberg
+ * `geometry(EPSG:3067)` column, then gets a transform. Resolves to true when
+ * proj4 knows the CRS afterwards. Two calls for one code share one request.
+ *
+ * @param {string} crs
+ * @param {{fetchImpl?: typeof fetch}} [options] for tests
+ * @returns {Promise<boolean>}
+ */
+export function ensureCrsDefinition(crs, { fetchImpl = globalThis.fetch } = {}) {
+  if (typeof crs !== 'string' || !crs) {return Promise.resolve(false);}
+  if (proj4.defs(crs)) {return Promise.resolve(true);}
+  const match = crs.match(/^EPSG:(\d+)$/i);
+  if (!match || typeof fetchImpl !== 'function') {return Promise.resolve(false);}
+  let load = definitionLoads.get(crs);
+  if (!load) {
+    load = (async () => {
+      const response = await fetchImpl(`https://epsg.io/${match[1]}.proj4`);
+      if (!response.ok) {return false;}
+      const definition = (await response.text()).trim();
+      if (!definition) {return false;}
+      proj4.defs(crs, definition);
+      return true;
+    })().catch((err) => {
+      console.warn('Failed to fetch CRS definition for', crs, err);
+      return false;
+    }).then((known) => {
+      if (!known) {definitionLoads.delete(crs);}
+      return known;
+    });
+    definitionLoads.set(crs, load);
+  }
+  return load;
+}

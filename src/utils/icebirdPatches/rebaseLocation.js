@@ -18,6 +18,22 @@
 // Removal: see README.md in this folder.
 
 /**
+ * The path under the table URL for a path under the table `location`. A path
+ * outside the location passes through. The match stops at a path boundary, so
+ * `s3://bucket/table-archive/x` is not under the location `s3://bucket/table`.
+ *
+ * @param {string} path
+ * @param {{from: string | null, to: string}} target
+ * @returns {string}
+ */
+export function rebasePath(path, target) {
+  const { from, to } = target;
+  if (!from) {return path;}
+  if (path === from) {return to;}
+  return path.startsWith(`${from}/`) ? to + path.slice(from.length) : path;
+}
+
+/**
  * Wrap an icebird resolver so paths under the table's own `location` are read
  * from the URL the table was loaded from.
  *
@@ -29,10 +45,7 @@ export function rebasedResolver(base, target) {
   return {
     ...base,
     reader(path, byteLength) {
-      const mapped = target.from && path.startsWith(target.from)
-        ? target.to + path.slice(target.from.length)
-        : path;
-      return base.reader(mapped, byteLength);
+      return base.reader(rebasePath(path, target), byteLength);
     },
   };
 }

@@ -416,7 +416,8 @@ export default {
         this.columnInfo = data.fields;
         // The map draws the geometries of the rows the table now shows.
         this.mapCleared = false;
-        this.$emit('page-change', { offset: data.offset, where, snapshotId });
+        // `url` names the table, so the map draws the one the preview shows.
+        this.$emit('page-change', { offset: data.offset, where, snapshotId, url });
       } catch (err) {
         // A superseded or unmounted load is not a failure the reader should see.
         if (loadId !== this.loadId || abort.signal.aborted) {return;}

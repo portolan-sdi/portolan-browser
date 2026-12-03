@@ -157,6 +157,10 @@ export default {
       // `appliedConditions` is what the table and the map show now.
       columnNames: [],
       columnFields: [],
+      // The URL of the file the table reads, which the map queries too.
+      fileUrl: null,
+      // The map holds no data, because a query started and has not answered yet.
+      mapCleared: false,
       conditions: [],
       appliedConditions: [],
       queryOpen: false,
@@ -319,6 +323,7 @@ export default {
         // another asset meanwhile, and this load's results belong to the old
         // one. The same check guards the catch and finally blocks.
         if (loadId !== this.loadId) {return;}
+        this.fileUrl = url;
         this.partition = partition;
         this.collectionRows = partition?.totalRows || null;
         if (partition?.mirrorUrl) {
@@ -404,11 +409,17 @@ export default {
         console.warn('ParquetViewer: failed to total the partitions', err);
       }
     },
-    // Tell the map that no query is on.
+    // Tell the map that no query is on. A query that started and did not
+    // finish has emptied the map, so the map draws again in that case too.
     endQuery() {
-      if (this.appliedConditions.length === 0) {return;}
-      this.appliedConditions = [];
-      this.$emit('query-change', { conditions: [] });
+      if (this.appliedConditions.length > 0) {
+        this.appliedConditions = [];
+        this.mapCleared = false;
+        this.$emit('query-change', { conditions: [], url: this.fileUrl });
+      } else if (this.mapCleared) {
+        this.mapCleared = false;
+        this.$emit('query-failed');
+      }
     },
     async runQuery() {
       if (this.loading || !this.parquetFile) {return;}
@@ -441,6 +452,7 @@ export default {
       this.loading = true;
       this.loadingMessage = this.$t('parquet.loadingMetadata');
       // Take the old data off the map while the new rows load.
+      this.mapCleared = true;
       this.$emit('query-start');
       try {
         const data = await loadParquetRows(
@@ -451,10 +463,12 @@ export default {
         this.tableData = data;
         this.error = null;
         this.appliedConditions = conditions;
-        this.$emit('query-change', { conditions });
+        this.mapCleared = false;
+        this.$emit('query-change', { conditions, url: this.fileUrl });
       } catch (err) {
         if (loadId !== this.loadId || abort.signal.aborted) {return;}
         console.error('ParquetViewer: query failed', err);
+        this.mapCleared = false;
         this.$emit('query-failed');
         this.validationError = this.$t('parquet.loadFailed', { message: err.message });
       } finally {

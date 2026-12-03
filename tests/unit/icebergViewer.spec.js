@@ -362,7 +362,7 @@ describe('IcebergViewer', () => {
       await flushPromises()
 
       expect(loadIcebergRows.mock.calls.at(-1)[1]).toMatchObject({ snapshotId: '1', where: '"id" > 1' })
-      expect(wrapper.emitted('page-change').at(-1)).toEqual([{ offset: 0, where: '"id" > 1', snapshotId: '1' }])
+      expect(wrapper.emitted('page-change').at(-1)).toEqual([{ offset: 0, where: '"id" > 1', snapshotId: '1', url: URL }])
     })
 
     it('puts the snapshot of the Query button in the drop-down even after another was chosen', async () => {
@@ -500,7 +500,7 @@ describe('IcebergViewer', () => {
       loadIcebergRows.mockResolvedValueOnce(page(0)).mockResolvedValueOnce(page(1000)).mockResolvedValueOnce(page(0))
       const wrapper = viewer()
       await flushPromises()
-      expect(wrapper.emitted('page-change')).toEqual([[{ offset: 0, where: '', snapshotId: '' }]])
+      expect(wrapper.emitted('page-change')).toEqual([[{ offset: 0, where: '', snapshotId: '', url: URL }]])
 
       await button(wrapper, 'next').trigger('click')
       await flushPromises()
@@ -508,7 +508,7 @@ describe('IcebergViewer', () => {
       await flushPromises()
 
       expect(wrapper.emitted('page-change')).toEqual([
-        [{ offset: 0, where: '', snapshotId: '' }], [{ offset: 1000, where: '', snapshotId: '' }], [{ offset: 0, where: '', snapshotId: '' }],
+        [{ offset: 0, where: '', snapshotId: '', url: URL }], [{ offset: 1000, where: '', snapshotId: '', url: URL }], [{ offset: 0, where: '', snapshotId: '', url: URL }],
       ])
     })
 
@@ -520,7 +520,7 @@ describe('IcebergViewer', () => {
       await button(wrapper, 'next').trigger('click')
       await flushPromises()
 
-      expect(wrapper.emitted('page-change')).toEqual([[{ offset: 0, where: '', snapshotId: '' }]])
+      expect(wrapper.emitted('page-change')).toEqual([[{ offset: 0, where: '', snapshotId: '', url: URL }]])
     })
 
     it('goes back a page', async () => {
@@ -735,7 +735,7 @@ describe('IcebergViewer', () => {
 
       await run(wrapper, "name = 'a'")
 
-      expect(wrapper.emitted('page-change').at(-1)).toEqual([{ offset: 0, where: '"name" = \'a\'', snapshotId: '' }])
+      expect(wrapper.emitted('page-change').at(-1)).toEqual([{ offset: 0, where: '"name" = \'a\'', snapshotId: '', url: URL }])
     })
 
     it('shows the results in the Data tab and names the filter above the table', async () => {
@@ -811,7 +811,7 @@ describe('IcebergViewer', () => {
       expect(loadIcebergRows.mock.calls.at(-1)[1]).toMatchObject({ where: '', offset: 0 })
       expect(wrapper.find('.iceberg-filter').exists()).toBe(false)
       expect(wrapper.vm.conditions).toEqual([])
-      expect(wrapper.emitted('page-change').at(-1)).toEqual([{ offset: 0, where: '', snapshotId: '' }])
+      expect(wrapper.emitted('page-change').at(-1)).toEqual([{ offset: 0, where: '', snapshotId: '', url: URL }])
     })
 
     it('treats an empty condition as no filter', async () => {
@@ -948,7 +948,7 @@ describe('IcebergViewer', () => {
       await runWith(wrapper, '1')
 
       expect(loadIcebergRows.mock.calls.at(-1)[1]).toMatchObject({ snapshotId: '1', offset: 0, where: '' })
-      expect(wrapper.emitted('page-change').at(-1)).toEqual([{ offset: 0, where: '', snapshotId: '1' }])
+      expect(wrapper.emitted('page-change').at(-1)).toEqual([{ offset: 0, where: '', snapshotId: '1', url: URL }])
     })
 
     it('applies the snapshot together with the condition', async () => {
@@ -960,7 +960,7 @@ describe('IcebergViewer', () => {
       await runWith(wrapper, '2', "name = 'a'")
 
       expect(loadIcebergRows.mock.calls.at(-1)[1]).toMatchObject({ snapshotId: '2', where: '"name" = \'a\'' })
-      expect(wrapper.emitted('page-change').at(-1)).toEqual([{ offset: 0, where: '"name" = \'a\'', snapshotId: '2' }])
+      expect(wrapper.emitted('page-change').at(-1)).toEqual([{ offset: 0, where: '"name" = \'a\'', snapshotId: '2', url: URL }])
     })
 
     it('reads nothing new until the query runs', async () => {
@@ -987,7 +987,7 @@ describe('IcebergViewer', () => {
       await flushPromises()
 
       expect(loadIcebergRows.mock.calls.at(-1)[1].snapshotId).toBe('2')
-      expect(wrapper.emitted('page-change').at(-1)).toEqual([{ offset: 0, where: '"id" > 1', snapshotId: '' }])
+      expect(wrapper.emitted('page-change').at(-1)).toEqual([{ offset: 0, where: '"id" > 1', snapshotId: '', url: URL }])
       expect(wrapper.find('.iceberg-filter-snapshot').exists()).toBe(false)
     })
 
@@ -1040,7 +1040,7 @@ describe('IcebergViewer', () => {
       expect(select(wrapper).element.value).toBe('3')
       expect(wrapper.vm.conditions).toEqual([])
       expect(wrapper.find('.iceberg-filter').exists()).toBe(false)
-      expect(wrapper.emitted('page-change').at(-1)).toEqual([{ offset: 0, where: '', snapshotId: '' }])
+      expect(wrapper.emitted('page-change').at(-1)).toEqual([{ offset: 0, where: '', snapshotId: '', url: URL }])
     })
 
     it('offers Clear when the drop-down was changed and nothing has run', async () => {
@@ -1178,7 +1178,7 @@ describe('IcebergViewer', () => {
       await flushPromises()
 
       expect(loadIcebergRows.mock.calls.at(-1)[1]).toMatchObject({ snapshotId: '1', where: '', offset: 0 })
-      expect(wrapper.emitted('page-change').at(-1)).toEqual([{ offset: 0, where: '', snapshotId: '1' }])
+      expect(wrapper.emitted('page-change').at(-1)).toEqual([{ offset: 0, where: '', snapshotId: '1', url: URL }])
       expect(wrapper.emitted('snapshots-change').at(-1)[0].selected).toBe('1')
     })
 
@@ -1193,7 +1193,19 @@ describe('IcebergViewer', () => {
       wrapper.vm.selectSnapshot('2')
       await flushPromises()
 
-      expect(wrapper.emitted('page-change').at(-1)).toEqual([{ offset: 0, where: '', snapshotId: '' }])
+      expect(wrapper.emitted('page-change').at(-1)).toEqual([{ offset: 0, where: '', snapshotId: '', url: URL }])
+    })
+
+    it('names the table it reads, so the map draws the same one', async () => {
+      loadIcebergRows.mockResolvedValue(tableData())
+      const second = { ...icebergAsset('second'), href: 'https://example.com/wh/other/metadata/v2.metadata.json' }
+      const wrapper = viewer([icebergAsset('first'), second])
+      await flushPromises()
+
+      await wrapper.find('select').setValue('second')
+      await flushPromises()
+
+      expect(wrapper.emitted('page-change').at(-1)[0].url).toBe(second.href)
     })
 
     it('ignores a snapshot the table does not have', async () => {

@@ -13,6 +13,7 @@ import {
 import {
   createDomainGuard,
   createLonLatTransform,
+  ensureCrsDefinition,
   MAP_RENDERABLE_CRS,
   reprojectGeometry,
 } from './crs.js';
@@ -107,9 +108,34 @@ function toStyleValue(value) {
   const type = typeof value;
   if (type === 'string' || type === 'boolean') {return value;}
   if (type === 'number') {return Number.isFinite(value) ? value : undefined;}
-  if (type === 'bigint') {return Number(value);}
+  // Kept as a BigInt here. The loader makes one decision for the column once it
+  // has seen every value (see integersAsStyleValues).
+  if (type === 'bigint') {return value;}
   if (value instanceof Date) {return value.toISOString();}
   return undefined;
+}
+
+const MAX_SAFE = BigInt(Number.MAX_SAFE_INTEGER);
+
+// The integers of a column as numbers, unless one of them is past the safe range
+// of a JavaScript number. Then every integer of the column becomes a string, so
+// no ID is rounded and the column has one type for MapLibre's expressions. The
+// GeoParquet loader makes the same column-wide decision.
+function integersAsStyleValues(features, columns) {
+  for (const name of columns) {
+    const unsafe = features.some(({ properties }) => {
+      const value = properties[name];
+      return typeof value === 'bigint' && (value > MAX_SAFE || value < -MAX_SAFE);
+    });
+    for (const { properties } of features) {
+      const value = properties[name];
+      if (typeof value === 'bigint') {
+        properties[name] = unsafe ? String(value) : Number(value);
+      } else if (unsafe && typeof value === 'number') {
+        properties[name] = String(value);
+      }
+    }
+  }
 }
 
 // Pin the snapshot the STAC metadata names, but only when the table still has
@@ -207,6 +233,12 @@ export async function loadGeoJsonFromIceberg(url, {
   // when proj4 can resolve its authority code. Otherwise the geometries would
   // land near 0/0, so refusing is the right answer.
   const crs = geometry.crs === 'CRS84' ? 'OGC:CRS84' : geometry.crs;
+  // The type names only the authority code. proj4 knows a few codes, and the
+  // definition of any other EPSG code loads before the CRS counts as unsupported.
+  if (!MAP_RENDERABLE_CRS.includes(crs)) {
+    await ensureCrsDefinition(crs);
+    if (signal?.aborted) {throw abortError();}
+  }
   const transform = MAP_RENDERABLE_CRS.includes(crs) ? null : createLonLatTransform(crs, null);
   if (!MAP_RENDERABLE_CRS.includes(crs) && !transform) {
     throw new Error(`Iceberg CRS ${crs} is not supported for map display`);
@@ -267,6 +299,8 @@ export async function loadGeoJsonFromIceberg(url, {
     }
     if (rowsRead >= maxRows) {break;}
   }
+
+  integersAsStyleValues(features, attributeColumns);
 
   const unusableColumns = features.length > 0
     ? attributeColumns.filter(name => !delivered.has(name))

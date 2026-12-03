@@ -250,6 +250,13 @@ function preferredTileAssets(assets) {
   return assets.filter(isPmtilesAsset);
 }
 
+// The assets whose URL is `target`, or all of them when none matches.
+function onlyTarget(assets, target, urlOf) {
+  if (!target) {return assets;}
+  const matches = assets.filter(asset => urlOf(asset) === target);
+  return matches.length > 0 ? matches : assets;
+}
+
 // The render-priority policy, defined once for both setAssets and
 // autoLoadVisualAssets: tiles beat Iceberg, and Iceberg beats GeoParquet. When
 // any tile asset exists (ranked TileJSON > XYZ > PMTiles by
@@ -258,25 +265,36 @@ function preferredTileAssets(assets) {
 // represents the Parquet files. GeoParquet is the fallback when neither exists.
 //
 // A query the reader runs overrides that order. The tiles and the first rows
-// show the whole table, so they cannot show a filtered result. `queryFormat` is
-// the format of the table the reader queried, 'iceberg' or 'parquet', or null
-// when no query is on. That format alone renders, with the query applied. A
-// query for a format with no readable asset changes nothing.
-function preferredVisualAssets(assets, queryFormat = null) {
-  if (queryFormat === 'iceberg') {
-    const icebergAssets = assets.filter(isLoadableIcebergAsset);
+// show the whole table, so they cannot show a filtered result. `query.format`
+// is the format of the table the reader queried, 'iceberg' or 'parquet', or
+// null when no query is on. That format alone renders, with the query applied.
+// A query for a format with no readable asset changes nothing.
+//
+// `query.icebergTarget` and `query.parquetTarget` name the table or file that
+// the data preview shows, by the URL the loaders read. When an asset matches,
+// the map draws that asset and no other, so the map and the preview show the
+// same data. A GeoParquet query on a file that no asset names, such as one
+// partition of a `partition:glob`, draws that file directly.
+function preferredVisualAssets(assets, query = {}) {
+  const { format = null, icebergTarget = null, parquetTarget = null } = query;
+  const icebergs = () => onlyTarget(assets.filter(isLoadableIcebergAsset), icebergTarget, icebergMetadataUrl);
+  const parquets = () => onlyTarget(assets.filter(isLoadableParquetAsset), parquetTarget, fetchableAssetHref);
+  if (format === 'iceberg') {
+    const icebergAssets = icebergs();
     if (icebergAssets.length > 0) {return { tileAssets: [], icebergAssets, parquetAssets: [] };}
-  } else if (queryFormat === 'parquet') {
-    const parquetAssets = assets.filter(isLoadableParquetAsset);
+  } else if (format === 'parquet') {
+    let parquetAssets = parquets();
+    const named = parquetAssets.some(asset => fetchableAssetHref(asset) === parquetTarget);
+    if (!named && parquetTarget && isHttpHref(parquetTarget)) {
+      parquetAssets = [{ href: parquetTarget, type: 'application/vnd.apache.parquet', roles: ['data'] }];
+    }
     if (parquetAssets.length > 0) {return { tileAssets: [], icebergAssets: [], parquetAssets };}
   }
   const tileAssets = preferredTileAssets(assets);
-  const icebergAssets = tileAssets.length > 0 ? [] : assets.filter(isLoadableIcebergAsset);
+  const icebergAssets = tileAssets.length > 0 ? [] : icebergs();
   // isLoadableParquetAsset, not isParquetAsset: the direct renderer downloads
   // one file, so a glob asset stays off the map and in the table preview.
-  const parquetAssets = tileAssets.length > 0 || icebergAssets.length > 0
-    ? []
-    : assets.filter(isLoadableParquetAsset);
+  const parquetAssets = tileAssets.length > 0 || icebergAssets.length > 0 ? [] : parquets();
   return { tileAssets, icebergAssets, parquetAssets };
 }
 
@@ -371,6 +389,10 @@ export default class StacMapLayer {
     // `_autoStac` is the STAC object when autoLoadVisualAssets chose the assets,
     // so a query can redraw with the assets the new priority picks.
     this._parquetConditions = [];
+    // The URLs of the table and the file that the data previews show. See
+    // preferredVisualAssets.
+    this._icebergTarget = null;
+    this._parquetTarget = null;
     this._renderedKind = 'none';
     this._lastQueried = null;
     // True from clearForQuery until the next setAssets, while the map holds no data.
@@ -477,7 +499,7 @@ export default class StacMapLayer {
 
   async autoLoadVisualAssets(stac) {
     if (!stac || typeof stac.getAssets !== 'function') {return;}
-    const { tileAssets, icebergAssets, parquetAssets } = preferredVisualAssets(stac.getAssets(), this._queryFormat());
+    const { tileAssets, icebergAssets, parquetAssets } = preferredVisualAssets(stac.getAssets(), this._query());
     const visualAssets = [tileAssets, icebergAssets, parquetAssets].find(list => list.length > 0) ?? [];
     if (visualAssets.length > 0) {
       this._autoStac = stac;
@@ -593,7 +615,7 @@ export default class StacMapLayer {
     // tile or Iceberg asset exists. At most one of the two lists is non-empty,
     // so one call handles whichever applies. A single call also keeps the
     // in-flight bookkeeping in one place: an empty list aborts every read.
-    const preferred = preferredVisualAssets(assets, this._queryFormat());
+    const preferred = preferredVisualAssets(assets, this._query());
     const { tileAssets, icebergAssets, parquetAssets } = preferred;
     this._renderedKind = renderKind(preferred);
     await this._addTileAssets(tileAssets, epoch);
@@ -987,17 +1009,24 @@ export default class StacMapLayer {
     return parquet ? 'parquet' : null;
   }
 
+  // The input to preferredVisualAssets.
+  _query() {
+    return { format: this._queryFormat(), icebergTarget: this._icebergTarget, parquetTarget: this._parquetTarget };
+  }
+
   // Draw what the query now asks for. `format` is the format whose query
   // changed. A query can change which asset type draws (tiles give way to a
   // table, and the tiles return when the query ends), and that needs a new
   // setAssets. A table that already draws takes the new rows in place.
-  async _onQueryChanged(format) {
+  async _onQueryChanged(format, { retarget = false } = {}) {
     const candidates = this._autoStac?.getAssets?.() ?? this.assets;
     if (!candidates?.length) {return;}
-    const next = renderKind(preferredVisualAssets(candidates, this._queryFormat()));
+    const next = renderKind(preferredVisualAssets(candidates, this._query()));
     // A GeoParquet read has no in-place refresh, so its query redraws. So does a
     // map that clearForQuery emptied.
-    if (this._clearedForQuery || next !== this._renderedKind || (format === 'parquet' && next === 'parquet')) {
+    // So does a draw of another table or file than the one on the map.
+    if (this._clearedForQuery || next !== this._renderedKind || (format === 'parquet' && next === 'parquet')
+      || (retarget && next === format)) {
       await this._redraw();
       return;
     }
@@ -1044,28 +1073,38 @@ export default class StacMapLayer {
   // layers, the style and the map position stay, so the rows swap without a
   // teardown. When the first draw is still running, the view is kept for the
   // draw that follows.
-  setIcebergView({ offset = 0, where = '', snapshotId = '' } = {}) {
+  //
+  // `url` is the metadata URL of the table that the preview shows. When the
+  // collection has more than one table, the map draws the same one.
+  setIcebergView({ offset = 0, where = '', snapshotId = '', url = null } = {}) {
     const nextOffset = Math.max(0, Number(offset) || 0);
     const nextWhere = typeof where === 'string' ? where.trim() : '';
     const nextSnapshot = snapshotId ? String(snapshotId) : '';
-    if (!this._clearedForQuery && nextOffset === this._icebergOffset && nextWhere === this._icebergWhere
+    const nextTarget = url || this._icebergTarget;
+    const retarget = nextTarget !== this._icebergTarget;
+    if (!this._clearedForQuery && !retarget && nextOffset === this._icebergOffset && nextWhere === this._icebergWhere
       && nextSnapshot === this._icebergSnapshotId) {
       return Promise.resolve();
     }
     this._icebergOffset = nextOffset;
     this._icebergWhere = nextWhere;
     this._icebergSnapshotId = nextSnapshot;
+    this._icebergTarget = nextTarget;
     if (this._icebergQueryActive()) {this._lastQueried = 'iceberg';}
-    return this._onQueryChanged('iceberg');
+    return this._onQueryChanged('iceberg', { retarget });
   }
 
   // The reader ran or cleared a query on a GeoParquet file. `conditions` are the
   // complete conditions of the query builder, and an empty list ends the query.
-  setParquetQuery(conditions = []) {
+  // `url` is the file that the preview read, so the map queries the same file.
+  setParquetQuery(conditions = [], url = null) {
     const next = completeConditions(conditions);
-    if (!this._clearedForQuery && conditionsKey(next) === conditionsKey(this._parquetConditions)) {
+    const nextTarget = url || this._parquetTarget;
+    if (!this._clearedForQuery && nextTarget === this._parquetTarget
+      && conditionsKey(next) === conditionsKey(this._parquetConditions)) {
       return Promise.resolve();
     }
+    this._parquetTarget = nextTarget;
     this._parquetConditions = next;
     if (next.length > 0) {this._lastQueried = 'parquet';}
     return this._onQueryChanged('parquet');
@@ -2019,7 +2058,7 @@ export default class StacMapLayer {
   }
 
   async readdAfterStyleChange() {
-    const { stac, children, assets, _activeGlStyle, _activeGlStyleBaseUrl } = this;
+    const { stac, children, assets, _activeGlStyle, _activeGlStyleBaseUrl, _autoStac } = this;
     // A basemap/style change may leave some of our sources and layers behind
     // (MapLibre's setStyle does not always wipe imperatively-added sources).
     // Tear them down through the removal helpers, which both delete the map
@@ -2040,7 +2079,12 @@ export default class StacMapLayer {
     // each application costs a full re-tessellation of every loaded geojson
     // tile, so paying it twice per basemap switch is worth avoiding.
     const appliedBefore = this._glStyleApplyCount;
-    if (assets) {
+    // Assets that autoLoadVisualAssets chose are only the format it preferred.
+    // Choose again from the whole collection, so a query can still swap tiles
+    // for a table after the basemap changes.
+    if (_autoStac) {
+      await this.autoLoadVisualAssets(_autoStac);
+    } else if (assets) {
       await this.setAssets(assets);
     } else if (stac) {
       await this.autoLoadVisualAssets(stac);
