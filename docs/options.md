@@ -517,9 +517,8 @@ The default is `"https://tiles.portolan-sdi.org"`. Set it to `null` to switch
 the feature off. The map then reads every PMTiles archive directly, which is
 the behavior of version 0.2.0 and earlier.
 
-The server serves vector tiles only. Collections that the map renders from
-COGs, Zarr stores or GeoParquet files do not use it, whatever this option
-holds.
+The server serves vector tiles only. A COG, a Zarr store and a GeoParquet file
+still render in the browser, whatever value this option has.
 
 The browser resolves a collection's archive URL to a tileset through the
 server's `lookup.json` document. It fetches that document once per session.
@@ -528,7 +527,8 @@ server does not serve falls back to the archive. See
 [tileServerFallbackToPmtiles](#tileserverfallbacktopmtiles).
 
 The browser does not use this server for a collection that declares its own
-TileJSON or XYZ tile asset. A publisher's own tile endpoint wins.
+TileJSON asset, or an asset with a `{z}/{x}/{y}` tile template. A publisher's
+own tile endpoint wins.
 
 **Example**, to use a tile server of your own:
 
