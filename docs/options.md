@@ -505,7 +505,9 @@ To clarify the behavior, please have a look at the following table:
 | true  | null     | client-side | none        |
 | false | null     | none        | none        |
 
+<!-- vale Portolan-Mechanics.Headings = NO -->
 ### tileServerUrl
+<!-- vale Portolan-Mechanics.Headings = YES -->
 
 The base URL of a central Portolan tile server. Portolan Browser renders a
 PMTiles collection through this server instead of reading the archive in the
@@ -521,8 +523,8 @@ holds.
 
 The browser resolves a collection's archive URL to a tileset through the
 server's `lookup.json` document. It fetches that document once per session.
-The server serves the catalogs in the Portolan registry. A collection the
-server does not hold falls back to the archive. See
+The server serves the catalogs in the Portolan registry. A collection that the
+server does not serve falls back to the archive. See
 [tileServerFallbackToPmtiles](#tileserverfallbacktopmtiles).
 
 The browser does not use this server for a collection that declares its own
@@ -538,21 +540,23 @@ The server must serve the same routes as `tiles.portolan-sdi.org`:
 `/lookup.json` with a `by_href` map, and
 `/vector/{tileset}/tilejson.json`.
 
+<!-- vale Portolan-Mechanics.Headings = NO -->
 ### tileServerFallbackToPmtiles
+<!-- vale Portolan-Mechanics.Headings = YES -->
 
 Whether the map reads a PMTiles archive directly when the tile server does not
 serve it. The default is `true`.
 
 The map falls back in these cases:
 
-- The server's lookup does not hold the archive URL.
+- The server's lookup has no entry for the archive URL.
 - The lookup or the TileJSON does not load.
 - The TileJSON declares no vector layers, which a raster tileset does.
-- The TileJSON names a different source archive than the asset does.
+- The TileJSON reports a different source archive than the asset.
 
 Set this to `false` to render only what the tile server serves. The map then
-reports a notice for a collection the server does not hold, and draws nothing
-for it. This suits a deployment that must not read from publishers' origins.
+reports a notice for a collection that the server does not serve, and draws
+nothing for it. This suits a deployment that must not read from publishers' origins.
 
 This option has no effect when [tileServerUrl](#tileserverurl) is `null`.
 
