@@ -79,6 +79,8 @@ The override order for the configuration is:
 - [Mapping](#mapping)
   - [buildTileUrlTemplate](#buildtileurltemplate)
   - [useTileLayerAsFallback](#usetilelayerasfallback)
+  - [tileServerUrl](#tileserverurl)
+  - [tileServerFallbackToPmtiles](#tileserverfallbacktopmtiles)
   - [displayPreview](#displaypreview)
   - [displayOverview](#displayoverview)
   - [displayPreviewsForChildren](#displaypreviewsforchildren)
@@ -502,6 +504,57 @@ To clarify the behavior, please have a look at the following table:
 | false | function | tile-server | none        |
 | true  | null     | client-side | none        |
 | false | null     | none        | none        |
+
+### tileServerUrl
+
+The base URL of a central Portolan tile server. Portolan Browser renders a
+PMTiles collection through this server instead of reading the archive in the
+browser.
+
+The default is `"https://tiles.portolan-sdi.org"`. Set it to `null` to switch
+the feature off. The map then reads every PMTiles archive directly, which is
+the behavior of version 0.2.0 and earlier.
+
+The server serves vector tiles only. Collections that the map renders from
+COGs, Zarr stores or GeoParquet files do not use it, whatever this option
+holds.
+
+The browser resolves a collection's archive URL to a tileset through the
+server's `lookup.json` document. It fetches that document once per session.
+The server serves the catalogs in the Portolan registry. A collection the
+server does not hold falls back to the archive. See
+[tileServerFallbackToPmtiles](#tileserverfallbacktopmtiles).
+
+The browser does not use this server for a collection that declares its own
+TileJSON or XYZ tile asset. A publisher's own tile endpoint wins.
+
+**Example**, to use a tile server of your own:
+
+```js
+tileServerUrl: "https://tiles.example.com",
+```
+
+The server must serve the same routes as `tiles.portolan-sdi.org`:
+`/lookup.json` with a `by_href` map, and
+`/vector/{tileset}/tilejson.json`.
+
+### tileServerFallbackToPmtiles
+
+Whether the map reads a PMTiles archive directly when the tile server does not
+serve it. The default is `true`.
+
+The map falls back in these cases:
+
+- The server's lookup does not hold the archive URL.
+- The lookup or the TileJSON does not load.
+- The TileJSON declares no vector layers, which a raster tileset does.
+- The TileJSON names a different source archive than the asset does.
+
+Set this to `false` to render only what the tile server serves. The map then
+reports a notice for a collection the server does not hold, and draws nothing
+for it. This suits a deployment that must not read from publishers' origins.
+
+This option has no effect when [tileServerUrl](#tileserverurl) is `null`.
 
 ### displayPreview
 

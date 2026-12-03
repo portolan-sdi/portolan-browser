@@ -35,6 +35,9 @@ export const VECTOR_NOTICE_ERROR = 'error';
 // draw. Calling that a load failure points the user at the network when the
 // problem is the declared CRS or the coordinates themselves.
 export const VECTOR_NOTICE_REPROJECTION = 'reprojection';
+// The central tile server does not serve this layer, and the direct PMTiles
+// fallback is switched off, so nothing was drawn for it.
+export const VECTOR_NOTICE_TILE_SERVER = 'tileServer';
 
 // Error code on a rejection that says the files a pattern names cannot be
 // reached from the browser: an href whose wildcard no item expands, or a
