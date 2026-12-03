@@ -173,6 +173,38 @@
     "descriptionWithTitle": "@:goToParent.description: {title}",
     "label": "Arriba"
   },
+  "iceberg": {
+    "dataPreview": "Vista previa de datos Iceberg",
+    "loadFailed": "No se pudieron cargar los datos Iceberg: {message}",
+    "pager": {
+      "next": "Siguientes {count} filas",
+      "previous": "Anteriores {count} filas"
+    },
+    "query": {
+      "clear": "Borrar",
+      "filteredBy": "Filtrado por",
+      "limit": "La tabla y el mapa muestran como máximo {limit} filas de una consulta. Usa los botones de página bajo la tabla para ver más.",
+      "snapshot": "Instantánea"
+    },
+    "rowRange": "Filas {from}–{to}",
+    "snapshots": {
+      "collection": "colección",
+      "committed": "Registrada",
+      "files": "Archivos",
+      "none": "Esta tabla no tiene instantáneas.",
+      "operation": "Operación",
+      "pinnedMismatch": "La colección indica la instantánea {id}, que no es la instantánea actual de la tabla.",
+      "query": "Consultar",
+      "rows": "Filas",
+      "snapshot": "Instantánea",
+      "tableCurrent": "actual de la tabla"
+    },
+    "tabs": {
+      "data": "Datos",
+      "snapshots": "Instantáneas",
+      "query": "Consulta"
+    }
+  },
   "in": "en {catalog}",
   "index": {
     "portolanRegistry": "Registro de Portolan",
@@ -249,6 +281,11 @@
     },
     "fit": "Encajar en la extensión",
     "focusHint": "Haz clic o toca el mapa para acercar y desplazar",
+    "iceberg": {
+      "loadError": "No se pudo cargar la tabla Iceberg para mostrarla.",
+      "noGeometry": "La tabla Iceberg no tiene ninguna columna de geometría ni de geografía, por lo que el navegador no puede colocarla en el mapa.",
+      "noGeometryInRows": "Ninguna de estas filas tiene geometría, por lo que el mapa no tiene nada que dibujar."
+    },
     "layers": {
       "base": "Capas base",
       "footprint": "Huella",
@@ -259,8 +296,16 @@
     "location": {
       "description": "Ve a tu ubicación"
     },
+    "noTiles": {
+      "geoparquet": "Se muestran {count} entidades del archivo GeoParquet. Añade un recurso PMTiles para una mejor visualización.",
+      "iceberg": "Se muestran las primeras {count} filas de la tabla Iceberg. Añade un recurso PMTiles para una mejor visualización.",
+      "icebergPage": "Se muestran las filas {from}–{to} de la tabla Iceberg. Añade un recurso PMTiles para una mejor visualización."
+    },
     "nobasemap": "No hay mapas base disponibles.",
     "nodata": "No hay información espacial en los metadatos.",
+    "snapshots": {
+      "title": "Instantánea de Iceberg"
+    },
     "styles": {
       "legend": "Leyenda",
       "select": "Seleccionar estilo del mapa"
@@ -326,6 +371,7 @@
     "loadingRows": "Cargando fila ({count})... | Cargando filas ({count})...",
     "networkError": "No se puede mostrar la vista previa: el acceso entre orígenes no está permitido o hay un error de red.",
     "pageRows": "Fila {from}–{to} de {total} | Filas {from}–{to} de {total}",
+    "parquetDataPreview": "Vista previa de datos Parquet",
     "partitionedData": "Datos particionados | Datos particionados ({count} archivo) | Datos particionados ({count} archivos)",
     "partitionPreview": "Vista previa de la única partición: {name}. | Vista previa de la primera de {count} particiones: {name}.",
     "partitionLoadedRowCount": "{loaded} de {total} fila en esta partición | {loaded} de {total} filas en esta partición",
@@ -558,5 +604,46 @@
   },
   "widgets": {
     "featured": "Destacados"
+  },
+  "query": {
+    "add": "Añadir condición",
+    "bboxPlaceholder": "oeste, sur, este, norte (lon/lat)",
+    "clear": "Borrar",
+    "column": "Columna",
+    "datePlaceholder": "2024-01-31",
+    "errors": {
+      "invalidBbox": "La condición {row} necesita un cuadro de cuatro números: oeste, sur, este, norte.",
+      "invalidDate": "La condición {row} necesita una fecha, como 2024-01-31.",
+      "invalidNumber": "La condición {row} necesita un número."
+    },
+    "false": "falso",
+    "help": "Muestra las filas que cumplen todas estas condiciones.",
+    "matchingRows": "{count} fila coincidente | {count} filas coincidentes",
+    "matchingRowsCapped": "Primeras {count} filas coincidentes",
+    "noColumns": "Esta tabla no tiene columnas que una consulta pueda filtrar.",
+    "numberPlaceholder": "10",
+    "operator": "Operador",
+    "operators": {
+      "contains": "contiene",
+      "eq": "es",
+      "geoContains": "contiene el cuadro",
+      "gt": "es mayor que",
+      "gte": "es al menos",
+      "intersects": "interseca el cuadro",
+      "isNull": "está vacío",
+      "lt": "es menor que",
+      "lte": "es como máximo",
+      "ne": "no es",
+      "notNull": "no está vacío",
+      "starts": "empieza por",
+      "within": "está dentro del cuadro"
+    },
+    "overridesTiles": "El mapa muestra el resultado de esta consulta. No muestra los PMTiles hasta que borres la consulta.",
+    "remove": "Quitar condición",
+    "run": "Ejecutar consulta",
+    "textPlaceholder": "texto",
+    "toggle": "Filtrar filas",
+    "true": "verdadero",
+    "value": "Valor"
   }
 }

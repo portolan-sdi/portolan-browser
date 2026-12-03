@@ -2,7 +2,8 @@
   <div :class="{cc: true, [cssStacType]: true, empty: !hasCatalogs && !hasItems}" :key="data.id">
     <section v-if="isCollection" class="hero-map">
       <MapView
-        ref="mapView" :stac="data" v-bind="mapData" @changed="dataChanged"
+        ref="mapView" :stac="data" v-bind="mapData" :icebergSnapshots="icebergSnapshots"
+        @select-snapshot="selectIcebergSnapshot" @changed="dataChanged"
         @empty="handleEmptyMap" popover
         hideFootprint
       />
@@ -43,7 +44,18 @@
         </section>
         <Assets v-if="hasAssets" :assets="assets" :shown="selectedReferences" @show-asset="showAsset" />
         <Assets v-if="hasItemAssets && !hasItems" :assets="itemAssets" :definition="true" />
-        <ParquetViewer v-if="hasAssets" :assets="assets" @zoom-to-bbox="zoomToBbox" @highlight-bbox="highlightBbox" />
+        <div class="data-previews">
+          <ParquetViewer
+            v-if="hasAssets" :assets="assets" @zoom-to-bbox="zoomToBbox" @highlight-bbox="highlightBbox"
+            @query-change="setParquetQuery" @query-start="clearMapForQuery"
+            @query-failed="restoreMapAfterQuery"
+          />
+          <IcebergViewer
+            v-if="hasAssets" ref="icebergViewer" :assets="assets" @zoom-to-bbox="zoomToBbox"
+            @highlight-bbox="highlightBbox" @page-change="setIcebergView" @query-start="clearMapForQuery" @query-failed="restoreMapAfterQuery"
+            @snapshots-change="icebergSnapshots = $event"
+          />
+        </div>
         <Providers v-if="providers" :providers="providers" />
         <MetadataGroups class="mb-4" :type="data.type" :data="data" :ignoreFields="ignoredMetadataFields" />
         <LinkList v-if="linkPosition === 'right'" :title="$t('additionalResources')" :links="additionalLinks" />
@@ -117,6 +129,7 @@ export default defineComponent({
     Providers: defineAsyncComponent(() => import('../components/Providers.vue')),
     ReadMore,
     Thumbnails: defineAsyncComponent(() => import('../components/Thumbnails.vue')),
+    IcebergViewer: defineAsyncComponent(() => import('../components/IcebergViewer.vue')),
     ParquetViewer: defineAsyncComponent(() => import('../components/ParquetViewer.vue'))
   },
   mixins: [
@@ -127,6 +140,8 @@ export default defineComponent({
   data() {
     return {
       thumbnailOpen: false,
+      // The snapshots of the Iceberg table in the data preview, for the map's picker.
+      icebergSnapshots: null,
       filters: {},
       loadingCollections: null,
       isSearchingCollections: false,
@@ -350,6 +365,25 @@ export default defineComponent({
         this.$refs.mapView.zoomToBbox(bbox, crs, crsDefinition);
       }
     },
+    clearMapForQuery() {
+      this.$refs.mapView?.clearForQuery?.();
+    },
+    restoreMapAfterQuery() {
+      this.$refs.mapView?.restoreAfterQuery?.();
+    },
+    selectIcebergSnapshot(id) {
+      this.$refs.icebergViewer?.selectSnapshot?.(id);
+    },
+    setIcebergView(view) {
+      if (this.$refs.mapView?.setIcebergView) {
+        this.$refs.mapView.setIcebergView(view);
+      }
+    },
+    setParquetQuery(query) {
+      if (this.$refs.mapView?.setParquetQuery) {
+        this.$refs.mapView.setParquetQuery(query);
+      }
+    },
     highlightBbox({ bbox, crs, crsDefinition }) {
       if (this.$refs.mapView?.highlightBbox) {
         this.$refs.mapView.highlightBbox(bbox, crs, crsDefinition);
@@ -394,7 +428,8 @@ export default defineComponent({
     // The notice sits at the top left of the map, which the site header
     // covers in the hero layout. Push it down by the same offset, or the
     // reason a layer does not draw never reaches the screen.
-    .map-textcontrol {
+    .map-textcontrol,
+    .map-snapshotpicker {
       top: 160px;
     }
   }
@@ -414,6 +449,31 @@ export default defineComponent({
 
       > section {
         break-inside: avoid;
+      }
+
+      // A data preview stays in the second column. Multi-column layout balances
+      // its columns by height, so expanding an asset used to push the preview
+      // from under the assets into the other column. A grid pins it. Only a
+      // collection with a preview takes this layout. The others keep the two
+      // balanced columns, because a grid would leave their second column empty.
+      &:has(> .data-previews > section) {
+        column-count: auto;
+        display: grid;
+        grid-template-columns: repeat(2, minmax(0, 1fr));
+        column-gap: 1rem;
+        row-gap: 0;
+        align-items: start;
+
+        > * {
+          grid-column: 1;
+        }
+
+        // Spans more rows than the column holds, so the preview sits beside
+        // all of them. Empty rows are zero tall, and row-gap is 0 to keep them so.
+        > .data-previews {
+          grid-column: 2;
+          grid-row: 1 / span 20;
+        }
       }
     }
   }
