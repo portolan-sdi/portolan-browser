@@ -268,6 +268,7 @@
     "vectorFallback": {
       "loadError": "No se pudieron cargar los datos GeoParquet para mostrarlos.",
       "reprojectionFailed": "No se pudo colocar ninguna entidad en el mapa. El archivo declara {crs}, pero sus coordenadas están fuera de ese sistema; el CRS declarado puede no corresponder a los datos.",
+      "tileServer": "El servidor de teselas no sirve esta capa y el acceso directo al archivo está desactivado, por lo que no aparece en el mapa.",
       "tooBig": "El archivo GeoParquet es demasiado grande para cargarlo en el mapa ({size} MB, límite {maxSize} MB).",
       "tooLarge": "Los datos GeoParquet tienen {count} entidades, demasiadas para mostrarlas directamente en el mapa (límite: {max})."
     },

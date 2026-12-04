@@ -12,13 +12,15 @@ const MAPTERHORN_HILLSHADE_ID = 'mapterhorn-hillshade';
 
 export default {
   computed: {
-    ...mapState(['buildTileUrlTemplate', 'crossOriginMedia', 'displayGeoTiffByDefault', 'displayPreview', 'displayOverview', 'getMapSourceOptions', 'useTileLayerAsFallback', 'uiLanguage']),
+    ...mapState(['buildTileUrlTemplate', 'crossOriginMedia', 'displayGeoTiffByDefault', 'displayPreview', 'displayOverview', 'getMapSourceOptions', 'useTileLayerAsFallback', 'uiLanguage', 'tileServerUrl', 'tileServerFallbackToPmtiles']),
     stacLayerOptions() {
       return {
         displayPreview: this.displayPreview,
         displayOverview: this.displayOverview,
         displayGeoTiffByDefault: this.displayGeoTiffByDefault,
         crossOriginMedia: this.crossOriginMedia,
+        tileServerUrl: this.tileServerUrl,
+        tileServerFallbackToPmtiles: this.tileServerFallbackToPmtiles,
       };
     },
     hasBasemap() {
