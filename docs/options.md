@@ -543,8 +543,8 @@ tileServerUrl: "https://tiles.example.com",
 ```
 
 The server must serve the same routes as `tiles.portolan-sdi.org`:
-`/lookup.json` with a `by_href` map, `/lookup/{prefix}.json` with the same
-shape for one shard, and `/vector/{tileset}/tilejson.json`. A server without
+`/lookup.json` with a `by_href` map, `/lookup/{prefix}.json` with a `by_href`
+map for one shard, and `/vector/{tileset}/tilejson.json`. A server without
 the shard route still works, because the browser then reads `/lookup.json`.
 
 <!-- vale Portolan-Mechanics.Headings = NO -->
