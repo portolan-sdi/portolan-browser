@@ -12,23 +12,59 @@ function trimSlash(url) {
   return String(url || '').replace(/\/+$/, '');
 }
 
-// The lookup document's URL. Kept as one function because the service plans to
-// shard the href index into small per-prefix files, which changes only this.
+// The whole-index lookup document. The service also shards this index, and
+// `shardUrl` addresses one shard. This client reads a shard when it can and
+// keeps the whole document as the fallback.
 export function lookupUrl(baseUrl) {
   return `${trimSlash(baseUrl)}/lookup.json`;
+}
+
+// One shard of the href index. `prefix` is 2 lowercase hex characters.
+export function shardUrl(baseUrl, prefix) {
+  return `${trimSlash(baseUrl)}/lookup/${prefix}.json`;
 }
 
 export function tilejsonUrl(baseUrl, tilesetId) {
   return `${trimSlash(baseUrl)}/vector/${tilesetId}/tilejson.json`;
 }
 
-// One in-flight promise per base URL, shared by every caller. A map view adds
-// several assets at once, and they must not each fetch the lookup. A failure
-// resolves to null and stays cached, so an unreachable service costs one
-// request per session instead of one per layer.
+// The shard that holds an archive URL: the first 2 lowercase hex characters
+// of the SHA-256 digest of the URL's UTF-8 bytes, hashed exactly as the
+// lookup document stores it.
+//
+// Returns null where the Web Crypto digest is unavailable. `crypto.subtle`
+// needs a secure context, so a deployment served over plain HTTP has none.
+// The caller then reads the whole lookup document instead.
+export async function shardPrefix(href) {
+  const subtle = globalThis.crypto && globalThis.crypto.subtle;
+  if (!subtle || typeof TextEncoder === 'undefined') {
+    return null;
+  }
+  try {
+    const bytes = new TextEncoder().encode(href);
+    const digest = await subtle.digest('SHA-256', bytes);
+    const first = new Uint8Array(digest)[0];
+    return first.toString(16).padStart(2, '0');
+  }
+  catch (err) {
+    console.warn('Tile server shard prefix unavailable', err);
+    return null;
+  }
+}
+
+// Archives whose tiles the service accepted but could not then serve. The
+// TileJSON resolves and the source is added, so only a tile request shows the
+// fault. The map layer records the archive here and rebuilds, and this module
+// then reports no tileset for it, which sends the rebuild to the archive.
+const unusableArchives = new Set();
+
+// One in-flight promise per document, shared by every caller. A map view adds
+// several assets at once, and they must not each fetch the same index. A
+// failure resolves to null and stays cached, so an unreachable service costs
+// one request per session instead of one per layer.
 const lookupCache = new Map();
 
-async function fetchLookup(url, fetchImpl) {
+async function fetchByHref(url, fetchImpl) {
   try {
     const res = await fetchImpl(url);
     if (!res.ok) {
@@ -47,16 +83,50 @@ async function fetchLookup(url, fetchImpl) {
   }
 }
 
-export function loadLookup(baseUrl, fetchImpl = fetch) {
-  const key = trimSlash(baseUrl);
+function cached(key, make) {
   if (!lookupCache.has(key)) {
-    lookupCache.set(key, fetchLookup(lookupUrl(key), fetchImpl));
+    lookupCache.set(key, make());
   }
   return lookupCache.get(key);
 }
 
+export function loadLookup(baseUrl, fetchImpl = fetch) {
+  const key = trimSlash(baseUrl);
+  return cached(key, () => fetchByHref(lookupUrl(key), fetchImpl));
+}
+
+export function loadShard(baseUrl, prefix, fetchImpl = fetch) {
+  const base = trimSlash(baseUrl);
+  return cached(`${base}|${prefix}`, () => fetchByHref(shardUrl(base, prefix), fetchImpl));
+}
+
 export function resetLookupCache() {
   lookupCache.clear();
+  unusableArchives.clear();
+}
+
+export function markTileServerUnusable(href) {
+  if (typeof href === 'string' && href.length > 0) {
+    unusableArchives.add(href);
+  }
+}
+
+export function isTileServerUnusable(href) {
+  return unusableArchives.has(href);
+}
+
+// The href index that covers one archive URL. A shard is authoritative for
+// its own prefix, so an href the shard does not list is an href the service
+// does not hold. The whole document is read only where a shard cannot be.
+async function loadHrefIndex(baseUrl, href, fetchImpl) {
+  const prefix = await shardPrefix(href);
+  if (prefix) {
+    const shard = await loadShard(baseUrl, prefix, fetchImpl);
+    if (shard) {
+      return shard;
+    }
+  }
+  return loadLookup(baseUrl, fetchImpl);
 }
 
 // The tileset ID for an archive URL, or null when the service does not hold
@@ -64,10 +134,10 @@ export function resetLookupCache() {
 // takes the first, because the caller resolves one asset at a time and each
 // asset is one archive.
 export async function resolveTileset(baseUrl, href, fetchImpl = fetch) {
-  if (!baseUrl || !href) {
+  if (!baseUrl || !href || isTileServerUnusable(href)) {
     return null;
   }
-  const byHref = await loadLookup(baseUrl, fetchImpl);
+  const byHref = await loadHrefIndex(baseUrl, href, fetchImpl);
   if (!byHref) {
     return null;
   }

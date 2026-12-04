@@ -521,7 +521,13 @@ The server serves vector tiles only. A COG, a Zarr store and a GeoParquet file
 still render in the browser, whatever value this option has.
 
 The browser resolves a collection's archive URL to a tileset through the
-server's `lookup.json` document. It fetches that document once per session.
+server's href index. It reads one shard of that index, at
+`/lookup/{prefix}.json`. The prefix is the first 2 hex characters of the
+SHA-256 digest of the archive URL. A shard is small, so this costs much less
+than the whole index. The browser reads the whole `/lookup.json` document
+instead where it cannot compute the prefix. A page served over plain HTTP is
+such a case, because the Web Crypto digest needs a secure context.
+
 The server serves the catalogs in the Portolan registry. A collection that the
 server does not serve falls back to the archive. See
 [tileServerFallbackToPmtiles](#tileserverfallbacktopmtiles).
@@ -537,8 +543,9 @@ tileServerUrl: "https://tiles.example.com",
 ```
 
 The server must serve the same routes as `tiles.portolan-sdi.org`:
-`/lookup.json` with a `by_href` map, and
-`/vector/{tileset}/tilejson.json`.
+`/lookup.json` with a `by_href` map, `/lookup/{prefix}.json` with the same
+shape for one shard, and `/vector/{tileset}/tilejson.json`. A server without
+the shard route still works, because the browser then reads `/lookup.json`.
 
 <!-- vale Portolan-Mechanics.Headings = NO -->
 ### tileServerFallbackToPmtiles
@@ -553,6 +560,11 @@ The map falls back in these cases:
 - The lookup or the TileJSON does not load.
 - The TileJSON declares no vector layers, which a raster tileset does.
 - The TileJSON reports a different source archive than the asset.
+- The server resolves the archive but then fails to serve its tiles.
+
+The last case needs a reload of the layer. The browser commits to the server
+before it requests a tile, so only a tile request shows this fault. The
+browser then rebuilds the layer from the archive and applies the style again.
 
 Set this to `false` to render only what the tile server serves. The map then
 reports a notice for a collection that the server does not serve, and draws

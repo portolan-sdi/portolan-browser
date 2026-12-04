@@ -6,6 +6,7 @@ import {
   tilejsonUrl,
   loadVectorTilejson,
   tilejsonLayerNames,
+  markTileServerUnusable,
 } from '../../utils/tileServer.js';
 import {
   resolveRenders, makeRenderTileLoader, renderFromClassification,
@@ -303,6 +304,10 @@ export default class StacMapLayer {
     // map keeps the archive URL a collection's style refers to, on both the
     // tile-server path and the direct PMTiles path.
     this._sourceArchiveHref = {};
+    // Source ids the central tile server serves, and the one map listener
+    // that watches them for tile errors. See _watchTileServerErrors.
+    this._tileServerSourceIds = new Set();
+    this._tileServerErrorHandler = null;
     // sourceId -> the layer ids currently on the map for it. Ownership is
     // explicit because style-authored ids follow no naming convention of ours.
     this._overlayLayerIdsBySource = new Map();
@@ -937,8 +942,44 @@ export default class StacMapLayer {
 
     this._addOverlaySource(sourceId, spec);
     this._sourceArchiveHref[sourceId] = href;
+    this._tileServerSourceIds.add(sourceId);
+    this._watchTileServerErrors();
     this._addDefaultVectorLayers(sourceId, tilejsonLayerNames(doc));
     return true;
+  }
+
+  // Fall back to the archive when the service resolves an archive but cannot
+  // then serve its tiles. The lookup and the TileJSON come from the CDN's
+  // static documents, and the tiles come from the gateway, so the gateway
+  // alone can fail after this layer commits to the tile-server path. MapLibre
+  // reports that as a source error, which is the only signal of it.
+  //
+  // One listener serves every tile-server source. It records the archive as
+  // unusable and rebuilds. The rebuild resolves no tileset for that archive,
+  // so it reads the archive directly, and it re-applies the active style.
+  _watchTileServerErrors() {
+    if (this._tileServerErrorHandler) {
+      return;
+    }
+    this._tileServerErrorHandler = event => {
+      const sourceId = event && event.sourceId;
+      if (!sourceId || !this._tileServerSourceIds.has(sourceId)) {
+        return;
+      }
+      const href = this._sourceArchiveHref[sourceId];
+      if (!href || !this._pmtilesFallbackAllowed()) {
+        return;
+      }
+      // Drop the source first. Every later tile error for it is the same
+      // fault, and a rebuild for each one would restart the map repeatedly.
+      this._tileServerSourceIds.delete(sourceId);
+      markTileServerUnusable(href);
+      console.warn('Tile server cannot serve tiles, reading the archive', href, event && event.error);
+      this.readdAfterStyleChange().catch(err => {
+        console.warn('Fallback to the archive failed', href, err);
+      });
+    };
+    this.map.on('error', this._tileServerErrorHandler);
   }
 
   async _addTileJsonSource(url, sourceId, epoch) {
@@ -1788,6 +1829,10 @@ export default class StacMapLayer {
       try { this.map?.off?.('zoomend', this._zarrZoomHandler); } catch { /* map already gone */ }
       this._zarrZoomHandler = null;
     }
+    if (this._tileServerErrorHandler) {
+      try { this.map?.off?.('error', this._tileServerErrorHandler); } catch { /* map already gone */ }
+      this._tileServerErrorHandler = null;
+    }
     // The instance is done for: nothing will read these bytes, so stop paying
     // for them, and release the decoded FeatureCollections.
     this._abortInflightParquet();
@@ -2027,6 +2072,7 @@ export default class StacMapLayer {
     // map keeps the archive URL a collection's style refers to, on both the
     // tile-server path and the direct PMTiles path.
     this._sourceArchiveHref = {};
+    this._tileServerSourceIds.clear();
   }
 
   _clearOverlayLayers() {

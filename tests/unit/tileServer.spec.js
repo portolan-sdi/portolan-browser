@@ -7,6 +7,10 @@ import {
   resolveTileset,
   loadVectorTilejson,
   tilejsonLayerNames,
+  shardUrl,
+  shardPrefix,
+  markTileServerUnusable,
+  isTileServerUnusable,
 } from '../../src/utils/tileServer.js';
 
 const BASE = 'https://tiles.portolan-sdi.org';
@@ -204,6 +208,93 @@ describe('tileServer', () => {
     it('returns an empty array for a doc with no vector_layers', () => {
       expect(tilejsonLayerNames({})).toEqual([]);
       expect(tilejsonLayerNames(null)).toEqual([]);
+    });
+  });
+  describe('sharded href index', () => {
+    const HREF = 'https://example.com/a.pmtiles';
+    // Verified against an independent SHA-256 of the same bytes.
+    const PREFIX = '5e';
+
+    it('builds a shard url from a 2 hex character prefix', () => {
+      expect(shardUrl(BASE, '0f')).toBe(`${BASE}/lookup/0f.json`);
+      expect(shardUrl(`${BASE}/`, 'ff')).toBe(`${BASE}/lookup/ff.json`);
+    });
+
+    it('hashes the href to its shard prefix', async () => {
+      expect(await shardPrefix(HREF)).toBe(PREFIX);
+      expect(await shardPrefix('https://example.com/b.pmtiles')).toBe('98');
+    });
+
+    it('reads the shard, not the whole lookup document', async () => {
+      const fetchImpl = vi.fn(url => {
+        if (url === shardUrl(BASE, PREFIX)) {
+          return okJson({ by_href: { [HREF]: ['cat/a'] } });
+        }
+        return notOk();
+      });
+      expect(await resolveTileset(BASE, HREF, fetchImpl)).toBe('cat/a');
+      const asked = fetchImpl.mock.calls.map(c => c[0]);
+      expect(asked).toContain(shardUrl(BASE, PREFIX));
+      expect(asked).not.toContain(lookupUrl(BASE));
+    });
+
+    it('treats the shard as authoritative for its own prefix', async () => {
+      // The shard loads and does not list the href. The service does not hold
+      // the archive, so the whole document must not be read as a second try.
+      const fetchImpl = vi.fn(url => {
+        if (url === shardUrl(BASE, PREFIX)) {
+          return okJson({ by_href: {} });
+        }
+        return okJson({ by_href: { [HREF]: ['cat/a'] } });
+      });
+      expect(await resolveTileset(BASE, HREF, fetchImpl)).toBeNull();
+      expect(fetchImpl.mock.calls.map(c => c[0])).not.toContain(lookupUrl(BASE));
+    });
+
+    it('falls back to the whole document when the shard does not load', async () => {
+      const fetchImpl = vi.fn(url => {
+        if (url === shardUrl(BASE, PREFIX)) {
+          return notOk();
+        }
+        return okJson({ by_href: { [HREF]: ['cat/a'] } });
+      });
+      expect(await resolveTileset(BASE, HREF, fetchImpl)).toBe('cat/a');
+      expect(fetchImpl.mock.calls.map(c => c[0])).toContain(lookupUrl(BASE));
+    });
+
+    it('fetches one shard once for several assets', async () => {
+      const fetchImpl = vi.fn(() => okJson({ by_href: { [HREF]: ['cat/a'] } }));
+      await Promise.all([
+        resolveTileset(BASE, HREF, fetchImpl),
+        resolveTileset(BASE, HREF, fetchImpl),
+      ]);
+      expect(fetchImpl).toHaveBeenCalledTimes(1);
+    });
+  });
+
+  describe('archives the service cannot serve', () => {
+    const HREF = 'https://example.com/a.pmtiles';
+
+    it('reports nothing for an archive marked unusable', async () => {
+      const fetchImpl = vi.fn(() => okJson({ by_href: { [HREF]: ['cat/a'] } }));
+      expect(await resolveTileset(BASE, HREF, fetchImpl)).toBe('cat/a');
+
+      markTileServerUnusable(HREF);
+      expect(isTileServerUnusable(HREF)).toBe(true);
+      expect(await resolveTileset(BASE, HREF, fetchImpl)).toBeNull();
+    });
+
+    it('leaves other archives alone', async () => {
+      const other = 'https://example.com/b.pmtiles';
+      const fetchImpl = vi.fn(() => okJson({ by_href: { [other]: ['cat/b'] } }));
+      markTileServerUnusable(HREF);
+      expect(await resolveTileset(BASE, other, fetchImpl)).toBe('cat/b');
+    });
+
+    it('clears the marks on reset', () => {
+      markTileServerUnusable(HREF);
+      resetLookupCache();
+      expect(isTileServerUnusable(HREF)).toBe(false);
     });
   });
 });
