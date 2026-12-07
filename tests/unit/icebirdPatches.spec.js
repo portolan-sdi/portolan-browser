@@ -28,7 +28,7 @@ describe('patchedResolver', () => {
   })
 
   it('lists the patches that README.md documents', () => {
-    expect(ICEBIRD_PATCHES.map(p => p.name)).toEqual(['rebase-location', 'short-reads', 'avro-deflate'])
+    expect(ICEBIRD_PATCHES.map(p => p.name)).toEqual(['rebase-location', 'short-reads'])
   })
 })
 

@@ -6,7 +6,6 @@
 // steps. iceberg.js gets its resolver from `patchedResolver` and from no
 // other place.
 
-import { avroSafeResolver } from './avroDeflate.js';
 import { locationPrefix, rebasedResolver } from './rebaseLocation.js';
 import { verifiedResolver } from './shortReads.js';
 
@@ -23,7 +22,6 @@ export { locationPrefix };
 export const ICEBIRD_PATCHES = Object.freeze([
   { name: 'rebase-location', wrap: (base, rebase) => rebasedResolver(base, rebase) },
   { name: 'short-reads', wrap: base => verifiedResolver(base) },
-  { name: 'avro-deflate', wrap: base => avroSafeResolver(base) },
 ]);
 
 /**

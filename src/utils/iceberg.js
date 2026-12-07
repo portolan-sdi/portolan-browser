@@ -150,7 +150,7 @@ function pinnedSnapshot(metadata, declared) {
 }
 
 // Split the metadata URL, build the resolver and read the table metadata. Both
-// loaders start here, so they address the table and handle Avro the same way.
+// loaders start here, so they address and read the table the same way.
 async function openTable(url, signal) {
   const location = splitMetadataUrl(url);
   if (!location) {
