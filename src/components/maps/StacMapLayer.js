@@ -2,6 +2,13 @@ import { STACReference } from 'stac-js';
 import { PMTiles, SharedPromiseCache } from 'pmtiles';
 import { pmtilesProtocol } from './MapMixin.js';
 import {
+  resolveTileset,
+  tilejsonUrl,
+  loadVectorTilejson,
+  tilejsonLayerNames,
+  markTileServerUnusable,
+} from '../../utils/tileServer.js';
+import {
   resolveRenders, makeRenderTileLoader, renderFromClassification,
   classificationClasses, discreteLegend, assetBands, synthesizeRgbRender, canInheritRender,
   withAssetEmptiness,
@@ -30,6 +37,7 @@ import {
   MAX_MAP_PARQUET_BYTES,
   VECTOR_NOTICE_ERROR,
   VECTOR_NOTICE_REPROJECTION,
+  VECTOR_NOTICE_TILE_SERVER,
   VECTOR_NOTICE_TOO_BIG,
   VECTOR_NOTICE_TOO_LARGE,
 } from '../../utils/parquetShared.js';
@@ -290,6 +298,16 @@ export default class StacMapLayer {
     this._overlayLayerIds = [];
     this._overlaySourceIds = [];
     this._overlayAssetMeta = [];
+    // source id -> the PMTiles archive URL the source stands for. A
+    // tile-server source carries a TileJSON URL, not a `pmtiles://` one, so
+    // the style matcher in applyGlStyle cannot find it by its own URL. This
+    // map keeps the archive URL a collection's style refers to, on both the
+    // tile-server path and the direct PMTiles path.
+    this._sourceArchiveHref = {};
+    // Source ids the central tile server serves, and the one map listener
+    // that watches them for tile errors. See _watchTileServerErrors.
+    this._tileServerSourceIds = new Set();
+    this._tileServerErrorHandler = null;
     // sourceId -> the layer ids currently on the map for it. Ownership is
     // explicit because style-authored ids follow no naming convention of ours.
     this._overlayLayerIdsBySource = new Map();
@@ -840,23 +858,139 @@ export default class StacMapLayer {
         } else if (isXyzVectorAsset(asset)) {
           this._addXyzVectorSource(url, sourceId, asset);
         } else if (isPmtilesAsset(asset)) {
-          const pm = new PMTiles(url, sharedCache);
-          pmtilesProtocol.add(pm);
+          // Try the central tile server first. It serves the same tiles from a
+          // CDN and needs no archive header or directory read, so the happy
+          // path drops two serial round trips to the publisher's origin.
           // eslint-disable-next-line no-await-in-loop -- see above
-          const header = await pm.getHeader();
+          const served = await this._addTileServerSource(url, sourceId, epoch);
           if (epoch !== this._overlayEpoch) {return;}
 
-          if (header.tileType === 1) {
+          if (!served) {
+            if (!this._pmtilesFallbackAllowed()) {
+              this._postNotice({ reason: VECTOR_NOTICE_TILE_SERVER });
+              continue;
+            }
+            const pm = new PMTiles(url, sharedCache);
+            pmtilesProtocol.add(pm);
             // eslint-disable-next-line no-await-in-loop -- see above
-            await this._addVectorPmtiles(pm, url, sourceId, epoch);
-          } else {
-            this._addRasterPmtiles(url, sourceId);
+            const header = await pm.getHeader();
+            if (epoch !== this._overlayEpoch) {return;}
+
+            if (header.tileType === 1) {
+              // eslint-disable-next-line no-await-in-loop -- see above
+              await this._addVectorPmtiles(pm, url, sourceId, epoch);
+            } else {
+              this._addRasterPmtiles(url, sourceId);
+            }
           }
         }
       } catch (err) {
         console.warn('Failed to add tile asset', url, err);
       }
     }
+  }
+
+  // Whether a tile-server miss may fall back to reading the archive directly.
+  // Default true: a fallback is not an error the reader needs to see.
+  _pmtilesFallbackAllowed() {
+    return this.options.tileServerFallbackToPmtiles !== false;
+  }
+
+  // Add a vector source served by the central tile server, for the PMTiles
+  // archive at `href`. Returns true when it added one.
+  //
+  // Returns false, so the caller takes the direct PMTiles path, when the
+  // feature is off, when the service does not hold the archive, when the
+  // TileJSON does not load, or when the TileJSON carries no `vector_layers`.
+  // That last case is also the raster guard: a raster tileset declares no
+  // vector layers, and this stack needs the layer names to build its default
+  // layers.
+  async _addTileServerSource(href, sourceId, epoch) {
+    const baseUrl = this.options.tileServerUrl;
+    if (!baseUrl || !href) {
+      return false;
+    }
+
+    const tilesetId = await resolveTileset(baseUrl, href);
+    if (epoch !== this._overlayEpoch || !tilesetId) {
+      return false;
+    }
+
+    const url = tilejsonUrl(baseUrl, tilesetId);
+    const doc = await loadVectorTilejson(url);
+    if (epoch !== this._overlayEpoch || !doc) {
+      return false;
+    }
+
+    // The document names the archive it came from. A mismatch means the
+    // lookup and the tileset disagree, so leave the tiles alone and read the
+    // archive directly.
+    const declared = doc['portolan:source'];
+    if (typeof declared === 'string' && declared !== href) {
+      console.warn('Tile server tileset reports a different source', url, declared);
+      return false;
+    }
+
+    // Inline the document we already hold instead of handing MapLibre the
+    // TileJSON url. Given a url, MapLibre fetches the same document a second
+    // time, which costs a round trip per layer before the first tile.
+    const spec = { type: 'vector', tiles: doc.tiles };
+    if (typeof doc.minzoom === 'number') {spec.minzoom = doc.minzoom;}
+    if (typeof doc.maxzoom === 'number') {spec.maxzoom = doc.maxzoom;}
+    if (Array.isArray(doc.bounds) && doc.bounds.length === 4) {spec.bounds = doc.bounds;}
+    if (typeof doc.attribution === 'string') {spec.attribution = doc.attribution;}
+
+    this._addOverlaySource(sourceId, spec);
+    this._sourceArchiveHref[sourceId] = href;
+    this._tileServerSourceIds.add(sourceId);
+    // Add the layers before the watcher. The source draws nothing until its
+    // layers land, so that step must not sit behind anything that can throw.
+    this._addDefaultVectorLayers(sourceId, tilejsonLayerNames(doc));
+    this._watchTileServerErrors();
+    return true;
+  }
+
+  // Fall back to the archive when the service resolves an archive but cannot
+  // then serve its tiles. The lookup and the TileJSON come from the CDN's
+  // static documents, and the tiles come from the gateway, so the gateway
+  // alone can fail after this layer commits to the tile-server path. MapLibre
+  // reports that as a source error, which is the only signal of it.
+  //
+  // One listener serves every tile-server source. It records the archive as
+  // unusable and rebuilds. The rebuild resolves no tileset for that archive,
+  // so it reads the archive directly, and it re-applies the active style.
+  _watchTileServerErrors() {
+    // `typeof` rather than truthiness, to match the Zarr zoom listener: a map
+    // object without `on` must not throw here and strand the layers above.
+    if (this._tileServerErrorHandler || typeof this.map?.on !== 'function') {
+      return;
+    }
+    this._tileServerErrorHandler = event => {
+      const sourceId = event && event.sourceId;
+      if (!sourceId || !this._tileServerSourceIds.has(sourceId)) {
+        return;
+      }
+      const href = this._sourceArchiveHref[sourceId];
+      if (!href) {
+        return;
+      }
+      if (!this._pmtilesFallbackAllowed()) {
+        // The reader chose the service alone. Report the failure rather than
+        // leave an empty map, which is what the option documents.
+        this._tileServerSourceIds.delete(sourceId);
+        this._postNotice({ reason: VECTOR_NOTICE_TILE_SERVER });
+        return;
+      }
+      // Drop the source first. Every later tile error for it is the same
+      // fault, and a rebuild for each one would restart the map repeatedly.
+      this._tileServerSourceIds.delete(sourceId);
+      markTileServerUnusable(href);
+      console.warn('Tile server cannot serve tiles, reading the archive', href, event && event.error);
+      this.readdAfterStyleChange().catch(err => {
+        console.warn('Fallback to the archive failed', href, err);
+      });
+    };
+    this.map.on('error', this._tileServerErrorHandler);
   }
 
   async _addTileJsonSource(url, sourceId, epoch) {
@@ -893,6 +1027,7 @@ export default class StacMapLayer {
       type: 'vector',
       url: `pmtiles://${url}`,
     });
+    this._sourceArchiveHref[sourceId] = url;
 
     let layerNames = [];
     try {
@@ -1039,6 +1174,7 @@ export default class StacMapLayer {
       url: `pmtiles://${url}`,
       tileSize: 256,
     });
+    this._sourceArchiveHref[sourceId] = url;
 
     const layerId = `${sourceId}-raster`;
     this._addLayerBelowLabels({
@@ -1704,6 +1840,10 @@ export default class StacMapLayer {
       try { this.map?.off?.('zoomend', this._zarrZoomHandler); } catch { /* map already gone */ }
       this._zarrZoomHandler = null;
     }
+    if (this._tileServerErrorHandler) {
+      try { this.map?.off?.('error', this._tileServerErrorHandler); } catch { /* map already gone */ }
+      this._tileServerErrorHandler = null;
+    }
     // The instance is done for: nothing will read these bytes, so stop paying
     // for them, and release the decoded FeatureCollections.
     this._abortInflightParquet();
@@ -1937,6 +2077,13 @@ export default class StacMapLayer {
     }
     this._overlaySourceIds = [];
     this._overlayAssetMeta = [];
+    // source id -> the PMTiles archive URL the source stands for. A
+    // tile-server source carries a TileJSON URL, not a `pmtiles://` one, so
+    // the style matcher in applyGlStyle cannot find it by its own URL. This
+    // map keeps the archive URL a collection's style refers to, on both the
+    // tile-server path and the direct PMTiles path.
+    this._sourceArchiveHref = {};
+    this._tileServerSourceIds.clear();
   }
 
   _clearOverlayLayers() {
@@ -2033,7 +2180,12 @@ export default class StacMapLayer {
     const loadedUrlToSourceId = {};
     for (const sourceId of mappableSourceIds) {
       const loaded = this.map.getSource(sourceId);
-      const norm = normalizePmtilesUrl(loaded && loaded.url);
+      // The archive href first. A tile-server source's own url is a TileJSON
+      // document, which no style names; the archive it was built from is what
+      // a collection's style refers to. Falls back to the live source url for
+      // sources added straight from a pmtiles:// archive or a TileJSON asset.
+      const archive = this._sourceArchiveHref[sourceId];
+      const norm = normalizePmtilesUrl(archive || (loaded && loaded.url));
       if (norm) {loadedUrlToSourceId[norm] = sourceId;}
     }
 
