@@ -300,7 +300,9 @@ export default {
       if (!this.snapshots) {return null;}
       return {
         snapshots: this.snapshots.map(snapshot => ({ id: snapshot.id, label: this.snapshotLabel(snapshot) })),
-        selected: this.snapshotId || this.defaultSnapshotId || '',
+        defaultId: this.defaultSnapshotId || '',
+        hasTiles: this.hasTiles,
+        queryActive: Boolean(this.snapshotId || this.where),
       };
     },
     // A failed query shows its message where the reader edits the query. The
@@ -474,10 +476,12 @@ export default {
     },
     // Read the table at another snapshot, from the map's snapshot picker. The
     // filter stays. The default snapshot is stored as empty, as a run does.
-    selectSnapshot(id) {
+    // With `force`, the default snapshot is stored too. The map then draws the
+    // table in place of its tiles, because a stored snapshot is a query.
+    selectSnapshot(id, { force = false } = {}) {
       if (!this.snapshots?.some(snapshot => snapshot.id === id)) {return;}
       this.querySnapshot = id;
-      this.snapshotId = id !== this.defaultSnapshotId ? id : '';
+      this.snapshotId = force || id !== this.defaultSnapshotId ? id : '';
       this.offset = 0;
       this.startMapQuery();
       this.loadData();

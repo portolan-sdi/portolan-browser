@@ -3,7 +3,7 @@
     <section v-if="isCollection" class="hero-map">
       <MapView
         ref="mapView" :stac="data" v-bind="mapData" :icebergSnapshots="icebergSnapshots"
-        @select-snapshot="selectIcebergSnapshot" @changed="dataChanged"
+        @select-snapshot="selectIcebergSnapshot" @show-tiles="showIcebergTiles" @changed="dataChanged"
         @empty="handleEmptyMap" popover
         hideFootprint
       />
@@ -46,7 +46,8 @@
         <Assets v-if="hasItemAssets && !hasItems" :assets="itemAssets" :definition="true" />
         <div class="data-previews">
           <ParquetViewer
-            v-if="hasAssets" :assets="assets" @zoom-to-bbox="zoomToBbox" @highlight-bbox="highlightBbox"
+            v-if="hasAssets" ref="parquetViewer" :assets="assets" @zoom-to-bbox="zoomToBbox"
+            @highlight-bbox="highlightBbox"
             @query-change="setParquetQuery" @query-start="clearMapForQuery"
             @query-failed="restoreMapAfterQuery"
           />
@@ -371,8 +372,14 @@ export default defineComponent({
     restoreMapAfterQuery() {
       this.$refs.mapView?.restoreAfterQuery?.();
     },
-    selectIcebergSnapshot(id) {
-      this.$refs.icebergViewer?.selectSnapshot?.(id);
+    selectIcebergSnapshot(id, options) {
+      this.$refs.icebergViewer?.selectSnapshot?.(id, options);
+    },
+    // The map's snapshot picker asked for the tiles again. A query in either
+    // data preview hides the tiles, so both queries are cleared.
+    showIcebergTiles() {
+      this.$refs.icebergViewer?.clearQuery?.();
+      this.$refs.parquetViewer?.clearQuery?.();
     },
     setIcebergView(view) {
       if (this.$refs.mapView?.setIcebergView) {

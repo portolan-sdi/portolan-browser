@@ -311,7 +311,10 @@
     "nobasemap": "No basemaps available.",
     "nodata": "No spatial information available in the metadata.",
     "snapshots": {
-      "title": "Iceberg snapshot"
+      "title": "Iceberg snapshot for the map",
+      "tilesShown": "Override PMTiles and show a specific Iceberg snapshot",
+      "onMap": "on the map",
+      "showTiles": "PMTiles"
     },
     "styles": {
       "legend": "Legend",

@@ -1163,7 +1163,8 @@ describe('IcebergViewer', () => {
       await flushPromises()
 
       const choices = wrapper.emitted('snapshots-change').at(-1)[0]
-      expect(choices.selected).toBe('2')
+      expect(choices.defaultId).toBe('2')
+      expect(choices.queryActive).toBe(false)
       expect(choices.snapshots.map(s => s.id)).toEqual(['2', '1'])
       expect(choices.snapshots[0].label).toContain('table current')
     })
@@ -1179,7 +1180,7 @@ describe('IcebergViewer', () => {
 
       expect(loadIcebergRows.mock.calls.at(-1)[1]).toMatchObject({ snapshotId: '1', where: '', offset: 0 })
       expect(wrapper.emitted('page-change').at(-1)).toEqual([{ offset: 0, where: '', snapshotId: '1', url: URL }])
-      expect(wrapper.emitted('snapshots-change').at(-1)[0].selected).toBe('1')
+      expect(wrapper.emitted('snapshots-change').at(-1)[0].queryActive).toBe(true)
     })
 
     it('leaves the default snapshot to the loader when the map picks it again', async () => {
@@ -1194,6 +1195,19 @@ describe('IcebergViewer', () => {
       await flushPromises()
 
       expect(wrapper.emitted('page-change').at(-1)).toEqual([{ offset: 0, where: '', snapshotId: '', url: URL }])
+    })
+
+    it('keeps the default snapshot as a query when the map forces it, so tiles stay replaced', async () => {
+      loadIcebergRows.mockResolvedValue(tableData())
+      loadIcebergSnapshots.mockResolvedValue(two())
+      const wrapper = viewer()
+      await flushPromises()
+
+      wrapper.vm.selectSnapshot('2', { force: true })
+      await flushPromises()
+
+      expect(wrapper.emitted('page-change').at(-1)).toEqual([{ offset: 0, where: '', snapshotId: '2', url: URL }])
+      expect(wrapper.emitted('snapshots-change').at(-1)[0].queryActive).toBe(true)
     })
 
     it('names the table it reads, so the map draws the same one', async () => {

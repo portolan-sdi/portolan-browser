@@ -986,6 +986,17 @@ export default class StacMapLayer {
     return `${this._icebergOffset}|${this._icebergSnapshotId}|${this._icebergWhere}`;
   }
 
+  // Whether the map draws tile assets now (TileJSON, XYZ or PMTiles).
+  isDrawingTiles() {
+    return this._renderedKind === 'tiles';
+  }
+
+  // The snapshot id of the Iceberg view that the map draws. Empty means the
+  // default snapshot. A failed query does not change it.
+  drawnIcebergSnapshot() {
+    return this._icebergSnapshotId;
+  }
+
   // Whether the map draws an Iceberg table now, as opposed to tiles or a file.
   isDrawingIceberg() {
     return this._renderedKind === 'iceberg'

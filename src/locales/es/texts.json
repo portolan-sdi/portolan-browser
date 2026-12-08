@@ -311,7 +311,10 @@
     "nobasemap": "No hay mapas base disponibles.",
     "nodata": "No hay información espacial en los metadatos.",
     "snapshots": {
-      "title": "Instantánea de Iceberg"
+      "title": "Instantánea de Iceberg para el mapa",
+      "tilesShown": "Reemplazar las PMTiles y mostrar una instantánea específica de Iceberg",
+      "onMap": "en el mapa",
+      "showTiles": "PMTiles"
     },
     "styles": {
       "legend": "Leyenda",

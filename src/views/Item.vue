@@ -7,7 +7,7 @@
           <b-tab :title="$t('map')" :id="tabIds.map" no-body>
             <MapView
               ref="mapView" :stac="data" :assets="selectedAssets" :icebergSnapshots="icebergSnapshots"
-              @select-snapshot="selectIcebergSnapshot" @changed="dataChanged" @empty="handleEmptyMap"
+              @select-snapshot="selectIcebergSnapshot" @show-tiles="showIcebergTiles" @changed="dataChanged" @empty="handleEmptyMap"
             />
           </b-tab>
           <b-tab v-if="hasThumbnails" :id="tabIds.thumbnails" :title="$t('thumbnails')" no-body>
@@ -21,7 +21,8 @@
         <WidgetHook id="view-item-primary-start" />
         <Assets v-if="hasAssets" :assets="assets" :shown="selectedReferences" @show-asset="showAsset" autoExpand />
         <ParquetViewer
-          v-if="hasAssets" :assets="assets" @zoom-to-bbox="zoomToBbox" @highlight-bbox="highlightBbox"
+          v-if="hasAssets" ref="parquetViewer" :assets="assets" @zoom-to-bbox="zoomToBbox"
+          @highlight-bbox="highlightBbox"
           @query-change="setParquetQuery" @query-start="clearMapForQuery"
           @query-failed="restoreMapAfterQuery"
         />
@@ -127,8 +128,14 @@ export default defineComponent({
     restoreMapAfterQuery() {
       this.$refs.mapView?.restoreAfterQuery?.();
     },
-    selectIcebergSnapshot(id) {
-      this.$refs.icebergViewer?.selectSnapshot?.(id);
+    selectIcebergSnapshot(id, options) {
+      this.$refs.icebergViewer?.selectSnapshot?.(id, options);
+    },
+    // The map's snapshot picker asked for the tiles again. A query in either
+    // data preview hides the tiles, so both queries are cleared.
+    showIcebergTiles() {
+      this.$refs.icebergViewer?.clearQuery?.();
+      this.$refs.parquetViewer?.clearQuery?.();
     },
     setIcebergView(view) {
       if (this.$refs.mapView?.setIcebergView) {
