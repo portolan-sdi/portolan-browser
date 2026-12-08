@@ -19,6 +19,18 @@ Portolan Browser 0.1.0 forked from upstream 5.1.0-dev.
 
 ## [Unreleased][]
 
+### Fixed
+
+- The map opens an asset of type `application/vnd.zarr+icechunk` with the Icechunk reader first.
+  Before, it tried the plain Zarr reader first, and five requests failed before the Icechunk reader opened the store.
+- A GeoParquet file in an NTF (Paris) CRS, such as EPSG:27572, now lands on the map with the NTF to WGS84
+  datum shift. proj4 2.23 applies the shift. Before, features sat about 50 m away from their true position.
+
+### Security
+
+- The lockfile is refreshed. pnpm overrides move fflate, glob and minimatch to patched versions where a parent
+  package pins a vulnerable range. 44 of the 46 open Dependabot alerts close.
+
 ## [0.2.0][] - 2026-11-24
 
 Second release of the Portolan fork, and the reference implementation for
@@ -27,6 +39,10 @@ draws Zarr and Icechunk stores client-side and syncs with upstream STAC Browser 
 
 ### Added
 
+- An external URL that fails to load now offers a way out. A `source.coop` URL redirects to
+  `data.source.coop`, which serves the data. Otherwise the browser probes `catalog.json` and
+  `collection.json` beside the URL and beside its parent. One hit redirects after a countdown
+  that the user can cancel, and several hits list the choices on the error page
 - A search box on the start page filters the registry list. Every word of the query must appear
   in the catalog title, its registry id, or its URL. The catalog URL field no longer filters the list
 - A categorical COG takes its colours from the `color_hint` values of its own `classification:classes`,
