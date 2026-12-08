@@ -34,6 +34,12 @@ One canonical home per fact. If a value like a color, URL, or policy line exists
      sync. This file is the only home for repo-specific agent rules: CLAUDE.md
      carries the import and nothing else. -->
 
+## Validation
+
+Use [package.json](package.json) scripts and the [CI workflows](.github/workflows/)
+for validation. Start with the tests that cover the changed behavior. The `test`
+script also launches integration and browser suites.
+
 ## Upstream sync policy
 
 This repo is a fork of [radiantearth/stac-browser](https://github.com/radiantearth/stac-browser). The fork replaces the OpenLayers map stack with MapLibre. Upstream files whose only consumers are the OpenLayers stack stay in the tree on purpose. A delete would create a modify/delete conflict on every future upstream sync. Known inert carriers, kept as of October 2026:
