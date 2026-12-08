@@ -59,6 +59,11 @@
   "builtOn": "basado en",
   "cancel": "Cancelar",
   "catalog": {
+    "details": {
+      "hide": "Ocultar enlaces y detalles",
+      "label": "Enlaces y detalles",
+      "show": "Mostrar enlaces y detalles"
+    },
     "license": "Licencia",
     "temporalExtent": "Extensión temporal"
   },
