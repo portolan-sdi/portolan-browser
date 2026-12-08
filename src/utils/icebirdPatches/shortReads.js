@@ -1,6 +1,6 @@
 // icebird patch: short-reads
 //
-// Upstream: hyparquet 1.33.0, which icebird 0.9.9 uses to read the Parquet
+// Upstream: hyparquet 1.34.3, which icebird 0.10.4 uses to read the Parquet
 // data files.
 // Issue: none filed. The defect depends on the network, not on the table.
 //

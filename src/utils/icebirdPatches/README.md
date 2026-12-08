@@ -8,14 +8,10 @@ Each patch wraps the icebird resolver. The resolver is the object that icebird u
 
 | Patch | Module | Upstream code | Issue | Symptom without the patch |
 | --- | --- | --- | --- | --- |
-| `rebase-location` | `rebaseLocation.js` | icebird 0.9.9 `urlResolver` | [hyparam/icebird#67](https://github.com/hyparam/icebird/issues/67) | A table with `s3://` file paths on a host that is not Amazon S3 fails to load. The browser sends the reads to `<bucket>.s3.amazonaws.com`. |
-| `short-reads` | `shortReads.js` | hyparquet 1.33.0 | None filed | A range read that a network hop cuts short fails with "Invalid typed array length" or a similar parse error. |
+| `rebase-location` | `rebaseLocation.js` | icebird 0.10.4 `urlResolver` | [hyparam/icebird#67](https://github.com/hyparam/icebird/issues/67) | A table with `s3://` file paths on a host that is not Amazon S3 fails to load. The browser sends the reads to `<bucket>.s3.amazonaws.com`. |
+| `short-reads` | `shortReads.js` | hyparquet 1.34.3 | None filed | A range read that a network hop cuts short fails with "Invalid typed array length" or a similar parse error. |
 
 The order in `ICEBIRD_PATCHES` is the wrap order, innermost first. `rebase-location` must be innermost, because the other patches see the paths that icebird passes to the resolver.
-
-## Dependency override
-
-icebird 0.9.9 pins hyparquet-compressors 1.1.3. The `gunzip` function in 1.1.3 throws "offset is out of bounds" on the Avro manifests that Apache Iceberg Go writes ([hyparam/hyparquet-compressors#4](https://github.com/hyparam/hyparquet-compressors/issues/4)). The `icebird>hyparquet-compressors` override in `pnpm-workspace.yaml` installs 1.1.4, which has the fix. Remove the override and its `minimumReleaseAgeExclude` entry when the installed icebird depends on hyparquet-compressors 1.1.4 or later.
 
 ## Check if a patch is still necessary
 

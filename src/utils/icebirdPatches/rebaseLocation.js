@@ -1,6 +1,6 @@
 // icebird patch: rebase-location
 //
-// Upstream: icebird 0.9.9 `urlResolver`.
+// Upstream: icebird 0.10.4 `urlResolver`.
 // Issue: https://github.com/hyparam/icebird/issues/67
 //
 // Defect: the table metadata names every file by an absolute path under the
