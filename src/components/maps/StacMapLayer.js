@@ -943,8 +943,10 @@ export default class StacMapLayer {
     this._addOverlaySource(sourceId, spec);
     this._sourceArchiveHref[sourceId] = href;
     this._tileServerSourceIds.add(sourceId);
-    this._watchTileServerErrors();
+    // Add the layers before the watcher. The source draws nothing until its
+    // layers land, so that step must not sit behind anything that can throw.
     this._addDefaultVectorLayers(sourceId, tilejsonLayerNames(doc));
+    this._watchTileServerErrors();
     return true;
   }
 
@@ -958,7 +960,9 @@ export default class StacMapLayer {
   // unusable and rebuilds. The rebuild resolves no tileset for that archive,
   // so it reads the archive directly, and it re-applies the active style.
   _watchTileServerErrors() {
-    if (this._tileServerErrorHandler) {
+    // `typeof` rather than truthiness, to match the Zarr zoom listener: a map
+    // object without `on` must not throw here and strand the layers above.
+    if (this._tileServerErrorHandler || typeof this.map?.on !== 'function') {
       return;
     }
     this._tileServerErrorHandler = event => {
@@ -967,7 +971,14 @@ export default class StacMapLayer {
         return;
       }
       const href = this._sourceArchiveHref[sourceId];
-      if (!href || !this._pmtilesFallbackAllowed()) {
+      if (!href) {
+        return;
+      }
+      if (!this._pmtilesFallbackAllowed()) {
+        // The reader chose the service alone. Report the failure rather than
+        // leave an empty map, which is what the option documents.
+        this._tileServerSourceIds.delete(sourceId);
+        this._postNotice({ reason: VECTOR_NOTICE_TILE_SERVER });
         return;
       }
       // Drop the source first. Every later tile error for it is the same

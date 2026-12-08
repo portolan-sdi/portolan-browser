@@ -30,7 +30,8 @@ vi.mock('pmtiles', () => {
 })
 
 import StacMapLayer, { isGlobalBbox } from '../../src/components/maps/StacMapLayer.js'
-import { tilejsonUrl, resetLookupCache } from '../../src/utils/tileServer.js'
+import { tilejsonUrl, resetLookupCache, isTileServerUnusable } from '../../src/utils/tileServer.js'
+import { VECTOR_NOTICE_TILE_SERVER } from '../../src/utils/parquetShared.js'
 
 // Minimal fake of a MapLibre GL map that faithfully reproduces the behavior
 // that surfaced the bug: addSource/addLayer throw when the id already exists,
@@ -39,9 +40,26 @@ import { tilejsonUrl, resetLookupCache } from '../../src/utils/tileServer.js'
 function createFakeMap() {
   const sources = new Map()
   const layers = new Map()
+  // StacMapLayer registers map listeners (zoomend for Zarr, error for the
+  // tile server). A fake without them hides a throw in the code that
+  // registers one, and the layer it was about to add never lands.
+  const listeners = new Map()
   return {
     sources,
     layers,
+    listeners,
+    on(type, fn) {
+      const fns = listeners.get(type)
+      if (fns) {fns.push(fn)}
+      else {listeners.set(type, [fn])}
+    },
+    off(type, fn) {
+      const fns = listeners.get(type)
+      if (fns) {listeners.set(type, fns.filter(f => f !== fn))}
+    },
+    fire(type, event) {
+      for (const fn of listeners.get(type) || []) {fn(event)}
+    },
     addSource(id, spec) {
       if (sources.has(id)) {
         throw new Error(`Source "${id}" already exists.`)
@@ -2265,6 +2283,87 @@ describe('StacMapLayer', () => {
         maxzoom: 14,
       })
       expect(headerSpy).not.toHaveBeenCalled()
+      // The source alone proves little. _addOverlaySource runs before the
+      // rest of _addTileServerSource, so a throw after it leaves the source
+      // on the map with no layer to draw it, and _addTileAssets swallows
+      // that throw. Assert the layer the source exists for.
+      const tileLayers = [...map.layers.keys()].filter(id => id.startsWith('stac-tile-0'))
+      expect(tileLayers.length).toBeGreaterThan(0)
+    })
+
+    // The service can resolve an archive and then fail to serve its tiles.
+    // The lookup and the TileJSON are static documents, and the tiles come
+    // from the gateway, so the gateway alone can fail after the map commits.
+    describe('tiles that fail after the source lands', () => {
+      const href = 'https://example.com/fields.pmtiles'
+
+      function serveTileServer() {
+        fetchMock.mockImplementation((url) => {
+          if (url.includes('/lookup')) {
+            return okJson({ by_href: { [href]: ['tileset-1'] } })
+          }
+          return okJson({
+            vector_layers: [{ id: 'fields' }],
+            'portolan:source': href,
+            tiles: [`${TILE_SERVER}/vector/tileset-1/{z}/{x}/{y}.mvt`],
+          })
+        })
+      }
+
+      it('registers one error listener across rebuilds', async () => {
+        serveTileServer()
+        await layer.setAssets([pmtilesAsset(href)])
+        expect(map.listeners.get('error')).toHaveLength(1)
+
+        // A basemap or style switch tears the overlays down and re-adds
+        // them, which runs _addTileServerSource again for the same map.
+        await layer.readdAfterStyleChange()
+        await layer.readdAfterStyleChange()
+        expect(map.listeners.get('error')).toHaveLength(1)
+      })
+
+      it('reads the archive directly after a tile error', async () => {
+        serveTileServer()
+        await layer.setAssets([pmtilesAsset(href)])
+        expect(map.sources.get('stac-tile-0').type).toBe('vector')
+        expect(isTileServerUnusable(href)).toBe(false)
+
+        pmtilesTestHooks.header = () => ({ tileType: 1 })
+        map.fire('error', { sourceId: 'stac-tile-0', error: new Error('tile 500') })
+        // The handler rebuilds, which awaits. Let it settle.
+        await new Promise(resolve => setTimeout(resolve, 0))
+
+        expect(isTileServerUnusable(href)).toBe(true)
+        expect(map.sources.get('stac-tile-0').url).toBe(`pmtiles://${href}`)
+      })
+
+      it('ignores an error from a source it does not serve', async () => {
+        serveTileServer()
+        await layer.setAssets([pmtilesAsset(href)])
+
+        map.fire('error', { sourceId: 'some-basemap', error: new Error('nope') })
+        map.fire('error', { error: new Error('no source at all') })
+        await new Promise(resolve => setTimeout(resolve, 0))
+
+        expect(isTileServerUnusable(href)).toBe(false)
+        expect(map.sources.get('stac-tile-0').type).toBe('vector')
+      })
+
+      it('reports a notice instead of falling back when the reader forbids it', async () => {
+        layer = new StacMapLayer(map, {
+          tileServerUrl: TILE_SERVER,
+          tileServerFallbackToPmtiles: false,
+          onVectorNotice: n => notices.push(n),
+        })
+        serveTileServer()
+        await layer.setAssets([pmtilesAsset(href)])
+
+        map.fire('error', { sourceId: 'stac-tile-0', error: new Error('tile 500') })
+        await new Promise(resolve => setTimeout(resolve, 0))
+
+        expect(lastNotice()).toEqual({ reason: VECTOR_NOTICE_TILE_SERVER })
+        expect(isTileServerUnusable(href)).toBe(false)
+      })
     })
 
     it('falls back to the pmtiles:// source on a lookup miss', async () => {

@@ -566,6 +566,16 @@ The last case needs a reload of the layer. The browser commits to the server
 before it requests a tile, so only a tile request shows this fault. The
 browser then rebuilds the layer from the archive and applies the style again.
 
+The browser records that archive for the rest of the page's life. It sends
+every later view of the archive to the archive itself, and it does not try the
+server again. A page reload clears the record. The browser applies the record
+to the archive URL, so a second collection that uses the same archive also
+reads the archive directly. This trades a slower path for a predictable one,
+because a server that fails one tile often fails the next.
+
+With this option set to `false` the browser reports a notice for the failure.
+It does not read the archive.
+
 Set this to `false` to render only what the tile server serves. The map then
 reports a notice for a collection that the server does not serve, and draws
 nothing for it. This suits a deployment that must not read from publishers' origins.
