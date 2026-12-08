@@ -87,7 +87,7 @@
     "maplibre-gl": "^5.1.0",
     "oidc-client-ts": "^3.0.1",
     "pmtiles": "^4.0.0",
-    "proj4": "^2.22.0",
+    "proj4": "^2.23.0",
     "remove-markdown": "^0.6.2",
     "shiki": "^3.22.0",
     "stac-js": "^0.5.8",
@@ -134,7 +134,7 @@
     "vite": "7.3.7",
     "vite-plugin-ejs": "1.7.0",
     "vite-plugin-node-polyfills": "0.28.0",
-    "vitest": "4.1.11"
+    "vitest": "4.1.12"
   },
   "browserslist": [
     "> 1%",

@@ -836,10 +836,15 @@ describe('createLonLatTransform prime meridian handling', () => {
   it('applies a prime meridian declared in grads', () => {
     // Without the unit conversion the Paris offset is dropped entirely and
     // longitude comes back as 0 — the Bay of Biscay instead of Paris.
+    // The expected values are PROJ's, with the NTF -> WGS84 datum shift:
+    //   echo 600000 2428000 | cs2cs -d 8 EPSG:27572 EPSG:4326
+    // proj4 2.23 (with wkt-parser 1.9) applies that shift: it resolves the base CRS
+    // id (EPSG:4807) to towgs84 -168,-60,320. The Paris meridian itself is
+    // 2.33722917° on the NTF datum.
     const transform = createLonLatTransform('EPSG:27572', NTF_PARIS_PROJJSON)
     const [lon, lat] = transform.forward([600000, 2428000])
-    expect(lon).toBeCloseTo(2.3372291699, 6)
-    expect(lat).toBeCloseTo(48.8504, 3)
+    expect(lon).toBeCloseTo(2.33650566, 6)
+    expect(lat).toBeCloseTo(48.85034659, 6)
   })
 
   it('refuses a definition whose prime meridian cannot be converted', () => {
