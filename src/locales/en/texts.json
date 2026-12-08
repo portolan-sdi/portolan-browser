@@ -389,7 +389,14 @@
     "retry": "Retry",
     "rowCount": "{count} row | {count} rows",
     "showingOf": "Showing first {loaded} of {total} row | Showing first {loaded} of {total} rows",
-    "zoomToFeature": "Zoom to feature"
+    "zoomToFeature": "Zoom to feature",
+    "tabs": {
+      "data": "Data",
+      "query": "Query"
+    },
+    "filter": {
+      "applied": "Filtered by {count} condition | Filtered by {count} conditions"
+    }
   },
   "poweredBy": "Powered by {link}",
   "programming": {
@@ -652,7 +659,6 @@
     "remove": "Remove condition",
     "run": "Run query",
     "textPlaceholder": "text",
-    "toggle": "Filter rows",
     "true": "true",
     "value": "Value"
   }

@@ -389,7 +389,14 @@
     "retry": "Reintentar",
     "rowCount": "{count} fila | {count} filas",
     "showingOf": "Mostrando la primera {loaded} de {total} fila | Mostrando las primeras {loaded} de {total} filas",
-    "zoomToFeature": "Acercar a la entidad"
+    "zoomToFeature": "Acercar a la entidad",
+    "tabs": {
+      "data": "Datos",
+      "query": "Consulta"
+    },
+    "filter": {
+      "applied": "Filtrado por {count} condición | Filtrado por {count} condiciones"
+    }
   },
   "poweredBy": "Ofrecido por {link}",
   "programming": {
@@ -652,7 +659,6 @@
     "remove": "Quitar condición",
     "run": "Ejecutar consulta",
     "textPlaceholder": "texto",
-    "toggle": "Filtrar filas",
     "true": "verdadero",
     "value": "Valor"
   }

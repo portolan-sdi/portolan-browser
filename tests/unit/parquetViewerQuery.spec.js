@@ -100,4 +100,60 @@ describe('ParquetViewer query and the map', () => {
     expect(wrapper.emitted('query-change').at(-1)[0].conditions).toEqual([])
     expect(wrapper.emitted('query-failed')).toBeUndefined()
   })
+
+  describe('the Data and Query tabs', () => {
+    it('has a Data tab and a Query tab, and starts on Data', async () => {
+      const wrapper = viewer([asset('a', A)])
+      await flushPromises()
+
+      expect(wrapper.findAll('.parquet-tabs .nav-link').map(t => t.text())).toEqual(['Data', 'Query'])
+      expect(wrapper.vm.activeTab).toBe('parquet-tab-data')
+    })
+
+    it('shows the rows on the Data tab after a query, with the filter and a Clear button', async () => {
+      const wrapper = viewer([asset('a', A)])
+      await flushPromises()
+      wrapper.vm.activeTab = 'parquet-tab-query'
+
+      await runQuery(wrapper)
+      await flushPromises()
+
+      expect(wrapper.vm.activeTab).toBe('parquet-tab-data')
+      expect(wrapper.find('.parquet-filter-summary').text()).toBe('Filtered by 1 condition')
+
+      await wrapper.find('.parquet-filter-clear').trigger('click')
+      await flushPromises()
+
+      expect(wrapper.find('.parquet-filter').exists()).toBe(false)
+      expect(wrapper.emitted('query-change').at(-1)[0].conditions).toEqual([])
+    })
+
+    it('opens the Query tab with the message when a Clear on the Data tab fails', async () => {
+      const wrapper = viewer([asset('a', A)])
+      await flushPromises()
+      await runQuery(wrapper)
+      await flushPromises()
+      expect(wrapper.vm.activeTab).toBe('parquet-tab-data')
+      loadParquetRows.mockRejectedValueOnce(new Error('boom'))
+
+      await wrapper.find('.parquet-filter-clear').trigger('click')
+      await flushPromises()
+
+      expect(wrapper.vm.activeTab).toBe('parquet-tab-query')
+      expect(wrapper.vm.validationError).toContain('boom')
+    })
+
+    it('stays on the Query tab when the query fails', async () => {
+      const wrapper = viewer([asset('a', A)])
+      await flushPromises()
+      wrapper.vm.activeTab = 'parquet-tab-query'
+      loadParquetRows.mockRejectedValueOnce(new Error('boom'))
+
+      await runQuery(wrapper)
+      await flushPromises()
+
+      expect(wrapper.vm.activeTab).toBe('parquet-tab-query')
+      expect(wrapper.find('.parquet-filter').exists()).toBe(false)
+    })
+  })
 })
