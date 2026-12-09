@@ -542,6 +542,7 @@ describe('loadGeoJsonFromParquet', () => {
 })
 
 describe('a query that the table preview and the map share', () => {
+  const coordinates = result => result.featureCollection.features.map(f => f.geometry.coordinates)
   const POINT = i => ({ type: 'Point', coordinates: [i, i] })
   // Two row groups of 4 rows. Rows 1 and 6 are named 'hit'.
   const table = Array.from({ length: 8 }, (_, i) => ({ geometry: POINT(i), name: i === 1 || i === 6 ? 'hit' : `r${i}`, id: i }))
@@ -618,7 +619,7 @@ describe('a query that the table preview and the map share', () => {
     expect(parquetRead).not.toHaveBeenCalled()
   })
 
-  it('keeps no rows when the geometry of the matched row groups is over the byte cap', async () => {
+  it('keeps no rows when the geometry of the matched row groups is over the byte cap, and the map does not read them either', async () => {
     const heavy = {
       ...metadata,
       row_groups: metadata.row_groups.map(group => ({
@@ -631,22 +632,41 @@ describe('a query that the table preview and the map share', () => {
 
     expect(await loadQueryGeometry({}, heavy, 'geometry', data, { url: URL, conditions: hit })).toBe(false)
     expect(reads().every(read => !read.columns.includes('geometry'))).toBe(true)
-    expect(await loadGeoJsonFromParquet(URL, { conditions: hit })).toMatchObject({ exceeded: true, reason: 'tooBig' })
+    parquetRead.mockClear()
+
+    const result = await loadGeoJsonFromParquet(URL, { conditions: hit })
+
+    expect(result).toMatchObject({ exceeded: true, reason: 'tooBig', byteLength: 2 * MAX_MAP_PARQUET_BYTES })
+    // The first group fits the cap, so its rows are read. The second one does not.
+    expect(reads().filter(read => read.columns.includes('geometry'))).toEqual([
+      { columns: ['geometry', 'name'], rowStart: 1, rowEnd: 2 },
+    ])
   })
 
-  it('keeps no rows when more rows match than the table holds', async () => {
+  it('keeps the rows of the table when more rows match than the table holds, and the map draws them', async () => {
     const data = await loadParquetRows({}, metadata, columns, 'geometry', { conditions: hit })
 
-    expect(await loadQueryGeometry({}, metadata, 'geometry', { ...data, matchedAll: false }, { url: URL, conditions: hit })).toBe(false)
+    expect(await loadQueryGeometry({}, metadata, 'geometry', { ...data, matchedAll: false }, { url: URL, conditions: hit })).toBe(true)
+    parquetRead.mockClear()
+
+    const result = await loadGeoJsonFromParquet(URL, { conditions: hit })
+
+    expect(result.exceeded).toBe(false)
+    expect(coordinates(result)).toEqual([[1, 1], [6, 6]])
+    expect(parquetRead).not.toHaveBeenCalled()
   })
 
-  it('keeps the size cap for a query the preview did not run', async () => {
+  it('reads the matching rows of a file over the size cap for a query the preview did not run', async () => {
     await query()
     const other = [{ id: 1, column: 'name', kind: 'text', op: 'eq', value: 'r2' }]
 
-    expect(await loadGeoJsonFromParquet(URL, { conditions: other })).toMatchObject({ exceeded: true, reason: 'tooBig' })
-    expect(await loadGeoJsonFromParquet('https://example.com/other.parquet', { conditions: hit }))
-      .toMatchObject({ exceeded: true, reason: 'tooBig' })
+    expect(coordinates(await loadGeoJsonFromParquet(URL, { conditions: other }))).toEqual([[2, 2]])
+    expect(coordinates(await loadGeoJsonFromParquet('https://example.com/other.parquet', { conditions: hit })))
+      .toEqual([[1, 1], [6, 6]])
+  })
+
+  it('keeps the size cap for a file with no query', async () => {
+    expect(await loadGeoJsonFromParquet(URL)).toMatchObject({ exceeded: true, reason: 'tooBig' })
   })
 })
 
