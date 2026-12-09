@@ -79,6 +79,8 @@ The override order for the configuration is:
 - [Mapping](#mapping)
   - [buildTileUrlTemplate](#buildtileurltemplate)
   - [useTileLayerAsFallback](#usetilelayerasfallback)
+  - [tileServerUrl](#tileserverurl)
+  - [tileServerFallbackToPmtiles](#tileserverfallbacktopmtiles)
   - [displayPreview](#displaypreview)
   - [displayOverview](#displayoverview)
   - [displayPreviewsForChildren](#displaypreviewsforchildren)
@@ -502,6 +504,83 @@ To clarify the behavior, please have a look at the following table:
 | false | function | tile-server | none        |
 | true  | null     | client-side | none        |
 | false | null     | none        | none        |
+
+<!-- vale Portolan-Mechanics.Headings = NO -->
+### tileServerUrl
+<!-- vale Portolan-Mechanics.Headings = YES -->
+
+The base URL of a central Portolan tile server. Portolan Browser renders a
+PMTiles collection through this server instead of reading the archive in the
+browser.
+
+The default is `"https://tiles.portolan-sdi.org"`. Set it to `null` to switch
+the feature off. The map then reads every PMTiles archive directly, which is
+the behavior of version 0.2.0 and earlier.
+
+The server serves vector tiles only. A COG, a Zarr store and a GeoParquet file
+still render in the browser, whatever value this option has.
+
+The browser resolves a collection's archive URL to a tileset through the
+server's href index. It reads one shard of that index, at
+`/lookup/{prefix}.json`. The prefix is the first 2 hex characters of the
+SHA-256 digest of the archive URL. A shard is small, so this costs much less
+than the whole index. The browser reads the whole `/lookup.json` document
+instead where it cannot compute the prefix. A page served over plain HTTP is
+such a case, because the Web Crypto digest needs a secure context.
+
+The server serves the catalogs in the Portolan registry. A collection that the
+server does not serve falls back to the archive. See
+[tileServerFallbackToPmtiles](#tileserverfallbacktopmtiles).
+
+The browser does not use this server for a collection that declares its own
+TileJSON asset, or an asset with a `{z}/{x}/{y}` tile template. A publisher's
+own tile endpoint wins.
+
+**Example**, to use a tile server of your own:
+
+```js
+tileServerUrl: "https://tiles.example.com",
+```
+
+The server must serve the same routes as `tiles.portolan-sdi.org`:
+`/lookup.json` with a `by_href` map, `/lookup/{prefix}.json` with a `by_href`
+map for one shard, and `/vector/{tileset}/tilejson.json`. A server without
+the shard route still works, because the browser then reads `/lookup.json`.
+
+<!-- vale Portolan-Mechanics.Headings = NO -->
+### tileServerFallbackToPmtiles
+<!-- vale Portolan-Mechanics.Headings = YES -->
+
+Whether the map reads a PMTiles archive directly when the tile server does not
+serve it. The default is `true`.
+
+The map falls back in these cases:
+
+- The server's lookup has no entry for the archive URL.
+- The lookup or the TileJSON does not load.
+- The TileJSON declares no vector layers, which a raster tileset does.
+- The TileJSON reports a different source archive than the asset.
+- The server resolves the archive but then fails to serve its tiles.
+
+The last case needs a reload of the layer. The browser commits to the server
+before it requests a tile, so only a tile request shows this fault. The
+browser then rebuilds the layer from the archive and applies the style again.
+
+The browser records that archive for the rest of the page's life. It sends
+every later view of the archive to the archive itself, and it does not try the
+server again. A page reload clears the record. The browser applies the record
+to the archive URL, so a second collection that uses the same archive also
+reads the archive directly. This trades a slower path for a predictable one,
+because a server that fails one tile often fails the next.
+
+With this option set to `false` the browser reports a notice for the failure.
+It does not read the archive.
+
+Set this to `false` to render only what the tile server serves. The map then
+reports a notice for a collection that the server does not serve, and draws
+nothing for it. This suits a deployment that must not read from publishers' origins.
+
+This option has no effect when [tileServerUrl](#tileserverurl) is `null`.
 
 ### displayPreview
 

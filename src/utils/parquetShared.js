@@ -44,6 +44,9 @@ export const VECTOR_NOTICE_NO_TILES = 'noTiles';
 // screen has a geometry in it, so the map has nothing to draw. A filter can
 // cause this, and so can a stretch of a sparse table.
 export const VECTOR_NOTICE_NO_GEOMETRY_IN_ROWS = 'noGeometryInRows';
+// The central tile server does not serve this layer, and the direct PMTiles
+// fallback is switched off, so nothing was drawn for it.
+export const VECTOR_NOTICE_TILE_SERVER = 'tileServer';
 
 // Error code on a rejection that says the files a pattern names cannot be
 // reached from the browser: an href whose wildcard no item expands, or a

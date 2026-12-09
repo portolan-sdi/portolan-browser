@@ -1,4 +1,4 @@
-import { describe, it, expect, beforeEach, vi } from 'vitest'
+import { describe, it, expect, beforeEach, afterEach, vi } from 'vitest'
 
 // The tile-path race tests need a PMTiles whose getHeader()/getMetadata() can
 // be gated on a promise, so the module is mocked with a minimal double.
@@ -35,6 +35,8 @@ vi.mock('pmtiles', () => {
 })
 
 import StacMapLayer, { isGlobalBbox } from '../../src/components/maps/StacMapLayer.js'
+import { tilejsonUrl, resetLookupCache, isTileServerUnusable } from '../../src/utils/tileServer.js'
+import { VECTOR_NOTICE_TILE_SERVER } from '../../src/utils/parquetShared.js'
 
 // Minimal fake of a MapLibre GL map that faithfully reproduces the behavior
 // that surfaced the bug: addSource/addLayer throw when the id already exists,
@@ -43,9 +45,26 @@ import StacMapLayer, { isGlobalBbox } from '../../src/components/maps/StacMapLay
 function createFakeMap() {
   const sources = new Map()
   const layers = new Map()
+  // StacMapLayer registers map listeners (zoomend for Zarr, error for the
+  // tile server). A fake without them hides a throw in the code that
+  // registers one, and the layer it was about to add never lands.
+  const listeners = new Map()
   return {
     sources,
     layers,
+    listeners,
+    on(type, fn) {
+      const fns = listeners.get(type)
+      if (fns) {fns.push(fn)}
+      else {listeners.set(type, [fn])}
+    },
+    off(type, fn) {
+      const fns = listeners.get(type)
+      if (fns) {listeners.set(type, fns.filter(f => f !== fn))}
+    },
+    fire(type, event) {
+      for (const fn of listeners.get(type) || []) {fn(event)}
+    },
     addSource(id, spec) {
       if (sources.has(id)) {
         throw new Error(`Source "${id}" already exists.`)
@@ -2978,6 +2997,319 @@ describe('StacMapLayer', () => {
         'stac-tile-0-default-line',
         'stac-tile-0-default-point',
       ])
+    })
+  })
+
+  describe('tile server resolution', () => {
+    // The central tile server resolves a PMTiles archive URL to a tileset via
+    // lookup.json, then serves vector tiles from a TileJSON document. These
+    // exercise StacMapLayer._addTileServerSource/_addTileAssets: a hit draws
+    // one vector source and never touches the PMTiles header; anything else
+    // (a miss, a failed TileJSON fetch, a raster tileset, a disagreeing
+    // `portolan:source`, or the feature being off) falls back to the direct
+    // pmtiles:// path the other describe blocks exercise.
+    const TILE_SERVER = 'https://tiles.test'
+    const okJson = (body) => Promise.resolve({ ok: true, json: () => Promise.resolve(body) })
+    const notOk = () => Promise.resolve({ ok: false })
+    const pmtilesAsset = (href) => ({
+      href,
+      type: 'application/vnd.pmtiles',
+      title: 'Fields',
+    })
+
+    let notices
+    let fetchMock
+    const lastNotice = () => notices[notices.length - 1]
+
+    beforeEach(() => {
+      resetLookupCache()
+      pmtilesTestHooks.header = null
+      pmtilesTestHooks.metadata = () => ({ vector_layers: [{ id: 'fields' }] })
+      notices = []
+      fetchMock = vi.fn(() => notOk())
+      vi.stubGlobal('fetch', fetchMock)
+      layer = new StacMapLayer(map, {
+        tileServerUrl: TILE_SERVER,
+        onVectorNotice: n => notices.push(n),
+      })
+    })
+
+    afterEach(() => {
+      vi.unstubAllGlobals()
+    })
+
+    it('adds one vector source from a resolved tileset and never reads the PMTiles header', async () => {
+      const href = 'https://example.com/fields.pmtiles'
+      const headerSpy = vi.fn(() => ({ tileType: 1 }))
+      pmtilesTestHooks.header = headerSpy
+      fetchMock.mockImplementation((url) => {
+        if (url.includes('/lookup.json')) {
+          return okJson({ by_href: { [href]: ['tileset-1'] } })
+        }
+        return okJson({
+          vector_layers: [{ id: 'fields' }],
+          'portolan:source': href,
+          tiles: [`${TILE_SERVER}/vector/tileset-1/{z}/{x}/{y}.mvt`],
+          minzoom: 0,
+          maxzoom: 14,
+        })
+      })
+
+      await layer.setAssets([pmtilesAsset(href)])
+
+      const tileSources = [...map.sources.keys()].filter(id => id.startsWith('stac-tile-'))
+      expect(tileSources).toEqual(['stac-tile-0'])
+      // The TileJSON is inlined, not referenced by url, so MapLibre does not
+      // fetch the same document a second time.
+      expect(map.sources.get('stac-tile-0')).toEqual({
+        type: 'vector',
+        tiles: [`${TILE_SERVER}/vector/tileset-1/{z}/{x}/{y}.mvt`],
+        minzoom: 0,
+        maxzoom: 14,
+      })
+      expect(headerSpy).not.toHaveBeenCalled()
+      // The source alone proves little. _addOverlaySource runs before the
+      // rest of _addTileServerSource, so a throw after it leaves the source
+      // on the map with no layer to draw it, and _addTileAssets swallows
+      // that throw. Assert the layer the source exists for.
+      const tileLayers = [...map.layers.keys()].filter(id => id.startsWith('stac-tile-0'))
+      expect(tileLayers.length).toBeGreaterThan(0)
+    })
+
+    // The service can resolve an archive and then fail to serve its tiles.
+    // The lookup and the TileJSON are static documents, and the tiles come
+    // from the gateway, so the gateway alone can fail after the map commits.
+    describe('tiles that fail after the source lands', () => {
+      const href = 'https://example.com/fields.pmtiles'
+
+      function serveTileServer() {
+        fetchMock.mockImplementation((url) => {
+          if (url.includes('/lookup')) {
+            return okJson({ by_href: { [href]: ['tileset-1'] } })
+          }
+          return okJson({
+            vector_layers: [{ id: 'fields' }],
+            'portolan:source': href,
+            tiles: [`${TILE_SERVER}/vector/tileset-1/{z}/{x}/{y}.mvt`],
+          })
+        })
+      }
+
+      it('registers one error listener across rebuilds', async () => {
+        serveTileServer()
+        await layer.setAssets([pmtilesAsset(href)])
+        expect(map.listeners.get('error')).toHaveLength(1)
+
+        // A basemap or style switch tears the overlays down and re-adds
+        // them, which runs _addTileServerSource again for the same map.
+        await layer.readdAfterStyleChange()
+        await layer.readdAfterStyleChange()
+        expect(map.listeners.get('error')).toHaveLength(1)
+      })
+
+      it('reads the archive directly after a tile error', async () => {
+        serveTileServer()
+        await layer.setAssets([pmtilesAsset(href)])
+        expect(map.sources.get('stac-tile-0').type).toBe('vector')
+        expect(isTileServerUnusable(href)).toBe(false)
+
+        pmtilesTestHooks.header = () => ({ tileType: 1 })
+        map.fire('error', { sourceId: 'stac-tile-0', error: new Error('tile 500') })
+        // The handler rebuilds, which awaits. Let it settle.
+        await new Promise(resolve => setTimeout(resolve, 0))
+
+        expect(isTileServerUnusable(href)).toBe(true)
+        expect(map.sources.get('stac-tile-0').url).toBe(`pmtiles://${href}`)
+      })
+
+      it('ignores an error from a source it does not serve', async () => {
+        serveTileServer()
+        await layer.setAssets([pmtilesAsset(href)])
+
+        map.fire('error', { sourceId: 'some-basemap', error: new Error('nope') })
+        map.fire('error', { error: new Error('no source at all') })
+        await new Promise(resolve => setTimeout(resolve, 0))
+
+        expect(isTileServerUnusable(href)).toBe(false)
+        expect(map.sources.get('stac-tile-0').type).toBe('vector')
+      })
+
+      it('reports a notice instead of falling back when the reader forbids it', async () => {
+        layer = new StacMapLayer(map, {
+          tileServerUrl: TILE_SERVER,
+          tileServerFallbackToPmtiles: false,
+          onVectorNotice: n => notices.push(n),
+        })
+        serveTileServer()
+        await layer.setAssets([pmtilesAsset(href)])
+
+        map.fire('error', { sourceId: 'stac-tile-0', error: new Error('tile 500') })
+        await new Promise(resolve => setTimeout(resolve, 0))
+
+        expect(lastNotice()).toEqual({ reason: VECTOR_NOTICE_TILE_SERVER })
+        expect(isTileServerUnusable(href)).toBe(false)
+      })
+    })
+
+    it('falls back to the pmtiles:// source on a lookup miss', async () => {
+      const href = 'https://example.com/fields.pmtiles'
+      fetchMock.mockImplementation((url) => {
+        if (url.includes('/lookup.json')) {
+          return okJson({ by_href: {} })
+        }
+        return notOk()
+      })
+
+      await layer.setAssets([pmtilesAsset(href)])
+
+      expect(map.sources.get('stac-tile-0')).toEqual({ type: 'vector', url: `pmtiles://${href}` })
+    })
+
+    it('falls back to the pmtiles:// source when the TileJSON fetch fails', async () => {
+      const href = 'https://example.com/fields.pmtiles'
+      fetchMock.mockImplementation((url) => {
+        if (url.includes('/lookup.json')) {
+          return okJson({ by_href: { [href]: ['tileset-1'] } })
+        }
+        return notOk()
+      })
+
+      await layer.setAssets([pmtilesAsset(href)])
+
+      expect(map.sources.get('stac-tile-0')).toEqual({ type: 'vector', url: `pmtiles://${href}` })
+    })
+
+    it('falls back to the pmtiles:// source when the TileJSON has no vector_layers', async () => {
+      const href = 'https://example.com/fields.pmtiles'
+      fetchMock.mockImplementation((url) => {
+        if (url.includes('/lookup.json')) {
+          return okJson({ by_href: { [href]: ['tileset-1'] } })
+        }
+        return okJson({ tiles: ['https://tiles.test/x/{z}/{x}/{y}.pbf'] })
+      })
+
+      await layer.setAssets([pmtilesAsset(href)])
+
+      expect(map.sources.get('stac-tile-0')).toEqual({ type: 'vector', url: `pmtiles://${href}` })
+    })
+
+    it('falls back to the pmtiles:// source when portolan:source disagrees with the asset href', async () => {
+      const warn = vi.spyOn(console, 'warn').mockImplementation(() => {})
+      const href = 'https://example.com/fields.pmtiles'
+      fetchMock.mockImplementation((url) => {
+        if (url.includes('/lookup.json')) {
+          return okJson({ by_href: { [href]: ['tileset-1'] } })
+        }
+        return okJson({ vector_layers: [{ id: 'fields' }], 'portolan:source': 'https://example.com/other.pmtiles' })
+      })
+
+      await layer.setAssets([pmtilesAsset(href)])
+
+      expect(map.sources.get('stac-tile-0')).toEqual({ type: 'vector', url: `pmtiles://${href}` })
+      warn.mockRestore()
+    })
+
+    it('never fetches the lookup and goes straight to PMTiles when tileServerUrl is null', async () => {
+      layer = new StacMapLayer(map, {
+        tileServerUrl: null,
+        onVectorNotice: n => notices.push(n),
+      })
+      const href = 'https://example.com/fields.pmtiles'
+
+      await layer.setAssets([pmtilesAsset(href)])
+
+      expect(fetchMock).not.toHaveBeenCalled()
+      expect(map.sources.get('stac-tile-0')).toEqual({ type: 'vector', url: `pmtiles://${href}` })
+    })
+
+    it('posts a tileServer notice and adds no source when fallback is disabled', async () => {
+      layer = new StacMapLayer(map, {
+        tileServerUrl: TILE_SERVER,
+        tileServerFallbackToPmtiles: false,
+        onVectorNotice: n => notices.push(n),
+      })
+      const href = 'https://example.com/fields.pmtiles'
+      fetchMock.mockImplementation((url) => {
+        if (url.includes('/lookup.json')) {
+          return okJson({ by_href: {} })
+        }
+        return notOk()
+      })
+
+      await layer.setAssets([pmtilesAsset(href)])
+
+      const tileSources = [...map.sources.keys()].filter(id => id.startsWith('stac-tile-'))
+      expect(tileSources).toEqual([])
+      expect(lastNotice()).toEqual({ reason: 'tileServer' })
+    })
+
+    it('a stale tile-server continuation cannot replace the newer call\'s source and layers', async () => {
+      let release
+      let reached
+      const lookupStarted = new Promise(resolve => { reached = resolve })
+      const gate = new Promise(resolve => { release = resolve })
+      let lookupCalls = 0
+      fetchMock.mockImplementation((url) => {
+        if (url.includes('/lookup.json') && lookupCalls === 0) {
+          lookupCalls++
+          reached()
+          return gate.then(() => ({ ok: true, json: () => Promise.resolve({ by_href: {} }) }))
+        }
+        return notOk()
+      })
+
+      const first = layer.setAssets([pmtilesAsset('https://example.com/slow.pmtiles')])
+      await lookupStarted // call A is now suspended inside the lookup fetch
+      const second = layer.setAssets([xyzVectorAsset()])
+      await second
+      release()
+      await first
+
+      // The newer call's state wins, exactly as in the PMTiles-header race
+      // above: its meta entry, its XYZ source spec, and exactly its three
+      // default layers — nothing pushed by A's continuation.
+      expect(layer._overlayAssetMeta).toHaveLength(1)
+      expect(layer._overlayAssetMeta[0].title).toBe('Test tiles')
+      const tileSources = [...map.sources.keys()].filter(id => id.startsWith('stac-tile-'))
+      expect(tileSources).toEqual(['stac-tile-0'])
+      expect(map.sources.get('stac-tile-0').tiles).toEqual(['https://example.com/tiles/{z}/{x}/{y}.pbf'])
+      expect(layer._overlayLayerIds).toEqual([
+        'stac-tile-0-default-fill',
+        'stac-tile-0-default-line',
+        'stac-tile-0-default-point',
+      ])
+    })
+
+    it('binds a style naming the pmtiles archive URL to a tile-server-backed source', async () => {
+      const href = 'https://example.com/fields.pmtiles'
+      fetchMock.mockImplementation((url) => {
+        if (url.includes('/lookup.json')) {
+          return okJson({ by_href: { [href]: ['tileset-1'] } })
+        }
+        return okJson({
+          vector_layers: [{ id: 'fields' }],
+          'portolan:source': href,
+          tiles: [`${TILE_SERVER}/vector/tileset-1/{z}/{x}/{y}.mvt`],
+        })
+      })
+      await layer.setAssets([pmtilesAsset(href)])
+
+      layer.applyGlStyle({
+        version: 8,
+        sources: { data: { type: 'vector', url: `pmtiles://${href}` } },
+        layers: [{
+          id: 'fields-fill',
+          type: 'fill',
+          source: 'data',
+          'source-layer': 'fields',
+          paint: { 'fill-color': '#0f0' },
+        }],
+      })
+
+      expect(layer._overlayLayerIds).toEqual(['fields-fill'])
+      const styled = map.layers.get('fields-fill')
+      expect(styled.source).toBe('stac-tile-0')
+      expect(styled['source-layer']).toBe('fields')
     })
   })
 })

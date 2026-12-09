@@ -51,7 +51,8 @@ import SnapshotPicker from './maps/SnapshotPicker.vue';
 import StacMapLayer from './maps/StacMapLayer.js';
 import { resolveStyles, loadStyleJson, extractLegend, extractStyleFields } from '../utils/portolanStyles.js';
 import {
-  VECTOR_NOTICE_NO_GEOMETRY, VECTOR_NOTICE_NO_GEOMETRY_IN_ROWS, VECTOR_NOTICE_NO_TILES, VECTOR_NOTICE_REPROJECTION, VECTOR_NOTICE_TOO_BIG, VECTOR_NOTICE_TOO_LARGE,
+  VECTOR_NOTICE_NO_GEOMETRY, VECTOR_NOTICE_NO_GEOMETRY_IN_ROWS, VECTOR_NOTICE_NO_TILES, VECTOR_NOTICE_REPROJECTION,
+  VECTOR_NOTICE_TILE_SERVER, VECTOR_NOTICE_TOO_BIG, VECTOR_NOTICE_TOO_LARGE,
 } from '../utils/parquetShared.js';
 import {
   ZARR_NOTICE_CHUNK_SHAPE, ZARR_NOTICE_CODEC, ZARR_NOTICE_CRS, ZARR_NOTICE_NO_GEO,
@@ -166,6 +167,9 @@ export default {
     vectorNoticeText() {
       if (!this.vectorNotice) {return null;}
       if (this.vectorNotice.format === 'zarr') {return this.zarrNoticeText;}
+      if (this.vectorNotice.reason === VECTOR_NOTICE_TILE_SERVER) {
+        return this.$t('mapping.vectorFallback.tileServer');
+      }
       if (this.vectorNotice.reason === VECTOR_NOTICE_NO_TILES) {return this.noTilesText;}
       if (this.vectorNotice.format === 'iceberg') {return this.icebergNoticeText;}
       if (this.vectorNotice.reason === VECTOR_NOTICE_TOO_LARGE) {
