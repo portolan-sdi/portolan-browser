@@ -316,12 +316,6 @@
     },
     "nobasemap": "No basemaps available.",
     "nodata": "No spatial information available in the metadata.",
-    "snapshots": {
-      "title": "Iceberg snapshot for the map",
-      "tilesShown": "Override PMTiles and show a specific Iceberg snapshot",
-      "onMap": "on the map",
-      "showTiles": "PMTiles"
-    },
     "styles": {
       "legend": "Legend",
       "select": "Select map style"
@@ -623,6 +617,10 @@
     "featured": "Featured"
   },
   "query": {
+    "showOnMap": "Show on map",
+    "showingPmtiles": "(Currently showing PMTiles)",
+    "showingQuery": "(Showing query)",
+    "showingTiles": "(Currently showing tiles)",
     "add": "Add condition",
     "bboxPlaceholder": "west, south, east, north (lon/lat)",
     "button": "Query",
@@ -657,7 +655,6 @@
       "starts": "starts with",
       "within": "is within the box"
     },
-    "overridesTiles": "The map shows the result of this query. It does not show the PMTiles until you clear the query.",
     "remove": "Remove condition",
     "run": "Run query",
     "running": "Running query...",

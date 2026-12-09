@@ -697,18 +697,6 @@ describe('IcebergViewer', () => {
       expect(loadIcebergRows).toHaveBeenCalledTimes(1)
     })
 
-    it('says that a query overrides a linked PMTiles asset', async () => {
-      loadIcebergRows.mockResolvedValue(tableData())
-      const tiles = { getKey: () => 'tiles', href: 'https://example.com/a.pmtiles', type: 'application/vnd.pmtiles' }
-      const wrapper = viewer([icebergAsset(), tiles])
-      await flushPromises()
-      expect(wrapper.find('.iceberg-tiles-note').exists()).toBe(false)
-
-      await run(wrapper, 'id > 1')
-
-      expect(wrapper.find('.iceberg-tiles-note').text()).toContain('does not show the PMTiles')
-    })
-
     it('offers the columns of the snapshot the table shows', async () => {
       loadIcebergRows.mockResolvedValue(tableData())
       loadIcebergSnapshots.mockResolvedValue({
@@ -1216,26 +1204,47 @@ describe('IcebergViewer', () => {
     })
   })
 
-  describe('snapshot choices for the map', () => {
+  describe('the Show on map box', () => {
+    const tiles = { getKey: () => 'tiles', href: 'https://example.com/a.pmtiles', type: 'application/vnd.pmtiles' }
+
+    it('shows to the right of the query button when the collection has tiles', async () => {
+      loadIcebergRows.mockResolvedValue(tableData())
+      const wrapper = viewer([icebergAsset(), tiles])
+      await flushPromises()
+
+      const toolbar = wrapper.find('.iceberg-toolbar').element
+      expect(toolbar.lastElementChild.classList.contains('show-on-map')).toBe(true)
+      expect(toolbar.lastElementChild.previousElementSibling.classList.contains('iceberg-query-toggle')).toBe(true)
+      expect(wrapper.find('.show-on-map input').element.checked).toBe(false)
+      expect(wrapper.find('.show-on-map-state').text()).toBe('(Currently showing PMTiles)')
+    })
+
+    it('does not show without tiles', async () => {
+      loadIcebergRows.mockResolvedValue(tableData())
+      const wrapper = viewer()
+      await flushPromises()
+
+      expect(wrapper.find('.show-on-map').exists()).toBe(false)
+    })
+
+    it('sends a change of the box to the page', async () => {
+      loadIcebergRows.mockResolvedValue(tableData())
+      const wrapper = viewer([icebergAsset(), tiles])
+      await flushPromises()
+
+      await wrapper.find('.show-on-map input').setValue(true)
+
+      expect(wrapper.emitted('update:showOnMap')).toEqual([[true]])
+    })
+  })
+
+  describe('snapshots and the map', () => {
     const two = () => ({
       snapshots: [snapshot('2', { current: true }), snapshot('1')],
       currentSnapshotId: '2',
     })
 
-    it('tells the map the snapshots and the one the table is read at', async () => {
-      loadIcebergRows.mockResolvedValue(tableData())
-      loadIcebergSnapshots.mockResolvedValue(two())
-      const wrapper = viewer()
-      await flushPromises()
-
-      const choices = wrapper.emitted('snapshots-change').at(-1)[0]
-      expect(choices.defaultId).toBe('2')
-      expect(choices.queryActive).toBe(false)
-      expect(choices.snapshots.map(s => s.id)).toEqual(['2', '1'])
-      expect(choices.snapshots[0].label).toContain('table current')
-    })
-
-    it('reads the table at the snapshot the map picks, with no query', async () => {
+    it('reads the table at another snapshot, with no query', async () => {
       loadIcebergRows.mockResolvedValue(tableData())
       loadIcebergSnapshots.mockResolvedValue(two())
       const wrapper = viewer()
@@ -1246,10 +1255,9 @@ describe('IcebergViewer', () => {
 
       expect(loadIcebergRows.mock.calls.at(-1)[1]).toMatchObject({ snapshotId: '1', where: '', offset: 0 })
       expect(wrapper.emitted('page-change').at(-1)).toEqual([{ offset: 0, where: '', snapshotId: '1', url: URL }])
-      expect(wrapper.emitted('snapshots-change').at(-1)[0].queryActive).toBe(true)
     })
 
-    it('leaves the default snapshot to the loader when the map picks it again', async () => {
+    it('leaves the default snapshot to the loader when the reader picks it again', async () => {
       loadIcebergRows.mockResolvedValue(tableData())
       loadIcebergSnapshots.mockResolvedValue(two())
       const wrapper = viewer()
@@ -1261,19 +1269,6 @@ describe('IcebergViewer', () => {
       await flushPromises()
 
       expect(wrapper.emitted('page-change').at(-1)).toEqual([{ offset: 0, where: '', snapshotId: '', url: URL }])
-    })
-
-    it('keeps the default snapshot as a query when the map forces it, so tiles stay replaced', async () => {
-      loadIcebergRows.mockResolvedValue(tableData())
-      loadIcebergSnapshots.mockResolvedValue(two())
-      const wrapper = viewer()
-      await flushPromises()
-
-      wrapper.vm.selectSnapshot('2', { force: true })
-      await flushPromises()
-
-      expect(wrapper.emitted('page-change').at(-1)).toEqual([{ offset: 0, where: '', snapshotId: '2', url: URL }])
-      expect(wrapper.emitted('snapshots-change').at(-1)[0].queryActive).toBe(true)
     })
 
     it('names the table it reads, so the map draws the same one', async () => {

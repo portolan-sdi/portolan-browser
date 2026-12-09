@@ -36,6 +36,7 @@
           <span class="ms-1">{{ $t('query.button') }}</span>
           <b-badge v-if="appliedConditions.length > 0" variant="light" class="ms-1 parquet-query-count">{{ appliedConditions.length }}</b-badge>
         </button>
+        <ShowOnMapToggle :modelValue="showOnMap" :showingQuery="showingQuery" :assets="assets" @update:model-value="$emit('update:showOnMap', $event)" />
       </div>
       <div v-if="queryOpen && queryColumns.length > 0" id="parquet-query-panel" class="parquet-query">
         <QueryBuilder
@@ -49,9 +50,6 @@
           @clear="clearQuery"
         />
       </div>
-      <p v-if="hasTiles && appliedConditions.length > 0" class="parquet-tiles-note text-muted">
-        {{ $t('query.overridesTiles') }}
-      </p>
       <div v-if="loading" class="parquet-loading">
         <div class="spinner-border spinner-border-sm text-primary" role="status">
           <span class="visually-hidden">{{ $t('loading') }}</span>
@@ -102,11 +100,11 @@ import {
 } from '../utils/parquet';
 import { readPartitionMetadata } from '../utils/partitionList';
 import { isLoadableIcebergAsset } from '../utils/icebergShared';
-import { hasTileAsset } from '../utils/mapAssets';
 import {
   completeConditions, filterableColumns, validateConditions,
 } from '../utils/queryBuilder';
 import QueryBuilder from './QueryBuilder.vue';
+import ShowOnMapToggle from './ShowOnMapToggle.vue';
 
 // The role is read both ways, because a plain STAC asset object carries
 // `roles` while a stac-js Asset answers hasRole.
@@ -135,15 +133,27 @@ export default {
     BIconChevronRight,
     BIconSearch,
     QueryBuilder,
+    ShowOnMapToggle,
     ParquetTable: defineAsyncComponent(() => import('./ParquetTable.vue')),
   },
   props: {
     assets: {
       type: Array,
       required: true
+    },
+    // The "Show on map" box next to the query button. The page shares it
+    // between the data previews and the map.
+    showOnMap: {
+      type: Boolean,
+      default: false
+    },
+    // The map draws a query result now, for the note next to the box.
+    showingQuery: {
+      type: Boolean,
+      default: false
     }
   },
-  emits: ['zoom-to-bbox', 'highlight-bbox', 'query-change', 'query-start', 'query-failed'],
+  emits: ['zoom-to-bbox', 'highlight-bbox', 'query-change', 'query-start', 'query-failed', 'update:showOnMap'],
   data() {
     return {
       open: true,
@@ -220,9 +230,6 @@ export default {
       return this.assets.some(isLoadableIcebergAsset)
         ? this.$t('parquet.parquetDataPreview')
         : this.$t('parquet.dataPreview');
-    },
-    hasTiles() {
-      return hasTileAsset(this.assets);
     },
     queryColumns() {
       return filterableColumns(this.columnFields);
@@ -653,12 +660,6 @@ export default {
   padding: 0.75rem;
   border: 1px solid rgba(0, 0, 0, 0.1);
   border-radius: $border-radius;
-}
-
-.parquet-tiles-note {
-  margin: 0;
-  padding: 0 0.75rem 0.5rem;
-  font-size: 0.8rem;
 }
 
 .parquet-partition-note {

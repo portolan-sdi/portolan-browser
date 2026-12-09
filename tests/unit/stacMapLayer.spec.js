@@ -2338,20 +2338,6 @@ describe('StacMapLayer', () => {
       })
     })
 
-    describe('isDrawingIceberg', () => {
-      const tiles = { href: 'https://example.com/fields.pmtiles', type: 'application/vnd.pmtiles', title: 'Fields' }
-
-      it('is true while the table draws, and false while tiles draw', async () => {
-        injectIcebergDeps(layer, () => ok())
-        await layer.setAssets([icebergAsset()])
-        expect(layer.isDrawingIceberg()).toBe(true)
-
-        const withTiles = new StacMapLayer(map)
-        await withTiles.setAssets([icebergAsset(), tiles])
-        expect(withTiles.isDrawingIceberg()).toBe(false)
-      })
-    })
-
     describe('the table and the file that the preview shows', () => {
       const SECOND = 'https://example.com/wh/second/metadata/v1.metadata.json'
       const tiles = { href: 'https://example.com/fields.pmtiles', type: 'application/vnd.pmtiles', title: 'Fields' }
@@ -2531,6 +2517,114 @@ describe('StacMapLayer', () => {
 
         await layer.setParquetQuery([])
 
+        expect(map.sources.has('stac-parquet-0')).toBe(false)
+      })
+    })
+
+    describe('the Show on map box', () => {
+      const tiles = { href: 'https://example.com/fields.pmtiles', type: 'application/vnd.pmtiles', title: 'Fields' }
+
+      it('keeps the tiles while a query runs with the box clear', async () => {
+        const calls = injectIcebergDeps(layer, () => ok())
+        await layer.setAssets([icebergAsset(), tiles])
+        await layer.setShowQueries(false)
+
+        layer.clearForQuery()
+        await layer.setIcebergView({ where: '"id" > 1' })
+
+        expect(map.sources.has('stac-tile-0')).toBe(true)
+        expect(map.sources.has('stac-iceberg-0')).toBe(false)
+        expect(calls.depsLoads.count).toBe(0)
+      })
+
+      it('draws the last query when the box is set, and the tiles when it is cleared', async () => {
+        const calls = injectIcebergDeps(layer, () => ok())
+        await layer.setAssets([icebergAsset(), tiles])
+        await layer.setShowQueries(false)
+        await layer.setIcebergView({ where: '"id" > 1' })
+
+        await layer.setShowQueries(true)
+
+        expect(map.sources.has('stac-iceberg-0')).toBe(true)
+        expect(map.sources.has('stac-tile-0')).toBe(false)
+        expect(calls.opts.at(-1).where).toBe('"id" > 1')
+
+        await layer.setShowQueries(false)
+
+        expect(map.sources.has('stac-tile-0')).toBe(true)
+        expect(map.sources.has('stac-iceberg-0')).toBe(false)
+      })
+
+      it('keeps the tiles when the box is set and no query ran yet', async () => {
+        injectIcebergDeps(layer, () => ok())
+        await layer.setAssets([icebergAsset(), tiles])
+        await layer.setShowQueries(false)
+
+        await layer.setShowQueries(true)
+
+        expect(map.sources.has('stac-tile-0')).toBe(true)
+      })
+
+      it('says whether the map draws a query result', async () => {
+        injectIcebergDeps(layer, () => ok())
+        await layer.setAssets([icebergAsset(), tiles])
+        await layer.setShowQueries(false)
+        await layer.setIcebergView({ where: '"id" > 1' })
+        expect(layer.isShowingQuery()).toBe(false)
+
+        await layer.setShowQueries(true)
+
+        expect(layer.isShowingQuery()).toBe(true)
+      })
+
+      it('draws a query without tiles even with the box clear, because the box does not show', async () => {
+        const calls = injectIcebergDeps(layer, () => ok())
+        await layer.setAssets([icebergAsset()])
+        await layer.setShowQueries(false)
+        map.sources.get('stac-iceberg-0').setData = vi.fn()
+
+        await layer.setIcebergView({ where: '"id" > 1' })
+
+        expect(calls.opts.at(-1).where).toBe('"id" > 1')
+        expect(layer.isShowingQuery()).toBe(true)
+      })
+
+      it('draws the GeoParquet file again when the reader reruns its query after an Iceberg query', async () => {
+        injectIcebergDeps(layer, () => ok())
+        layer._loadParquetDeps = async () => ({ loadGeoJsonFromParquet: async () => ok() })
+        await layer.setAssets([icebergAsset(), parquetAsset(), tiles])
+        const conditions = [{ column: 'id', kind: 'number', op: 'gt', value: '1' }]
+        await layer.setParquetQuery(conditions)
+        await layer.setIcebergView({ where: '"id" > 1' })
+        expect(map.sources.has('stac-iceberg-0')).toBe(true)
+
+        layer.clearForQuery()
+        await layer.setParquetQuery(conditions)
+
+        expect(map.sources.has('stac-parquet-0')).toBe(true)
+        expect(map.sources.has('stac-iceberg-0')).toBe(false)
+      })
+
+      it('does not say it shows a query whose read drew nothing', async () => {
+        injectIcebergDeps(layer, () => { throw new Error('boom') })
+        await layer.setAssets([icebergAsset(), tiles])
+        await layer.setShowQueries(true)
+
+        await layer.setIcebergView({ where: '"id" > 1' })
+
+        expect(layer.isShowingQuery()).toBe(false)
+      })
+
+      it('draws the format that the reader queried last', async () => {
+        injectIcebergDeps(layer, () => ok())
+        layer._loadParquetDeps = async () => ({ loadGeoJsonFromParquet: async () => ok() })
+        await layer.setAssets([icebergAsset(), parquetAsset(), tiles])
+
+        await layer.setParquetQuery([{ column: 'id', kind: 'number', op: 'gt', value: '1' }])
+        expect(map.sources.has('stac-parquet-0')).toBe(true)
+
+        await layer.setIcebergView({ where: '"id" > 1' })
+        expect(map.sources.has('stac-iceberg-0')).toBe(true)
         expect(map.sources.has('stac-parquet-0')).toBe(false)
       })
     })

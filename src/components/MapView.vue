@@ -9,15 +9,6 @@
         :legend="activeLegend"
         @change="applyStyleAtIndex"
       />
-      <SnapshotPicker
-        v-if="showSnapshotPicker"
-        :snapshots="icebergSnapshots.snapshots"
-        :onMapId="snapshotOnMap"
-        :tilesShown="drawsTiles"
-        :tilesAvailable="Boolean(icebergSnapshots.hasTiles)"
-        @select="selectSnapshot"
-        @show-tiles="$emit('show-tiles')"
-      />
       <TextControl v-if="empty" :text="$t('mapping.nodata')" />
       <TextControl v-else-if="!hasBasemap" :text="$t('mapping.nobasemap')" />
       <TextControl v-else-if="vectorNoticeText" :text="vectorNoticeText" />
@@ -47,7 +38,6 @@ import LayerControl from './maps/LayerControl.vue';
 import TextControl from './maps/TextControl.vue';
 import TerrainControl from './maps/TerrainControl.vue';
 import StylePicker from './maps/StylePicker.vue';
-import SnapshotPicker from './maps/SnapshotPicker.vue';
 import StacMapLayer from './maps/StacMapLayer.js';
 import { resolveStyles, loadStyleJson, extractLegend, extractStyleFields } from '../utils/portolanStyles.js';
 import {
@@ -79,7 +69,6 @@ export default {
     TextControl,
     TerrainControl,
     StylePicker,
-    SnapshotPicker,
   },
   mixins: [
     MapMixin
@@ -109,14 +98,15 @@ export default {
       type: Boolean,
       default: false
     },
-    // The snapshots of the Iceberg table in the data preview, `{ snapshots,
-    // selected, hasTiles }`, or null. The picker shows them while the map draws that table.
-    icebergSnapshots: {
-      type: Object,
-      default: null
+    // The "Show on map" box of the data previews. Set, a query draws its result
+    // in place of the tiles. Clear, the map keeps the tiles. Without tiles, the
+    // map draws a query either way.
+    showQueries: {
+      type: Boolean,
+      default: true
     }
   },
-  emits: ['empty', 'changed', 'select-snapshot', 'show-tiles'],
+  emits: ['empty', 'changed', 'query-shown'],
   data() {
     return {
       selection: null,
@@ -131,33 +121,9 @@ export default {
       // over a selection the user made while the assets were still loading.
       styleApplied: false,
       vectorNotice: null,
-      // Whether the map draws an Iceberg table now, as it does when no tiles are
-      // linked or a query asks for the table.
-      drawsIceberg: false,
-      // Whether the map draws tiles now. The snapshot picker then shows too,
-      // so the reader can draw the Iceberg table in place of the tiles.
-      drawsTiles: false,
-      // The snapshot of the Iceberg table that the map draws now. Empty means
-      // the default snapshot.
-      icebergSnapshotOnMap: '',
     };
   },
   computed: {
-    // The snapshot picker shows while the map draws the Iceberg table or tiles.
-    // It also shows while a query replaces the tiles and the map draws
-    // nothing, for example after a failed map read, so the tiles can come back.
-    showSnapshotPicker() {
-      const choices = this.icebergSnapshots;
-      if (!choices) {return false;}
-      return this.drawsIceberg || this.drawsTiles || Boolean(choices.hasTiles && choices.queryActive);
-    },
-    // The id of the snapshot on the map, or '' when the map draws no snapshot.
-    // It comes from the map, not from the data preview, so a snapshot that
-    // failed to draw is not marked.
-    snapshotOnMap() {
-      if (!this.drawsIceberg) {return '';}
-      return this.icebergSnapshotOnMap || this.icebergSnapshots?.defaultId || '';
-    },
     container() {
       if (this.isFullScreen) {
         return '#' + this.mapId;
@@ -271,6 +237,11 @@ export default {
     },
   },
   watch: {
+    async showQueries(show) {
+      if (!this.stacLayer) {return;}
+      await this.stacLayer.setShowQueries?.(show);
+      this.refreshAfterQuery();
+    },
     async stac() {
       await this.showStacLayer();
     },
@@ -281,8 +252,8 @@ export default {
       } else {
         await this.stacLayer.autoLoadVisualAssets(this.stac);
       }
-      // Other assets can replace the tiles or the table on the map.
-      if (this.stacLayer) {this.refreshDrawState();}
+      // Other assets can draw something else in place of a query.
+      this.$emit('query-shown', Boolean(this.stacLayer?.isShowingQuery?.()));
     },
     children() {
       if (!this.stacLayer) {return;}
@@ -323,9 +294,6 @@ export default {
         this.activeLegend = [];
         this.styleApplied = false;
         this.vectorNotice = null;
-        this.drawsIceberg = false;
-        this.drawsTiles = false;
-        this.icebergSnapshotOnMap = '';
         if (this.stacLayer) {
           this.stacLayer.remove();
           this.stacLayer = null;
@@ -369,6 +337,9 @@ export default {
         this.stacLayer.setFootprintVisible(false);
       }
 
+      // No assets are set yet, so this draws nothing. It sets the rule the first draw follows.
+      this.stacLayer.setShowQueries?.(this.showQueries);
+
       // Fit before awaiting the asset load: fit() only reads the STAC
       // bounding box, which setStac made available synchronously above, so
       // the map zooms to the footprint immediately instead of sitting at
@@ -395,7 +366,7 @@ export default {
       // isEmpty() reads asset-backed state (_cogList, _overlayLayerIds), so
       // it must wait for the load above.
       this.empty = this.stacLayer.isEmpty();
-      this.refreshDrawState();
+      this.$emit('query-shown', Boolean(this.stacLayer.isShowingQuery?.()));
 
       this.$emit('changed', this.getShownData());
 
@@ -814,30 +785,15 @@ export default {
       this.refreshAfterQuery();
     },
 
-    // The snapshot picker chose a snapshot. When the map draws tiles, the
-    // choice must draw the table even for the default snapshot, so `force`
-    // asks the data preview to run it as a query.
-    selectSnapshot(id) {
-      // When the collection has tiles, every choice is a query, the default
-      // snapshot too. Otherwise the default snapshot would bring the tiles back.
-      const force = !this.drawsIceberg || Boolean(this.icebergSnapshots?.hasTiles);
-      this.$emit('select-snapshot', id, { force });
-    },
-
     // A query can swap tiles for a table, so the layer list and the empty
     // state may have changed.
     refreshAfterQuery() {
       if (!this.stacLayer) {return;}
       this.empty = this.stacLayer.isEmpty();
-      this.refreshDrawState();
+      // Whether the map draws a query result now, for the note next to the
+      // "Show on map" box of the data previews.
+      this.$emit('query-shown', Boolean(this.stacLayer.isShowingQuery?.()));
       this.$emit('changed', this.getShownData());
-    },
-
-    // Read what the layer draws now, for the snapshot picker.
-    refreshDrawState() {
-      this.drawsIceberg = Boolean(this.stacLayer.isDrawingIceberg?.());
-      this.drawsTiles = Boolean(this.stacLayer.isDrawingTiles?.());
-      this.icebergSnapshotOnMap = this.stacLayer.drawnIcebergSnapshot?.() ?? '';
     },
 
     async highlightBbox(bbox, sourceCrs, sourceDefinition = null) {

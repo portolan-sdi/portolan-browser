@@ -2,8 +2,9 @@
   <div :class="{cc: true, [cssStacType]: true, empty: !hasCatalogs && !hasItems}" :key="data.id">
     <section v-if="isCollection" class="hero-map">
       <MapView
-        ref="mapView" :stac="data" v-bind="mapData" :icebergSnapshots="icebergSnapshots"
-        @select-snapshot="selectIcebergSnapshot" @show-tiles="showIcebergTiles" @changed="dataChanged"
+        ref="mapView" :stac="data" :showQueries="showQueryOnMap" @query-shown="mapShowsQuery = $event"
+        v-bind="mapData"
+        @changed="dataChanged"
         @empty="handleEmptyMap" popover
         hideFootprint
       />
@@ -46,15 +47,16 @@
         <Assets v-if="hasItemAssets && !hasItems" :assets="itemAssets" :definition="true" />
         <div class="data-previews">
           <ParquetViewer
-            v-if="hasAssets" ref="parquetViewer" :assets="assets" @zoom-to-bbox="zoomToBbox"
+            v-if="hasAssets" v-model:showOnMap="showQueryOnMap" :showingQuery="mapShowsQuery" :assets="assets"
+            @zoom-to-bbox="zoomToBbox"
             @highlight-bbox="highlightBbox"
             @query-change="setParquetQuery" @query-start="clearMapForQuery"
             @query-failed="restoreMapAfterQuery"
           />
           <IcebergViewer
-            v-if="hasAssets" ref="icebergViewer" :assets="assets" @zoom-to-bbox="zoomToBbox"
+            v-if="hasAssets" v-model:showOnMap="showQueryOnMap" :showingQuery="mapShowsQuery" :assets="assets"
+            @zoom-to-bbox="zoomToBbox"
             @highlight-bbox="highlightBbox" @page-change="setIcebergView" @query-start="clearMapForQuery" @query-failed="restoreMapAfterQuery"
-            @snapshots-change="icebergSnapshots = $event"
           />
         </div>
         <Providers v-if="providers && isCollection" :providers="providers" />
@@ -148,9 +150,11 @@ export default defineComponent({
   ],
   data() {
     return {
+      // The "Show on map" box of the data previews, which both previews share.
+      showQueryOnMap: false,
+      // The map draws a query result now, in place of the tiles.
+      mapShowsQuery: false,
       thumbnailOpen: false,
-      // The snapshots of the Iceberg table in the data preview, for the map's picker.
-      icebergSnapshots: null,
       filters: {},
       loadingCollections: null,
       isSearchingCollections: false,
@@ -384,15 +388,6 @@ export default defineComponent({
     restoreMapAfterQuery() {
       this.$refs.mapView?.restoreAfterQuery?.();
     },
-    selectIcebergSnapshot(id, options) {
-      this.$refs.icebergViewer?.selectSnapshot?.(id, options);
-    },
-    // The map's snapshot picker asked for the tiles again. A query in either
-    // data preview hides the tiles, so both queries are cleared.
-    showIcebergTiles() {
-      this.$refs.icebergViewer?.clearQuery?.();
-      this.$refs.parquetViewer?.clearQuery?.();
-    },
     setIcebergView(view) {
       if (this.$refs.mapView?.setIcebergView) {
         this.$refs.mapView.setIcebergView(view);
@@ -447,8 +442,7 @@ export default defineComponent({
     // The notice sits at the top left of the map, which the site header
     // covers in the hero layout. Push it down by the same offset, or the
     // reason a layer does not draw never reaches the screen.
-    .map-textcontrol,
-    .map-snapshotpicker {
+    .map-textcontrol {
       top: 160px;
     }
   }

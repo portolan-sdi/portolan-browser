@@ -316,12 +316,6 @@
     },
     "nobasemap": "No hay mapas base disponibles.",
     "nodata": "No hay información espacial en los metadatos.",
-    "snapshots": {
-      "title": "Instantánea de Iceberg para el mapa",
-      "tilesShown": "Reemplazar las PMTiles y mostrar una instantánea específica de Iceberg",
-      "onMap": "en el mapa",
-      "showTiles": "PMTiles"
-    },
     "styles": {
       "legend": "Leyenda",
       "select": "Seleccionar estilo del mapa"
@@ -623,6 +617,10 @@
     "featured": "Destacados"
   },
   "query": {
+    "showOnMap": "Mostrar en el mapa",
+    "showingPmtiles": "(Mostrando actualmente PMTiles)",
+    "showingQuery": "(Mostrando consulta)",
+    "showingTiles": "(Mostrando actualmente teselas)",
     "add": "Añadir condición",
     "bboxPlaceholder": "oeste, sur, este, norte (lon/lat)",
     "button": "Consulta",
@@ -657,7 +655,6 @@
       "starts": "empieza por",
       "within": "está dentro del cuadro"
     },
-    "overridesTiles": "El mapa muestra el resultado de esta consulta. No muestra los PMTiles hasta que borres la consulta.",
     "remove": "Quitar condición",
     "run": "Ejecutar consulta",
     "running": "Ejecutando la consulta...",

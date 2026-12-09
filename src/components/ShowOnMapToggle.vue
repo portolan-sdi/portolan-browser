@@ -1,0 +1,69 @@
+<template>
+  <div v-if="hasTiles" class="show-on-map">
+    <div class="form-check">
+      <input
+        :id="id"
+        type="checkbox"
+        class="form-check-input"
+        :checked="modelValue"
+        @change="$emit('update:modelValue', $event.target.checked)"
+      >
+      <label class="form-check-label" :for="id">{{ $t('query.showOnMap') }}</label>
+    </div>
+    <em class="show-on-map-state text-muted">{{ stateText }}</em>
+  </div>
+</template>
+
+<script>
+import { hasTileAsset, isPmtilesAsset, isTileJsonAsset, isXyzVectorAsset } from '../utils/mapAssets';
+
+let nextId = 0;
+
+// The "Show on map" box next to the query button of a data preview. Set, the
+// map draws the result of a query in place of the tiles. Clear, the map keeps
+// the tiles. The map draws the tiles first either way, and a note says what the
+// map draws now. The box shows only when the assets hold tiles, because without
+// tiles the map always draws the table or the file.
+export default {
+  name: 'ShowOnMapToggle',
+  props: {
+    modelValue: { type: Boolean, default: false },
+    // The map draws a query result now.
+    showingQuery: { type: Boolean, default: false },
+    assets: { type: Array, required: true },
+  },
+  emits: ['update:modelValue'],
+  data() {
+    return { id: `show-on-map-${++nextId}` };
+  },
+  computed: {
+    stateText() {
+      if (this.modelValue && this.showingQuery) {return this.$t('query.showingQuery');}
+      return this.$t(this.allPmtiles ? 'query.showingPmtiles' : 'query.showingTiles');
+    },
+    hasTiles() {
+      return hasTileAsset(this.assets);
+    },
+    // The map prefers TileJSON and XYZ tiles to PMTiles, so the box names
+    // PMTiles only when no other tiles are present.
+    allPmtiles() {
+      return this.assets.some(isPmtilesAsset)
+        && !this.assets.some(asset => isTileJsonAsset(asset) || isXyzVectorAsset(asset));
+    },
+  },
+};
+</script>
+
+<style lang="scss" scoped>
+.show-on-map {
+  display: inline-flex;
+  align-items: center;
+  gap: 0.5rem;
+  font-size: 0.85rem;
+  white-space: nowrap;
+
+  .form-check {
+    margin: 0;
+  }
+}
+</style>

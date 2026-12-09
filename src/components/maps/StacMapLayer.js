@@ -412,6 +412,13 @@ export default class StacMapLayer {
     this._icebergTarget = null;
     this._parquetTarget = null;
     this._renderedKind = 'none';
+    // `_lastQueried` is the format the reader queried last, 'iceberg' or
+    // 'parquet', or null before any query. The tiles draw first. While
+    // `_showQueries` is set, the last query draws in place of the tiles, until
+    // the reader clears it. `_showQueries` is the "Show on map" box of the data
+    // previews. Without tiles the box does not show, and the map draws the last
+    // query always. See _queriesShown.
+    this._showQueries = true;
     this._lastQueried = null;
     // True from clearForQuery until the next setAssets, while the map holds no data.
     this._clearedForQuery = false;
@@ -1006,38 +1013,49 @@ export default class StacMapLayer {
     return `${this._icebergOffset}|${this._icebergSnapshotId}|${this._icebergWhere}`;
   }
 
-  // Whether the map draws tile assets now (TileJSON, XYZ or PMTiles).
-  isDrawingTiles() {
-    return this._renderedKind === 'tiles';
-  }
-
-  // The snapshot id of the Iceberg view that the map draws. Empty means the
-  // default snapshot. A failed query does not change it.
-  drawnIcebergSnapshot() {
-    return this._icebergSnapshotId;
-  }
-
-  // Whether the map draws an Iceberg table now, as opposed to tiles or a file.
-  isDrawingIceberg() {
-    return this._renderedKind === 'iceberg'
-      && this._overlayAssetMeta.some(meta => meta.sourceId.startsWith('stac-iceberg-'));
-  }
-
-  // A query is on when the reader filtered the table or chose a snapshot other
-  // than the default. A page alone is not a query: it moves through the rows
-  // the map already draws.
-  _icebergQueryActive() {
-    return Boolean(this._icebergWhere || this._icebergSnapshotId);
-  }
-
-  // The format of the table the reader queried last, or null when no query is
-  // on. When both formats hold a query, the later one wins.
+  // The format of the query that the map draws in place of its usual order,
+  // or null when the map draws in that order, tiles first. A cleared query is
+  // no query. For Iceberg, a snapshot other than the default is a query too.
   _queryFormat() {
-    const iceberg = this._icebergQueryActive();
-    const parquet = this._parquetConditions.length > 0;
-    if (iceberg && parquet) {return this._lastQueried;}
-    if (iceberg) {return 'iceberg';}
-    return parquet ? 'parquet' : null;
+    if (!this._queriesShown()) {return null;}
+    if (this._lastQueried === 'iceberg') {
+      return this._icebergWhere || this._icebergSnapshotId ? 'iceberg' : null;
+    }
+    if (this._lastQueried === 'parquet') {
+      return this._parquetConditions.length > 0 ? 'parquet' : null;
+    }
+    return null;
+  }
+
+  // Whether a query draws on the map: the "Show on map" box is set, or there
+  // are no tiles, so the box does not show.
+  _queriesShown() {
+    if (this._showQueries) {return true;}
+    const candidates = this._autoStac?.getAssets?.() ?? this.assets ?? [];
+    return preferredTileAssets(candidates).length === 0;
+  }
+
+  // Whether the map draws the result of a query now, in place of what it draws
+  // with no query. The table or the file must be on the map: a query whose
+  // read failed draws nothing.
+  isShowingQuery() {
+    const format = this._queryFormat();
+    if (!format) {return false;}
+    return this._overlayAssetMeta.some(meta => meta.sourceId.startsWith(`stac-${format}-`));
+  }
+
+  // The "Show on map" box of a data preview. Set, the map draws the result of
+  // the last query in place of the tiles. Clear, the map draws the tiles.
+  setShowQueries(show) {
+    const next = Boolean(show);
+    if (next === this._showQueries) {return Promise.resolve();}
+    this._showQueries = next;
+    return this._onQueryChanged(this._queryFormat());
+  }
+
+  // A query changed in a data preview. The map draws its result while queries show.
+  _queried(format) {
+    this._lastQueried = format;
   }
 
   // The input to preferredVisualAssets.
@@ -1082,6 +1100,8 @@ export default class StacMapLayer {
   // restoreAfterQuery.
   clearForQuery() {
     if (!this.assets?.length && !this._autoStac) {return;}
+    // With "Show on map" clear, the query does not change the map.
+    if (!this._queriesShown()) {return;}
     this._clearedForQuery = true;
     this._abortInflightParquet();
     this._postNotice(null);
@@ -1113,6 +1133,13 @@ export default class StacMapLayer {
     const nextSnapshot = snapshotId ? String(snapshotId) : '';
     const nextTarget = url || this._icebergTarget;
     const retarget = nextTarget !== this._icebergTarget;
+    // A new filter or snapshot is a query, and the map draws its result. A page
+    // is not a query, so it does not change what the map draws.
+    // A query run that the map cleared for is a query too, even with the same
+    // filter, so a rerun draws this table again after a GeoParquet query.
+    if (this._clearedForQuery || nextWhere !== this._icebergWhere || nextSnapshot !== this._icebergSnapshotId) {
+      this._queried('iceberg');
+    }
     if (!this._clearedForQuery && !retarget && nextOffset === this._icebergOffset && nextWhere === this._icebergWhere
       && nextSnapshot === this._icebergSnapshotId) {
       return Promise.resolve();
@@ -1121,7 +1148,6 @@ export default class StacMapLayer {
     this._icebergWhere = nextWhere;
     this._icebergSnapshotId = nextSnapshot;
     this._icebergTarget = nextTarget;
-    if (this._icebergQueryActive()) {this._lastQueried = 'iceberg';}
     return this._onQueryChanged('iceberg', { retarget });
   }
 
@@ -1135,9 +1161,11 @@ export default class StacMapLayer {
       && conditionsKey(next) === conditionsKey(this._parquetConditions)) {
       return Promise.resolve();
     }
+    // A new query, the end of one, or a rerun that the map cleared for draws
+    // the file under it.
+    if (this._clearedForQuery || conditionsKey(next) !== conditionsKey(this._parquetConditions)) {this._queried('parquet');}
     this._parquetTarget = nextTarget;
     this._parquetConditions = next;
-    if (next.length > 0) {this._lastQueried = 'parquet';}
     return this._onQueryChanged('parquet');
   }
 

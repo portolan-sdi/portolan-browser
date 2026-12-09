@@ -49,6 +49,7 @@
               <span class="ms-1">{{ $t('query.button') }}</span>
               <b-badge v-if="appliedCount > 0" variant="light" class="ms-1 iceberg-query-count">{{ appliedCount }}</b-badge>
             </button>
+            <ShowOnMapToggle :modelValue="showOnMap" :showingQuery="showingQuery" :assets="assets" @update:model-value="$emit('update:showOnMap', $event)" />
           </div>
           <p v-if="droppedNote" class="iceberg-dropped-note text-muted">{{ droppedNote }}</p>
           <div v-if="queryOpen" id="iceberg-query-panel" class="iceberg-query">
@@ -63,9 +64,6 @@
               @clear="clearQuery"
             />
           </div>
-          <p v-if="hasTiles && (where || snapshotId)" class="iceberg-tiles-note text-muted">
-            {{ $t('query.overridesTiles') }}
-          </p>
           <div v-if="loading" class="iceberg-loading">
             <div class="spinner-border spinner-border-sm text-primary" role="status">
               <span class="visually-hidden">{{ $t('loading') }}</span>
@@ -182,11 +180,11 @@ import {
   icebergField, icebergMetadataUrl, isLoadableIcebergAsset, MAX_ICEBERG_PREVIEW_ROWS,
 } from '../utils/icebergShared';
 import { isParquetAsset } from '../utils/parquetShared';
-import { hasTileAsset } from '../utils/mapAssets';
 import {
   completeConditions, conditionsToSql, filterableColumns, validateConditions,
 } from '../utils/queryBuilder';
 import QueryBuilder from './QueryBuilder.vue';
+import ShowOnMapToggle from './ShowOnMapToggle.vue';
 import CopyButton from './CopyButton.vue';
 
 // The tabs are named by id. The model of a tab group is the id of the tab that
@@ -208,6 +206,7 @@ export default {
     BIconChevronRight,
     BIconSearch,
     QueryBuilder,
+    ShowOnMapToggle,
     CopyButton,
     ParquetTable: defineAsyncComponent(() => import('./ParquetTable.vue')),
   },
@@ -215,9 +214,20 @@ export default {
     assets: {
       type: Array,
       required: true
+    },
+    // The "Show on map" box next to the query button. The page shares it
+    // between the data previews and the map.
+    showOnMap: {
+      type: Boolean,
+      default: false
+    },
+    // The map draws a query result now, for the note next to the box.
+    showingQuery: {
+      type: Boolean,
+      default: false
     }
   },
-  emits: ['zoom-to-bbox', 'highlight-bbox', 'page-change', 'snapshots-change', 'query-start', 'query-failed'],
+  emits: ['zoom-to-bbox', 'highlight-bbox', 'page-change', 'query-start', 'query-failed', 'update:showOnMap'],
   data() {
     return {
       open: true,
@@ -297,11 +307,6 @@ export default {
       const current = this.snapshots.find(snapshot => snapshot.current);
       return Boolean(current) && current.id !== this.pinnedSnapshotId;
     },
-    // The map draws the table from a tile asset when one is linked. Without
-    // one, it draws the first rows of the table and the viewer says so.
-    hasTiles() {
-      return hasTileAsset(this.assets);
-    },
     // The columns the builder offers. They come from the schema of the snapshot
     // the reader picked, because a table can change its columns between
     // snapshots and the STAC metadata lists one schema only. Until the
@@ -309,17 +314,6 @@ export default {
     queryColumns() {
       const snapshot = this.snapshots?.find(s => s.id === this.shownSnapshot);
       return filterableColumns(snapshot?.fields ?? this.columnInfo);
-    },
-    // What the snapshot picker on the map shows: the snapshots, newest first,
-    // and the one the table is read at now. Null until the snapshots load.
-    snapshotChoices() {
-      if (!this.snapshots) {return null;}
-      return {
-        snapshots: this.snapshots.map(snapshot => ({ id: snapshot.id, label: this.snapshotLabel(snapshot) })),
-        defaultId: this.defaultSnapshotId || '',
-        hasTiles: this.hasTiles,
-        queryActive: Boolean(this.snapshotId || this.where),
-      };
     },
     // A failed filter shows its message in the open query builder, next to the
     // conditions. Any other failure shows above the table with a Retry button.
@@ -374,12 +368,6 @@ export default {
     }
   },
   watch: {
-    snapshotChoices: {
-      immediate: true,
-      handler(choices) {
-        this.$emit('snapshots-change', choices);
-      }
-    },
     selectedAsset: {
       immediate: true,
       handler() {
@@ -495,13 +483,11 @@ export default {
       this.loadData();
     },
     // Read the table at another snapshot, from the drop-down above the table or
-    // the map's snapshot picker. The filter stays. The default snapshot is stored
-    // as empty, so the loader picks it the way it always did. With `force`, the
-    // default snapshot is stored too. The map then draws the table in place of
-    // its tiles, because a stored snapshot is a query.
-    selectSnapshot(id, { force = false } = {}) {
+    // a Load button. The filter stays. The default snapshot is stored as empty,
+    // so the loader picks it the way it always did.
+    selectSnapshot(id) {
       if (!this.snapshots?.some(snapshot => snapshot.id === id)) {return;}
-      const next = force || id !== this.defaultSnapshotId ? id : '';
+      const next = id !== this.defaultSnapshotId ? id : '';
       if (next === this.snapshotId && !this.error) {return;}
       this.keepConditionsFor(this.snapshots.find(snapshot => snapshot.id === id));
       this.snapshotId = next;
@@ -711,12 +697,6 @@ export default {
 }
 
 .iceberg-dropped-note {
-  margin: 0;
-  padding: 0 0.75rem 0.5rem;
-  font-size: 0.8rem;
-}
-
-.iceberg-tiles-note {
   margin: 0;
   padding: 0 0.75rem 0.5rem;
   font-size: 0.8rem;
