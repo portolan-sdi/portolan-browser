@@ -44,11 +44,16 @@
         <Assets v-if="hasAssets" :assets="assets" :shown="selectedReferences" @show-asset="showAsset" />
         <Assets v-if="hasItemAssets && !hasItems" :assets="itemAssets" :definition="true" />
         <ParquetViewer v-if="hasAssets" :assets="assets" @zoom-to-bbox="zoomToBbox" @highlight-bbox="highlightBbox" />
-        <Providers v-if="providers" :providers="providers" />
-        <MetadataGroups class="mb-4" :type="data.type" :data="data" :ignoreFields="ignoredMetadataFields" />
+        <Providers v-if="providers && isCollection" :providers="providers" />
+        <MetadataGroups v-if="isCollection" class="mb-4" :type="data.type" :data="data" :ignoreFields="ignoredMetadataFields" />
         <LinkList v-if="linkPosition === 'right'" :title="$t('additionalResources')" :links="additionalLinks" />
         <WidgetHook id="view-catalog-meta-end" />
       </b-col>
+      <CatalogRail v-if="!isCollection">
+        <CompactLinkList v-if="linkPosition === 'rail'" :title="$t('additionalResources')" :links="additionalLinks" />
+        <Providers v-if="providers" :providers="providers" />
+        <MetadataGroups class="mb-4" :type="data.type" :data="data" :ignoreFields="ignoredMetadataFields" />
+      </CatalogRail>
       <b-col class="catalogs-container" v-if="hasCatalogs">
         <WidgetHook id="view-catalog-catalogs-start" />
         <Catalogs
@@ -79,6 +84,7 @@
 <script>
 import { defineComponent, defineAsyncComponent } from 'vue';
 import { mapState, mapGetters } from 'vuex';
+import CatalogRail from '../components/CatalogRail.vue';
 import Catalogs from '../components/Catalogs.vue';
 import Description from '../components/Description.vue';
 import Items from '../components/Items.vue';
@@ -105,8 +111,10 @@ export default defineComponent({
     BCollapse,
     BIconChevronDown,
     BIconChevronUp,
+    CatalogRail,
     Catalogs,
     CollectionLink: defineAsyncComponent(() => import('../components/CollectionLink.vue')),
+    CompactLinkList: defineAsyncComponent(() => import('../components/CompactLinkList.vue')),
     DeprecationNotice: defineAsyncComponent(() => import('../components/DeprecationNotice.vue')),
     Description,
     Items,
@@ -151,6 +159,10 @@ export default defineComponent({
     linkPosition() {
       if (this.additionalLinks.length === 0) {
         return null;
+      }
+      // A catalog page shows the links in the side rail.
+      if (!this.isCollection) {
+        return "rail";
       }
       if (this.isCollection || !this.hasThumbnails) {
         return "right";

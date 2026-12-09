@@ -59,6 +59,11 @@
   "builtOn": "built on",
   "cancel": "Cancel",
   "catalog": {
+    "details": {
+      "hide": "Hide links and details",
+      "label": "Links and details",
+      "show": "Show links and details"
+    },
     "license": "License",
     "temporalExtent": "Temporal Extent"
   },

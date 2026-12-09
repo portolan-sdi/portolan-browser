@@ -19,6 +19,13 @@ Portolan Browser 0.1.0 forked from upstream 5.1.0-dev.
 
 ## [Unreleased][]
 
+### Changed
+
+- A catalog page shows its child catalogs directly below the description. The links, the providers and the
+  metadata move to a rail on the right, and each link is one line with an icon for its relation type. A button
+  on the rail collapses it, and the browser remembers the choice. Below 1100 px the page is one column: the
+  links are above the child catalogs and the metadata is below them. Collection and item pages do not change.
+
 ### Fixed
 
 - The map opens an asset of type `application/vnd.zarr+icechunk` with the Icechunk reader first.
