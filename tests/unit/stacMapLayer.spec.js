@@ -1367,6 +1367,17 @@ describe('StacMapLayer', () => {
       expect(notices).toEqual([null, { format: 'geoparquet', reason: 'tooBig', byteLength: declared, maxBytes: 50 * 1024 * 1024 }])
     })
 
+    it('asks the loader for a query even when the declared file size is over the byte guard', async () => {
+      const calls = injectParquetDeps(layer, () => ({ exceeded: false, featureCollection: FEATURE_COLLECTION, totalRows: 1 }))
+      await layer.setAssets([parquetAsset({ 'file:size': 200 * 1024 * 1024 })])
+      expect(calls).toHaveLength(0)
+
+      await layer.setParquetQuery([{ column: 'id', kind: 'number', op: 'gt', value: '1' }])
+
+      expect(calls).toHaveLength(1)
+      expect(map.sources.has('stac-parquet-0')).toBe(true)
+    })
+
     it('notifies when the parquet footer row count exceeds the cap', async () => {
       injectParquetDeps(layer, () => ({ exceeded: true, reason: 'tooLarge', totalRows: 123456 }))
       await layer.setAssets([parquetAsset()])

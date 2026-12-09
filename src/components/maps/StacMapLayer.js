@@ -857,7 +857,9 @@ export default class StacMapLayer {
           notice({ reason: VECTOR_NOTICE_TOO_LARGE, totalRows: count, max: MAX_MAP_FEATURES });
           continue;
         }
-        const size = iceberg ? null : declaredFileSize(asset);
+        // A query skips the declared size too. The table preview read only the
+        // matching rows, and the map draws those (see loadGeoJsonFromParquet).
+        const size = iceberg || this._parquetConditions.length > 0 ? null : declaredFileSize(asset);
         if (size !== null && size > MAX_MAP_PARQUET_BYTES) {
           notice({ reason: VECTOR_NOTICE_TOO_BIG, byteLength: size, maxBytes: MAX_MAP_PARQUET_BYTES });
           continue;

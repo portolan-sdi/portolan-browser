@@ -17,6 +17,7 @@ vi.mock('../../src/utils/parquet', async () => ({
   findParquetAssets: assets => assets,
   loadParquetMetadata: vi.fn(),
   loadParquetRows: vi.fn(),
+  loadQueryGeometry: vi.fn(async () => true),
   getBboxForRow: vi.fn(),
   GLOB_UNRESOLVED: 'globUnresolved',
   // The href term keeps the stub from answering true for the synthetic

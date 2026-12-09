@@ -451,22 +451,31 @@ function summaryCount(summary, key) {
  * A snapshot with no such file in the log gets `url`, the current metadata
  * file, and `exact` is false. That file lists every snapshot the table keeps,
  * so a tool can read it at the snapshot id. The log can be short because a
- * writer removes old files.
+ * writer removes old files. A match on the current file is not exact for a
+ * snapshot other than the current one. After a rollback, the current file
+ * names an older snapshot.
  *
- * The log holds full locations, such as `s3://` URIs. This function keeps the
- * file name and puts it in the folder of `url`, so the link is one a browser
- * and DuckDB can fetch over HTTP.
+ * The log holds full locations, such as `s3://` URIs. An http(s) location is
+ * used as it is. A location in the `metadata/` folder of the table `location`
+ * keeps its file name, in the folder of `url`, so the link is one a browser and
+ * DuckDB can fetch over HTTP. Any other location has no URL this function can
+ * trust, so its snapshots fall back to the current file.
  */
 export function snapshotMetadataFiles(metadata, url) {
   const folder = url.slice(0, url.lastIndexOf('/') + 1);
+  const location = typeof metadata.location === 'string' ? metadata.location.replace(/\/+$/, '') : null;
+  const logged = location ? `${location}/metadata/` : null;
+  const fetchable = (file) => {
+    if (/^https?:\/\//i.test(file)) {return file;}
+    if (!logged || !file.startsWith(logged)) {return null;}
+    const name = file.slice(logged.length);
+    return name && !name.includes('/') ? folder + name : null;
+  };
   const written = (metadata['metadata-log'] ?? [])
-    .map(entry => ({
-      url: folder + String(entry['metadata-file'] ?? '').split('/').pop(),
-      ms: Number(entry['timestamp-ms']),
-    }))
-    .filter(entry => Number.isFinite(entry.ms) && entry.url !== folder);
+    .map(entry => ({ url: fetchable(String(entry['metadata-file'] ?? '')), ms: Number(entry['timestamp-ms']) }))
+    .filter(entry => Number.isFinite(entry.ms));
   const updated = Number(metadata['last-updated-ms']);
-  if (Number.isFinite(updated)) {written.push({ url, ms: updated });}
+  if (Number.isFinite(updated)) {written.push({ url, ms: updated, current: true });}
   written.sort((a, b) => a.ms - b.ms);
 
   const currentId = metadata['current-snapshot-id'] != null ? String(metadata['current-snapshot-id']) : null;
@@ -484,7 +493,8 @@ export function snapshotMetadataFiles(metadata, url) {
     const file = Number.isFinite(snapshot.ms)
       ? written.find(entry => entry.ms >= snapshot.ms && entry.ms < next)
       : null;
-    files.set(snapshot.id, file ? { url: file.url, exact: true } : { url, exact: false });
+    const exact = Boolean(file?.url) && !file.current;
+    files.set(snapshot.id, exact ? { url: file.url, exact } : { url, exact: false });
   });
   return files;
 }

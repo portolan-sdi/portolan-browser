@@ -13,6 +13,7 @@ vi.mock('../../src/utils/parquet', () => ({
   findParquetAssets: assets => assets.filter(a => /\.parquet/.test(a.href)),
   loadParquetMetadata: vi.fn(() => new Promise(() => {})),
   loadParquetRows: vi.fn(),
+  loadQueryGeometry: vi.fn(async () => true),
   getBboxForRow: vi.fn(),
   GLOB_UNRESOLVED: 'globUnresolved',
   isLoadableParquetAsset: a => /\.parquet/.test(a.href),

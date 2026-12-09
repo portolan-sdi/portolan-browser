@@ -2,7 +2,7 @@
   <div class="query-builder">
     <p v-if="columns.length === 0" class="query-builder-empty text-muted">{{ $t('query.noColumns') }}</p>
     <template v-else>
-      <p class="query-builder-help">{{ $t('query.help') }}</p>
+      <p class="query-builder-help">{{ help || $t('query.help') }}</p>
       <ul class="query-builder-rows">
         <li v-for="(condition, index) in modelValue" :key="condition.id" class="query-builder-row">
           <select
@@ -106,6 +106,11 @@ export default {
       default: false
     },
     error: {
+      type: String,
+      default: null
+    },
+    // Text above the conditions in place of the default help text.
+    help: {
       type: String,
       default: null
     }

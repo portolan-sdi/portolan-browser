@@ -183,23 +183,16 @@
   "iceberg": {
     "dataPreview": "Iceberg data preview",
     "loadFailed": "Failed to load Iceberg data: {message}",
+    "loadingRows": "Loading rows...",
     "pager": {
       "next": "Next {count} rows",
       "previous": "Previous {count} rows"
     },
     "query": {
-      "clear": "Clear",
-      "filteredBy": "Filtered by",
-      "limit": "The table and the map show at most {limit} rows of a query. Use the page buttons under the table to see more.",
+      "dropped": "This snapshot has no column for {count} condition of the query, so the query no longer uses it. | This snapshot has no columns for {count} conditions of the query, so the query no longer uses them.",
       "snapshot": "Snapshot"
     },
     "rowRange": "Rows {from}–{to}",
-    "sample": {
-      "caption": "No rows in snapshot {snapshot}. | The first row of snapshot {snapshot}, with no filter. | The first {count} rows of snapshot {snapshot}, with no filter.",
-      "hide": "Hide preview",
-      "hint": "Show the first {count} rows of the selected snapshot",
-      "show": "Preview"
-    },
     "snapshots": {
       "collection": "collection",
       "committed": "Committed",
@@ -207,18 +200,17 @@
       "copyMetadataCurrent": "Copy the URL of the current metadata file. No metadata file of its own is listed for this snapshot, so read the file at snapshot {id}.",
       "copyMetadataExact": "Copy the URL of the metadata file of this snapshot, for a tool such as DuckDB",
       "files": "Files",
+      "load": "Load",
       "none": "This table has no snapshots.",
       "operation": "Operation",
       "pinnedMismatch": "The collection names snapshot {id}, which is not the table's current snapshot.",
-      "query": "Query",
       "rows": "Rows",
       "snapshot": "Snapshot",
       "tableCurrent": "table current"
     },
     "tabs": {
       "data": "Data",
-      "snapshots": "Snapshots",
-      "query": "Query"
+      "snapshots": "Snapshots"
     }
   },
   "in": "in {catalog}",
@@ -398,14 +390,7 @@
     "retry": "Retry",
     "rowCount": "{count} row | {count} rows",
     "showingOf": "Showing first {loaded} of {total} row | Showing first {loaded} of {total} rows",
-    "zoomToFeature": "Zoom to feature",
-    "tabs": {
-      "data": "Data",
-      "query": "Query"
-    },
-    "filter": {
-      "applied": "Filtered by {count} condition | Filtered by {count} conditions"
-    }
+    "zoomToFeature": "Zoom to feature"
   },
   "poweredBy": "Powered by {link}",
   "programming": {
@@ -634,6 +619,7 @@
   "query": {
     "add": "Add condition",
     "bboxPlaceholder": "west, south, east, north (lon/lat)",
+    "button": "Query",
     "clear": "Clear",
     "column": "Column",
     "datePlaceholder": "2024-01-31",
@@ -644,6 +630,7 @@
     },
     "false": "false",
     "help": "Show the rows that match all of these conditions.",
+    "limitHelp": "Find rows that match all of these conditions and render at most {limit}",
     "matchingRows": "{count} matching row | {count} matching rows",
     "matchingRowsCapped": "First {count} matching rows",
     "noColumns": "This table has no columns that a query can filter.",
@@ -667,7 +654,9 @@
     "overridesTiles": "The map shows the result of this query. It does not show the PMTiles until you clear the query.",
     "remove": "Remove condition",
     "run": "Run query",
+    "running": "Running query...",
     "textPlaceholder": "text",
+    "toggle": "Show or hide the query builder",
     "true": "true",
     "value": "Value"
   }

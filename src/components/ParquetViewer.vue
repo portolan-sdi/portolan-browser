@@ -22,71 +22,75 @@
       </span>
     </div>
     <b-collapse v-model="open">
-      <b-tabs v-model="activeTab" small class="parquet-tabs">
-        <b-tab :id="TAB_DATA" :title="$t('parquet.tabs.data')">
-          <p v-if="appliedConditions.length > 0" class="parquet-filter">
-            <span class="parquet-filter-summary">
-              {{ $t('parquet.filter.applied', { count: appliedConditions.length }, appliedConditions.length) }}
-            </span>
-            <button type="button" class="btn btn-sm btn-outline-secondary parquet-filter-clear" :disabled="loading" @click="clearQuery">
-              {{ $t('query.clear') }}
-            </button>
-          </p>
-          <p v-if="hasTiles && appliedConditions.length > 0" class="parquet-tiles-note text-muted">
-            {{ $t('query.overridesTiles') }}
-          </p>
-          <div v-if="loading" class="parquet-loading">
-            <div class="spinner-border spinner-border-sm text-primary" role="status">
-              <span class="visually-hidden">{{ $t('loading') }}</span>
-            </div>
-            <span class="ms-2">{{ loadingMessage }}</span>
-          </div>
-          <div v-else-if="error" class="parquet-error alert alert-warning m-2">
-            <p class="mb-1">{{ error }}</p>
-            <button class="btn btn-sm btn-outline-primary" @click="loadData">{{ $t('parquet.retry') }}</button>
-          </div>
-          <template v-else-if="tableData">
-            <p v-if="partitionNote" class="parquet-partition-note">{{ partitionNote }}</p>
-            <ParquetTable
-              :columns="tableData.columns"
-              :rows="tableData.rows"
-              :totalRows="displayRows"
-              :loadedRows="tableData.loadedRows"
-              :geometryColumn="geoInfo.geometryColumn"
-              :bboxMapping="geoInfo.bboxMapping"
-              @zoom-to-feature="onZoomToFeature"
-              @select-row="onSelectRow"
-            />
-          </template>
-        </b-tab>
-        <b-tab v-if="queryColumns.length > 0" :id="TAB_QUERY" :title="$t('parquet.tabs.query')">
-          <div class="parquet-query">
-            <QueryBuilder
-              v-model="conditions"
-              :columns="queryColumns"
-              :disabled="loading"
-              :canClear="appliedConditions.length > 0 || conditions.length > 0"
-              :error="validationError"
-              @run="runQuery"
-              @clear="clearQuery"
-            />
-          </div>
-        </b-tab>
-      </b-tabs>
+      <div v-if="queryColumns.length > 0" class="parquet-toolbar">
+        <button
+          type="button"
+          class="btn btn-sm parquet-query-toggle"
+          :class="queryOpen ? 'btn-primary' : 'btn-outline-primary'"
+          :aria-expanded="queryOpen ? 'true' : 'false'"
+          aria-controls="parquet-query-panel"
+          :title="$t('query.toggle')"
+          @click="queryOpen = !queryOpen"
+        >
+          <BIconSearch />
+          <span class="ms-1">{{ $t('query.button') }}</span>
+          <b-badge v-if="appliedConditions.length > 0" variant="light" class="ms-1 parquet-query-count">{{ appliedConditions.length }}</b-badge>
+        </button>
+      </div>
+      <div v-if="queryOpen && queryColumns.length > 0" id="parquet-query-panel" class="parquet-query">
+        <QueryBuilder
+          v-model="conditions"
+          :columns="queryColumns"
+          :disabled="loading"
+          :canClear="appliedConditions.length > 0 || conditions.length > 0"
+          :error="validationError"
+          :help="$t('query.limitHelp', { limit: MAX_ROWS.toLocaleString($i18n.locale) })"
+          @run="runQuery"
+          @clear="clearQuery"
+        />
+      </div>
+      <p v-if="hasTiles && appliedConditions.length > 0" class="parquet-tiles-note text-muted">
+        {{ $t('query.overridesTiles') }}
+      </p>
+      <div v-if="loading" class="parquet-loading">
+        <div class="spinner-border spinner-border-sm text-primary" role="status">
+          <span class="visually-hidden">{{ $t('loading') }}</span>
+        </div>
+        <span class="ms-2">{{ loadingMessage }}</span>
+      </div>
+      <div v-else-if="error" class="parquet-error alert alert-warning m-2">
+        <p class="mb-1">{{ error }}</p>
+        <button class="btn btn-sm btn-outline-primary" @click="loadData">{{ $t('parquet.retry') }}</button>
+      </div>
+      <template v-else-if="tableData">
+        <p v-if="partitionNote" class="parquet-partition-note">{{ partitionNote }}</p>
+        <ParquetTable
+          :columns="tableData.columns"
+          :rows="tableData.rows"
+          :totalRows="displayRows"
+          :loadedRows="tableData.loadedRows"
+          :geometryColumn="geoInfo.geometryColumn"
+          :bboxMapping="geoInfo.bboxMapping"
+          @zoom-to-feature="onZoomToFeature"
+          @select-row="onSelectRow"
+        />
+      </template>
     </b-collapse>
   </section>
 </template>
 
 <script>
 import { defineAsyncComponent } from 'vue';
-import { BCollapse, BBadge, BTabs, BTab } from 'bootstrap-vue-next';
+import { BCollapse, BBadge } from 'bootstrap-vue-next';
 import BIconChevronDown from '~icons/bi/chevron-down';
 import BIconChevronRight from '~icons/bi/chevron-right';
+import BIconSearch from '~icons/bi/search';
 import {
   createPartitionPlaceholder,
   findParquetAssets,
   loadParquetMetadata,
   loadParquetRows,
+  loadQueryGeometry,
   getBboxForRow,
   MAX_ROWS,
   GLOB_UNRESOLVED,
@@ -122,19 +126,14 @@ function isParquetDataAsset(asset) {
   return isParquetAsset(asset) && hasDataRole(asset);
 }
 
-// The tabs of the preview, the same as the first and last tabs of IcebergViewer.
-const TAB_DATA = 'parquet-tab-data';
-const TAB_QUERY = 'parquet-tab-query';
-
 export default {
   name: 'ParquetViewer',
   components: {
     BCollapse,
     BBadge,
-    BTabs,
-    BTab,
     BIconChevronDown,
     BIconChevronRight,
+    BIconSearch,
     QueryBuilder,
     ParquetTable: defineAsyncComponent(() => import('./ParquetTable.vue')),
   },
@@ -176,7 +175,8 @@ export default {
       mapCleared: false,
       conditions: [],
       appliedConditions: [],
-      activeTab: TAB_DATA,
+      // The query builder above the table shows.
+      queryOpen: false,
       validationError: null,
       geoInfo: { geometryColumn: null, bboxMapping: null, crs: null, crsDefinition: null },
     };
@@ -300,8 +300,8 @@ export default {
     }
   },
   created() {
-    this.TAB_DATA = TAB_DATA;
-    this.TAB_QUERY = TAB_QUERY;
+    // Read by the template, for the row cap of a query.
+    this.MAX_ROWS = MAX_ROWS;
   },
   beforeUnmount() {
     // The reader has navigated away: a bucket listing still walking its pages
@@ -467,7 +467,14 @@ export default {
       const abort = new AbortController();
       this.loadAbort = abort;
       this.loading = true;
-      this.loadingMessage = this.$t('parquet.loadingMetadata');
+      // A query searches the file for rows. A Clear reads the first rows again,
+      // as the first load does.
+      if (conditions.length > 0) {
+        this.loadingMessage = this.$t('query.running');
+      } else {
+        const count = Math.min(Number(this.parquetMetadata?.num_rows) || 0, MAX_ROWS);
+        this.loadingMessage = this.$t('parquet.loadingRows', { count: count.toLocaleString(this.$i18n.locale) }, count);
+      }
       // Take the old data off the map while the new rows load.
       this.mapCleared = true;
       this.$emit('query-start');
@@ -480,19 +487,31 @@ export default {
         this.tableData = data;
         this.error = null;
         this.appliedConditions = conditions;
+        // The table shows its rows now. The map waits for their geometry.
+        this.loading = false;
+        this.loadingMessage = '';
+        if (conditions.length > 0) {
+          try {
+            await loadQueryGeometry(this.parquetFile, this.parquetMetadata, this.geoInfo.geometryColumn, data, {
+              url: this.fileUrl, conditions, signal: abort.signal,
+            });
+          } catch (err) {
+            if (loadId !== this.loadId || abort.signal.aborted) {return;}
+            // The map then reads the file itself, as it did before.
+            console.warn('ParquetViewer: failed to read the geometry of the query', err);
+          }
+          if (loadId !== this.loadId) {return;}
+        }
         this.mapCleared = false;
         this.$emit('query-change', { conditions, url: this.fileUrl });
-        // Show the rows of the query. A failed query stays on the Query tab,
-        // where its message is.
-        this.activeTab = TAB_DATA;
       } catch (err) {
         if (loadId !== this.loadId || abort.signal.aborted) {return;}
         console.error('ParquetViewer: query failed', err);
         this.mapCleared = false;
         this.$emit('query-failed');
         this.validationError = this.$t('parquet.loadFailed', { message: err.message });
-        // The Query tab shows the message. A Clear on the Data tab fails here too.
-        this.activeTab = TAB_QUERY;
+        // The query builder shows the message, so it opens if it was closed.
+        this.queryOpen = true;
       } finally {
         if (loadId === this.loadId && !abort.signal.aborted) {
           this.loading = false;
@@ -616,24 +635,24 @@ export default {
   font-size: 0.9rem;
 }
 
-.parquet-query {
-  padding: 0.5rem 0.75rem;
-}
-
-.parquet-filter {
+.parquet-toolbar {
   display: flex;
   align-items: center;
-  justify-content: space-between;
   gap: 0.5rem;
-  margin: 0;
   padding: 0.5rem 0.75rem;
-  font-size: 0.85rem;
+
+  .parquet-query-toggle {
+    display: inline-flex;
+    align-items: center;
+    white-space: nowrap;
+  }
 }
 
-.parquet-tabs {
-  .nav {
-    padding: 0 0.5rem;
-  }
+.parquet-query {
+  margin: 0 0.75rem 0.5rem;
+  padding: 0.75rem;
+  border: 1px solid rgba(0, 0, 0, 0.1);
+  border-radius: $border-radius;
 }
 
 .parquet-tiles-note {

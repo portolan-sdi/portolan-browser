@@ -183,23 +183,16 @@
   "iceberg": {
     "dataPreview": "Vista previa de datos Iceberg",
     "loadFailed": "No se pudieron cargar los datos Iceberg: {message}",
+    "loadingRows": "Cargando filas...",
     "pager": {
       "next": "Siguientes {count} filas",
       "previous": "Anteriores {count} filas"
     },
     "query": {
-      "clear": "Borrar",
-      "filteredBy": "Filtrado por",
-      "limit": "La tabla y el mapa muestran como máximo {limit} filas de una consulta. Usa los botones de página bajo la tabla para ver más.",
+      "dropped": "Esta instantánea no tiene la columna de {count} condición de la consulta, así que la consulta ya no la usa. | Esta instantánea no tiene las columnas de {count} condiciones de la consulta, así que la consulta ya no las usa.",
       "snapshot": "Instantánea"
     },
     "rowRange": "Filas {from}–{to}",
-    "sample": {
-      "caption": "No hay filas en la instantánea {snapshot}. | La primera fila de la instantánea {snapshot}, sin filtro. | Las primeras {count} filas de la instantánea {snapshot}, sin filtro.",
-      "hide": "Ocultar vista previa",
-      "hint": "Muestra las primeras {count} filas de la instantánea seleccionada",
-      "show": "Vista previa"
-    },
     "snapshots": {
       "collection": "colección",
       "committed": "Registrada",
@@ -207,18 +200,17 @@
       "copyMetadataCurrent": "Copia la URL del archivo de metadatos actual. Esta instantánea no tiene un archivo de metadatos propio en el registro, así que lee el archivo en la instantánea {id}.",
       "copyMetadataExact": "Copia la URL del archivo de metadatos de esta instantánea, para una herramienta como DuckDB",
       "files": "Archivos",
+      "load": "Cargar",
       "none": "Esta tabla no tiene instantáneas.",
       "operation": "Operación",
       "pinnedMismatch": "La colección indica la instantánea {id}, que no es la instantánea actual de la tabla.",
-      "query": "Consultar",
       "rows": "Filas",
       "snapshot": "Instantánea",
       "tableCurrent": "actual de la tabla"
     },
     "tabs": {
       "data": "Datos",
-      "snapshots": "Instantáneas",
-      "query": "Consulta"
+      "snapshots": "Instantáneas"
     }
   },
   "in": "en {catalog}",
@@ -398,14 +390,7 @@
     "retry": "Reintentar",
     "rowCount": "{count} fila | {count} filas",
     "showingOf": "Mostrando la primera {loaded} de {total} fila | Mostrando las primeras {loaded} de {total} filas",
-    "zoomToFeature": "Acercar a la entidad",
-    "tabs": {
-      "data": "Datos",
-      "query": "Consulta"
-    },
-    "filter": {
-      "applied": "Filtrado por {count} condición | Filtrado por {count} condiciones"
-    }
+    "zoomToFeature": "Acercar a la entidad"
   },
   "poweredBy": "Ofrecido por {link}",
   "programming": {
@@ -634,6 +619,7 @@
   "query": {
     "add": "Añadir condición",
     "bboxPlaceholder": "oeste, sur, este, norte (lon/lat)",
+    "button": "Consulta",
     "clear": "Borrar",
     "column": "Columna",
     "datePlaceholder": "2024-01-31",
@@ -644,6 +630,7 @@
     },
     "false": "falso",
     "help": "Muestra las filas que cumplen todas estas condiciones.",
+    "limitHelp": "Busca las filas que cumplen todas estas condiciones y muestra como máximo {limit}",
     "matchingRows": "{count} fila coincidente | {count} filas coincidentes",
     "matchingRowsCapped": "Primeras {count} filas coincidentes",
     "noColumns": "Esta tabla no tiene columnas que una consulta pueda filtrar.",
@@ -667,7 +654,9 @@
     "overridesTiles": "El mapa muestra el resultado de esta consulta. No muestra los PMTiles hasta que borres la consulta.",
     "remove": "Quitar condición",
     "run": "Ejecutar consulta",
+    "running": "Ejecutando la consulta...",
     "textPlaceholder": "texto",
+    "toggle": "Muestra u oculta el generador de consultas",
     "true": "verdadero",
     "value": "Valor"
   }

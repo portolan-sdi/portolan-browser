@@ -24,19 +24,45 @@
     <b-collapse v-model="open">
       <b-tabs v-model="activeTab" small class="iceberg-tabs">
         <b-tab :id="TAB_DATA" :title="$t('iceberg.tabs.data')">
-          <p v-if="where || snapshotId" class="iceberg-filter">
-            <span>
-              <span v-if="snapshotId" class="iceberg-filter-snapshot">
-                {{ $t('iceberg.query.snapshot') }} <code>{{ snapshotId }}</code>
-              </span>
-              <span v-if="where" class="iceberg-filter-where">
-                {{ $t('iceberg.query.filteredBy') }} <code>{{ where }}</code>
-              </span>
-            </span>
-            <button type="button" class="btn btn-sm btn-outline-secondary iceberg-filter-clear" @click="clearQuery">
-              {{ $t('iceberg.query.clear') }}
+          <div class="iceberg-toolbar">
+            <label class="iceberg-toolbar-label" for="iceberg-snapshot-select">{{ $t('iceberg.query.snapshot') }}</label>
+            <select
+              id="iceberg-snapshot-select"
+              v-model="shownSnapshot"
+              class="form-select form-select-sm iceberg-snapshot-select"
+              :disabled="!snapshots || snapshots.length === 0"
+            >
+              <option v-for="snapshot in snapshots || []" :key="snapshot.id" :value="snapshot.id">
+                {{ snapshotLabel(snapshot) }}
+              </option>
+            </select>
+            <button
+              type="button"
+              class="btn btn-sm iceberg-query-toggle"
+              :class="queryOpen ? 'btn-primary' : 'btn-outline-primary'"
+              :aria-expanded="queryOpen ? 'true' : 'false'"
+              aria-controls="iceberg-query-panel"
+              :title="$t('query.toggle')"
+              @click="queryOpen = !queryOpen"
+            >
+              <BIconSearch />
+              <span class="ms-1">{{ $t('query.button') }}</span>
+              <b-badge v-if="appliedCount > 0" variant="light" class="ms-1 iceberg-query-count">{{ appliedCount }}</b-badge>
             </button>
-          </p>
+          </div>
+          <p v-if="droppedNote" class="iceberg-dropped-note text-muted">{{ droppedNote }}</p>
+          <div v-if="queryOpen" id="iceberg-query-panel" class="iceberg-query">
+            <QueryBuilder
+              v-model="conditions"
+              :columns="queryColumns"
+              :disabled="loading"
+              :canClear="Boolean(where || conditions.length > 0)"
+              :error="queryError || validationError"
+              :help="$t('query.limitHelp', { limit: pageSize.toLocaleString($i18n.locale) })"
+              @run="runQuery"
+              @clear="clearQuery"
+            />
+          </div>
           <p v-if="hasTiles && (where || snapshotId)" class="iceberg-tiles-note text-muted">
             {{ $t('query.overridesTiles') }}
           </p>
@@ -44,9 +70,9 @@
             <div class="spinner-border spinner-border-sm text-primary" role="status">
               <span class="visually-hidden">{{ $t('loading') }}</span>
             </div>
-            <span class="ms-2">{{ $t('parquet.loadingMetadata') }}</span>
+            <span class="ms-2">{{ where ? $t('query.running') : $t('iceberg.loadingRows') }}</span>
           </div>
-          <div v-else-if="error" class="iceberg-error alert alert-warning m-2">
+          <div v-else-if="error && !queryError" class="iceberg-error alert alert-warning m-2">
             <p class="mb-1">{{ error }}</p>
             <button class="btn btn-sm btn-outline-primary" @click="loadData">{{ $t('parquet.retry') }}</button>
           </div>
@@ -128,9 +154,9 @@
                       </CopyButton>
                       <button
                         type="button" class="btn btn-sm btn-outline-primary iceberg-snapshot-query"
-                        @click="queryAtSnapshot(snapshot)"
+                        @click="openSnapshot(snapshot)"
                       >
-                        {{ $t('iceberg.snapshots.query') }}
+                        {{ $t('iceberg.snapshots.load') }}
                       </button>
                     </td>
                   </tr>
@@ -139,76 +165,6 @@
             </div>
             <p v-else class="text-muted m-2">{{ $t('iceberg.snapshots.none') }}</p>
           </template>
-        </b-tab>
-        <b-tab :id="TAB_QUERY" :title="$t('iceberg.tabs.query')">
-          <div class="iceberg-query">
-            <div class="iceberg-query-snapshot">
-              <label class="form-label" for="iceberg-query-snapshot">{{ $t('iceberg.query.snapshot') }}</label>
-              <div class="iceberg-query-snapshot-row">
-                <select
-                  id="iceberg-query-snapshot"
-                  v-model="querySnapshot"
-                  class="form-select form-select-sm iceberg-snapshot-select"
-                  :disabled="!snapshots || snapshots.length === 0"
-                >
-                  <option v-for="snapshot in snapshots || []" :key="snapshot.id" :value="snapshot.id">
-                    {{ snapshotLabel(snapshot) }}
-                  </option>
-                </select>
-                <button
-                  type="button" class="btn btn-sm btn-outline-primary iceberg-sample-toggle"
-                  :aria-expanded="sample.open ? 'true' : 'false'"
-                  :title="$t('iceberg.sample.hint', { count: SAMPLE_ROWS })"
-                  @click="toggleSample"
-                >
-                  {{ sample.open ? $t('iceberg.sample.hide') : $t('iceberg.sample.show') }}
-                </button>
-              </div>
-            </div>
-            <div v-if="sample.open" class="iceberg-sample">
-              <div v-if="sample.loading" class="iceberg-loading">
-                <div class="spinner-border spinner-border-sm text-primary" role="status">
-                  <span class="visually-hidden">{{ $t('loading') }}</span>
-                </div>
-              </div>
-              <div v-else-if="sample.error" class="iceberg-sample-error alert alert-warning mb-2">
-                <p class="mb-1">{{ sample.error }}</p>
-                <button class="btn btn-sm btn-outline-primary" @click="loadSample">{{ $t('parquet.retry') }}</button>
-              </div>
-              <template v-else-if="sample.data">
-                <p class="iceberg-sample-caption">
-                  {{ $t('iceberg.sample.caption', { count: sample.data.rows.length, snapshot: sample.snapshotId }, sample.data.rows.length) }}
-                </p>
-                <div v-if="sample.data.rows.length > 0" class="table-responsive">
-                  <table class="table table-sm table-striped iceberg-sample-table">
-                    <thead>
-                      <tr>
-                        <th v-for="column in sample.data.columns" :key="column">
-                          <span class="iceberg-sample-name">{{ column }}</span>
-                          <span v-if="sampleTypes[column]" class="iceberg-sample-type">{{ sampleTypes[column] }}</span>
-                        </th>
-                      </tr>
-                    </thead>
-                    <tbody>
-                      <tr v-for="(row, index) in sample.data.rows" :key="index">
-                        <td v-for="(value, column) in row" :key="column">{{ formatSampleValue(value) }}</td>
-                      </tr>
-                    </tbody>
-                  </table>
-                </div>
-              </template>
-            </div>
-            <QueryBuilder
-              v-model="conditions"
-              :columns="queryColumns"
-              :disabled="loading"
-              :canClear="Boolean(where || conditions.length > 0 || snapshotId || snapshotChanged)"
-              :error="queryError || validationError"
-              @run="runQuery"
-              @clear="clearQuery"
-            />
-            <p class="iceberg-query-limit">{{ $t('iceberg.query.limit', { limit: pageSize }) }}</p>
-          </div>
         </b-tab>
       </b-tabs>
     </b-collapse>
@@ -220,6 +176,7 @@ import { defineAsyncComponent } from 'vue';
 import { BCollapse, BBadge, BTabs, BTab } from 'bootstrap-vue-next';
 import BIconChevronDown from '~icons/bi/chevron-down';
 import BIconChevronRight from '~icons/bi/chevron-right';
+import BIconSearch from '~icons/bi/search';
 import { loadIcebergRows, loadIcebergSnapshots } from '../utils/iceberg';
 import {
   icebergField, icebergMetadataUrl, isLoadableIcebergAsset, MAX_ICEBERG_PREVIEW_ROWS,
@@ -227,7 +184,7 @@ import {
 import { isParquetAsset } from '../utils/parquetShared';
 import { hasTileAsset } from '../utils/mapAssets';
 import {
-  conditionsToSql, filterableColumns, validateConditions,
+  completeConditions, conditionsToSql, filterableColumns, validateConditions,
 } from '../utils/queryBuilder';
 import QueryBuilder from './QueryBuilder.vue';
 import CopyButton from './CopyButton.vue';
@@ -236,13 +193,6 @@ import CopyButton from './CopyButton.vue';
 // shows, and a number matches no tab.
 const TAB_DATA = 'iceberg-tab-data';
 const TAB_SNAPSHOTS = 'iceberg-tab-snapshots';
-const TAB_QUERY = 'iceberg-tab-query';
-
-// Rows in the sample on the Query tab. A few rows show the shape of the values,
-// so the reader can write a condition without a change to the Data tab.
-const SAMPLE_ROWS = 5;
-
-const emptySample = () => ({ open: false, loading: false, error: null, data: null, snapshotId: '' });
 
 // The preview of an Iceberg table: its first rows in the same table the
 // GeoParquet preview uses. The asset is the table's metadata.json, so this
@@ -256,6 +206,7 @@ export default {
     BTab,
     BIconChevronDown,
     BIconChevronRight,
+    BIconSearch,
     QueryBuilder,
     CopyButton,
     ParquetTable: defineAsyncComponent(() => import('./ParquetTable.vue')),
@@ -292,10 +243,15 @@ export default {
       validationError: null,
       // The snapshot the table and the map are read at. Empty means the default,
       // which is the snapshot the collection names, or else the table's current
-      // one. `querySnapshot` is the drop-down's choice before a run applies it.
+      // one. The drop-down above the table sets it and loads the table at once.
       snapshotId: '',
-      querySnapshot: '',
-      // The columns of the table and their types, for the Query tab. They outlive
+      // The query builder above the table shows.
+      queryOpen: false,
+      // The conditions of the filter on the table, as the last run applied them.
+      appliedList: [],
+      // Says that a change of snapshot removed conditions on missing columns.
+      droppedNote: null,
+      // The columns of the table and their types, for the query builder. They outlive
       // a failed query, which leaves no rows to read them from.
       columnInfo: [],
       activeTab: TAB_DATA,
@@ -304,10 +260,6 @@ export default {
       snapshots: null,
       snapshotsLoading: false,
       snapshotsError: null,
-      // The sample rows on the Query tab, for the snapshot in the drop-down.
-      sample: emptySample(),
-      sampleLoadId: 0,
-      sampleAbort: null,
     };
   },
   computed: {
@@ -355,7 +307,7 @@ export default {
     // snapshots and the STAC metadata lists one schema only. Until the
     // snapshots load, the columns of the rows already read stand in.
     queryColumns() {
-      const snapshot = this.snapshots?.find(s => s.id === (this.querySnapshot || this.defaultSnapshotId));
+      const snapshot = this.snapshots?.find(s => s.id === this.shownSnapshot);
       return filterableColumns(snapshot?.fields ?? this.columnInfo);
     },
     // What the snapshot picker on the map shows: the snapshots, newest first,
@@ -369,10 +321,10 @@ export default {
         queryActive: Boolean(this.snapshotId || this.where),
       };
     },
-    // A failed query shows its message where the reader edits the query. The
-    // Data tab shows the same message beside its Retry button.
+    // A failed filter shows its message in the open query builder, next to the
+    // conditions. Any other failure shows above the table with a Retry button.
     queryError() {
-      return this.where || this.snapshotId ? this.error : null;
+      return this.where && this.queryOpen ? this.error : null;
     },
     // The snapshot a read uses when the reader picks none. This matches the
     // loader, which pins the snapshot the collection names when the table still
@@ -383,13 +335,19 @@ export default {
       if (pinned && this.snapshots.some(snapshot => snapshot.id === pinned)) {return pinned;}
       return (this.snapshots.find(snapshot => snapshot.current) ?? this.snapshots[0]).id;
     },
-    // The drop-down shows a snapshot other than the one the table holds now.
-    snapshotChanged() {
-      return Boolean(this.querySnapshot) && this.querySnapshot !== (this.snapshotId || this.defaultSnapshotId);
+    // The snapshot the table shows. The drop-down above the table reads it, and
+    // a choice in the drop-down loads the table at that snapshot.
+    shownSnapshot: {
+      get() {
+        return this.snapshotId || this.defaultSnapshotId || '';
+      },
+      set(id) {
+        this.selectSnapshot(id);
+      }
     },
-    // The type of each column of the sample, by name, for its header.
-    sampleTypes() {
-      return Object.fromEntries((this.sample.data?.fields ?? []).map(field => [field.name, field.type]));
+    // The conditions of the filter on the table, for the badge on the button.
+    appliedCount() {
+      return this.where ? this.appliedList.length : 0;
     },
     // Rows per page. The map draws the geometries of the page on screen.
     pageSize() {
@@ -422,17 +380,6 @@ export default {
         this.$emit('snapshots-change', choices);
       }
     },
-    // An open sample follows the drop-down, so it always shows the snapshot
-    // that a run would read.
-    querySnapshot() {
-      if (this.sample.open) {this.loadSample();}
-    },
-    // The drop-down starts on the default snapshot once the snapshots are known.
-    defaultSnapshotId(id) {
-      if (id && !this.snapshots.some(snapshot => snapshot.id === this.querySnapshot)) {
-        this.querySnapshot = id;
-      }
-    },
     selectedAsset: {
       immediate: true,
       handler() {
@@ -444,11 +391,9 @@ export default {
           this.conditions = [];
           this.validationError = null;
           this.snapshotId = '';
-          this.querySnapshot = '';
+          this.appliedList = [];
+          this.droppedNote = null;
           this.columnInfo = [];
-          this.sampleAbort?.abort();
-          this.sampleLoadId++;
-          this.sample = emptySample();
           this.loadData();
           this.loadSnapshots();
         }
@@ -459,13 +404,10 @@ export default {
     // Read by the template, which names each tab by these ids.
     this.TAB_DATA = TAB_DATA;
     this.TAB_SNAPSHOTS = TAB_SNAPSHOTS;
-    this.TAB_QUERY = TAB_QUERY;
-    this.SAMPLE_ROWS = SAMPLE_ROWS;
   },
   beforeUnmount() {
     this.loadAbort?.abort();
     this.snapshotsAbort?.abort();
-    this.sampleAbort?.abort();
   },
   methods: {
     async loadData() {
@@ -518,8 +460,8 @@ export default {
         }
       }
     },
-    // Apply the typed condition. The results go to the Data tab, where the table
-    // and the map show them. An empty condition is the same as no filter.
+    // Apply the conditions to the table below the builder, at the snapshot the
+    // table shows. The map shows the same rows. No conditions means no filter.
     runQuery() {
       if (this.loading) {return;}
       const problem = validateConditions(this.conditions);
@@ -528,12 +470,11 @@ export default {
         return;
       }
       this.validationError = null;
+      this.droppedNote = null;
       this.startMapQuery();
       this.where = conditionsToSql(this.conditions);
-      // The default snapshot is stored as empty, so the loader picks it the way it always did.
-      this.snapshotId = this.querySnapshot && this.querySnapshot !== this.defaultSnapshotId ? this.querySnapshot : '';
+      this.appliedList = this.where ? completeConditions(this.conditions) : [];
       this.offset = 0;
-      this.activeTab = TAB_DATA;
       this.loadData();
     },
     // Take the old rows off the map while the new ones load.
@@ -541,91 +482,53 @@ export default {
       this.mapCleared = true;
       this.$emit('query-start');
     },
+    // Remove the filter. The snapshot stays, because the drop-down shows it.
     clearQuery() {
       this.conditions = [];
       this.validationError = null;
-      this.querySnapshot = this.defaultSnapshotId ?? '';
-      if (!this.where && !this.snapshotId) {return;}
+      this.droppedNote = null;
+      if (!this.where) {return;}
       this.startMapQuery();
       this.where = '';
-      this.snapshotId = '';
+      this.appliedList = [];
       this.offset = 0;
       this.loadData();
     },
-    // Read the table at another snapshot, from the map's snapshot picker. The
-    // filter stays. The default snapshot is stored as empty, as a run does.
-    // With `force`, the default snapshot is stored too. The map then draws the
-    // table in place of its tiles, because a stored snapshot is a query.
+    // Read the table at another snapshot, from the drop-down above the table or
+    // the map's snapshot picker. The filter stays. The default snapshot is stored
+    // as empty, so the loader picks it the way it always did. With `force`, the
+    // default snapshot is stored too. The map then draws the table in place of
+    // its tiles, because a stored snapshot is a query.
     selectSnapshot(id, { force = false } = {}) {
       if (!this.snapshots?.some(snapshot => snapshot.id === id)) {return;}
-      this.querySnapshot = id;
-      this.snapshotId = force || id !== this.defaultSnapshotId ? id : '';
+      const next = force || id !== this.defaultSnapshotId ? id : '';
+      if (next === this.snapshotId && !this.error) {return;}
+      this.keepConditionsFor(this.snapshots.find(snapshot => snapshot.id === id));
+      this.snapshotId = next;
       this.offset = 0;
       this.startMapQuery();
       this.loadData();
     },
-    // The Query button of a snapshot: open the Query tab with that snapshot
-    // chosen in the drop-down. The reader adds a condition if they want one and
-    // runs it, so nothing is read until then.
-    queryAtSnapshot(snapshot) {
-      this.querySnapshot = snapshot.id;
-      this.activeTab = TAB_QUERY;
+    // A snapshot can lack a column of the filter, because a table can drop or
+    // rename a column. A read with that filter fails, so the conditions on
+    // missing columns go before the read. The rest of the filter stays.
+    keepConditionsFor(snapshot) {
+      if (!snapshot?.fields) {return;}
+      const names = new Set(snapshot.fields.map(field => field.name));
+      const fits = condition => !condition.column || names.has(condition.column);
+      this.conditions = this.conditions.filter(fits);
+      const kept = this.appliedList.filter(fits);
+      const dropped = this.appliedList.length - kept.length;
+      if (dropped === 0) {return;}
+      this.appliedList = kept;
+      this.where = conditionsToSql(kept);
+      this.droppedNote = this.$t('iceberg.query.dropped', { count: dropped }, dropped);
     },
-    // Show or hide the sample rows on the Query tab.
-    toggleSample() {
-      if (this.sample.open) {
-        this.sampleAbort?.abort();
-        this.sampleLoadId++;
-        this.sample = emptySample();
-        return;
-      }
-      this.sample.open = true;
-      this.loadSample();
-    },
-    // Read the first rows of the snapshot in the drop-down, with no filter. The
-    // read is apart from the Data tab, so the table and the map do not change.
-    async loadSample() {
-      if (!this.selectedAsset) {return;}
-      const loadId = ++this.sampleLoadId;
-      this.sampleAbort?.abort();
-      const abort = new AbortController();
-      this.sampleAbort = abort;
-      const snapshotId = this.querySnapshot || this.defaultSnapshotId
-        || icebergField(this.selectedAsset, 'iceberg:current_snapshot_id') || '';
-      this.sample = { open: true, loading: true, error: null, data: null, snapshotId: snapshotId ? String(snapshotId) : '' };
-      try {
-        const data = await loadIcebergRows(icebergMetadataUrl(this.selectedAsset), {
-          signal: abort.signal,
-          geometryColumn: icebergField(this.selectedAsset, 'table:primary_geometry'),
-          snapshotId: snapshotId || undefined,
-          maxRows: SAMPLE_ROWS,
-        });
-        if (loadId !== this.sampleLoadId) {return;}
-        this.sample.data = data;
-      } catch (err) {
-        if (loadId !== this.sampleLoadId || abort.signal.aborted) {return;}
-        console.error('IcebergViewer: failed to load the sample', err);
-        this.sample.error = this.$t('iceberg.loadFailed', { message: err.message });
-      } finally {
-        if (loadId === this.sampleLoadId && !abort.signal.aborted) {
-          this.sample.loading = false;
-        }
-      }
-    },
-    // A cell of the sample as text. A nested value shows as JSON, so the reader
-    // sees its fields.
-    formatSampleValue(value) {
-      if (value == null) {return '';}
-      if (value instanceof Uint8Array || value instanceof ArrayBuffer) {return '[binary]';}
-      if (typeof value === 'bigint') {return value.toString();}
-      if (typeof value === 'object') {
-        try {
-          return JSON.stringify(value, (_, v) => (typeof v === 'bigint' ? v.toString() : v));
-        } catch {
-          return String(value);
-        }
-      }
-      return String(value);
+    // The Load button of a snapshot: show the Data tab with the table read at
+    // that snapshot.
+    openSnapshot(snapshot) {
+      this.activeTab = TAB_DATA;
+      this.selectSnapshot(snapshot.id);
     },
     // The tooltip of the copy button of a snapshot. It says when the link is the
     // current metadata file, because then the tool must name the snapshot id.
@@ -771,103 +674,52 @@ export default {
   font-size: 0.9rem;
 }
 
-.iceberg-filter {
+.iceberg-toolbar {
   display: flex;
   align-items: center;
-  justify-content: space-between;
   gap: 0.5rem;
-  margin: 0;
   padding: 0.5rem 0.75rem;
-  font-size: 0.85rem;
+
+  .iceberg-toolbar-label {
+    margin: 0;
+    font-size: 0.85rem;
+    color: $secondary;
+  }
+
+  .iceberg-snapshot-select {
+    flex: 0 1 28rem;
+    min-width: 0;
+    font-family: $font-family-monospace;
+  }
+
+  .iceberg-query-toggle {
+    display: inline-flex;
+    align-items: center;
+    white-space: nowrap;
+  }
 }
 
 .iceberg-query {
+  margin: 0 0.75rem 0.5rem;
   padding: 0.75rem;
-
-  .iceberg-query-snapshot {
-    margin-bottom: 0.75rem;
-
-    .form-label {
-      margin-bottom: 0.25rem;
-    }
-
-    .iceberg-snapshot-select {
-      font-family: $font-family-monospace;
-    }
-  }
-
-  .iceberg-query-snapshot-row {
-    display: flex;
-    gap: 0.5rem;
-    align-items: center;
-
-    .iceberg-snapshot-select {
-      flex: 1 1 auto;
-      min-width: 0;
-    }
-
-    .iceberg-sample-toggle {
-      white-space: nowrap;
-    }
-  }
-
-  .iceberg-query-limit {
-    margin: 0.75rem 0 0;
-    font-size: 0.8rem;
-    color: $secondary;
-  }
-}
-
-.iceberg-sample {
-  margin-bottom: 0.75rem;
-
-  .iceberg-sample-caption {
-    margin: 0 0 0.25rem;
-    font-size: 0.8rem;
-    color: $secondary;
-  }
-
-  .iceberg-sample-table {
-    font-size: 0.8rem;
-    margin-bottom: 0;
-
-    th {
-      white-space: nowrap;
-      vertical-align: bottom;
-    }
-
-    td {
-      max-width: 20rem;
-      overflow: hidden;
-      text-overflow: ellipsis;
-      white-space: nowrap;
-    }
-  }
-
-  .iceberg-sample-name {
-    display: block;
-  }
-
-  .iceberg-sample-type {
-    display: block;
-    font-family: $font-family-monospace;
-    font-weight: normal;
-    color: $secondary;
-  }
+  border: 1px solid rgba(0, 0, 0, 0.1);
+  border-radius: $border-radius;
 }
 
 .iceberg-snapshot-actions {
   white-space: nowrap;
 }
 
-.iceberg-tiles-note {
+.iceberg-dropped-note {
   margin: 0;
   padding: 0 0.75rem 0.5rem;
   font-size: 0.8rem;
 }
 
-.iceberg-filter-snapshot {
-  margin-right: 0.75rem;
+.iceberg-tiles-note {
+  margin: 0;
+  padding: 0 0.75rem 0.5rem;
+  font-size: 0.8rem;
 }
 
 .iceberg-pager {
