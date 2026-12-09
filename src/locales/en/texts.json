@@ -194,9 +194,18 @@
       "snapshot": "Snapshot"
     },
     "rowRange": "Rows {from}–{to}",
+    "sample": {
+      "caption": "No rows in snapshot {snapshot}. | The first row of snapshot {snapshot}, with no filter. | The first {count} rows of snapshot {snapshot}, with no filter.",
+      "hide": "Hide preview",
+      "hint": "Show the first {count} rows of the selected snapshot",
+      "show": "Preview"
+    },
     "snapshots": {
       "collection": "collection",
       "committed": "Committed",
+      "copyMetadata": "Metadata",
+      "copyMetadataCurrent": "Copy the URL of the current metadata file. No metadata file of its own is listed for this snapshot, so read the file at snapshot {id}.",
+      "copyMetadataExact": "Copy the URL of the metadata file of this snapshot, for a tool such as DuckDB",
       "files": "Files",
       "none": "This table has no snapshots.",
       "operation": "Operation",

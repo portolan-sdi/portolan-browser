@@ -439,6 +439,57 @@ function summaryCount(summary, key) {
 }
 
 /**
+ * Find a metadata file for each snapshot, for a tool such as DuckDB that reads
+ * the table from a metadata file. Returns a map from the snapshot id to
+ * `{ url, exact }`.
+ *
+ * A commit writes a new metadata file. The `metadata-log` lists the earlier
+ * files with the time each one was written. The file of a snapshot is the first
+ * file written at or after the snapshot, and before the next snapshot. Then
+ * `exact` is true, and the current snapshot of that file is this snapshot.
+ *
+ * A snapshot with no such file in the log gets `url`, the current metadata
+ * file, and `exact` is false. That file lists every snapshot the table keeps,
+ * so a tool can read it at the snapshot id. The log can be short because a
+ * writer removes old files.
+ *
+ * The log holds full locations, such as `s3://` URIs. This function keeps the
+ * file name and puts it in the folder of `url`, so the link is one a browser
+ * and DuckDB can fetch over HTTP.
+ */
+export function snapshotMetadataFiles(metadata, url) {
+  const folder = url.slice(0, url.lastIndexOf('/') + 1);
+  const written = (metadata['metadata-log'] ?? [])
+    .map(entry => ({
+      url: folder + String(entry['metadata-file'] ?? '').split('/').pop(),
+      ms: Number(entry['timestamp-ms']),
+    }))
+    .filter(entry => Number.isFinite(entry.ms) && entry.url !== folder);
+  const updated = Number(metadata['last-updated-ms']);
+  if (Number.isFinite(updated)) {written.push({ url, ms: updated });}
+  written.sort((a, b) => a.ms - b.ms);
+
+  const currentId = metadata['current-snapshot-id'] != null ? String(metadata['current-snapshot-id']) : null;
+  const snapshots = (metadata.snapshots ?? [])
+    .map(snapshot => ({ id: String(snapshot['snapshot-id']), ms: Number(snapshot['timestamp-ms']) }))
+    .sort((a, b) => a.ms - b.ms);
+
+  const files = new Map();
+  snapshots.forEach((snapshot, index) => {
+    if (snapshot.id === currentId) {
+      files.set(snapshot.id, { url, exact: true });
+      return;
+    }
+    const next = snapshots[index + 1]?.ms ?? Infinity;
+    const file = Number.isFinite(snapshot.ms)
+      ? written.find(entry => entry.ms >= snapshot.ms && entry.ms < next)
+      : null;
+    files.set(snapshot.id, file ? { url: file.url, exact: true } : { url, exact: false });
+  });
+  return files;
+}
+
+/**
  * Summarize the snapshots in a table's metadata for the snapshots tab, newest
  * first. Everything comes from `metadata.json`, so no data file is read.
  *
@@ -450,9 +501,13 @@ function summaryCount(summary, key) {
  * writer left the summary field out. `current` marks the table's current
  * snapshot. `fields` lists the columns of the table at that snapshot, because
  * a snapshot can have a schema other than the current one.
+ *
+ * `metadataUrl` is the URL of a metadata file for the snapshot, from
+ * `snapshotMetadataFiles`. It is null when the caller gives no `url`.
  */
-export function summarizeSnapshots(metadata) {
+export function summarizeSnapshots(metadata, url = null) {
   const currentId = metadata['current-snapshot-id'] != null ? String(metadata['current-snapshot-id']) : null;
+  const files = url ? snapshotMetadataFiles(metadata, url) : new Map();
   const snapshots = (metadata.snapshots ?? []).map((snapshot) => {
     const { summary } = snapshot;
     const total = summaryCount(summary, 'total-records');
@@ -469,6 +524,8 @@ export function summarizeSnapshots(metadata) {
       // The columns of the table at this snapshot, for the query builder.
       fields: schemaFields(schemaForSnapshot(metadata, snapshot['snapshot-id'])),
       sequence: Number(snapshot['sequence-number']) || 0,
+      metadataUrl: files.get(String(snapshot['snapshot-id']))?.url ?? null,
+      metadataExact: files.get(String(snapshot['snapshot-id']))?.exact ?? false,
     };
   });
   return snapshots.sort((a, b) =>
@@ -485,7 +542,7 @@ export function summarizeSnapshots(metadata) {
 export async function loadIcebergSnapshots(url, { signal } = {}) {
   const { metadata } = await openTable(url, signal);
   return {
-    snapshots: summarizeSnapshots(metadata),
+    snapshots: summarizeSnapshots(metadata, url),
     currentSnapshotId: metadata['current-snapshot-id'] != null ? String(metadata['current-snapshot-id']) : null,
   };
 }

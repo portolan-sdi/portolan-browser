@@ -1295,4 +1295,79 @@ describe('IcebergViewer', () => {
       expect(wrapper.emitted('page-change')).toHaveLength(1)
     })
   })
+
+  describe('sample rows on the Query tab', () => {
+    const sampleData = () => tableData({ rows: [[1n, { a: 1, b: [2n] }]], loadedRows: 1 })
+    const two = () => ({ snapshots: [snapshot('3', { current: true }), snapshot('1')], currentSnapshotId: '3' })
+
+    it('reads five rows of the selected snapshot next to the drop-down and leaves the table alone', async () => {
+      loadIcebergRows.mockResolvedValue(tableData())
+      loadIcebergSnapshots.mockResolvedValue(two())
+      const wrapper = viewer()
+      await flushPromises()
+      loadIcebergRows.mockClear()
+      loadIcebergRows.mockResolvedValue(sampleData())
+
+      await wrapper.find('.iceberg-snapshot-select').setValue('1')
+      await wrapper.find('.iceberg-query-snapshot-row .iceberg-sample-toggle').trigger('click')
+      await flushPromises()
+
+      expect(loadIcebergRows).toHaveBeenCalledTimes(1)
+      expect(loadIcebergRows).toHaveBeenCalledWith(URL, expect.objectContaining({ snapshotId: '1', maxRows: 5 }))
+      expect(wrapper.emitted('query-start')).toBeUndefined()
+      expect(wrapper.findAll('.iceberg-sample-table th').map(th => th.text())).toEqual(['idlong', 'namestring'])
+      expect(wrapper.findAll('.iceberg-sample-table td').map(td => td.text())).toEqual(['1', '{"a":1,"b":["2"]}'])
+      expect(wrapper.find('.iceberg-sample-caption').text()).toContain('snapshot 1')
+      expect(wrapper.vm.tableData.loadedRows).toBe(2)
+    })
+
+    it('reads the sample again when the drop-down changes, and hides it on a second click', async () => {
+      loadIcebergRows.mockResolvedValue(tableData())
+      loadIcebergSnapshots.mockResolvedValue(two())
+      const wrapper = viewer()
+      await flushPromises()
+      await wrapper.find('.iceberg-sample-toggle').trigger('click')
+      await flushPromises()
+      expect(loadIcebergRows).toHaveBeenLastCalledWith(URL, expect.objectContaining({ snapshotId: '3', maxRows: 5 }))
+
+      await wrapper.find('.iceberg-snapshot-select').setValue('1')
+      await flushPromises()
+      expect(loadIcebergRows).toHaveBeenLastCalledWith(URL, expect.objectContaining({ snapshotId: '1', maxRows: 5 }))
+
+      await wrapper.find('.iceberg-sample-toggle').trigger('click')
+      expect(wrapper.find('.iceberg-sample').exists()).toBe(false)
+    })
+
+    it('shows a failed sample with a retry', async () => {
+      loadIcebergRows.mockResolvedValueOnce(tableData()).mockRejectedValueOnce(new Error('boom'))
+      loadIcebergSnapshots.mockResolvedValue(two())
+      const wrapper = viewer()
+      await flushPromises()
+      await wrapper.find('.iceberg-sample-toggle').trigger('click')
+      await flushPromises()
+
+      expect(wrapper.find('.iceberg-sample-error').text()).toContain('boom')
+    })
+  })
+
+  describe('metadata link of a snapshot', () => {
+    it('offers a copy button with the metadata URL of each snapshot', async () => {
+      loadIcebergRows.mockResolvedValue(tableData())
+      loadIcebergSnapshots.mockResolvedValue({
+        snapshots: [
+          snapshot('3', { current: true, metadataUrl: URL, metadataExact: true }),
+          snapshot('1', { metadataUrl: URL, metadataExact: false }),
+          snapshot('0'),
+        ],
+        currentSnapshotId: '3',
+      })
+      const wrapper = viewer()
+      await flushPromises()
+
+      const buttons = wrapper.findAllComponents({ name: 'CopyButton' })
+      expect(buttons).toHaveLength(2)
+      expect(buttons.map(b => b.props('copyText'))).toEqual([URL, URL])
+      expect(buttons[1].props('buttonProps').title).toContain('snapshot 1')
+    })
+  })
 })

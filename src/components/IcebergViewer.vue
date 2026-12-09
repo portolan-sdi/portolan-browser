@@ -116,7 +116,16 @@
                     <td>{{ snapshot.operation }}</td>
                     <td class="text-end">{{ formatCount(snapshot.rows) }}</td>
                     <td class="text-end">{{ formatCount(snapshot.files) }}</td>
-                    <td class="text-end">
+                    <td class="text-end iceberg-snapshot-actions">
+                      <CopyButton
+                        v-if="snapshot.metadataUrl"
+                        :copyText="snapshot.metadataUrl"
+                        size="sm" variant="outline-secondary"
+                        class="iceberg-snapshot-copy me-1"
+                        :buttonProps="{ title: metadataCopyTitle(snapshot), 'aria-label': metadataCopyTitle(snapshot) }"
+                      >
+                        {{ $t('iceberg.snapshots.copyMetadata') }}
+                      </CopyButton>
                       <button
                         type="button" class="btn btn-sm btn-outline-primary iceberg-snapshot-query"
                         @click="queryAtSnapshot(snapshot)"
@@ -135,16 +144,59 @@
           <div class="iceberg-query">
             <div class="iceberg-query-snapshot">
               <label class="form-label" for="iceberg-query-snapshot">{{ $t('iceberg.query.snapshot') }}</label>
-              <select
-                id="iceberg-query-snapshot"
-                v-model="querySnapshot"
-                class="form-select form-select-sm iceberg-snapshot-select"
-                :disabled="!snapshots || snapshots.length === 0"
-              >
-                <option v-for="snapshot in snapshots || []" :key="snapshot.id" :value="snapshot.id">
-                  {{ snapshotLabel(snapshot) }}
-                </option>
-              </select>
+              <div class="iceberg-query-snapshot-row">
+                <select
+                  id="iceberg-query-snapshot"
+                  v-model="querySnapshot"
+                  class="form-select form-select-sm iceberg-snapshot-select"
+                  :disabled="!snapshots || snapshots.length === 0"
+                >
+                  <option v-for="snapshot in snapshots || []" :key="snapshot.id" :value="snapshot.id">
+                    {{ snapshotLabel(snapshot) }}
+                  </option>
+                </select>
+                <button
+                  type="button" class="btn btn-sm btn-outline-primary iceberg-sample-toggle"
+                  :aria-expanded="sample.open ? 'true' : 'false'"
+                  :title="$t('iceberg.sample.hint', { count: SAMPLE_ROWS })"
+                  @click="toggleSample"
+                >
+                  {{ sample.open ? $t('iceberg.sample.hide') : $t('iceberg.sample.show') }}
+                </button>
+              </div>
+            </div>
+            <div v-if="sample.open" class="iceberg-sample">
+              <div v-if="sample.loading" class="iceberg-loading">
+                <div class="spinner-border spinner-border-sm text-primary" role="status">
+                  <span class="visually-hidden">{{ $t('loading') }}</span>
+                </div>
+              </div>
+              <div v-else-if="sample.error" class="iceberg-sample-error alert alert-warning mb-2">
+                <p class="mb-1">{{ sample.error }}</p>
+                <button class="btn btn-sm btn-outline-primary" @click="loadSample">{{ $t('parquet.retry') }}</button>
+              </div>
+              <template v-else-if="sample.data">
+                <p class="iceberg-sample-caption">
+                  {{ $t('iceberg.sample.caption', { count: sample.data.rows.length, snapshot: sample.snapshotId }, sample.data.rows.length) }}
+                </p>
+                <div v-if="sample.data.rows.length > 0" class="table-responsive">
+                  <table class="table table-sm table-striped iceberg-sample-table">
+                    <thead>
+                      <tr>
+                        <th v-for="column in sample.data.columns" :key="column">
+                          <span class="iceberg-sample-name">{{ column }}</span>
+                          <span v-if="sampleTypes[column]" class="iceberg-sample-type">{{ sampleTypes[column] }}</span>
+                        </th>
+                      </tr>
+                    </thead>
+                    <tbody>
+                      <tr v-for="(row, index) in sample.data.rows" :key="index">
+                        <td v-for="(value, column) in row" :key="column">{{ formatSampleValue(value) }}</td>
+                      </tr>
+                    </tbody>
+                  </table>
+                </div>
+              </template>
             </div>
             <QueryBuilder
               v-model="conditions"
@@ -178,12 +230,19 @@ import {
   conditionsToSql, filterableColumns, validateConditions,
 } from '../utils/queryBuilder';
 import QueryBuilder from './QueryBuilder.vue';
+import CopyButton from './CopyButton.vue';
 
 // The tabs are named by id. The model of a tab group is the id of the tab that
 // shows, and a number matches no tab.
 const TAB_DATA = 'iceberg-tab-data';
 const TAB_SNAPSHOTS = 'iceberg-tab-snapshots';
 const TAB_QUERY = 'iceberg-tab-query';
+
+// Rows in the sample on the Query tab. A few rows show the shape of the values,
+// so the reader can write a condition without a change to the Data tab.
+const SAMPLE_ROWS = 5;
+
+const emptySample = () => ({ open: false, loading: false, error: null, data: null, snapshotId: '' });
 
 // The preview of an Iceberg table: its first rows in the same table the
 // GeoParquet preview uses. The asset is the table's metadata.json, so this
@@ -198,6 +257,7 @@ export default {
     BIconChevronDown,
     BIconChevronRight,
     QueryBuilder,
+    CopyButton,
     ParquetTable: defineAsyncComponent(() => import('./ParquetTable.vue')),
   },
   props: {
@@ -244,6 +304,10 @@ export default {
       snapshots: null,
       snapshotsLoading: false,
       snapshotsError: null,
+      // The sample rows on the Query tab, for the snapshot in the drop-down.
+      sample: emptySample(),
+      sampleLoadId: 0,
+      sampleAbort: null,
     };
   },
   computed: {
@@ -323,6 +387,10 @@ export default {
     snapshotChanged() {
       return Boolean(this.querySnapshot) && this.querySnapshot !== (this.snapshotId || this.defaultSnapshotId);
     },
+    // The type of each column of the sample, by name, for its header.
+    sampleTypes() {
+      return Object.fromEntries((this.sample.data?.fields ?? []).map(field => [field.name, field.type]));
+    },
     // Rows per page. The map draws the geometries of the page on screen.
     pageSize() {
       return MAX_ICEBERG_PREVIEW_ROWS;
@@ -354,6 +422,11 @@ export default {
         this.$emit('snapshots-change', choices);
       }
     },
+    // An open sample follows the drop-down, so it always shows the snapshot
+    // that a run would read.
+    querySnapshot() {
+      if (this.sample.open) {this.loadSample();}
+    },
     // The drop-down starts on the default snapshot once the snapshots are known.
     defaultSnapshotId(id) {
       if (id && !this.snapshots.some(snapshot => snapshot.id === this.querySnapshot)) {
@@ -373,6 +446,9 @@ export default {
           this.snapshotId = '';
           this.querySnapshot = '';
           this.columnInfo = [];
+          this.sampleAbort?.abort();
+          this.sampleLoadId++;
+          this.sample = emptySample();
           this.loadData();
           this.loadSnapshots();
         }
@@ -384,10 +460,12 @@ export default {
     this.TAB_DATA = TAB_DATA;
     this.TAB_SNAPSHOTS = TAB_SNAPSHOTS;
     this.TAB_QUERY = TAB_QUERY;
+    this.SAMPLE_ROWS = SAMPLE_ROWS;
   },
   beforeUnmount() {
     this.loadAbort?.abort();
     this.snapshotsAbort?.abort();
+    this.sampleAbort?.abort();
   },
   methods: {
     async loadData() {
@@ -492,6 +570,69 @@ export default {
     queryAtSnapshot(snapshot) {
       this.querySnapshot = snapshot.id;
       this.activeTab = TAB_QUERY;
+    },
+    // Show or hide the sample rows on the Query tab.
+    toggleSample() {
+      if (this.sample.open) {
+        this.sampleAbort?.abort();
+        this.sampleLoadId++;
+        this.sample = emptySample();
+        return;
+      }
+      this.sample.open = true;
+      this.loadSample();
+    },
+    // Read the first rows of the snapshot in the drop-down, with no filter. The
+    // read is apart from the Data tab, so the table and the map do not change.
+    async loadSample() {
+      if (!this.selectedAsset) {return;}
+      const loadId = ++this.sampleLoadId;
+      this.sampleAbort?.abort();
+      const abort = new AbortController();
+      this.sampleAbort = abort;
+      const snapshotId = this.querySnapshot || this.defaultSnapshotId
+        || icebergField(this.selectedAsset, 'iceberg:current_snapshot_id') || '';
+      this.sample = { open: true, loading: true, error: null, data: null, snapshotId: snapshotId ? String(snapshotId) : '' };
+      try {
+        const data = await loadIcebergRows(icebergMetadataUrl(this.selectedAsset), {
+          signal: abort.signal,
+          geometryColumn: icebergField(this.selectedAsset, 'table:primary_geometry'),
+          snapshotId: snapshotId || undefined,
+          maxRows: SAMPLE_ROWS,
+        });
+        if (loadId !== this.sampleLoadId) {return;}
+        this.sample.data = data;
+      } catch (err) {
+        if (loadId !== this.sampleLoadId || abort.signal.aborted) {return;}
+        console.error('IcebergViewer: failed to load the sample', err);
+        this.sample.error = this.$t('iceberg.loadFailed', { message: err.message });
+      } finally {
+        if (loadId === this.sampleLoadId && !abort.signal.aborted) {
+          this.sample.loading = false;
+        }
+      }
+    },
+    // A cell of the sample as text. A nested value shows as JSON, so the reader
+    // sees its fields.
+    formatSampleValue(value) {
+      if (value == null) {return '';}
+      if (value instanceof Uint8Array || value instanceof ArrayBuffer) {return '[binary]';}
+      if (typeof value === 'bigint') {return value.toString();}
+      if (typeof value === 'object') {
+        try {
+          return JSON.stringify(value, (_, v) => (typeof v === 'bigint' ? v.toString() : v));
+        } catch {
+          return String(value);
+        }
+      }
+      return String(value);
+    },
+    // The tooltip of the copy button of a snapshot. It says when the link is the
+    // current metadata file, because then the tool must name the snapshot id.
+    metadataCopyTitle(snapshot) {
+      return snapshot.metadataExact
+        ? this.$t('iceberg.snapshots.copyMetadataExact')
+        : this.$t('iceberg.snapshots.copyMetadataCurrent', { id: snapshot.id });
     },
     // One option of the drop-down: when it was committed, its id, and which
     // snapshot it is for the table and for the collection.
@@ -655,11 +796,68 @@ export default {
     }
   }
 
+  .iceberg-query-snapshot-row {
+    display: flex;
+    gap: 0.5rem;
+    align-items: center;
+
+    .iceberg-snapshot-select {
+      flex: 1 1 auto;
+      min-width: 0;
+    }
+
+    .iceberg-sample-toggle {
+      white-space: nowrap;
+    }
+  }
+
   .iceberg-query-limit {
     margin: 0.75rem 0 0;
     font-size: 0.8rem;
     color: $secondary;
   }
+}
+
+.iceberg-sample {
+  margin-bottom: 0.75rem;
+
+  .iceberg-sample-caption {
+    margin: 0 0 0.25rem;
+    font-size: 0.8rem;
+    color: $secondary;
+  }
+
+  .iceberg-sample-table {
+    font-size: 0.8rem;
+    margin-bottom: 0;
+
+    th {
+      white-space: nowrap;
+      vertical-align: bottom;
+    }
+
+    td {
+      max-width: 20rem;
+      overflow: hidden;
+      text-overflow: ellipsis;
+      white-space: nowrap;
+    }
+  }
+
+  .iceberg-sample-name {
+    display: block;
+  }
+
+  .iceberg-sample-type {
+    display: block;
+    font-family: $font-family-monospace;
+    font-weight: normal;
+    color: $secondary;
+  }
+}
+
+.iceberg-snapshot-actions {
+  white-space: nowrap;
 }
 
 .iceberg-tiles-note {

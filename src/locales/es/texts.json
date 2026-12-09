@@ -194,9 +194,18 @@
       "snapshot": "Instantánea"
     },
     "rowRange": "Filas {from}–{to}",
+    "sample": {
+      "caption": "No hay filas en la instantánea {snapshot}. | La primera fila de la instantánea {snapshot}, sin filtro. | Las primeras {count} filas de la instantánea {snapshot}, sin filtro.",
+      "hide": "Ocultar vista previa",
+      "hint": "Muestra las primeras {count} filas de la instantánea seleccionada",
+      "show": "Vista previa"
+    },
     "snapshots": {
       "collection": "colección",
       "committed": "Registrada",
+      "copyMetadata": "Metadatos",
+      "copyMetadataCurrent": "Copia la URL del archivo de metadatos actual. Esta instantánea no tiene un archivo de metadatos propio en el registro, así que lee el archivo en la instantánea {id}.",
+      "copyMetadataExact": "Copia la URL del archivo de metadatos de esta instantánea, para una herramienta como DuckDB",
       "files": "Archivos",
       "none": "Esta tabla no tiene instantáneas.",
       "operation": "Operación",
