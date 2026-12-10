@@ -459,8 +459,12 @@ export default class StacMapLayer {
     // zooms to a query result once, so a basemap switch or a page of the same
     // query does not move the map again. See _fitQueryResult.
     this._fittedQueryKey = null;
-    // True from clearForQuery until the map zooms to a result. A rerun of the
-    // same query zooms again. A failed rerun keeps the camera.
+    // True from clearForQuery until the preview reports the result or the
+    // failure of the query. See _takeRerun.
+    this._queryPending = false;
+    // True from the result of a rerun until the map zooms to it. A rerun of the
+    // same query zooms again. A failed rerun keeps the camera, and so does a
+    // redraw while the rerun reads, such as a basemap switch.
     this._refitQuery = false;
     this._autoStac = null;
     this._overlayEpoch = 0;
@@ -1049,7 +1053,10 @@ export default class StacMapLayer {
         offset: iceberg ? this._icebergOffset : 0,
       });
     }
-    if (rendered > 0 && epoch === this._overlayEpoch) {
+    // Rows of a page that the reader has since left do not move the map. The
+    // refresh below draws the current page and zooms to it.
+    if (rendered > 0 && epoch === this._overlayEpoch
+      && (!iceberg || this._icebergDrawnView === this._icebergViewKey())) {
       this._fitQueryResult(iceberg ? 'iceberg' : 'parquet', drawnCollection, drawnQueryKey);
     }
     // The reader paged or filtered the table while this draw was reading. The
@@ -1197,8 +1204,8 @@ export default class StacMapLayer {
     // With "Show on map" clear, the query does not change the map.
     if (!this._queriesShown()) {return;}
     this._clearedForQuery = true;
-    // A rerun of the same query zooms to its result again.
-    this._refitQuery = true;
+    // The result of this run arms the zoom. See _takeRerun.
+    this._queryPending = true;
     this._abortInflightParquet();
     this._postNotice(null);
     this._removeCogLayers();
@@ -1208,10 +1215,20 @@ export default class StacMapLayer {
 
   // The query failed, so draw what the map showed before it.
   async restoreAfterQuery() {
-    if (!this._clearedForQuery) {return;}
     // The map draws the old result again, and the camera stays where it is.
-    this._refitQuery = false;
+    this._queryPending = false;
+    if (!this._clearedForQuery) {return;}
     await this._redraw();
+  }
+
+  // Whether the preview reports the result of a run that clearForQuery
+  // started. The flag is then clear. A redraw can draw the old result before
+  // the result comes, for example after a basemap switch. The map then has the
+  // same filter as the run, but the run must still draw and zoom.
+  _takeRerun() {
+    const rerun = this._queryPending;
+    this._queryPending = false;
+    return rerun;
   }
 
   // Draw other rows of the Iceberg table: another page, the rows that match
@@ -1231,14 +1248,15 @@ export default class StacMapLayer {
     const nextSnapshot = snapshotId ? String(snapshotId) : '';
     const nextTarget = url || this._icebergTarget;
     const retarget = nextTarget !== this._icebergTarget;
+    const rerun = this._takeRerun();
     // A new filter or snapshot is a query, and the map draws its result. A page
     // is not a query, so it does not change what the map draws.
     // A query run that the map cleared for is a query too, even with the same
     // filter, so a rerun draws this table again after a GeoParquet query.
-    if (this._clearedForQuery || nextWhere !== this._icebergWhere || nextSnapshot !== this._icebergSnapshotId) {
+    if (this._clearedForQuery || rerun || nextWhere !== this._icebergWhere || nextSnapshot !== this._icebergSnapshotId) {
       this._queried('iceberg');
     }
-    if (!this._clearedForQuery && !retarget && nextOffset === this._icebergOffset && nextWhere === this._icebergWhere
+    if (!this._clearedForQuery && !rerun && !retarget && nextOffset === this._icebergOffset && nextWhere === this._icebergWhere
       && nextSnapshot === this._icebergSnapshotId) {
       return Promise.resolve();
     }
@@ -1246,6 +1264,8 @@ export default class StacMapLayer {
     this._icebergWhere = nextWhere;
     this._icebergSnapshotId = nextSnapshot;
     this._icebergTarget = nextTarget;
+    // The result of a rerun zooms the map again.
+    if (rerun) {this._refitQuery = this._queryFormat() === 'iceberg';}
     return this._onQueryChanged('iceberg', { retarget });
   }
 
@@ -1262,15 +1282,20 @@ export default class StacMapLayer {
   setParquetQuery(conditions = [], url = null) {
     const next = completeConditions(conditions);
     const nextTarget = next.length > 0 ? (url || this._parquetTarget) : null;
-    if (!this._clearedForQuery && nextTarget === this._parquetTarget
+    const rerun = this._takeRerun();
+    if (!this._clearedForQuery && !rerun && nextTarget === this._parquetTarget
       && conditionsKey(next) === conditionsKey(this._parquetConditions)) {
       return Promise.resolve();
     }
     // A new query, the end of one, or a rerun that the map cleared for draws
     // the file under it.
-    if (this._clearedForQuery || conditionsKey(next) !== conditionsKey(this._parquetConditions)) {this._queried('parquet');}
+    if (this._clearedForQuery || rerun || conditionsKey(next) !== conditionsKey(this._parquetConditions)) {
+      this._queried('parquet');
+    }
     this._parquetTarget = nextTarget;
     this._parquetConditions = next;
+    // The result of a rerun zooms the map again.
+    if (rerun) {this._refitQuery = this._queryFormat() === 'parquet';}
     return this._onQueryChanged('parquet');
   }
 

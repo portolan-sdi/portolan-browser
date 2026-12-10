@@ -2770,6 +2770,52 @@ describe('StacMapLayer', () => {
         expect(map.fitBounds).toHaveBeenCalledTimes(1)
       })
 
+      it('zooms to the page that the reader moved to while the first query read was pending', async () => {
+        let releaseFirst
+        const first = new Promise(resolve => { releaseFirst = resolve })
+        injectIcebergDeps(layer, (url, options) => (options.offset ? rows([[50, 60], [51, 61]]) : first))
+        const addSource = map.addSource.bind(map)
+        map.addSource = (id, spec) => addSource(id, { ...spec, setData: vi.fn() })
+        await layer.setAssets([icebergAsset(), tiles])
+
+        const drawing = layer.setIcebergView({ where: '"id" > 1' })
+        await tick()
+        await layer.setIcebergView({ where: '"id" > 1', offset: 1000 })
+        releaseFirst(rows([[0, 0]]))
+        await drawing
+        await tick()
+        await tick()
+
+        expect(fittedBounds()).toEqual([[[50, 60], [51, 61]]])
+      })
+
+      it('does not zoom to the old result that a basemap switch draws while a rerun reads', async () => {
+        layer._loadParquetDeps = async () => ({ loadGeoJsonFromParquet: async () => rows([[1, 2]]) })
+        await layer.setAssets([parquetAsset(), tiles])
+        await layer.setParquetQuery(conditions)
+        expect(map.fitBounds).toHaveBeenCalledTimes(1)
+
+        layer.clearForQuery()
+        await layer.readdAfterStyleChange()
+        expect(map.sources.has('stac-parquet-0')).toBe(true)
+        expect(map.fitBounds).toHaveBeenCalledTimes(1)
+
+        await layer.restoreAfterQuery()
+        expect(map.fitBounds).toHaveBeenCalledTimes(1)
+      })
+
+      it('zooms to the result of a rerun that ends after a basemap switch', async () => {
+        layer._loadParquetDeps = async () => ({ loadGeoJsonFromParquet: async () => rows([[1, 2]]) })
+        await layer.setAssets([parquetAsset(), tiles])
+        await layer.setParquetQuery(conditions)
+
+        layer.clearForQuery()
+        await layer.readdAfterStyleChange()
+        await layer.setParquetQuery(conditions)
+
+        expect(map.fitBounds).toHaveBeenCalledTimes(2)
+      })
+
       it('does not zoom without a query, or for a result with no geometry', async () => {
         injectIcebergDeps(layer, (url, options) => (options.where ? rows([]) : rows([[1, 2]])))
         await layer.setAssets([icebergAsset()])
