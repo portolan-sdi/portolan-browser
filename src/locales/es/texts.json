@@ -295,7 +295,8 @@
     "fit": "Encajar en la extensión",
     "focusHint": "Haz clic o toca el mapa para acercar y desplazar",
     "iceberg": {
-      "crsSrid": "La columna de geometría declara {crs}. El navegador no lee la grafía srid: de un CRS, porque el código por sí solo no indica qué autoridad lo define. Pida al editor que use {recommend}.",
+      "crsNone": "La columna de geometría declara {crs}, por lo que no tiene sistema de referencia de coordenadas. Sus coordenadas son números simples, y ningún mapa de la Tierra puede contenerlas. Todavía puede leer la tabla y filtrarla.",
+      "crsSrid": "La columna de geometría declara {crs}. Un código srid por sí solo no indica qué autoridad lo define, y el navegador no tiene dónde consultarlo. Pida al editor que use {recommend}, o un CRS projjson: en una propiedad de la tabla.",
       "loadError": "No se pudo cargar la tabla Iceberg para mostrarla.",
       "noGeometry": "La tabla Iceberg no tiene ninguna columna de geometría ni de geografía, por lo que el navegador no puede colocarla en el mapa.",
       "noGeometryInRows": "Ninguna de estas filas tiene geometría, por lo que el mapa no tiene nada que dibujar."

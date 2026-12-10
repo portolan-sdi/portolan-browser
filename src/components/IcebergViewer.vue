@@ -610,13 +610,13 @@ export default {
       // Deselecting sends a null index. A row with no geometry has no box.
       const bbox = origIndex === null ? null : this.bboxFor(origIndex);
       if (bbox) {
-        this.$emit('highlight-bbox', { bbox, crs: this.tableData.crs, crsDefinition: null });
+        this.$emit('highlight-bbox', { bbox, crs: this.tableData.crs, crsDefinition: this.tableData.crsDefinition ?? null });
       }
     },
     onZoomToFeature({ origIndex }) {
       const bbox = this.bboxFor(origIndex);
       if (!bbox) {return;}
-      this.$emit('zoom-to-bbox', { bbox, crs: this.tableData.crs, crsDefinition: null });
+      this.$emit('zoom-to-bbox', { bbox, crs: this.tableData.crs, crsDefinition: this.tableData.crsDefinition ?? null });
       document.querySelector('.hero-map, .maps-preview')?.scrollIntoView({ behavior: 'smooth', block: 'start' });
     }
   }

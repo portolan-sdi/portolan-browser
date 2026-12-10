@@ -53,6 +53,11 @@ export const VECTOR_NOTICE_TILE_SERVER = 'tileServer';
 // The browser asks for the `EPSG:` spelling because an `srid:` code carries no
 // reference to the authority that defines it.
 export const VECTOR_NOTICE_CRS_SRID = 'crsSrid';
+// Iceberg only. The geometry column says it has no coordinate reference system,
+// which `srid:0` means. The coordinates are plain numbers, so no map of the
+// Earth can hold them. The notice carries `crs`. This is not a defect in the
+// table, so the message says what the reader can still do with it.
+export const VECTOR_NOTICE_CRS_NONE = 'crsNone';
 
 // Error code on a rejection that says the files a pattern names cannot be
 // reached from the browser: an href whose wildcard no item expands, or a

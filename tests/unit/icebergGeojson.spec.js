@@ -11,7 +11,7 @@ const icebird = vi.hoisted(() => ({
 vi.mock('icebird', () => icebird)
 
 import {
-  geometryBbox, geometryColumns, loadGeoJsonFromIceberg, loadIcebergRows, loadIcebergSnapshots, snapshotMetadataFiles, summarizeSnapshots,
+  geometryBbox, geometryColumns, loadGeoJsonFromIceberg, loadIcebergRows, loadIcebergSnapshots, projjsonDefinition, snapshotMetadataFiles, summarizeSnapshots,
 } from '../../src/utils/iceberg.js'
 import { rebasedResolver } from '../../src/utils/icebirdPatches/rebaseLocation.js'
 import { verifiedResolver } from '../../src/utils/icebirdPatches/shortReads.js'
@@ -27,6 +27,45 @@ function metadata(fields, extra = {}) {
     snapshots: [{ 'snapshot-id': 7n, summary: { 'total-records': '250' } }],
     ...extra,
   }
+}
+
+// PROJJSON for EPSG:3857, the form a table property carries. The Iceberg spec
+// keeps the definition in a property and names the property from the type.
+const WEB_MERCATOR_PROJJSON = {
+  type: 'ProjectedCRS',
+  name: 'WGS 84 / Pseudo-Mercator',
+  base_crs: {
+    name: 'WGS 84',
+    datum: {
+      type: 'GeodeticReferenceFrame',
+      name: 'World Geodetic System 1984',
+      ellipsoid: { name: 'WGS 84', semi_major_axis: 6378137, inverse_flattening: 298.257223563 },
+    },
+    coordinate_system: {
+      subtype: 'ellipsoidal',
+      axis: [
+        { name: 'Geodetic latitude', abbreviation: 'Lat', direction: 'north', unit: 'degree' },
+        { name: 'Geodetic longitude', abbreviation: 'Lon', direction: 'east', unit: 'degree' },
+      ],
+    },
+  },
+  conversion: {
+    name: 'Popular Visualisation Pseudo-Mercator',
+    method: { name: 'Popular Visualisation Pseudo Mercator' },
+    parameters: [
+      { name: 'Latitude of natural origin', value: 0, unit: 'degree' },
+      { name: 'Longitude of natural origin', value: 0, unit: 'degree' },
+      { name: 'False easting', value: 0, unit: 'metre' },
+      { name: 'False northing', value: 0, unit: 'metre' },
+    ],
+  },
+  coordinate_system: {
+    subtype: 'Cartesian',
+    axis: [
+      { name: 'Easting', abbreviation: 'X', direction: 'east', unit: 'metre' },
+      { name: 'Northing', abbreviation: 'Y', direction: 'north', unit: 'metre' },
+    ],
+  },
 }
 
 const point = (x, y) => ({ type: 'Point', coordinates: [x, y] })
@@ -52,6 +91,26 @@ beforeEach(() => {
   ]))
 })
 
+describe('projjsonDefinition', () => {
+  const md = { properties: { 'My-CRS': JSON.stringify(WEB_MERCATOR_PROJJSON) } }
+
+  it('reads the definition out of the table property the CRS names', () => {
+    expect(projjsonDefinition(md, 'projjson:My-CRS')).toMatchObject({ name: 'WGS 84 / Pseudo-Mercator' })
+  })
+
+  it('matches the property name exactly, because a property name is case-sensitive', () => {
+    expect(projjsonDefinition(md, 'projjson:my-crs')).toBeNull()
+  })
+
+  it('gives null for a property the table does not hold, a value that is not JSON, and another CRS', () => {
+    expect(projjsonDefinition({ properties: {} }, 'projjson:My-CRS')).toBeNull()
+    expect(projjsonDefinition({ properties: { 'My-CRS': 'not json' } }, 'projjson:My-CRS')).toBeNull()
+    expect(projjsonDefinition({ properties: { 'My-CRS': '"text"' } }, 'projjson:My-CRS')).toBeNull()
+    expect(projjsonDefinition(md, 'EPSG:4326')).toBeNull()
+    expect(projjsonDefinition(undefined, 'projjson:My-CRS')).toBeNull()
+  })
+})
+
 describe('geometryColumns', () => {
   it('finds geometry and geography columns by type, whatever their name', () => {
     expect(geometryColumns({ fields: [
@@ -63,6 +122,16 @@ describe('geometryColumns', () => {
       { name: 'shape', crs: null },
       { name: 'where', crs: 'OGC:CRS84' },
       { name: 'proj', crs: 'EPSG:3067' },
+    ])
+  })
+
+  it('keeps the case of a projjson property name and upper-cases every other CRS', () => {
+    expect(geometryColumns({ fields: [
+      { name: 'p', type: 'geometry(projjson:My-CRS)' },
+      { name: 'e', type: 'geometry(epsg:3067)' },
+    ] })).toEqual([
+      { name: 'p', crs: 'projjson:My-CRS' },
+      { name: 'e', crs: 'EPSG:3067' },
     ])
   })
 
@@ -233,6 +302,39 @@ describe('loadGeoJsonFromIceberg', () => {
     })
   })
 
+  it('reprojects through the PROJJSON a table property carries', async () => {
+    icebird.icebergMetadata.mockResolvedValue(metadata(
+      [{ id: 1, name: 'g', type: 'geometry(projjson:My-CRS)' }],
+      { properties: { 'My-CRS': JSON.stringify(WEB_MERCATOR_PROJJSON) } },
+    ))
+    // 1113194.9 m east on the equator is 10 degrees of longitude.
+    rowsAre([{ g: point(1113194.9, 0) }])
+    const result = await loadGeoJsonFromIceberg(URL)
+
+    expect(result.reprojectedFrom).toBe('projjson:My-CRS')
+    const [lon, lat] = result.featureCollection.features[0].geometry.coordinates
+    expect(lon).toBeCloseTo(10, 3)
+    expect(lat).toBeCloseTo(0, 3)
+  })
+
+  it('refuses a projjson CRS whose property the table does not hold', async () => {
+    icebird.icebergMetadata.mockResolvedValue(metadata([{ id: 1, name: 'g', type: 'geometry(projjson:Absent)' }]))
+
+    await expect(loadGeoJsonFromIceberg(URL)).rejects.toThrow(/not supported/)
+  })
+
+  it('says a column has no CRS, and recommends nothing, for srid:0', async () => {
+    // srid:0 is the GeoParquet recommendation for a geometry with no CRS. No
+    // map of the Earth can hold it, and EPSG:0 does not exist.
+    icebird.icebergMetadata.mockResolvedValue(metadata([{ id: 1, name: 'g', type: 'geometry(srid:0)' }]))
+
+    await expect(loadGeoJsonFromIceberg(URL)).rejects.toMatchObject({
+      noticeReason: 'crsNone',
+      crs: 'SRID:0',
+      recommend: null,
+    })
+  })
+
   it('leaves a CRS it cannot spell differently without a recommendation', async () => {
     icebird.icebergMetadata.mockResolvedValue(metadata([{ id: 1, name: 'g', type: 'geometry(SR-ORG:7777)' }]))
 
@@ -351,6 +453,25 @@ describe('loadIcebergRows', () => {
     rowsAre([{ g: point(400000, 6700000) }])
 
     expect((await loadIcebergRows(URL)).crs).toBe('EPSG:3067')
+  })
+
+  it('returns the PROJJSON with the rows, so the preview can zoom to a row', async () => {
+    icebird.icebergMetadata.mockResolvedValue(metadata(
+      [{ id: 1, name: 'g', type: 'geometry(projjson:My-CRS)' }, { id: 2, name: 'id', type: 'long' }],
+      { properties: { 'My-CRS': JSON.stringify(WEB_MERCATOR_PROJJSON) } },
+    ))
+    rowsAre([{ g: point(1113194.9, 0), id: 1n }])
+    const result = await loadIcebergRows(URL)
+
+    expect(result.crs).toBe('projjson:My-CRS')
+    expect(result.crsDefinition).toMatchObject({ name: 'WGS 84 / Pseudo-Mercator' })
+  })
+
+  it('returns no definition for a CRS that names only a code', async () => {
+    icebird.icebergMetadata.mockResolvedValue(metadata([{ id: 1, name: 'g', type: 'geometry(EPSG:3067)' }]))
+    rowsAre([{ g: point(1, 2) }])
+
+    expect((await loadIcebergRows(URL)).crsDefinition).toBeNull()
   })
 
   it('asks for the first 1000 rows by default and reads every column', async () => {

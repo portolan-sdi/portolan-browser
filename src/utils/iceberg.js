@@ -15,13 +15,16 @@ import {
   createLonLatTransform,
   ensureCrsDefinition,
   epsgSpellingFor,
+  isUnreferencedCrs,
   MAP_RENDERABLE_CRS,
   reprojectGeometry,
 } from './crs.js';
 import { locationPrefix, patchedResolver } from './icebirdPatches/index.js';
 import { cachedResolver, sharedForTable } from './icebergReadCache.js';
 import { MAX_ICEBERG_MAP_ROWS, MAX_ICEBERG_PREVIEW_ROWS, splitMetadataUrl } from './icebergShared.js';
-import { VECTOR_NOTICE_CRS_SRID, VECTOR_NOTICE_NO_GEOMETRY } from './parquetShared.js';
+import {
+  VECTOR_NOTICE_CRS_NONE, VECTOR_NOTICE_CRS_SRID, VECTOR_NOTICE_NO_GEOMETRY,
+} from './parquetShared.js';
 
 export { MAX_ICEBERG_MAP_ROWS, MAX_ICEBERG_PREVIEW_ROWS };
 export { createDomainGuard, createLonLatTransform, reprojectGeometry };
@@ -61,9 +64,16 @@ export function schemaForSnapshot(metadata, snapshotId) {
   return currentSchema(metadata);
 }
 
+// A CRS that names a table property holding a PROJJSON definition.
+const PROJJSON_CRS = /^projjson:(.+)$/i;
+
 // Columns whose Iceberg type is `geometry` or `geography`, with the CRS the
 // type declares. An Iceberg type without a CRS means OGC:CRS84 (lon/lat), so
 // `crs` is null there, like the GeoParquet loader's lon/lat case.
+//
+// A CRS is upper-cased, so `epsg:4326` and `EPSG:4326` compare equal. A
+// `projjson:<property>` CRS keeps its case, because the part after the colon is
+// the name of a table property and a property name is case-sensitive.
 export function geometryColumns(schema) {
   const columns = [];
   for (const field of schema.fields ?? []) {
@@ -71,9 +81,40 @@ export function geometryColumns(schema) {
     if (!match) {continue;}
     // `geography(crs, algorithm)` carries a second argument. Only the CRS matters here.
     const declared = match[2]?.split(',')[0].trim();
-    columns.push({ name: field.name, crs: declared ? declared.toUpperCase() : null });
+    if (!declared) {
+      columns.push({ name: field.name, crs: null });
+      continue;
+    }
+    columns.push({ name: field.name, crs: PROJJSON_CRS.test(declared) ? declared : declared.toUpperCase() });
   }
   return columns;
+}
+
+/**
+ * The CRS definition that a `projjson:<property>` CRS names, as PROJJSON.
+ *
+ * The Iceberg spec keeps a PROJJSON definition in a table property and names
+ * the property from the type, because an inline definition would make every
+ * schema large. The spec forbids an inline definition, and it forbids a reader
+ * from reading the CRS string itself as PROJJSON.
+ *
+ * Returns null for any other CRS, for a property the table does not hold, and
+ * for a value that is not PROJJSON. The caller then has the CRS string alone,
+ * which proj4 cannot resolve, so the map refuses the column.
+ */
+export function projjsonDefinition(metadata, crs) {
+  const match = typeof crs === 'string' ? crs.match(PROJJSON_CRS) : null;
+  if (!match) {return null;}
+  const value = metadata?.properties?.[match[1]];
+  if (value && typeof value === 'object') {return value;}
+  if (typeof value !== 'string') {return null;}
+  try {
+    const parsed = JSON.parse(value);
+    return parsed && typeof parsed === 'object' ? parsed : null;
+  } catch {
+    // A property that is not JSON is not a definition. Refuse rather than throw.
+    return null;
+  }
 }
 
 // The WHERE part of a query, from a condition the reader typed. The condition is
@@ -236,24 +277,34 @@ export async function loadGeoJsonFromIceberg(url, {
   // when proj4 can resolve its authority code. Otherwise the geometries would
   // land near 0/0, so refusing is the right answer.
   const crs = geometry.crs === 'CRS84' ? 'OGC:CRS84' : geometry.crs;
-  // The type names only the authority code. proj4 knows a few codes, and the
-  // definition of any other EPSG code loads before the CRS counts as unsupported.
-  if (!MAP_RENDERABLE_CRS.includes(crs)) {
+  // A `projjson:<property>` CRS carries its definition in a table property, so
+  // the definition is already here. Any other CRS names only an authority code.
+  // proj4 knows a few codes, and the definition of any other EPSG code loads
+  // before the CRS counts as unsupported.
+  const crsDefinition = projjsonDefinition(metadata, crs);
+  if (!MAP_RENDERABLE_CRS.includes(crs) && !crsDefinition) {
     await ensureCrsDefinition(crs);
     if (signal?.aborted) {throw abortError();}
   }
-  const transform = MAP_RENDERABLE_CRS.includes(crs) ? null : createLonLatTransform(crs, null);
+  const transform = MAP_RENDERABLE_CRS.includes(crs) ? null : createLonLatTransform(crs, crsDefinition);
   if (!MAP_RENDERABLE_CRS.includes(crs) && !transform) {
-    // The `srid:` spelling gets its own notice, which names the `EPSG:`
-    // spelling of the same code for the publisher to apply.
+    // Two cases get their own notice. A column with no CRS cannot go on a map
+    // at all, and asking for an `EPSG:` spelling of it would make no sense. A
+    // column with another `srid:` code can have one, so the notice names it.
     const recommend = epsgSpellingFor(crs);
+    let noticeReason;
+    if (isUnreferencedCrs(crs)) {
+      noticeReason = VECTOR_NOTICE_CRS_NONE;
+    } else if (recommend) {
+      noticeReason = VECTOR_NOTICE_CRS_SRID;
+    }
     throw Object.assign(new Error(`Iceberg CRS ${crs} is not supported for map display`), {
-      noticeReason: recommend ? VECTOR_NOTICE_CRS_SRID : undefined,
+      noticeReason,
       crs,
       recommend,
     });
   }
-  const guard = transform ? createDomainGuard(crs, null) : null;
+  const guard = transform ? createDomainGuard(crs, crsDefinition) : null;
 
   const known = new Set((schema.fields ?? []).map(f => f.name));
   const requested = fields.filter(name => name !== geometry.name);
@@ -439,6 +490,9 @@ export async function loadIcebergRows(url, {
     bboxes,
     // A type without a CRS means OGC:CRS84, which the map takes as lon/lat.
     crs: primary ? primary.crs ?? 'EPSG:4326' : null,
+    // The PROJJSON of a `projjson:<property>` CRS, so the preview can zoom to a
+    // row. Null for any other CRS, where the code alone is enough.
+    crsDefinition: primary ? projjsonDefinition(metadata, primary.crs) : null,
   };
 }
 

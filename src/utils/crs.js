@@ -16,14 +16,34 @@ import proj4 from 'proj4';
 // build a transform for is rejected for map display.
 export const MAP_RENDERABLE_CRS = [null, 'OGC:CRS84', 'EPSG:4326'];
 
-// The Iceberg geometry and geography types allow `srid:<code>` for a CRS. The
-// browser does not read that spelling, because the code alone does not say
-// which authority defines it. `EPSG:<code>` does. Report the spelling the
-// browser reads, so a notice can name it and a publisher can act on it.
-// Returns null for any other CRS.
+// The Iceberg spec leaves the CRS of a geometry or geography type open. It calls
+// for "any string that uniquely identifies a coordinate reference system", and
+// it lists `OGC:CRS84`, `EPSG:4326`, `IGNF:ATI` and `SRID:0` as examples
+// without a meaning for any of them. It also gives a reader no place to resolve
+// a code, and it defines no spatial reference table. A bare `srid:<code>` is
+// therefore an opaque label. `EPSG:<code>` names the authority that defines the
+// code, and `projjson:<property>` carries the definition in a table property,
+// so the browser reads those two.
+const SRID_SPELLING = /^SRID:(\d+)$/i;
+
+// The `EPSG:` spelling of the same code, for a CRS written as `srid:<code>`.
+// Null for `srid:0`, which has no EPSG code, and for any other CRS.
 export function epsgSpellingFor(crs) {
-  const match = typeof crs === 'string' ? crs.match(/^SRID:(\d+)$/i) : null;
-  return match ? `EPSG:${match[1]}` : null;
+  const match = typeof crs === 'string' ? crs.match(SRID_SPELLING) : null;
+  return match && Number(match[1]) !== 0 ? `EPSG:${match[1]}` : null;
+}
+
+// Whether a CRS says that the geometry has no coordinate reference system.
+// `srid:0` is the GeoParquet spec's recommendation for that case, and a zero
+// code has no other sensible reading. The Iceberg spec itself attaches no
+// meaning to it.
+//
+// Such a column holds plain numbers in no projection. The browser cannot place
+// it on a map of the Earth, so it says that rather than ask for an `EPSG:`
+// spelling. A query on the column still answers in the column's own numbers.
+export function isUnreferencedCrs(crs) {
+  const match = typeof crs === 'string' ? crs.match(SRID_SPELLING) : null;
+  return Boolean(match) && Number(match[1]) === 0;
 }
 
 // Web Mercator is only defined inside the square world extent (half the

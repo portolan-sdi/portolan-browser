@@ -16,6 +16,9 @@ describe('columnKind', () => {
     // The browser does not read the srid: spelling, so the builder offers no
     // filter on such a column. See sridGeometryColumns for the warning.
     ['geometry(srid:4326)', 'other'], ['geometry(SRID:4326)', 'other'],
+    // srid:0 says the column has no CRS. The map cannot place it, but a box in
+    // the column's own numbers still filters it.
+    ['geometry(srid:0)', 'geometry'], ['geometry(SRID:0)', 'geometry'],
   ])('reads %s as %s', (type, kind) => {
     expect(columnKind(type)).toBe(kind)
   })
@@ -41,6 +44,10 @@ describe('sridGeometryColumns', () => {
       { name: 'g', crs: 'SRID:4326', recommend: 'EPSG:4326' },
       { name: 'h', crs: 'SRID:3857', recommend: 'EPSG:3857' },
     ])
+  })
+
+  it('leaves out srid:0, which names no code to resolve', () => {
+    expect(sridGeometryColumns([{ name: 'g', type: 'geometry(srid:0)' }])).toEqual([])
   })
 
   it('finds nothing when every column spells its CRS in a way the browser reads', () => {

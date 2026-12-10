@@ -50,11 +50,19 @@ const GEOMETRY_TYPE = /^geometry(?:\((.*)\))?$/;
 // the builder offers a geometry column only when its coordinates are too. A
 // column in another CRS would be compared with a box in other units.
 //
-// `SRID:4326` is absent on purpose. The browser does not read the `srid:`
-// spelling, because the code alone does not say which authority defines it.
-// The map refuses such a column, so the builder must not offer a filter on it
-// either. `sridGeometryColumns` names those columns for the warning.
+// `SRID:4326` is absent on purpose. A bare `srid:` code does not say which
+// authority defines it, and the Iceberg spec gives a reader no place to look it
+// up. The map refuses such a column, so the builder must not offer a filter on
+// it either. `sridGeometryColumns` names those columns for the warning.
 const LON_LAT_CRS = ['', 'OGC:CRS84', 'CRS84', 'EPSG:4326'];
+
+// `srid:0` says the geometry has no coordinate reference system, which the
+// GeoParquet spec recommends for that case. The map cannot place such a column,
+// but a box in the column's own numbers can still filter it, so the builder
+// offers it. See `isUnreferencedCrs` in crs.js, which this mirrors. The check
+// is repeated here because this module stays free of dependencies, and crs.js
+// pulls in proj4.
+const NO_CRS = /^SRID:0+$/i;
 
 /**
  * The kind of a column from its type label, for both the Iceberg type names
@@ -73,19 +81,25 @@ export function columnKind(type) {
   // A `geography` column is not offered. Its edges follow the sphere and the
   // engine measures on a plane.
   const geometry = label.match(GEOMETRY_TYPE);
-  if (geometry && LON_LAT_CRS.includes((geometry[1] ?? '').trim().toUpperCase())) {return 'geometry';}
+  if (geometry) {
+    const declared = (geometry[1] ?? '').trim().toUpperCase();
+    if (LON_LAT_CRS.includes(declared) || NO_CRS.test(declared)) {return 'geometry';}
+  }
   return 'other';
 }
 
-// The geometry columns whose type names its CRS with the `srid:` spelling, with
+// The geometry columns whose type names its CRS with a bare `srid:` code, with
 // the `EPSG:` spelling to recommend for each. The builder cannot filter these
 // and the map cannot draw them, so the preview warns about them by name.
+//
+// `srid:0` is not one of them. It names no code to resolve, the builder does
+// filter such a column, and `EPSG:0` does not exist.
 export function sridGeometryColumns(fields) {
   const columns = [];
   for (const field of fields ?? []) {
     const label = (typeof field.type === 'string' ? field.type : '').trim();
     const match = label.match(/^(?:geometry|geography)\((?:\s*)(SRID:(\d+))/i);
-    if (match) {
+    if (match && Number(match[2]) !== 0) {
       columns.push({ name: field.name, crs: match[1].toUpperCase(), recommend: `EPSG:${match[2]}` });
     }
   }

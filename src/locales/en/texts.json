@@ -295,7 +295,8 @@
     "fit": "Fit to extent",
     "focusHint": "Click or tap the map to zoom and pan",
     "iceberg": {
-      "crsSrid": "The geometry column declares {crs}. The browser does not read the srid: spelling of a CRS, because the code alone does not say which authority defines it. Ask the publisher for {recommend} instead.",
+      "crsNone": "The geometry column declares {crs}, so it has no coordinate reference system. Its coordinates are plain numbers, and no map of the Earth can hold them. You can still read the table and filter it.",
+      "crsSrid": "The geometry column declares {crs}. A bare srid code does not name the authority that defines it, and the browser has no place to look it up. Ask the publisher for {recommend}, or for a projjson: CRS in a table property.",
       "loadError": "Could not load the Iceberg table for display.",
       "noGeometry": "The Iceberg table has no geometry or geography column, so the browser cannot place it on the map.",
       "noGeometryInRows": "None of these rows has a geometry, so the map has nothing to draw."
