@@ -54,8 +54,10 @@ const LON_LAT_CRS = ['', 'OGC:CRS84', 'CRS84', 'EPSG:4326', 'SRID:4326'];
 /**
  * The kind of a column from its type label, for both the Iceberg type names
  * (`long`, `decimal(9,2)`, `timestamptz`) and the labels the Parquet loader
- * writes. Returns `text`, `number`, `date` or `boolean`. A column the builder
- * cannot filter, such as a geometry, a struct or a list, has the kind `other`.
+ * writes. Returns `text`, `number`, `date`, `boolean`, or `geometry` for a
+ * geometry column whose CRS is lon/lat. A column the builder cannot filter,
+ * such as a geometry in another CRS, a geography, a struct or a list, has the
+ * kind `other`.
  */
 export function columnKind(type) {
   const label = (typeof type === 'string' ? type : '').trim().toLowerCase();
@@ -112,8 +114,21 @@ export function parseBbox(value) {
   return xmin <= xmax && ymin <= ymax ? box : null;
 }
 
+// The SQL engine compares a date column against text only when the text starts
+// with `YYYY-MM-DD`. On anything else it throws "Cannot compare TIMESTAMP to
+// string", and the reader sees that text in place of the localized
+// `query.errors.invalidDate`. `Date.parse` alone is far more permissive than
+// the engine, so it accepts `Jan 5 2024` and `2024/03/01` and lets them through
+// to the throw. Require the engine's prefix, then a date the platform can parse.
+// Both tests together accept every form the engine resolves to a timestamp,
+// such as `2024-03-01`, `2024-03-01T10:30:00`, `2024-03-01 10:30:00` and an
+// ISO string with a zone.
+const ENGINE_DATE_PREFIX = /^\d{4}-\d{2}-\d{2}/;
+
 function parseDate(value) {
-  const time = Date.parse(String(value).trim());
+  const text = String(value).trim();
+  if (!ENGINE_DATE_PREFIX.test(text)) {return null;}
+  const time = Date.parse(text);
   return Number.isNaN(time) ? null : time;
 }
 

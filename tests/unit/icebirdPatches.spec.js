@@ -1,3 +1,5 @@
+import { readFileSync } from 'node:fs'
+import { resolve } from 'node:path'
 import { describe, it, expect, vi } from 'vitest'
 import { ICEBIRD_PATCHES, locationPrefix, patchedResolver } from '../../src/utils/icebirdPatches/index.js'
 
@@ -28,7 +30,14 @@ describe('patchedResolver', () => {
   })
 
   it('lists the patches that README.md documents', () => {
-    expect(ICEBIRD_PATCHES.map(p => p.name)).toEqual(['rebase-location', 'short-reads'])
+    // Read the names out of the README's patch table rather than repeating
+    // them here, so a patch added or removed without a README update fails.
+    // vitest runs from the repository root, and import.meta.url is not a file
+    // URL under the happy-dom environment.
+    const readme = readFileSync(resolve('src/utils/icebirdPatches/README.md'), 'utf8')
+    const documented = [...readme.matchAll(/^\| `([a-z-]+)` \|/gm)].map(m => m[1])
+    expect(documented.length).toBeGreaterThan(0)
+    expect(ICEBIRD_PATCHES.map(p => p.name)).toEqual(documented)
   })
 })
 

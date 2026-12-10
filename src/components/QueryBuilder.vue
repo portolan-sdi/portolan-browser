@@ -72,7 +72,7 @@
           {{ $t('query.clear') }}
         </button>
       </div>
-      <div v-if="error" class="query-builder-error alert alert-warning mt-2 mb-0">{{ error }}</div>
+      <div v-if="error" class="query-builder-error alert alert-warning mt-2 mb-0" role="alert">{{ error }}</div>
     </template>
   </div>
 </template>

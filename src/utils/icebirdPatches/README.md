@@ -29,7 +29,7 @@ Do this check after each upgrade of icebird or hyparquet.
 
 The default catalog is the [Iceberg geospatial test fixtures](https://data.source.coop/c-loftus/iceberg-geo-test-fixtures/catalog.json) on Source Cooperative. Use `--catalog <url>` to read a different catalog.
 
-The fixture tables cannot show that two of the patches are unnecessary:
+The fixture tables cannot show that these patches are unnecessary:
 
 - `rebase-location`: the fixture tables have `https://` locations. Use `--catalog` with a catalog whose tables have `s3://` locations on a host that is not Amazon S3. Also read the linked issue.
 - `short-reads`: the defect depends on the network, not on the table. Remove this patch only when hyparquet checks the length of each range read itself.

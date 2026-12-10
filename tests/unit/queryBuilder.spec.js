@@ -52,6 +52,47 @@ describe('conditionsToSql', () => {
   })
 })
 
+describe('validateConditions date formats', () => {
+  // The SQL engine accepts YYYY-MM-DD with an optional THH:MM:SS and throws on
+  // anything else, so the validator must refuse the rest and let the viewer
+  // show query.errors.invalidDate.
+  // Every form the engine resolves to a timestamp must pass the validator.
+  it.each([
+    '2024-03-01',
+    '2024-03-01T10:30:00',
+    '2024-03-01 10:30:00',
+    '2024-03-01T10:30:00Z',
+    '2024-03-01T10:30:00.000Z',
+    '2024-03-01T10:30',
+  ])('accepts %s', (value) => {
+    expect(validateConditions([c('d', 'date', 'eq', value)])).toBeNull()
+  })
+
+  // Every form the engine throws on must fail the validator.
+  it.each([
+    'Jan 5 2024',
+    '2024/03/01',
+    '2024-3-1',
+    '2024',
+    '01-03-2024',
+    '2024-03-01T',
+    '0000-00-00',
+    '9999-99-99',
+  ])('refuses %s', (value) => {
+    expect(validateConditions([c('d', 'date', 'eq', value)]))
+      .toEqual({ index: 0, reason: 'invalidDate' })
+  })
+
+  it('refuses a date the engine would throw on, rather than passing it through', async () => {
+    const rows = [{ d: new Date('2024-03-01T00:00:00Z') }]
+    const conditions = [c('d', 'date', 'eq', '2024/03/01')]
+    expect(validateConditions(conditions)).not.toBeNull()
+    // Proof the guard is needed: the SQL this would have produced throws.
+    const query = `SELECT * FROM t WHERE (${conditionsToSql(conditions)})`
+    await expect(collect(executeSql({ tables: { t: rows }, query }))).rejects.toThrow(/TIMESTAMP/)
+  })
+})
+
 describe('validateConditions', () => {
   it('names the first condition with a value of the wrong type', () => {
     expect(validateConditions([c('a', 'text', 'eq', 'x'), c('n', 'number', 'eq', 'abc')]))

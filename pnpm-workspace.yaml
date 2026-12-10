@@ -4,12 +4,6 @@ allowBuilds:
   msw: false
   vue-demi: false
 
-# icebird 0.10.4 and its pinned hyparquet-writer 0.18.6 are newer than the
-# minimum release age. icebird 0.10.4 depends on hyparquet-compressors 1.1.4,
-# which fixes gunzip on Iceberg Go manifests (hyparam/hyparquet-compressors#4).
-minimumReleaseAgeExclude:
-  - hyparquet-writer@0.18.6
-  - icebird@0.10.4
 
 # Upstream pins rollup: 4.63.0 breaks tree-shaking (radiantearth/stac-browser#1002)
 overrides:

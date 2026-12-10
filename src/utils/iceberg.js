@@ -119,8 +119,10 @@ const MAX_SAFE = BigInt(Number.MAX_SAFE_INTEGER);
 
 // The integers of a column as numbers, unless one of them is past the safe range
 // of a JavaScript number. Then every integer of the column becomes a string, so
-// no ID is rounded and the column has one type for MapLibre's expressions. The
-// GeoParquet loader makes the same column-wide decision.
+// no ID is rounded and the column has one type for MapLibre's expressions.
+// The GeoParquet loader decides per column too, but stringifies only its
+// bigint values (see `stringInts` in parquet.js), because one Parquet column
+// has one physical type and so cannot mix bigint with number.
 function integersAsStyleValues(features, columns) {
   for (const name of columns) {
     const unsafe = features.some(({ properties }) => {
@@ -528,7 +530,9 @@ export function summarizeSnapshots(metadata, url = null) {
       id: String(snapshot['snapshot-id']),
       timestamp: Number.isFinite(committed) ? new Date(committed) : null,
       operation: summary?.operation ?? null,
-      rows: total !== null && equalityDeletes === 0 ? total - positionDeletes : total,
+      // A writer can report more position deletes than records. Clamp, so the
+      // snapshots table never prints a negative row count.
+      rows: total !== null && equalityDeletes === 0 ? Math.max(0, total - positionDeletes) : total,
       files: summaryCount(summary, 'total-data-files'),
       current: currentId !== null && String(snapshot['snapshot-id']) === currentId,
       // The columns of the table at this snapshot, for the query builder.

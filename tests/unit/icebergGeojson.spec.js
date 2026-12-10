@@ -468,6 +468,19 @@ describe('summarizeSnapshots', () => {
     'snapshot-id': id, 'timestamp-ms': ms, summary, ...extra,
   })
 
+  it('never reports a negative row count when deletes exceed records', () => {
+    // A writer can over-report position deletes. The table must not print a
+    // negative row count.
+    const [only] = summarizeSnapshots({
+      'current-snapshot-id': 1n,
+      snapshots: [snapshot(1n, Date.UTC(2026, 0, 1), {
+        operation: 'delete', 'total-records': '5', 'total-position-deletes': '9',
+      })],
+    })
+
+    expect(only.rows).toBe(0)
+  })
+
   it('reads the columns of the snapshots table from the summary', () => {
     const [only] = summarizeSnapshots({
       'current-snapshot-id': 7301492987444415423n,

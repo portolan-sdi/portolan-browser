@@ -6,11 +6,12 @@
         type="checkbox"
         class="form-check-input"
         :checked="modelValue"
+        :aria-describedby="stateId"
         @change="$emit('update:modelValue', $event.target.checked)"
       >
       <label class="form-check-label" :for="id">{{ $t('query.showOnMap') }}</label>
     </div>
-    <em class="show-on-map-state text-muted">{{ stateText }}</em>
+    <em :id="stateId" class="show-on-map-state text-muted" role="status" aria-live="polite">{{ stateText }}</em>
   </div>
 </template>
 
@@ -34,7 +35,8 @@ export default {
   },
   emits: ['update:modelValue'],
   data() {
-    return { id: `show-on-map-${++nextId}` };
+    const n = ++nextId;
+    return { id: `show-on-map-${n}`, stateId: `show-on-map-state-${n}` };
   },
   computed: {
     stateText() {

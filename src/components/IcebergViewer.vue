@@ -51,7 +51,7 @@
             </button>
             <ShowOnMapToggle :modelValue="showOnMap" :showingQuery="showingQuery" :assets="assets" @update:model-value="$emit('update:showOnMap', $event)" />
           </div>
-          <p v-if="droppedNote" class="iceberg-dropped-note text-muted">{{ droppedNote }}</p>
+          <p v-if="droppedNote" class="iceberg-dropped-note text-muted" role="status" aria-live="polite">{{ droppedNote }}</p>
           <div v-if="queryOpen" id="iceberg-query-panel" class="iceberg-query">
             <QueryBuilder
               v-model="conditions"
@@ -121,10 +121,10 @@
               <table class="table table-sm table-striped iceberg-snapshots">
                 <thead>
                   <tr>
-                    <th>{{ $t('iceberg.snapshots.committed') }}</th>
-                    <th>{{ $t('iceberg.snapshots.snapshot') }}</th>
-                    <th>{{ $t('iceberg.snapshots.operation') }}</th>
-                    <th class="text-end">{{ $t('iceberg.snapshots.rows') }}</th>
+                    <th scope="col">{{ $t('iceberg.snapshots.committed') }}</th>
+                    <th scope="col">{{ $t('iceberg.snapshots.snapshot') }}</th>
+                    <th scope="col">{{ $t('iceberg.snapshots.operation') }}</th>
+                    <th scope="col" class="text-end">{{ $t('iceberg.snapshots.rows') }}</th>
                     <th class="text-end">{{ $t('iceberg.snapshots.files') }}</th>
                     <th />
                   </tr>
