@@ -19,6 +19,11 @@ Portolan Browser 0.1.0 forked from upstream 5.1.0-dev.
 
 ## [Unreleased][]
 
+### Added
+
+- The Snapshots tab of an Iceberg table shows each tag of a snapshot as a badge next to the snapshot id. The
+  snapshot drop-down above the data table also names the tags. A table with no tags looks the same as before.
+
 ### Changed
 
 - A catalog page shows its child catalogs directly below the description. The links, the providers and the
