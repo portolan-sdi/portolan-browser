@@ -979,8 +979,13 @@ export default class StacMapLayer {
           return false;
         }
         console.warn(`Failed to render ${label} asset`, url, err);
-        // A loader error can name its own reason, such as a table with no geometry column.
-        notice({ reason: err?.noticeReason ?? VECTOR_NOTICE_ERROR });
+        // A loader error can name its own reason, such as a table with no geometry
+        // column, and can carry the CRS it refused with a spelling to recommend.
+        notice({
+          reason: err?.noticeReason ?? VECTOR_NOTICE_ERROR,
+          crs: err?.crs,
+          recommend: err?.recommend,
+        });
       }
     }
 
@@ -1220,7 +1225,12 @@ export default class StacMapLayer {
         if (err?.name === 'AbortError' || !current()) {return;}
         console.warn('Failed to load the next rows of the Iceberg table', meta.key, err);
         // The map keeps the rows it has. The notice says the new rows failed.
-        this._postNotice({ format: 'iceberg', reason: err?.noticeReason ?? VECTOR_NOTICE_ERROR });
+        this._postNotice({
+          format: 'iceberg',
+          reason: err?.noticeReason ?? VECTOR_NOTICE_ERROR,
+          crs: err?.crs,
+          recommend: err?.recommend,
+        });
       }
     }
   }

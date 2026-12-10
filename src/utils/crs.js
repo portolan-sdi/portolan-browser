@@ -16,6 +16,16 @@ import proj4 from 'proj4';
 // build a transform for is rejected for map display.
 export const MAP_RENDERABLE_CRS = [null, 'OGC:CRS84', 'EPSG:4326'];
 
+// The Iceberg geometry and geography types allow `srid:<code>` for a CRS. The
+// browser does not read that spelling, because the code alone does not say
+// which authority defines it. `EPSG:<code>` does. Report the spelling the
+// browser reads, so a notice can name it and a publisher can act on it.
+// Returns null for any other CRS.
+export function epsgSpellingFor(crs) {
+  const match = typeof crs === 'string' ? crs.match(/^SRID:(\d+)$/i) : null;
+  return match ? `EPSG:${match[1]}` : null;
+}
+
 // Web Mercator is only defined inside the square world extent (half the
 // equator's circumference, in metres). proj4 does not refuse input past it:
 // eastings wrap back across the antimeridian and northings saturate at ±90,

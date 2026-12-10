@@ -295,6 +295,7 @@
     "fit": "Encajar en la extensión",
     "focusHint": "Haz clic o toca el mapa para acercar y desplazar",
     "iceberg": {
+      "crsSrid": "La columna de geometría declara {crs}. El navegador no lee la grafía srid: de un CRS, porque el código por sí solo no indica qué autoridad lo define. Pida al editor que use {recommend}.",
       "loadError": "No se pudo cargar la tabla Iceberg para mostrarla.",
       "noGeometry": "La tabla Iceberg no tiene ninguna columna de geometría ni de geografía, por lo que el navegador no puede colocarla en el mapa.",
       "noGeometryInRows": "Ninguna de estas filas tiene geometría, por lo que el mapa no tiene nada que dibujar."
@@ -658,6 +659,7 @@
     "remove": "Quitar condición",
     "run": "Ejecutar consulta",
     "running": "Ejecutando la consulta...",
+    "sridColumn": "El navegador no puede filtrar la columna de geometría {columns}, porque declara {crs}. | El navegador no puede filtrar las columnas de geometría {columns}, porque declaran {crs}.",
     "textPlaceholder": "texto",
     "toggle": "Muestra u oculta el generador de consultas",
     "true": "verdadero",

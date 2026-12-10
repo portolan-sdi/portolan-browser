@@ -221,6 +221,24 @@ describe('loadGeoJsonFromIceberg', () => {
     await expect(loadGeoJsonFromIceberg(URL)).rejects.toThrow(/not supported/)
   })
 
+  it('names the EPSG spelling when a column declares its CRS with srid:', async () => {
+    // The browser does not read the srid: spelling. The notice must say so and
+    // name the spelling a publisher can use instead.
+    icebird.icebergMetadata.mockResolvedValue(metadata([{ id: 1, name: 'g', type: 'geometry(srid:4326)' }]))
+
+    await expect(loadGeoJsonFromIceberg(URL)).rejects.toMatchObject({
+      noticeReason: 'crsSrid',
+      crs: 'SRID:4326',
+      recommend: 'EPSG:4326',
+    })
+  })
+
+  it('leaves a CRS it cannot spell differently without a recommendation', async () => {
+    icebird.icebergMetadata.mockResolvedValue(metadata([{ id: 1, name: 'g', type: 'geometry(SR-ORG:7777)' }]))
+
+    await expect(loadGeoJsonFromIceberg(URL)).rejects.toMatchObject({ recommend: null })
+  })
+
   it('treats EPSG:4326 as lon/lat without reprojecting', async () => {
     icebird.icebergMetadata.mockResolvedValue(metadata([{ id: 1, name: 'g', type: 'geometry(EPSG:4326)' }]))
     rowsAre([{ g: point(5, 6) }])

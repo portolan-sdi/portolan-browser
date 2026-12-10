@@ -14,13 +14,14 @@ import {
   createDomainGuard,
   createLonLatTransform,
   ensureCrsDefinition,
+  epsgSpellingFor,
   MAP_RENDERABLE_CRS,
   reprojectGeometry,
 } from './crs.js';
 import { locationPrefix, patchedResolver } from './icebirdPatches/index.js';
 import { cachedResolver, sharedForTable } from './icebergReadCache.js';
 import { MAX_ICEBERG_MAP_ROWS, MAX_ICEBERG_PREVIEW_ROWS, splitMetadataUrl } from './icebergShared.js';
-import { VECTOR_NOTICE_NO_GEOMETRY } from './parquetShared.js';
+import { VECTOR_NOTICE_CRS_SRID, VECTOR_NOTICE_NO_GEOMETRY } from './parquetShared.js';
 
 export { MAX_ICEBERG_MAP_ROWS, MAX_ICEBERG_PREVIEW_ROWS };
 export { createDomainGuard, createLonLatTransform, reprojectGeometry };
@@ -243,7 +244,14 @@ export async function loadGeoJsonFromIceberg(url, {
   }
   const transform = MAP_RENDERABLE_CRS.includes(crs) ? null : createLonLatTransform(crs, null);
   if (!MAP_RENDERABLE_CRS.includes(crs) && !transform) {
-    throw new Error(`Iceberg CRS ${crs} is not supported for map display`);
+    // The `srid:` spelling gets its own notice, which names the `EPSG:`
+    // spelling of the same code for the publisher to apply.
+    const recommend = epsgSpellingFor(crs);
+    throw Object.assign(new Error(`Iceberg CRS ${crs} is not supported for map display`), {
+      noticeReason: recommend ? VECTOR_NOTICE_CRS_SRID : undefined,
+      crs,
+      recommend,
+    });
   }
   const guard = transform ? createDomainGuard(crs, null) : null;
 

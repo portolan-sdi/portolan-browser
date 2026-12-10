@@ -41,6 +41,7 @@ import StylePicker from './maps/StylePicker.vue';
 import StacMapLayer from './maps/StacMapLayer.js';
 import { resolveStyles, loadStyleJson, extractLegend, extractStyleFields } from '../utils/portolanStyles.js';
 import {
+  VECTOR_NOTICE_CRS_SRID,
   VECTOR_NOTICE_NO_GEOMETRY, VECTOR_NOTICE_NO_GEOMETRY_IN_ROWS, VECTOR_NOTICE_NO_TILES, VECTOR_NOTICE_REPROJECTION,
   VECTOR_NOTICE_TILE_SERVER, VECTOR_NOTICE_TOO_BIG, VECTOR_NOTICE_TOO_LARGE,
 } from '../utils/parquetShared.js';
@@ -179,6 +180,14 @@ export default {
       }
       if (notice.reason === VECTOR_NOTICE_NO_GEOMETRY_IN_ROWS) {
         return this.$t('mapping.iceberg.noGeometryInRows');
+      }
+      // The column names its CRS with the `srid:` spelling. Name the spelling
+      // the browser reads, so the publisher can act on the message.
+      if (notice.reason === VECTOR_NOTICE_CRS_SRID) {
+        return this.$t('mapping.iceberg.crsSrid', {
+          crs: notice.crs || '',
+          recommend: notice.recommend || '',
+        });
       }
       if (notice.reason === VECTOR_NOTICE_REPROJECTION) {
         return this.$t('mapping.vectorFallback.reprojectionFailed', { crs: notice.crs || '' });

@@ -47,6 +47,12 @@ export const VECTOR_NOTICE_NO_GEOMETRY_IN_ROWS = 'noGeometryInRows';
 // The central tile server does not serve this layer, and the direct PMTiles
 // fallback is switched off, so nothing was drawn for it.
 export const VECTOR_NOTICE_TILE_SERVER = 'tileServer';
+// Iceberg only. The geometry column names its CRS with the `srid:` spelling,
+// which the browser does not read. The notice carries `crs`, the spelling the
+// column declares, and `recommend`, the `EPSG:` spelling of the same code.
+// The browser asks for the `EPSG:` spelling because an `srid:` code carries no
+// reference to the authority that defines it.
+export const VECTOR_NOTICE_CRS_SRID = 'crsSrid';
 
 // Error code on a rejection that says the files a pattern names cannot be
 // reached from the browser: an href whose wildcard no item expands, or a

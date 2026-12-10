@@ -1,7 +1,7 @@
 import { describe, expect, it } from 'vitest'
 import { collect, executeSql } from 'squirreling'
 import {
-  columnKind, conditionsToSql, filterableColumns, parseBbox, validateConditions,
+  columnKind, conditionsToSql, filterableColumns, parseBbox, sridGeometryColumns, validateConditions,
 } from '../../src/utils/queryBuilder'
 
 const c = (column, kind, op, value = '') => ({ column, kind, op, value })
@@ -13,6 +13,9 @@ describe('columnKind', () => {
     ['date', 'date'], ['timestamp', 'date'], ['timestamptz', 'date'],
     ['geometry', 'geometry'], ['geometry(EPSG:4326)', 'geometry'], ['geometry(OGC:CRS84)', 'geometry'],
     ['geometry(EPSG:3857)', 'other'], ['geography(EPSG:4326)', 'other'], ['struct', 'other'], ['interval', 'other'],
+    // The browser does not read the srid: spelling, so the builder offers no
+    // filter on such a column. See sridGeometryColumns for the warning.
+    ['geometry(srid:4326)', 'other'], ['geometry(SRID:4326)', 'other'],
   ])('reads %s as %s', (type, kind) => {
     expect(columnKind(type)).toBe(kind)
   })
@@ -24,6 +27,25 @@ describe('columnKind', () => {
       { name: 'g', type: 'geometry', kind: 'geometry' },
       { name: 'id', type: 'long', kind: 'number' },
     ])
+  })
+})
+
+describe('sridGeometryColumns', () => {
+  it('names each srid column with the EPSG spelling to recommend', () => {
+    expect(sridGeometryColumns([
+      { name: 'g', type: 'geometry(srid:4326)' },
+      { name: 'h', type: 'geography(SRID:3857, spherical)' },
+      { name: 'ok', type: 'geometry(EPSG:4326)' },
+      { name: 'id', type: 'long' },
+    ])).toEqual([
+      { name: 'g', crs: 'SRID:4326', recommend: 'EPSG:4326' },
+      { name: 'h', crs: 'SRID:3857', recommend: 'EPSG:3857' },
+    ])
+  })
+
+  it('finds nothing when every column spells its CRS in a way the browser reads', () => {
+    expect(sridGeometryColumns([{ name: 'g', type: 'geometry(EPSG:4326)' }, { name: 'id', type: 'long' }])).toEqual([])
+    expect(sridGeometryColumns()).toEqual([])
   })
 })
 

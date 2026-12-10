@@ -1031,6 +1031,35 @@ describe('IcebergViewer', () => {
       expect(wrapper.find('.iceberg-dropped-note').exists()).toBe(false)
     })
 
+    it('warns that it cannot filter a geometry column that declares an srid CRS', async () => {
+      // The browser reads the EPSG spelling only. The note must name the column
+      // and the spelling to ask the publisher for.
+      loadIcebergRows.mockResolvedValue(firstPage({
+        fields: [{ name: 'geom', type: 'geometry(srid:4326)' }, { name: 'id', type: 'long' }],
+      }))
+      loadIcebergSnapshots.mockResolvedValue({ snapshots: [], currentSnapshotId: null })
+      const wrapper = viewer()
+      await flushPromises()
+      await openQuery(wrapper)
+
+      const note = wrapper.findAll('.iceberg-dropped-note').map(n => n.text()).join(' ')
+      expect(note).toContain('geom')
+      expect(note).toContain('SRID:4326')
+      // The builder offers the other column and not the geometry one.
+      expect(wrapper.findComponent({ name: 'QueryBuilder' }).props('columns').map(c => c.name))
+        .toEqual(['id'])
+    })
+
+    it('shows no srid warning when the geometry column uses the EPSG spelling', async () => {
+      loadIcebergRows.mockResolvedValue(firstPage())
+      loadIcebergSnapshots.mockResolvedValue({ snapshots: [], currentSnapshotId: null })
+      const wrapper = viewer()
+      await flushPromises()
+      await openQuery(wrapper)
+
+      expect(wrapper.find('.iceberg-dropped-note').exists()).toBe(false)
+    })
+
     it('keeps every condition when the chosen snapshot has the columns', async () => {
       loadIcebergRows.mockResolvedValue(firstPage())
       loadIcebergSnapshots.mockResolvedValue({

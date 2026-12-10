@@ -295,6 +295,7 @@
     "fit": "Fit to extent",
     "focusHint": "Click or tap the map to zoom and pan",
     "iceberg": {
+      "crsSrid": "The geometry column declares {crs}. The browser does not read the srid: spelling of a CRS, because the code alone does not say which authority defines it. Ask the publisher for {recommend} instead.",
       "loadError": "Could not load the Iceberg table for display.",
       "noGeometry": "The Iceberg table has no geometry or geography column, so the browser cannot place it on the map.",
       "noGeometryInRows": "None of these rows has a geometry, so the map has nothing to draw."
@@ -658,6 +659,7 @@
     "remove": "Remove condition",
     "run": "Run query",
     "running": "Running query...",
+    "sridColumn": "The browser cannot filter the geometry column {columns}, because it declares {crs}. | The browser cannot filter the geometry columns {columns}, because they declare {crs}.",
     "textPlaceholder": "text",
     "toggle": "Show or hide the query builder",
     "true": "true",

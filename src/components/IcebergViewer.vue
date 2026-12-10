@@ -52,6 +52,7 @@
             <ShowOnMapToggle :modelValue="showOnMap" :showingQuery="showingQuery" :assets="assets" @update:model-value="$emit('update:showOnMap', $event)" />
           </div>
           <p v-if="droppedNote" class="iceberg-dropped-note text-muted" role="status" aria-live="polite">{{ droppedNote }}</p>
+          <p v-if="sridNote" class="iceberg-dropped-note text-muted">{{ sridNote }}</p>
           <div v-if="queryOpen" id="iceberg-query-panel" class="iceberg-query">
             <QueryBuilder
               v-model="conditions"
@@ -181,7 +182,7 @@ import {
 } from '../utils/icebergShared';
 import { isParquetAsset } from '../utils/parquetShared';
 import {
-  completeConditions, conditionsToSql, filterableColumns, validateConditions,
+  completeConditions, conditionsToSql, filterableColumns, sridGeometryColumns, validateConditions,
 } from '../utils/queryBuilder';
 import QueryBuilder from './QueryBuilder.vue';
 import ShowOnMapToggle from './ShowOnMapToggle.vue';
@@ -312,8 +313,30 @@ export default {
     // snapshots and the STAC metadata lists one schema only. Until the
     // snapshots load, the columns of the rows already read stand in.
     queryColumns() {
+      return filterableColumns(this.shownFields);
+    },
+    // The fields of the snapshot the reader picked, because a table can change
+    // its columns between snapshots and the STAC metadata lists one schema
+    // only. Until the snapshots load, the columns of the rows already read
+    // stand in.
+    shownFields() {
       const snapshot = this.snapshots?.find(s => s.id === this.shownSnapshot);
-      return filterableColumns(snapshot?.fields ?? this.columnInfo);
+      return snapshot?.fields ?? this.columnInfo;
+    },
+    // A geometry column that names its CRS with the `srid:` spelling. The
+    // browser reads the `EPSG:` spelling, so the map cannot draw the column and
+    // the builder cannot filter on it. Say so, and name the spelling to ask the
+    // publisher for.
+    sridNote() {
+      const columns = sridGeometryColumns(this.shownFields);
+      if (columns.length === 0) {return null;}
+      const [first] = columns;
+      return this.$t('query.sridColumn', {
+        columns: columns.map(column => column.name).join(', '),
+        count: columns.length,
+        crs: first.crs,
+        recommend: first.recommend,
+      }, columns.length);
     },
     // A failed filter shows its message in the open query builder, next to the
     // conditions. Any other failure shows above the table with a Retry button.

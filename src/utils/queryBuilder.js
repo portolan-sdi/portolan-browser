@@ -49,7 +49,12 @@ const GEOMETRY_TYPE = /^geometry(?:\((.*)\))?$/;
 // The CRS values that mean lon/lat. The box the reader types is in lon/lat, so
 // the builder offers a geometry column only when its coordinates are too. A
 // column in another CRS would be compared with a box in other units.
-const LON_LAT_CRS = ['', 'OGC:CRS84', 'CRS84', 'EPSG:4326', 'SRID:4326'];
+//
+// `SRID:4326` is absent on purpose. The browser does not read the `srid:`
+// spelling, because the code alone does not say which authority defines it.
+// The map refuses such a column, so the builder must not offer a filter on it
+// either. `sridGeometryColumns` names those columns for the warning.
+const LON_LAT_CRS = ['', 'OGC:CRS84', 'CRS84', 'EPSG:4326'];
 
 /**
  * The kind of a column from its type label, for both the Iceberg type names
@@ -70,6 +75,21 @@ export function columnKind(type) {
   const geometry = label.match(GEOMETRY_TYPE);
   if (geometry && LON_LAT_CRS.includes((geometry[1] ?? '').trim().toUpperCase())) {return 'geometry';}
   return 'other';
+}
+
+// The geometry columns whose type names its CRS with the `srid:` spelling, with
+// the `EPSG:` spelling to recommend for each. The builder cannot filter these
+// and the map cannot draw them, so the preview warns about them by name.
+export function sridGeometryColumns(fields) {
+  const columns = [];
+  for (const field of fields ?? []) {
+    const label = (typeof field.type === 'string' ? field.type : '').trim();
+    const match = label.match(/^(?:geometry|geography)\((?:\s*)(SRID:(\d+))/i);
+    if (match) {
+      columns.push({ name: field.name, crs: match[1].toUpperCase(), recommend: `EPSG:${match[2]}` });
+    }
+  }
+  return columns;
 }
 
 // The columns the builder offers: those it can filter, in schema order.
