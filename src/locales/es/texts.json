@@ -185,6 +185,39 @@
     "descriptionWithTitle": "@:goToParent.description: {title}",
     "label": "Arriba"
   },
+  "iceberg": {
+    "dataPreview": "Vista previa de datos Iceberg",
+    "loadFailed": "No se pudieron cargar los datos Iceberg: {message}",
+    "loadingRows": "Cargando filas...",
+    "pager": {
+      "next": "Siguientes {count} filas",
+      "previous": "Anteriores {count} filas"
+    },
+    "query": {
+      "dropped": "Esta instantánea no tiene la columna de {count} condición de la consulta, así que la consulta ya no la usa. | Esta instantánea no tiene las columnas de {count} condiciones de la consulta, así que la consulta ya no las usa.",
+      "snapshot": "Instantánea"
+    },
+    "rowRange": "Filas {from}–{to}",
+    "snapshots": {
+      "collection": "colección",
+      "committed": "Registrada",
+      "copyMetadata": "Metadatos",
+      "copyMetadataCurrent": "Copia la URL del archivo de metadatos actual. Esta instantánea no tiene un archivo de metadatos propio en el registro, así que lee el archivo en la instantánea {id}.",
+      "copyMetadataExact": "Copia la URL del archivo de metadatos de esta instantánea, para una herramienta como DuckDB",
+      "files": "Archivos",
+      "load": "Cargar",
+      "none": "Esta tabla no tiene instantáneas.",
+      "operation": "Operación",
+      "pinnedMismatch": "La colección indica la instantánea {id}, que no es la instantánea actual de la tabla.",
+      "rows": "Filas",
+      "snapshot": "Instantánea",
+      "tableCurrent": "actual de la tabla"
+    },
+    "tabs": {
+      "data": "Datos",
+      "snapshots": "Instantáneas"
+    }
+  },
   "in": "en {catalog}",
   "index": {
     "portolanRegistry": "Registro de Portolan",
@@ -261,6 +294,13 @@
     },
     "fit": "Encajar en la extensión",
     "focusHint": "Haz clic o toca el mapa para acercar y desplazar",
+    "iceberg": {
+      "crsNone": "La columna de geometría declara {crs}, por lo que no tiene sistema de referencia de coordenadas. Sus coordenadas son números simples, y ningún mapa de la Tierra puede contenerlas. Todavía puede leer la tabla y filtrarla.",
+      "crsSrid": "La columna de geometría declara {crs}. Un código srid por sí solo no indica qué autoridad lo define, y el navegador no tiene dónde consultarlo. Pida al editor que use {recommend}, o un CRS projjson: en una propiedad de la tabla.",
+      "loadError": "No se pudo cargar la tabla Iceberg para mostrarla.",
+      "noGeometry": "La tabla Iceberg no tiene ninguna columna de geometría ni de geografía, por lo que el navegador no puede colocarla en el mapa.",
+      "noGeometryInRows": "Ninguna de estas filas tiene geometría, por lo que el mapa no tiene nada que dibujar."
+    },
     "layers": {
       "base": "Capas base",
       "footprint": "Huella",
@@ -270,6 +310,11 @@
     },
     "location": {
       "description": "Ve a tu ubicación"
+    },
+    "noTiles": {
+      "geoparquet": "Se muestran {count} entidades del archivo GeoParquet. Añade un recurso PMTiles para una mejor visualización.",
+      "iceberg": "Se muestran las primeras {count} filas de la tabla Iceberg. Añade un recurso PMTiles para una mejor visualización.",
+      "icebergPage": "Se muestran las filas {from}–{to} de la tabla Iceberg. Añade un recurso PMTiles para una mejor visualización."
     },
     "nobasemap": "No hay mapas base disponibles.",
     "nodata": "No hay información espacial en los metadatos.",
@@ -339,6 +384,7 @@
     "loadingRows": "Cargando fila ({count})... | Cargando filas ({count})...",
     "networkError": "No se puede mostrar la vista previa: el acceso entre orígenes no está permitido o hay un error de red.",
     "pageRows": "Fila {from}–{to} de {total} | Filas {from}–{to} de {total}",
+    "parquetDataPreview": "Vista previa de datos Parquet",
     "partitionedData": "Datos particionados | Datos particionados ({count} archivo) | Datos particionados ({count} archivos)",
     "partitionPreview": "Vista previa de la única partición: {name}. | Vista previa de la primera de {count} particiones: {name}.",
     "partitionLoadedRowCount": "{loaded} de {total} fila en esta partición | {loaded} de {total} filas en esta partición",
@@ -571,5 +617,53 @@
   },
   "widgets": {
     "featured": "Destacados"
+  },
+  "query": {
+    "showOnMap": "Mostrar en el mapa",
+    "showingPmtiles": "(Mostrando actualmente PMTiles)",
+    "showingQuery": "(Mostrando consulta)",
+    "showingTiles": "(Mostrando actualmente teselas)",
+    "add": "Añadir condición",
+    "bboxPlaceholder": "oeste, sur, este, norte (lon/lat)",
+    "button": "Consulta",
+    "clear": "Borrar",
+    "column": "Columna",
+    "datePlaceholder": "2024-01-31",
+    "errors": {
+      "invalidBbox": "La condición {row} necesita un cuadro de cuatro números: oeste, sur, este, norte.",
+      "invalidDate": "La condición {row} necesita una fecha, como 2024-01-31.",
+      "invalidNumber": "La condición {row} necesita un número."
+    },
+    "false": "falso",
+    "help": "Muestra las filas que cumplen todas estas condiciones.",
+    "limitHelp": "Busca las filas que cumplen todas estas condiciones y muestra como máximo {limit}",
+    "matchingRows": "{count} fila coincidente | {count} filas coincidentes",
+    "matchingRowsCapped": "Primeras {count} filas coincidentes",
+    "noColumns": "Esta tabla no tiene columnas que una consulta pueda filtrar.",
+    "numberPlaceholder": "10",
+    "operator": "Operador",
+    "operators": {
+      "contains": "contiene",
+      "eq": "es",
+      "geoContains": "contiene el cuadro",
+      "gt": "es mayor que",
+      "gte": "es al menos",
+      "intersects": "interseca el cuadro",
+      "isNull": "está vacío",
+      "lt": "es menor que",
+      "lte": "es como máximo",
+      "ne": "no es",
+      "notNull": "no está vacío",
+      "starts": "empieza por",
+      "within": "está dentro del cuadro"
+    },
+    "remove": "Quitar condición",
+    "run": "Ejecutar consulta",
+    "running": "Ejecutando la consulta...",
+    "sridColumn": "El navegador no puede filtrar la columna de geometría {columns}, porque declara {crs}. | El navegador no puede filtrar las columnas de geometría {columns}, porque declaran {crs}.",
+    "textPlaceholder": "texto",
+    "toggle": "Muestra u oculta el generador de consultas",
+    "true": "verdadero",
+    "value": "Valor"
   }
 }

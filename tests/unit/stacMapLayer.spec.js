@@ -6,6 +6,11 @@ import { describe, it, expect, beforeEach, afterEach, vi } from 'vitest'
 // calls; null hooks fall back to instant defaults. The Protocol double keeps
 // MapMixin's module-level `new Protocol()` + `addProtocol` happy.
 const pmtilesTestHooks = vi.hoisted(() => ({ header: null, metadata: null }))
+// The no-tiles warning is on the map beside a table that drew. A test that
+// looks for a failure reads the notices without it.
+const failureNotices = list => list.filter(n => n?.reason !== 'noTiles')
+const failureNotice = notice => (notice?.reason === 'noTiles' ? null : notice)
+
 vi.mock('pmtiles', () => {
   class PMTiles {
     constructor(url) {
@@ -1252,7 +1257,7 @@ describe('StacMapLayer', () => {
         expect(map.layers.get(id)['source-layer']).toBeUndefined()
         expect(map.layers.get(id).source).toBe('stac-parquet-0')
       }
-      expect(notices).toEqual([null])
+      expect(failureNotices(notices)).toEqual([null])
     })
 
     it('lists the rendered parquet in the layer picker as a maplibre overlay', async () => {
@@ -1299,7 +1304,7 @@ describe('StacMapLayer', () => {
       expect([...calls]).toEqual(['https://example.com/broken.parquet', 'https://example.com/ok.parquet'])
       expect(map.sources.has('stac-parquet-1')).toBe(true)
       // A later success suppresses the earlier failure's notice.
-      expect(lastNotice()).toBeNull()
+      expect(failureNotice(lastNotice())).toBeNull()
     })
 
     it('refuses non-http(s) parquet hrefs without fetching', async () => {
@@ -1330,7 +1335,7 @@ describe('StacMapLayer', () => {
 
       expect([...calls]).toEqual(['https://example.com/data.parquet'])
       expect(map.sources.has('stac-parquet-0')).toBe(true)
-      expect(notices).toEqual([null])
+      expect(failureNotices(notices)).toEqual([null])
     })
 
     it('refuses an s3 parquet asset that offers no http(s) alternate', async () => {
@@ -1381,6 +1386,17 @@ describe('StacMapLayer', () => {
       expect(notices).toEqual([null, { format: 'geoparquet', reason: 'tooBig', byteLength: declared, maxBytes: 50 * 1024 * 1024 }])
     })
 
+    it('asks the loader for a query even when the declared file size is over the byte guard', async () => {
+      const calls = injectParquetDeps(layer, () => ({ exceeded: false, featureCollection: FEATURE_COLLECTION, totalRows: 1 }))
+      await layer.setAssets([parquetAsset({ 'file:size': 200 * 1024 * 1024 })])
+      expect(calls).toHaveLength(0)
+
+      await layer.setParquetQuery([{ column: 'id', kind: 'number', op: 'gt', value: '1' }])
+
+      expect(calls).toHaveLength(1)
+      expect(map.sources.has('stac-parquet-0')).toBe(true)
+    })
+
     it('notifies when the parquet footer row count exceeds the cap', async () => {
       injectParquetDeps(layer, () => ({ exceeded: true, reason: 'tooLarge', totalRows: 123456 }))
       await layer.setAssets([parquetAsset()])
@@ -1424,7 +1440,7 @@ describe('StacMapLayer', () => {
       }
       // Partial data still renders — and without an error banner over it.
       expect(map.sources.has('stac-parquet-0')).toBe(true)
-      expect(notices).toEqual([null])
+      expect(failureNotices(notices)).toEqual([null])
     })
 
     it('reports an error instead of an empty map when nothing survived reprojection', async () => {
@@ -1781,7 +1797,7 @@ describe('StacMapLayer', () => {
       expect(map.sources.has('stac-parquet-0')).toBe(true)
       // The retry is a new run: its clear-at-start removes the prior error
       // notice, and the successful load never re-emits one.
-      expect(lastNotice()).toBeNull()
+      expect(failureNotice(lastNotice())).toBeNull()
     })
 
     it('still no-ops an identical repeat call after a successful load', async () => {
@@ -1819,7 +1835,7 @@ describe('StacMapLayer', () => {
       await layer.setAssets([xyzVectorAsset()])
 
       expect(map.sources.has('stac-tile-0')).toBe(true)
-      expect(lastNotice()).toBeNull()
+      expect(failureNotice(lastNotice())).toBeNull()
     })
 
     it('a stale run cannot set a notice over a newer successful run', async () => {
@@ -1850,7 +1866,7 @@ describe('StacMapLayer', () => {
       await first
 
       // One synchronous clear per run, and no error notice from stale A.
-      expect(notices).toEqual([null, null])
+      expect(failureNotices(notices)).toEqual([null, null])
       expect(map.sources.has('stac-parquet-0')).toBe(true)
     })
 
@@ -2160,6 +2176,894 @@ describe('StacMapLayer', () => {
         }, 'https://example.com/styles/default.json')
 
         expect(map.layers.get('styled-fill').source).toBe('stac-tile-1')
+      })
+    })
+  })
+
+  // Exercises the Iceberg path, which runs through _addParquetAssets with
+  // kind 'iceberg', by injecting a loader test double via the
+  // `_loadIcebergDeps` seam. No network and no icebird involvement.
+  describe('Iceberg table', () => {
+    const METADATA_URL = 'https://example.com/wh/tbl/metadata/v1.metadata.json'
+    const FEATURE_COLLECTION = {
+      type: 'FeatureCollection',
+      features: [{ type: 'Feature', geometry: { type: 'Point', coordinates: [1, 2] }, properties: {} }],
+    }
+    const icebergAsset = (extra = {}) => ({
+      href: METADATA_URL,
+      type: 'application/vnd.apache.iceberg+json',
+      roles: ['data', 'metadata'],
+      title: 'Test table',
+      ...extra,
+    })
+    const parquetAsset = () => ({
+      href: 'https://example.com/data.parquet',
+      type: 'application/vnd.apache.parquet',
+      roles: ['data'],
+    })
+
+    function injectIcebergDeps(l, impl) {
+      const calls = []
+      const opts = []
+      const depsLoads = { count: 0 }
+      l._loadIcebergDeps = async () => {
+        depsLoads.count++
+        return {
+          loadGeoJsonFromIceberg: async (url, options = {}) => {
+            calls.push(url)
+            opts.push(options)
+            return impl(url, options)
+          },
+        }
+      }
+      calls.opts = opts
+      calls.depsLoads = depsLoads
+      return calls
+    }
+    function injectParquetDeps(l) {
+      const calls = []
+      l._loadParquetDeps = async () => ({
+        loadGeoJsonFromParquet: async (url) => {
+          calls.push(url)
+          return { exceeded: false, featureCollection: FEATURE_COLLECTION, totalRows: 1 }
+        },
+      })
+      return calls
+    }
+    const ok = (extra = {}) => ({
+      exceeded: false, featureCollection: FEATURE_COLLECTION, totalRows: 1, ...extra,
+    })
+
+    let notices
+    const lastNotice = () => notices[notices.length - 1]
+
+    beforeEach(() => {
+      pmtilesTestHooks.header = null
+      pmtilesTestHooks.metadata = async () => ({ vector_layers: [{ id: 'fields' }] })
+      notices = []
+      layer = new StacMapLayer(map, { onVectorNotice: n => notices.push(n) })
+    })
+
+    it('renders an Iceberg asset as a geojson source with default layers', async () => {
+      const calls = injectIcebergDeps(layer, () => ok())
+      await layer.setAssets([icebergAsset()])
+
+      expect([...calls]).toEqual([METADATA_URL])
+      expect(map.sources.get('stac-iceberg-0')).toEqual({ type: 'geojson', data: FEATURE_COLLECTION })
+      expect(layer._overlayLayerIds).toHaveLength(3)
+      expect(layer.getAssetOverlays()[0]).toMatchObject({ title: 'Test table', visible: true })
+      expect(failureNotice(lastNotice())).toBeNull()
+    })
+
+    it('passes the declared primary geometry and snapshot to the loader', async () => {
+      const calls = injectIcebergDeps(layer, () => ok())
+      await layer.setAssets([icebergAsset({
+        'table:primary_geometry': 'geom',
+        'iceberg:current_snapshot_id': '42',
+      })])
+
+      expect(calls.opts[0]).toMatchObject({ geometryColumn: 'geom', snapshotId: '42' })
+    })
+
+    it('does not apply the declared row count or file size gates', async () => {
+      const calls = injectIcebergDeps(layer, () => ok())
+      await layer.setAssets([icebergAsset({ 'table:row_count': 50000000, 'file:size': 900 * 1024 * 1024 })])
+
+      expect(calls).toHaveLength(1)
+      expect(map.sources.has('stac-iceberg-0')).toBe(true)
+    })
+
+    it('prefers Iceberg over GeoParquet and never loads the parquet file', async () => {
+      const iceberg = injectIcebergDeps(layer, () => ok())
+      const parquet = injectParquetDeps(layer)
+      await layer.setAssets([parquetAsset(), icebergAsset()])
+
+      expect(iceberg).toHaveLength(1)
+      expect(parquet).toHaveLength(0)
+      expect(map.sources.has('stac-parquet-0')).toBe(false)
+    })
+
+    describe('the no-tiles warning', () => {
+      const tiles = { href: 'https://example.com/fields.pmtiles', type: 'application/vnd.pmtiles', title: 'Fields' }
+
+      it('says that the map draws the first rows when the table has no tile asset', async () => {
+        injectIcebergDeps(layer, () => ok({ totalRows: 205915 }))
+        await layer.setAssets([icebergAsset()])
+
+        expect(lastNotice()).toEqual({ format: 'iceberg', reason: 'noTiles', count: 1000, offset: 0 })
+      })
+
+      it('counts a small table by its rows', async () => {
+        injectIcebergDeps(layer, () => ok({ totalRows: 12 }))
+        await layer.setAssets([icebergAsset()])
+
+        expect(lastNotice()).toMatchObject({ reason: 'noTiles', count: 12 })
+      })
+
+      it('says that a GeoParquet file is drawn directly when it has no tile asset', async () => {
+        injectParquetDeps(layer)
+        await layer.setAssets([parquetAsset()])
+
+        expect(lastNotice()).toEqual({ format: 'geoparquet', reason: 'noTiles', count: 1, offset: 0 })
+      })
+
+      it('names the rows of the page after the reader pages', async () => {
+        injectIcebergDeps(layer, () => ok({ totalRows: 205915 }))
+        await layer.setAssets([icebergAsset()])
+        map.sources.get('stac-iceberg-0').setData = vi.fn()
+
+        await layer.setIcebergView({ offset: 1000 })
+
+        expect(lastNotice()).toEqual({ format: 'iceberg', reason: 'noTiles', count: 1000, offset: 1000 })
+      })
+
+      it('does not warn when tiles draw', async () => {
+        injectIcebergDeps(layer, () => ok())
+        await layer.setAssets([icebergAsset(), tiles])
+
+        expect(notices.filter(Boolean)).toEqual([])
+      })
+
+      it('drops the warning while a query shows the table, and raises it again after', async () => {
+        injectIcebergDeps(layer, () => ok())
+        await layer.setAssets([icebergAsset()])
+        expect(lastNotice()?.reason).toBe('noTiles')
+
+        map.sources.get('stac-iceberg-0').setData = vi.fn()
+        await layer.setIcebergView({ where: '"id" > 1' })
+        expect(lastNotice()?.reason).not.toBe('noTiles')
+
+        await layer.setIcebergView({ where: '' })
+        expect(lastNotice()?.reason).toBe('noTiles')
+      })
+    })
+
+    describe('the table and the file that the preview shows', () => {
+      const SECOND = 'https://example.com/wh/second/metadata/v1.metadata.json'
+      const tiles = { href: 'https://example.com/fields.pmtiles', type: 'application/vnd.pmtiles', title: 'Fields' }
+
+      it('draws the Iceberg table that the preview selected', async () => {
+        const calls = injectIcebergDeps(layer, () => ok())
+        await layer.setAssets([icebergAsset(), icebergAsset({ href: SECOND, title: 'Second' })])
+        expect(calls.at(-1)).toBe(METADATA_URL)
+
+        await layer.setIcebergView({ offset: 0, url: SECOND })
+
+        expect(calls.at(-1)).toBe(SECOND)
+        expect(layer.getAssetOverlays().map(o => o.title)).toEqual(['Second'])
+      })
+
+      it('queries the GeoParquet file that the preview read', async () => {
+        const seen = []
+        layer._loadParquetDeps = async () => ({
+          loadGeoJsonFromParquet: async (url) => { seen.push(url); return ok() },
+        })
+        const other = { href: 'https://example.com/other.parquet', type: 'application/vnd.apache.parquet', roles: ['data'] }
+        await layer.setAssets([parquetAsset(), other, tiles])
+
+        await layer.setParquetQuery([{ column: 'id', kind: 'number', op: 'gt', value: '1' }], other.href)
+
+        expect(seen).toEqual([other.href])
+      })
+
+      it('releases the file when the query ends, so the map does not stay on the file the preview left', async () => {
+        // The preview ends the query of the file it leaves, and it reports that
+        // file and not the one it moves to. A pin that outlived the query would
+        // hold the map on the file the reader left. The map must draw what it
+        // draws with no query.
+        const seen = []
+        layer._loadParquetDeps = async () => ({
+          loadGeoJsonFromParquet: async (url) => { seen.push(url); return ok() },
+        })
+        const other = { href: 'https://example.com/other.parquet', type: 'application/vnd.apache.parquet', roles: ['data'], title: 'Other' }
+        await layer.setAssets([parquetAsset(), other])
+        const withoutQuery = layer.getAssetOverlays().map(o => o.title)
+
+        // The reader queried the second file, so the map drew that one alone.
+        await layer.setParquetQuery([{ column: 'id', kind: 'number', op: 'gt', value: '1' }], other.href)
+        expect(layer.getAssetOverlays().map(o => o.title)).toEqual(['Other'])
+
+        // The reader selected another asset. The preview ends the query of the
+        // file it read, which is still the second one.
+        await layer.setParquetQuery([], other.href)
+
+        expect(layer._parquetTarget).toBeNull()
+        expect(layer.getAssetOverlays().map(o => o.title)).toEqual(withoutQuery)
+      })
+
+      it('queries a partition file that no asset names', async () => {
+        const seen = []
+        layer._loadParquetDeps = async () => ({
+          loadGeoJsonFromParquet: async (url) => { seen.push(url); return ok() },
+        })
+        await layer.setAssets([parquetAsset(), tiles])
+        const partition = 'https://example.com/zone=01/part.parquet'
+
+        await layer.setParquetQuery([{ column: 'id', kind: 'number', op: 'gt', value: '1' }], partition)
+
+        expect(seen).toEqual([partition])
+      })
+    })
+
+    describe('a basemap change', () => {
+      const tiles = { href: 'https://example.com/fields.pmtiles', type: 'application/vnd.pmtiles', title: 'Fields' }
+
+      it('keeps the automatic choice of assets, so a later query still replaces the tiles', async () => {
+        injectIcebergDeps(layer, () => ok())
+        const stac = { getAssets: () => [icebergAsset(), tiles], toGeoJSON: () => null }
+        await layer.autoLoadVisualAssets(stac)
+        expect(layer.getAssetOverlays().map(o => o.title)).toEqual(['Fields'])
+
+        await layer.readdAfterStyleChange()
+        await layer.setIcebergView({ where: '"id" > 1' })
+
+        expect(map.sources.has('stac-iceberg-0')).toBe(true)
+        expect(map.sources.has('stac-tile-0')).toBe(false)
+      })
+    })
+
+    describe('clearing for a query', () => {
+      const tiles = { href: 'https://example.com/fields.pmtiles', type: 'application/vnd.pmtiles', title: 'Fields' }
+
+      it('takes the tiles off the map when a query starts, and draws the answer when it comes', async () => {
+        const calls = injectIcebergDeps(layer, () => ok())
+        await layer.setAssets([icebergAsset(), tiles])
+        expect(map.sources.has('stac-tile-0')).toBe(true)
+
+        layer.clearForQuery()
+        expect(map.sources.has('stac-tile-0')).toBe(false)
+        expect(map.sources.has('stac-iceberg-0')).toBe(false)
+
+        await layer.setIcebergView({ where: '"id" > 1' })
+        expect(calls.opts.at(-1).where).toBe('"id" > 1')
+        expect(map.sources.has('stac-iceberg-0')).toBe(true)
+      })
+
+      it('takes the old rows off the map, and draws again when the same query comes back', async () => {
+        const calls = injectIcebergDeps(layer, () => ok())
+        await layer.setAssets([icebergAsset()])
+        await layer.setIcebergView({ where: '"id" > 1' })
+        expect(calls).toHaveLength(2)
+
+        layer.clearForQuery()
+        expect(map.sources.has('stac-iceberg-0')).toBe(false)
+
+        // The query did not change, but the map is empty, so it draws.
+        await layer.setIcebergView({ where: '"id" > 1' })
+        expect(map.sources.has('stac-iceberg-0')).toBe(true)
+      })
+
+      it('draws what it showed before when the query fails', async () => {
+        injectIcebergDeps(layer, () => ok())
+        await layer.setAssets([icebergAsset(), tiles])
+
+        layer.clearForQuery()
+        await layer.restoreAfterQuery()
+
+        expect(map.sources.has('stac-tile-0')).toBe(true)
+      })
+
+      it('does nothing to restore a map that was not cleared', async () => {
+        injectIcebergDeps(layer, () => ok())
+        await layer.setAssets([icebergAsset(), tiles])
+        const source = map.sources.get('stac-tile-0')
+
+        await layer.restoreAfterQuery()
+
+        expect(map.sources.get('stac-tile-0')).toBe(source)
+      })
+    })
+
+    describe('a query', () => {
+      const tiles = { href: 'https://example.com/fields.pmtiles', type: 'application/vnd.pmtiles', title: 'Fields' }
+
+      it('draws the queried table in place of the tiles, and the tiles again when it ends', async () => {
+        const calls = injectIcebergDeps(layer, () => ok())
+        await layer.setAssets([icebergAsset(), tiles])
+        expect(layer.getAssetOverlays().map(o => o.title)).toEqual(['Fields'])
+
+        await layer.setIcebergView({ where: '"id" > 1' })
+
+        expect(calls.opts.at(-1).where).toBe('"id" > 1')
+        expect(map.sources.has('stac-iceberg-0')).toBe(true)
+        expect(map.sources.has('stac-tile-0')).toBe(false)
+
+        await layer.setIcebergView({ where: '' })
+
+        expect(map.sources.has('stac-iceberg-0')).toBe(false)
+        expect(layer.getAssetOverlays().map(o => o.title)).toEqual(['Fields'])
+      })
+
+      it('treats a snapshot other than the default as a query', async () => {
+        const calls = injectIcebergDeps(layer, () => ok())
+        await layer.setAssets([icebergAsset(), tiles])
+
+        await layer.setIcebergView({ snapshotId: '7' })
+
+        expect(calls.opts.at(-1).snapshotId).toBe('7')
+        expect(map.sources.has('stac-tile-0')).toBe(false)
+      })
+
+      it('keeps the tiles when the reader only pages', async () => {
+        const calls = injectIcebergDeps(layer, () => ok())
+        await layer.setAssets([icebergAsset(), tiles])
+
+        await layer.setIcebergView({ offset: 1000 })
+
+        expect(calls).toHaveLength(0)
+        expect(layer.getAssetOverlays().map(o => o.title)).toEqual(['Fields'])
+      })
+
+      it('keeps the tiles when a GeoParquet query has no GeoParquet asset to draw', async () => {
+        await layer.setAssets([icebergAsset(), tiles])
+
+        await layer.setParquetQuery([{ column: 'id', kind: 'number', op: 'gt', value: '1' }])
+
+        expect(layer.getAssetOverlays().map(o => o.title)).toEqual(['Fields'])
+      })
+
+      it('draws the GeoParquet file with the conditions in place of the tiles', async () => {
+        const seen = []
+        layer._loadParquetDeps = async () => ({
+          loadGeoJsonFromParquet: async (url, options) => {
+            seen.push(options.conditions)
+            return ok()
+          },
+        })
+        await layer.setAssets([parquetAsset(), tiles])
+        expect(seen).toHaveLength(0)
+        const conditions = [{ column: 'id', kind: 'number', op: 'gt', value: '1' }]
+
+        await layer.setParquetQuery(conditions)
+
+        expect(seen).toEqual([conditions])
+        expect(map.sources.has('stac-parquet-0')).toBe(true)
+        expect(map.sources.has('stac-tile-0')).toBe(false)
+
+        await layer.setParquetQuery([])
+
+        expect(map.sources.has('stac-parquet-0')).toBe(false)
+      })
+    })
+
+    describe('the Show on map box', () => {
+      const tiles = { href: 'https://example.com/fields.pmtiles', type: 'application/vnd.pmtiles', title: 'Fields' }
+
+      it('keeps the tiles while a query runs with the box clear', async () => {
+        const calls = injectIcebergDeps(layer, () => ok())
+        await layer.setAssets([icebergAsset(), tiles])
+        await layer.setShowQueries(false)
+
+        layer.clearForQuery()
+        await layer.setIcebergView({ where: '"id" > 1' })
+
+        expect(map.sources.has('stac-tile-0')).toBe(true)
+        expect(map.sources.has('stac-iceberg-0')).toBe(false)
+        expect(calls.depsLoads.count).toBe(0)
+      })
+
+      it('draws the last query when the box is set, and the tiles when it is cleared', async () => {
+        const calls = injectIcebergDeps(layer, () => ok())
+        await layer.setAssets([icebergAsset(), tiles])
+        await layer.setShowQueries(false)
+        await layer.setIcebergView({ where: '"id" > 1' })
+
+        await layer.setShowQueries(true)
+
+        expect(map.sources.has('stac-iceberg-0')).toBe(true)
+        expect(map.sources.has('stac-tile-0')).toBe(false)
+        expect(calls.opts.at(-1).where).toBe('"id" > 1')
+
+        await layer.setShowQueries(false)
+
+        expect(map.sources.has('stac-tile-0')).toBe(true)
+        expect(map.sources.has('stac-iceberg-0')).toBe(false)
+      })
+
+      it('keeps the tiles when the box is set and no query ran yet', async () => {
+        injectIcebergDeps(layer, () => ok())
+        await layer.setAssets([icebergAsset(), tiles])
+        await layer.setShowQueries(false)
+
+        await layer.setShowQueries(true)
+
+        expect(map.sources.has('stac-tile-0')).toBe(true)
+      })
+
+      it('says whether the map draws a query result', async () => {
+        injectIcebergDeps(layer, () => ok())
+        await layer.setAssets([icebergAsset(), tiles])
+        await layer.setShowQueries(false)
+        await layer.setIcebergView({ where: '"id" > 1' })
+        expect(layer.isShowingQuery()).toBe(false)
+
+        await layer.setShowQueries(true)
+
+        expect(layer.isShowingQuery()).toBe(true)
+      })
+
+      it('draws a query without tiles even with the box clear, because the box does not show', async () => {
+        const calls = injectIcebergDeps(layer, () => ok())
+        await layer.setAssets([icebergAsset()])
+        await layer.setShowQueries(false)
+        map.sources.get('stac-iceberg-0').setData = vi.fn()
+
+        await layer.setIcebergView({ where: '"id" > 1' })
+
+        expect(calls.opts.at(-1).where).toBe('"id" > 1')
+        expect(layer.isShowingQuery()).toBe(true)
+      })
+
+      it('draws the GeoParquet file again when the reader reruns its query after an Iceberg query', async () => {
+        injectIcebergDeps(layer, () => ok())
+        layer._loadParquetDeps = async () => ({ loadGeoJsonFromParquet: async () => ok() })
+        await layer.setAssets([icebergAsset(), parquetAsset(), tiles])
+        const conditions = [{ column: 'id', kind: 'number', op: 'gt', value: '1' }]
+        await layer.setParquetQuery(conditions)
+        await layer.setIcebergView({ where: '"id" > 1' })
+        expect(map.sources.has('stac-iceberg-0')).toBe(true)
+
+        layer.clearForQuery()
+        await layer.setParquetQuery(conditions)
+
+        expect(map.sources.has('stac-parquet-0')).toBe(true)
+        expect(map.sources.has('stac-iceberg-0')).toBe(false)
+      })
+
+      it('does not say it shows a query whose read drew nothing', async () => {
+        injectIcebergDeps(layer, () => { throw new Error('boom') })
+        await layer.setAssets([icebergAsset(), tiles])
+        await layer.setShowQueries(true)
+
+        await layer.setIcebergView({ where: '"id" > 1' })
+
+        expect(layer.isShowingQuery()).toBe(false)
+      })
+
+      it('draws the format that the reader queried last', async () => {
+        injectIcebergDeps(layer, () => ok())
+        layer._loadParquetDeps = async () => ({ loadGeoJsonFromParquet: async () => ok() })
+        await layer.setAssets([icebergAsset(), parquetAsset(), tiles])
+
+        await layer.setParquetQuery([{ column: 'id', kind: 'number', op: 'gt', value: '1' }])
+        expect(map.sources.has('stac-parquet-0')).toBe(true)
+
+        await layer.setIcebergView({ where: '"id" > 1' })
+        expect(map.sources.has('stac-iceberg-0')).toBe(true)
+        expect(map.sources.has('stac-parquet-0')).toBe(false)
+      })
+    })
+
+    it('prefers tiles over Iceberg and never loads the table', async () => {
+      const iceberg = injectIcebergDeps(layer, () => ok())
+      await layer.setAssets([
+        icebergAsset(),
+        { href: 'https://example.com/fields.pmtiles', type: 'application/vnd.pmtiles', title: 'Fields' },
+      ])
+
+      expect(iceberg.depsLoads.count).toBe(0)
+      expect(map.sources.has('stac-iceberg-0')).toBe(false)
+      expect(layer.getAssetOverlays().map(o => o.title)).toEqual(['Fields'])
+    })
+
+    it('draws a table in a REST catalog, since the browser reads its files and not the catalog', async () => {
+      const iceberg = injectIcebergDeps(layer, () => ok())
+      const parquet = injectParquetDeps(layer)
+      await layer.setAssets([icebergAsset({ 'iceberg:catalog_type': 'rest' }), parquetAsset()])
+
+      expect(iceberg).toHaveLength(1)
+      expect(parquet).toHaveLength(0)
+      expect(map.sources.has('stac-iceberg-0')).toBe(true)
+    })
+
+    it('ignores an Iceberg asset whose metadata file a browser cannot fetch', async () => {
+      const iceberg = injectIcebergDeps(layer, () => ok())
+      const parquet = injectParquetDeps(layer)
+      await layer.setAssets([icebergAsset({ href: 's3://bucket/tbl/metadata/v1.metadata.json' }), parquetAsset()])
+
+      expect(iceberg.depsLoads.count).toBe(0)
+      expect(parquet).toHaveLength(1)
+    })
+
+    it('posts the loader\'s own reason when the table cannot be drawn', async () => {
+      injectIcebergDeps(layer, () => {
+        throw Object.assign(new Error('no geometry'), { noticeReason: 'noGeometry' })
+      })
+      await layer.setAssets([icebergAsset()])
+
+      expect(map.sources.has('stac-iceberg-0')).toBe(false)
+      expect(lastNotice()).toEqual({ format: 'iceberg', reason: 'noGeometry' })
+    })
+
+    it('posts a generic error notice for any other failure', async () => {
+      injectIcebergDeps(layer, () => { throw new Error('network down') })
+      await layer.setAssets([icebergAsset()])
+
+      expect(lastNotice()).toEqual({ format: 'iceberg', reason: 'error' })
+    })
+
+    describe('paging', () => {
+      const pageOf = offset => ({
+        type: 'FeatureCollection',
+        features: [{ type: 'Feature', geometry: { type: 'Point', coordinates: [offset, 0] }, properties: {} }],
+      })
+      const byOffset = (url, options) => ok({ featureCollection: pageOf(options.offset) })
+      // The map's own source object. The layer swaps its data in place.
+      const sourceOf = () => {
+        const source = map.sources.get('stac-iceberg-0')
+        source.setData = vi.fn()
+        return source
+      }
+      const deferred = () => {
+        let resolve
+        let reject
+        const promise = new Promise((res, rej) => { resolve = res; reject = rej })
+        return { promise, resolve, reject }
+      }
+
+      it('draws the first page by default', async () => {
+        const calls = injectIcebergDeps(layer, byOffset)
+        await layer.setAssets([icebergAsset()])
+
+        expect(calls.opts[0].offset).toBe(0)
+      })
+
+      it('swaps the page into the source without tearing the overlay down', async () => {
+        const calls = injectIcebergDeps(layer, byOffset)
+        await layer.setAssets([icebergAsset()])
+        const source = sourceOf()
+        const layerIds = [...layer._overlayLayerIds]
+
+        await layer.setIcebergView({ offset: 1000 })
+
+        expect(calls.opts.map(o => o.offset)).toEqual([0, 1000])
+        expect(source.setData).toHaveBeenCalledTimes(1)
+        expect(source.setData).toHaveBeenCalledWith(pageOf(1000))
+        expect(layer._overlayLayerIds).toEqual(layerIds)
+        expect(map.sources.get('stac-iceberg-0')).toBe(source)
+      })
+
+      it('does nothing when the page is the one already drawn', async () => {
+        const calls = injectIcebergDeps(layer, byOffset)
+        await layer.setAssets([icebergAsset()])
+        const source = sourceOf()
+
+        await layer.setIcebergView({ offset: 0 })
+
+        expect(calls).toHaveLength(1)
+        expect(source.setData).not.toHaveBeenCalled()
+      })
+
+      it('shows a page the reader returns to from the cache without reading it again', async () => {
+        const calls = injectIcebergDeps(layer, byOffset)
+        await layer.setAssets([icebergAsset()])
+        const source = sourceOf()
+        await layer.setIcebergView({ offset: 1000 })
+
+        await layer.setIcebergView({ offset: 0 })
+
+        expect(calls.opts.map(o => o.offset)).toEqual([0, 1000])
+        expect(source.setData).toHaveBeenLastCalledWith(pageOf(0))
+      })
+
+      it('keeps the style fields and the other options on a later page', async () => {
+        const calls = injectIcebergDeps(layer, byOffset)
+        await layer.setAssets([icebergAsset({ 'table:primary_geometry': 'geom', 'iceberg:current_snapshot_id': '42' })])
+        sourceOf()
+
+        await layer.setIcebergView({ offset: 2000 })
+
+        expect(calls.opts[1]).toMatchObject({ offset: 2000, geometryColumn: 'geom', snapshotId: '42' })
+      })
+
+      it('drops a page that finishes after a newer one', async () => {
+        const slow = deferred()
+        injectIcebergDeps(layer, (url, options) => (options.offset === 1000 ? slow.promise : byOffset(url, options)))
+        await layer.setAssets([icebergAsset()])
+        const source = sourceOf()
+
+        const first = layer.setIcebergView({ offset: 1000 })
+        await layer.setIcebergView({ offset: 2000 })
+        slow.resolve(ok({ featureCollection: pageOf(1000) }))
+        await first
+
+        expect(source.setData).toHaveBeenCalledTimes(1)
+        expect(source.setData).toHaveBeenCalledWith(pageOf(2000))
+      })
+
+      it('aborts the read of a page the reader has left', async () => {
+        const signals = []
+        injectIcebergDeps(layer, (url, options) => {
+          signals.push(options.signal)
+          return options.offset === 0 ? ok() : new Promise(() => {})
+        })
+        await layer.setAssets([icebergAsset()])
+        sourceOf()
+
+        layer.setIcebergView({ offset: 1000 })
+        layer.setIcebergView({ offset: 2000 })
+        // The loader runs a microtask after the layer starts a read.
+        await new Promise(resolve => { setTimeout(resolve, 0) })
+
+        expect(signals).toHaveLength(3)
+        expect(signals[1].aborted).toBe(true)
+        expect(signals[2].aborted).toBe(false)
+      })
+
+      it('keeps the page on screen and posts an error when a new page fails', async () => {
+        injectIcebergDeps(layer, (url, options) => {
+          if (options.offset === 1000) {throw new Error('network down')}
+          return byOffset(url, options)
+        })
+        await layer.setAssets([icebergAsset()])
+        const source = sourceOf()
+        vi.spyOn(console, 'warn').mockImplementation(() => {})
+
+        await layer.setIcebergView({ offset: 1000 })
+
+        expect(source.setData).not.toHaveBeenCalled()
+        expect(lastNotice()).toEqual({ format: 'iceberg', reason: 'error' })
+      })
+
+      it('clears that error when a later page loads', async () => {
+        injectIcebergDeps(layer, (url, options) => {
+          if (options.offset === 1000) {throw new Error('network down')}
+          return byOffset(url, options)
+        })
+        await layer.setAssets([icebergAsset()])
+        sourceOf()
+        vi.spyOn(console, 'warn').mockImplementation(() => {})
+        await layer.setIcebergView({ offset: 1000 })
+
+        await layer.setIcebergView({ offset: 2000 })
+
+        expect(failureNotice(lastNotice())).toBeNull()
+      })
+
+      it('draws a page change that arrives while the first draw is still reading', async () => {
+        const firstRead = deferred()
+        const calls = injectIcebergDeps(layer, (url, options) => (options.offset === 0 ? firstRead.promise : byOffset(url, options)))
+        // A MapLibre geojson source has setData. The plain mock source does not.
+        const addSource = map.addSource.bind(map)
+        const setData = vi.fn()
+        map.addSource = (id, spec) => {
+          addSource(id, spec)
+          map.sources.get(id).setData = setData
+        }
+        const drawing = layer.setAssets([icebergAsset()])
+        await Promise.resolve()
+
+        // No overlay exists yet, so the page is kept for the draw that is running.
+        await layer.setIcebergView({ offset: 1000 })
+        firstRead.resolve(ok({ featureCollection: pageOf(0) }))
+        await drawing
+        await new Promise(resolve => { setTimeout(resolve, 0) })
+
+        expect(calls.opts.map(o => o.offset)).toEqual([0, 1000])
+        expect(setData).toHaveBeenCalledTimes(1)
+        expect(setData).toHaveBeenCalledWith(pageOf(1000))
+        expect(layer._icebergDrawnView).toBe('1000||')
+      })
+
+      it('starts a later draw on the page the reader chose', async () => {
+        const calls = injectIcebergDeps(layer, byOffset)
+        await layer.setIcebergView({ offset: 2000 })
+
+        await layer.setAssets([icebergAsset()])
+
+        expect(calls.opts[0].offset).toBe(2000)
+        expect(map.sources.get('stac-iceberg-0').data).toEqual(pageOf(2000))
+      })
+
+      it('leaves a tile asset alone when the page changes', async () => {
+        const calls = injectIcebergDeps(layer, byOffset)
+        await layer.setAssets([
+          icebergAsset(),
+          { href: 'https://example.com/fields.pmtiles', type: 'application/vnd.pmtiles', title: 'Fields' },
+        ])
+
+        await layer.setIcebergView({ offset: 1000 })
+
+        expect(calls.depsLoads.count).toBe(0)
+        expect(map.sources.has('stac-iceberg-0')).toBe(false)
+      })
+
+      const EMPTY = { type: 'FeatureCollection', features: [] }
+
+      it('draws the rows a filter matches and reads them with the condition', async () => {
+        const calls = injectIcebergDeps(layer, (url, options) => ok({
+          featureCollection: options.where ? pageOf(7) : pageOf(options.offset),
+        }))
+        await layer.setAssets([icebergAsset()])
+        const source = sourceOf()
+
+        await layer.setIcebergView({ offset: 0, where: "name = 'a'" })
+
+        expect(calls.opts.at(-1)).toMatchObject({ offset: 0, where: "name = 'a'" })
+        expect(source.setData).toHaveBeenCalledWith(pageOf(7))
+      })
+
+      it('does nothing when neither the page nor the condition changed', async () => {
+        const calls = injectIcebergDeps(layer, byOffset)
+        await layer.setAssets([icebergAsset()])
+        sourceOf()
+
+        await layer.setIcebergView({ offset: 0, where: '' })
+        await layer.setIcebergView({ offset: 0 })
+        await layer.setIcebergView()
+
+        expect(calls).toHaveLength(1)
+      })
+
+      it('keeps a filtered page apart from the same page of the whole table', async () => {
+        const calls = injectIcebergDeps(layer, (url, options) => ok({
+          featureCollection: pageOf(options.where ? -1 : options.offset),
+        }))
+        await layer.setAssets([icebergAsset()])
+        const source = sourceOf()
+        await layer.setIcebergView({ where: "name = 'a'" })
+
+        await layer.setIcebergView({ where: '' })
+
+        // The whole table's page one is still in the cache. It is not read again.
+        expect(calls).toHaveLength(2)
+        expect(source.setData).toHaveBeenLastCalledWith(pageOf(0))
+      })
+
+      it('reads a filter that arrived during the first draw', async () => {
+        const firstRead = deferred()
+        const calls = injectIcebergDeps(layer, (url, options) => (options.where ? ok({ featureCollection: pageOf(7) }) : firstRead.promise))
+        const setData = vi.fn()
+        const addSource = map.addSource.bind(map)
+        map.addSource = (id, spec) => { addSource(id, spec); map.sources.get(id).setData = setData }
+        const drawing = layer.setAssets([icebergAsset()])
+        await Promise.resolve()
+
+        await layer.setIcebergView({ where: "name = 'a'" })
+        firstRead.resolve(ok({ featureCollection: pageOf(0) }))
+        await drawing
+        await new Promise(resolve => { setTimeout(resolve, 0) })
+
+        expect(calls.opts.map(o => o.where)).toEqual(['', "name = 'a'"])
+        expect(setData).toHaveBeenCalledWith(pageOf(7))
+      })
+
+      it('warns when the rows in the result have no geometry, and empties the map', async () => {
+        injectIcebergDeps(layer, (url, options) => ok({ featureCollection: options.where ? EMPTY : pageOf(0) }))
+        await layer.setAssets([icebergAsset()])
+        const source = sourceOf()
+
+        await layer.setIcebergView({ where: "name = 'nothing'" })
+
+        expect(source.setData).toHaveBeenCalledWith(EMPTY)
+        expect(lastNotice()).toEqual({ format: 'iceberg', reason: 'noGeometryInRows' })
+      })
+
+      it('warns about the first draw too when its rows have no geometry', async () => {
+        injectIcebergDeps(layer, () => ok({ featureCollection: EMPTY }))
+        await layer.setAssets([icebergAsset()])
+
+        expect(map.sources.has('stac-iceberg-0')).toBe(true)
+        expect(lastNotice()).toEqual({ format: 'iceberg', reason: 'noGeometryInRows' })
+      })
+
+      it('clears that warning when rows with a geometry come back', async () => {
+        injectIcebergDeps(layer, (url, options) => ok({ featureCollection: options.where ? EMPTY : pageOf(0) }))
+        await layer.setAssets([icebergAsset()])
+        sourceOf()
+        await layer.setIcebergView({ where: "name = 'nothing'" })
+
+        await layer.setIcebergView({ where: '' })
+
+        expect(failureNotice(lastNotice())).toBeNull()
+      })
+
+      it('does not warn when the rows have a geometry', async () => {
+        injectIcebergDeps(layer, byOffset)
+        await layer.setAssets([icebergAsset()])
+
+        expect(failureNotices(notices.filter(Boolean))).toEqual([])
+      })
+
+      it('keeps the rows on screen and posts an error when a filter fails', async () => {
+        injectIcebergDeps(layer, (url, options) => {
+          if (options.where) {throw new SyntaxError('Expected expression')}
+          return byOffset(url, options)
+        })
+        await layer.setAssets([icebergAsset()])
+        const source = sourceOf()
+        vi.spyOn(console, 'warn').mockImplementation(() => {})
+
+        await layer.setIcebergView({ where: '= =' })
+
+        expect(source.setData).not.toHaveBeenCalled()
+        expect(lastNotice()).toEqual({ format: 'iceberg', reason: 'error' })
+      })
+
+      it('reads the snapshot the reader chose, over the one the collection names', async () => {
+        const calls = injectIcebergDeps(layer, (url, options) => ok({
+          featureCollection: pageOf(options.snapshotId === '5' ? 5 : 0),
+        }))
+        await layer.setAssets([icebergAsset({ 'iceberg:current_snapshot_id': '7' })])
+        const source = sourceOf()
+
+        await layer.setIcebergView({ snapshotId: '5' })
+
+        expect(calls.opts.map(o => o.snapshotId)).toEqual(['7', '5'])
+        expect(source.setData).toHaveBeenCalledWith(pageOf(5))
+      })
+
+      it('goes back to the collection\'s snapshot when the choice is cleared', async () => {
+        const calls = injectIcebergDeps(layer, (url, options) => ok({
+          featureCollection: pageOf(options.snapshotId === '5' ? 5 : 0),
+        }))
+        await layer.setAssets([icebergAsset({ 'iceberg:current_snapshot_id': '7' })])
+        const source = sourceOf()
+        await layer.setIcebergView({ snapshotId: '5' })
+
+        await layer.setIcebergView({ snapshotId: '' })
+
+        // The first draw is cached, so the way back needs no read.
+        expect(calls).toHaveLength(2)
+        expect(source.setData).toHaveBeenLastCalledWith(pageOf(0))
+      })
+
+      it('keeps the same page of two snapshots apart', async () => {
+        const calls = injectIcebergDeps(layer, (url, options) => ok({ featureCollection: pageOf(Number(options.snapshotId || 0)) }))
+        await layer.setAssets([icebergAsset()])
+        const source = sourceOf()
+
+        await layer.setIcebergView({ snapshotId: '5' })
+        await layer.setIcebergView({ snapshotId: '6' })
+        await layer.setIcebergView({ snapshotId: '5' })
+
+        expect(calls.opts.map(o => o.snapshotId)).toEqual([undefined, '5', '6'])
+        expect(source.setData).toHaveBeenLastCalledWith(pageOf(5))
+      })
+
+      it('does nothing when the snapshot is the one already drawn', async () => {
+        const calls = injectIcebergDeps(layer, byOffset)
+        await layer.setAssets([icebergAsset()])
+        sourceOf()
+        await layer.setIcebergView({ snapshotId: '5' })
+
+        await layer.setIcebergView({ snapshotId: '5' })
+
+        expect(calls).toHaveLength(2)
+      })
+
+      it('redraws the current page after a basemap or style change', async () => {
+        const calls = injectIcebergDeps(layer, byOffset)
+        await layer.setAssets([icebergAsset()])
+        sourceOf()
+        await layer.setIcebergView({ offset: 1000 })
+
+        layer._assetsSig = null
+        await layer.setAssets([icebergAsset()])
+
+        // Page 1000 comes from the cache, so no third read.
+        expect(calls.opts.map(o => o.offset)).toEqual([0, 1000])
+        expect(map.sources.get('stac-iceberg-0').data).toEqual(pageOf(1000))
       })
     })
   })

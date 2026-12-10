@@ -40,12 +40,16 @@ import TerrainControl from './maps/TerrainControl.vue';
 import StylePicker from './maps/StylePicker.vue';
 import StacMapLayer from './maps/StacMapLayer.js';
 import { resolveStyles, loadStyleJson, extractLegend, extractStyleFields } from '../utils/portolanStyles.js';
-import { VECTOR_NOTICE_REPROJECTION, VECTOR_NOTICE_TILE_SERVER, VECTOR_NOTICE_TOO_BIG, VECTOR_NOTICE_TOO_LARGE } from '../utils/parquetShared.js';
+import {
+  VECTOR_NOTICE_CRS_NONE, VECTOR_NOTICE_CRS_SRID,
+  VECTOR_NOTICE_NO_GEOMETRY, VECTOR_NOTICE_NO_GEOMETRY_IN_ROWS, VECTOR_NOTICE_NO_TILES, VECTOR_NOTICE_REPROJECTION,
+  VECTOR_NOTICE_TILE_SERVER, VECTOR_NOTICE_TOO_BIG, VECTOR_NOTICE_TOO_LARGE,
+} from '../utils/parquetShared.js';
 import {
   ZARR_NOTICE_CHUNK_SHAPE, ZARR_NOTICE_CODEC, ZARR_NOTICE_CRS, ZARR_NOTICE_NO_GEO,
   ZARR_NOTICE_ORDER, ZARR_NOTICE_ZOOM_IN,
 } from '../utils/zarrLayers.js';
-import { createLonLatTransform } from '../utils/crs.js';
+import { createLonLatTransform, ensureCrsDefinition } from '../utils/crs.js';
 import proj4 from 'proj4';
 
 // Every style's fields are read for every feature, though only one style is
@@ -94,9 +98,16 @@ export default {
     hideFootprint: {
       type: Boolean,
       default: false
+    },
+    // The "Show on map" box of the data previews. Set, a query draws its result
+    // in place of the tiles. Clear, the map keeps the tiles. Without tiles, the
+    // map draws a query either way.
+    showQueries: {
+      type: Boolean,
+      default: true
     }
   },
-  emits: ['empty', 'changed'],
+  emits: ['empty', 'changed', 'query-shown'],
   data() {
     return {
       selection: null,
@@ -126,6 +137,8 @@ export default {
       if (this.vectorNotice.reason === VECTOR_NOTICE_TILE_SERVER) {
         return this.$t('mapping.vectorFallback.tileServer');
       }
+      if (this.vectorNotice.reason === VECTOR_NOTICE_NO_TILES) {return this.noTilesText;}
+      if (this.vectorNotice.format === 'iceberg') {return this.icebergNoticeText;}
       if (this.vectorNotice.reason === VECTOR_NOTICE_TOO_LARGE) {
         return this.$t('mapping.vectorFallback.tooLarge', {
           count: this.vectorNotice.totalRows.toLocaleString(),
@@ -145,6 +158,46 @@ export default {
         });
       }
       return this.$t('mapping.vectorFallback.loadError');
+    },
+    // The map draws a table or a file directly, and a tile asset would show it better.
+    noTilesText() {
+      const notice = this.vectorNotice;
+      const count = notice.count.toLocaleString(this.$i18n.locale);
+      if (notice.format !== 'iceberg') {return this.$t('mapping.noTiles.geoparquet', { count });}
+      if (notice.offset > 0) {
+        return this.$t('mapping.noTiles.icebergPage', {
+          from: (notice.offset + 1).toLocaleString(this.$i18n.locale),
+          to: (notice.offset + notice.count).toLocaleString(this.$i18n.locale),
+        });
+      }
+      return this.$t('mapping.noTiles.iceberg', { count });
+    },
+    // Why an Iceberg table is not on the map.
+    icebergNoticeText() {
+      const notice = this.vectorNotice;
+      if (notice.reason === VECTOR_NOTICE_NO_GEOMETRY) {
+        return this.$t('mapping.iceberg.noGeometry');
+      }
+      if (notice.reason === VECTOR_NOTICE_NO_GEOMETRY_IN_ROWS) {
+        return this.$t('mapping.iceberg.noGeometryInRows');
+      }
+      // The column names its CRS with the `srid:` spelling. Name the spelling
+      // the browser reads, so the publisher can act on the message.
+      // The column has no CRS, so no map of the Earth can hold it. Say what the
+      // reader can still do rather than name this a failure.
+      if (notice.reason === VECTOR_NOTICE_CRS_NONE) {
+        return this.$t('mapping.iceberg.crsNone', { crs: notice.crs || '' });
+      }
+      if (notice.reason === VECTOR_NOTICE_CRS_SRID) {
+        return this.$t('mapping.iceberg.crsSrid', {
+          crs: notice.crs || '',
+          recommend: notice.recommend || '',
+        });
+      }
+      if (notice.reason === VECTOR_NOTICE_REPROJECTION) {
+        return this.$t('mapping.vectorFallback.reprojectionFailed', { crs: notice.crs || '' });
+      }
+      return this.$t('mapping.iceberg.loadError');
     },
     // Why a Zarr store is not on the map. Each reason names something the
     // store's author controls, so the message says what is wrong with the
@@ -198,6 +251,11 @@ export default {
     },
   },
   watch: {
+    async showQueries(show) {
+      if (!this.stacLayer) {return;}
+      await this.stacLayer.setShowQueries?.(show);
+      this.refreshAfterQuery();
+    },
     async stac() {
       await this.showStacLayer();
     },
@@ -208,6 +266,8 @@ export default {
       } else {
         await this.stacLayer.autoLoadVisualAssets(this.stac);
       }
+      // Other assets can draw something else in place of a query.
+      this.$emit('query-shown', Boolean(this.stacLayer?.isShowingQuery?.()));
     },
     children() {
       if (!this.stacLayer) {return;}
@@ -291,6 +351,9 @@ export default {
         this.stacLayer.setFootprintVisible(false);
       }
 
+      // No assets are set yet, so this draws nothing. It sets the rule the first draw follows.
+      this.stacLayer.setShowQueries?.(this.showQueries);
+
       // Fit before awaiting the asset load: fit() only reads the STAC
       // bounding box, which setStac made available synchronously above, so
       // the map zooms to the footprint immediately instead of sitting at
@@ -317,6 +380,7 @@ export default {
       // isEmpty() reads asset-backed state (_cogList, _overlayLayerIds), so
       // it must wait for the load above.
       this.empty = this.stacLayer.isEmpty();
+      this.$emit('query-shown', Boolean(this.stacLayer.isShowingQuery?.()));
 
       this.$emit('changed', this.getShownData());
 
@@ -579,19 +643,8 @@ export default {
         }
       }
 
-      if (fromCrs !== 'EPSG:3857' && !proj4.defs(fromCrs)) {
-        const match = fromCrs.match(/^EPSG:(\d+)$/);
-        if (match) {
-          try {
-            const resp = await fetch(`https://epsg.io/${match[1]}.proj4`);
-            if (resp.ok) {
-              const proj4def = await resp.text();
-              proj4.defs(fromCrs, proj4def.trim());
-            }
-          } catch (e) {
-            console.warn('Failed to fetch CRS definition for', fromCrs, e);
-          }
-        }
+      if (fromCrs !== 'EPSG:3857') {
+        await ensureCrsDefinition(fromCrs);
       }
 
       try {
@@ -721,6 +774,40 @@ export default {
       }
 
       this.pulseExtent(bounds);
+    },
+
+    // The data preview paged or filtered an Iceberg table. The map draws the new rows.
+    async setIcebergView(view) {
+      await this.stacLayer?.setIcebergView?.(view);
+      this.refreshAfterQuery();
+    },
+
+    // A query starts in the data preview. The map drops its old data until the answer comes.
+    clearForQuery() {
+      this.stacLayer?.clearForQuery?.();
+    },
+
+    // The query failed, so the map shows what it showed before.
+    async restoreAfterQuery() {
+      await this.stacLayer?.restoreAfterQuery?.();
+      this.refreshAfterQuery();
+    },
+
+    // The data preview ran or cleared a GeoParquet query. The map draws it.
+    async setParquetQuery({ conditions, url } = {}) {
+      await this.stacLayer?.setParquetQuery?.(conditions, url);
+      this.refreshAfterQuery();
+    },
+
+    // A query can swap tiles for a table, so the layer list and the empty
+    // state may have changed.
+    refreshAfterQuery() {
+      if (!this.stacLayer) {return;}
+      this.empty = this.stacLayer.isEmpty();
+      // Whether the map draws a query result now, for the note next to the
+      // "Show on map" box of the data previews.
+      this.$emit('query-shown', Boolean(this.stacLayer.isShowingQuery?.()));
+      this.$emit('changed', this.getShownData());
     },
 
     async highlightBbox(bbox, sourceCrs, sourceDefinition = null) {

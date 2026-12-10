@@ -4,7 +4,7 @@
       <span class="parquet-header-left">
         <BIconChevronDown v-if="open" />
         <BIconChevronRight v-else />
-        <span class="parquet-title">{{ $t('parquet.dataPreview') }}</span>
+        <span class="parquet-title">{{ previewTitle }}</span>
         <b-badge variant="primary" class="parquet-file-badge">{{ selectedAssetTitle }}</b-badge>
       </span>
       <span class="parquet-header-right">
@@ -22,6 +22,34 @@
       </span>
     </div>
     <b-collapse v-model="open">
+      <div v-if="queryColumns.length > 0" class="parquet-toolbar">
+        <button
+          type="button"
+          class="btn btn-sm parquet-query-toggle"
+          :class="queryOpen ? 'btn-primary' : 'btn-outline-primary'"
+          :aria-expanded="queryOpen ? 'true' : 'false'"
+          aria-controls="parquet-query-panel"
+          :title="$t('query.toggle')"
+          @click="queryOpen = !queryOpen"
+        >
+          <BIconSearch />
+          <span class="ms-1">{{ $t('query.button') }}</span>
+          <b-badge v-if="appliedConditions.length > 0" variant="light" class="ms-1 parquet-query-count">{{ appliedConditions.length }}</b-badge>
+        </button>
+        <ShowOnMapToggle :modelValue="showOnMap" :showingQuery="showingQuery" :assets="assets" @update:model-value="$emit('update:showOnMap', $event)" />
+      </div>
+      <div v-if="queryOpen && queryColumns.length > 0" id="parquet-query-panel" class="parquet-query">
+        <QueryBuilder
+          v-model="conditions"
+          :columns="queryColumns"
+          :disabled="loading"
+          :canClear="appliedConditions.length > 0 || conditions.length > 0"
+          :error="validationError"
+          :help="$t('query.limitHelp', { limit: MAX_ROWS.toLocaleString($i18n.locale) })"
+          @run="runQuery"
+          @clear="clearQuery"
+        />
+      </div>
       <div v-if="loading" class="parquet-loading">
         <div class="spinner-border spinner-border-sm text-primary" role="status">
           <span class="visually-hidden">{{ $t('loading') }}</span>
@@ -54,11 +82,13 @@ import { defineAsyncComponent } from 'vue';
 import { BCollapse, BBadge } from 'bootstrap-vue-next';
 import BIconChevronDown from '~icons/bi/chevron-down';
 import BIconChevronRight from '~icons/bi/chevron-right';
+import BIconSearch from '~icons/bi/search';
 import {
   createPartitionPlaceholder,
   findParquetAssets,
   loadParquetMetadata,
   loadParquetRows,
+  loadQueryGeometry,
   getBboxForRow,
   MAX_ROWS,
   GLOB_UNRESOLVED,
@@ -69,6 +99,12 @@ import {
   resolveParquetGlob,
 } from '../utils/parquet';
 import { readPartitionMetadata } from '../utils/partitionList';
+import { isLoadableIcebergAsset } from '../utils/icebergShared';
+import {
+  completeConditions, filterableColumns, validateConditions,
+} from '../utils/queryBuilder';
+import QueryBuilder from './QueryBuilder.vue';
+import ShowOnMapToggle from './ShowOnMapToggle.vue';
 
 // The role is read both ways, because a plain STAC asset object carries
 // `roles` while a stac-js Asset answers hasRole.
@@ -95,15 +131,29 @@ export default {
     BBadge,
     BIconChevronDown,
     BIconChevronRight,
+    BIconSearch,
+    QueryBuilder,
+    ShowOnMapToggle,
     ParquetTable: defineAsyncComponent(() => import('./ParquetTable.vue')),
   },
   props: {
     assets: {
       type: Array,
       required: true
+    },
+    // The "Show on map" box next to the query button. The page shares it
+    // between the data previews and the map.
+    showOnMap: {
+      type: Boolean,
+      default: false
+    },
+    // The map draws a query result now, for the note next to the box.
+    showingQuery: {
+      type: Boolean,
+      default: false
     }
   },
-  emits: ['zoom-to-bbox', 'highlight-bbox'],
+  emits: ['zoom-to-bbox', 'highlight-bbox', 'query-change', 'query-start', 'query-failed', 'update:showOnMap'],
   data() {
     return {
       open: true,
@@ -125,6 +175,19 @@ export default {
       // selection the reader has left behind must not keep spending.
       loadAbort: null,
       tableData: null,
+      // The query. `conditions` is what the reader builds, and
+      // `appliedConditions` is what the table and the map show now.
+      columnNames: [],
+      columnFields: [],
+      // The URL of the file the table reads, which the map queries too.
+      fileUrl: null,
+      // The map holds no data, because a query started and has not answered yet.
+      mapCleared: false,
+      conditions: [],
+      appliedConditions: [],
+      // The query builder above the table shows.
+      queryOpen: false,
+      validationError: null,
       geoInfo: { geometryColumn: null, bboxMapping: null, crs: null, crsDefinition: null },
     };
   },
@@ -161,6 +224,16 @@ export default {
       // than a side asset such as its item mirror.
       return this.partitionPlaceholder ? [this.partitionPlaceholder, ...assets] : assets;
     },
+    // Names the format when an Iceberg preview sits beside this one, so the two
+    // can be told apart. Alone, the preview keeps the plain title.
+    previewTitle() {
+      return this.assets.some(isLoadableIcebergAsset)
+        ? this.$t('parquet.parquetDataPreview')
+        : this.$t('parquet.dataPreview');
+    },
+    queryColumns() {
+      return filterableColumns(this.columnFields);
+    },
     selectedAsset() {
       if (!this.selectedAssetKey) {return this.parquetAssets[0] || null;}
       return this.parquetAssets.find(a => a.getKey() === this.selectedAssetKey) || this.parquetAssets[0];
@@ -172,7 +245,7 @@ export default {
     // Names the partition the table shows, so a row count that covers one file
     // of many does not read as the whole collection.
     partitionNote() {
-      if (!this.partition) {return null;}
+      if (!this.partition || this.isFiltered) {return null;}
       return this.$t('parquet.partitionPreview', {
         name: this.partition.title,
         count: this.partition.count.toLocaleString(this.$i18n.locale)
@@ -183,11 +256,21 @@ export default {
     // whenever it holds one partition of many, or the row cap cut the read.
     displayRows() {
       if (!this.tableData) {return 0;}
+      if (this.isFiltered) {return this.tableData.loadedRows;}
       return this.collectionRows || this.tableData.totalRows;
+    },
+    isFiltered() {
+      return Boolean(this.tableData?.rowIndexes);
     },
     rowInfo() {
       if (!this.tableData) {return null;}
       const loaded = this.tableData.loadedRows;
+      if (this.isFiltered) {
+        const count = loaded.toLocaleString(this.$i18n.locale);
+        return this.tableData.matchedAll
+          ? this.$t('query.matchingRows', { count }, loaded)
+          : this.$t('query.matchingRowsCapped', { count });
+      }
       // One partition, and no count for the rest of them. Every number here
       // is this file's, so every label says "in this partition" rather than
       // let a partition's rows read as the whole collection.
@@ -223,6 +306,10 @@ export default {
       }
     }
   },
+  created() {
+    // Read by the template, for the row cap of a query.
+    this.MAX_ROWS = MAX_ROWS;
+  },
   beforeUnmount() {
     // The reader has navigated away: a bucket listing still walking its pages
     // has nothing left to answer.
@@ -243,6 +330,11 @@ export default {
       this.tableData = null;
       this.partition = null;
       this.collectionRows = null;
+      // Another file has other columns, so the query of the one before ends.
+      this.conditions = [];
+      this.validationError = null;
+      this.columnFields = [];
+      this.endQuery();
 
       try {
         this.loadingMessage = this.$t('parquet.loadingMetadata');
@@ -255,6 +347,7 @@ export default {
         // another asset meanwhile, and this load's results belong to the old
         // one. The same check guards the catch and finally blocks.
         if (loadId !== this.loadId) {return;}
+        this.fileUrl = url;
         this.partition = partition;
         this.collectionRows = partition?.totalRows || null;
         if (partition?.mirrorUrl) {
@@ -265,6 +358,8 @@ export default {
         if (loadId !== this.loadId) {return;}
         this.parquetFile = meta.file;
         this.parquetMetadata = meta.metadata;
+        this.columnNames = meta.columnNames;
+        this.columnFields = meta.columnFields;
         this.geoInfo = {
           geometryColumn: meta.geometryColumn,
           bboxMapping: meta.bboxMapping,
@@ -338,6 +433,103 @@ export default {
         console.warn('ParquetViewer: failed to total the partitions', err);
       }
     },
+    // Tell the map that no query is on. A query that started and did not
+    // finish has emptied the map, so the map draws again in that case too.
+    endQuery() {
+      if (this.appliedConditions.length > 0) {
+        this.appliedConditions = [];
+        this.mapCleared = false;
+        this.$emit('query-change', { conditions: [], url: this.fileUrl });
+      } else if (this.mapCleared) {
+        this.mapCleared = false;
+        this.$emit('query-failed');
+      }
+    },
+    async runQuery() {
+      if (this.loading || !this.parquetFile) {return;}
+      const problem = validateConditions(this.conditions);
+      if (problem) {
+        this.validationError = this.$t(`query.errors.${problem.reason}`, { row: problem.index + 1 });
+        return;
+      }
+      this.validationError = null;
+      const conditions = completeConditions(this.conditions);
+      if (conditions.length === 0) {
+        await this.clearQuery();
+        return;
+      }
+      await this.reloadRows(conditions);
+    },
+    async clearQuery() {
+      this.conditions = [];
+      this.validationError = null;
+      if (this.appliedConditions.length === 0) {return;}
+      await this.reloadRows([]);
+    },
+    // Read the rows again with a query, from the file that is already open.
+    // The map redraws with the same query.
+    async reloadRows(conditions) {
+      const loadId = ++this.loadId;
+      this.loadAbort?.abort();
+      const abort = new AbortController();
+      this.loadAbort = abort;
+      this.loading = true;
+      // A query searches the file for rows. A Clear reads the first rows again,
+      // as the first load does.
+      if (conditions.length > 0) {
+        this.loadingMessage = this.$t('query.running');
+      } else {
+        const count = Math.min(Number(this.parquetMetadata?.num_rows) || 0, MAX_ROWS);
+        this.loadingMessage = this.$t('parquet.loadingRows', { count: count.toLocaleString(this.$i18n.locale) }, count);
+      }
+      // Take the old data off the map while the new rows load.
+      this.mapCleared = true;
+      this.$emit('query-start');
+      try {
+        const data = await loadParquetRows(
+          this.parquetFile, this.parquetMetadata, this.columnNames, this.geoInfo.geometryColumn,
+          { conditions, signal: abort.signal }
+        );
+        if (loadId !== this.loadId) {return;}
+        this.tableData = data;
+        this.error = null;
+        this.appliedConditions = conditions;
+        // The table shows its rows now. The map waits for their geometry.
+        this.loading = false;
+        this.loadingMessage = '';
+        if (conditions.length > 0) {
+          try {
+            await loadQueryGeometry(this.parquetFile, this.parquetMetadata, this.geoInfo.geometryColumn, data, {
+              url: this.fileUrl, conditions, signal: abort.signal,
+            });
+          } catch (err) {
+            if (loadId !== this.loadId || abort.signal.aborted) {return;}
+            // The map then reads the file itself, as it did before.
+            console.warn('ParquetViewer: failed to read the geometry of the query', err);
+          }
+          if (loadId !== this.loadId) {return;}
+        }
+        this.mapCleared = false;
+        this.$emit('query-change', { conditions, url: this.fileUrl });
+      } catch (err) {
+        if (loadId !== this.loadId || abort.signal.aborted) {return;}
+        console.error('ParquetViewer: query failed', err);
+        this.mapCleared = false;
+        this.$emit('query-failed');
+        this.validationError = this.$t('parquet.loadFailed', { message: err.message });
+        // The query builder shows the message, so it opens if it was closed.
+        this.queryOpen = true;
+      } finally {
+        if (loadId === this.loadId && !abort.signal.aborted) {
+          this.loading = false;
+          this.loadingMessage = '';
+        }
+      }
+    },
+    // A filtered row sits elsewhere in the file than in the table.
+    fileRow(origIndex) {
+      return this.tableData?.rowIndexes?.[origIndex] ?? origIndex;
+    },
     scrollToMap() {
       const mapEl = document.querySelector('.hero-map, .maps-preview');
       if (mapEl) {
@@ -355,7 +547,7 @@ export default {
         try {
           const parsedBbox = await getBboxForRow(
             this.parquetFile, this.parquetMetadata,
-            this.geoInfo.geometryColumn, origIndex
+            this.geoInfo.geometryColumn, this.fileRow(origIndex)
           );
           if (parsedBbox) {
             this.$emit('highlight-bbox', { bbox: parsedBbox, crs, crsDefinition });
@@ -377,7 +569,7 @@ export default {
         try {
           const parsedBbox = await getBboxForRow(
             this.parquetFile, this.parquetMetadata,
-            this.geoInfo.geometryColumn, origIndex
+            this.geoInfo.geometryColumn, this.fileRow(origIndex)
           );
           if (parsedBbox) {
             this.$emit('zoom-to-bbox', { bbox: parsedBbox, crs, crsDefinition });
@@ -448,6 +640,26 @@ export default {
 
 .parquet-error {
   font-size: 0.9rem;
+}
+
+.parquet-toolbar {
+  display: flex;
+  align-items: center;
+  gap: 0.5rem;
+  padding: 0.5rem 0.75rem;
+
+  .parquet-query-toggle {
+    display: inline-flex;
+    align-items: center;
+    white-space: nowrap;
+  }
+}
+
+.parquet-query {
+  margin: 0 0.75rem 0.5rem;
+  padding: 0.75rem;
+  border: 1px solid rgba(0, 0, 0, 0.1);
+  border-radius: $border-radius;
 }
 
 .parquet-partition-note {

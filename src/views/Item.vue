@@ -5,7 +5,11 @@
         <!-- eslint-disable-next-line vue/no-unused-refs -- read by ShowAssetLinkMixin.showAsset() -->
         <b-tabs v-model="tab" ref="tabs" card pills vertical end>
           <b-tab :title="$t('map')" :id="tabIds.map" no-body>
-            <MapView ref="mapView" :stac="data" :assets="selectedAssets" @changed="dataChanged" @empty="handleEmptyMap" />
+            <MapView
+              ref="mapView" :stac="data" :showQueries="showQueryOnMap" @query-shown="mapShowsQuery = $event"
+              :assets="selectedAssets"
+              @changed="dataChanged" @empty="handleEmptyMap"
+            />
           </b-tab>
           <b-tab v-if="hasThumbnails" :id="tabIds.thumbnails" :title="$t('thumbnails')" no-body>
             <Thumbnails :thumbnails="thumbnails" />
@@ -17,7 +21,18 @@
       <b-col class="left">
         <WidgetHook id="view-item-primary-start" />
         <Assets v-if="hasAssets" :assets="assets" :shown="selectedReferences" @show-asset="showAsset" autoExpand />
-        <ParquetViewer v-if="hasAssets" :assets="assets" @zoom-to-bbox="zoomToBbox" @highlight-bbox="highlightBbox" />
+        <ParquetViewer
+          v-if="hasAssets" v-model:showOnMap="showQueryOnMap" :showingQuery="mapShowsQuery" :assets="assets"
+          @zoom-to-bbox="zoomToBbox"
+          @highlight-bbox="highlightBbox"
+          @query-change="setParquetQuery" @query-start="clearMapForQuery"
+          @query-failed="restoreMapAfterQuery"
+        />
+        <IcebergViewer
+          v-if="hasAssets" v-model:showOnMap="showQueryOnMap" :showingQuery="mapShowsQuery" :assets="assets"
+          @zoom-to-bbox="zoomToBbox"
+          @highlight-bbox="highlightBbox" @page-change="setIcebergView" @query-start="clearMapForQuery" @query-failed="restoreMapAfterQuery"
+        />
         <LinkList v-if="additionalLinks.length > 0" :title="$t('additionalResources')" :links="additionalLinks" />
         <WidgetHook id="view-item-primary-end" />
       </b-col>
@@ -70,12 +85,21 @@ export default defineComponent({
     Providers: defineAsyncComponent(() => import('../components/Providers.vue')),
     ReadMore,
     Thumbnails: defineAsyncComponent(() => import('../components/Thumbnails.vue')),
+    IcebergViewer: defineAsyncComponent(() => import('../components/IcebergViewer.vue')),
     ParquetViewer: defineAsyncComponent(() => import('../components/ParquetViewer.vue'))
   },
   mixins: [
     ShowAssetLinkMixin,
     DeprecationMixin
   ],
+  data() {
+    return {
+      // The "Show on map" box of the data previews, which both previews share.
+      showQueryOnMap: false,
+      // The map draws a query result now, in place of the tiles.
+      mapShowsQuery: false,
+    };
+  },
   computed: {
     ...mapState(['data']),
     ...mapGetters(['collectionLink', 'parentLink']),
@@ -100,6 +124,22 @@ export default defineComponent({
     zoomToBbox({ bbox, crs, crsDefinition }) {
       if (this.$refs.mapView?.zoomToBbox) {
         this.$refs.mapView.zoomToBbox(bbox, crs, crsDefinition);
+      }
+    },
+    clearMapForQuery() {
+      this.$refs.mapView?.clearForQuery?.();
+    },
+    restoreMapAfterQuery() {
+      this.$refs.mapView?.restoreAfterQuery?.();
+    },
+    setIcebergView(view) {
+      if (this.$refs.mapView?.setIcebergView) {
+        this.$refs.mapView.setIcebergView(view);
+      }
+    },
+    setParquetQuery(query) {
+      if (this.$refs.mapView?.setParquetQuery) {
+        this.$refs.mapView.setParquetQuery(query);
       }
     },
     highlightBbox({ bbox, crs, crsDefinition }) {

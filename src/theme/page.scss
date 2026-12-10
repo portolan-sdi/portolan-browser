@@ -297,6 +297,13 @@ svg {
     > .terrain-control {
       z-index: 4;
     }
+
+    // The open snapshot list hangs down from the top left of the map. The
+    // style picker grows up from the bottom left, so on a short map the two
+    // meet. The list must cover the style picker.
+    > .map-snapshotpicker {
+      z-index: 5;
+    }
   }
 
   h2 {

@@ -100,11 +100,14 @@ importers:
         specifier: ^4.4.0
         version: 4.4.0
       hyparquet:
-        specifier: ^1.25.6
+        specifier: ^1.34.3
         version: 1.34.3
       hyparquet-compressors:
-        specifier: ^1.1.1
+        specifier: ^1.1.4
         version: 1.1.4
+      icebird:
+        specifier: ^0.10.4
+        version: 0.10.4
       icechunk-js:
         specifier: ^0.6.1
         version: 0.6.1(zarrita@0.7.7)
@@ -129,6 +132,9 @@ importers:
       shiki:
         specifier: ^3.22.0
         version: 3.23.0
+      squirreling:
+        specifier: 0.17.13
+        version: 0.17.13
       stac-js:
         specifier: ^0.5.8
         version: 0.5.9
@@ -2590,11 +2596,22 @@ packages:
   hyparquet-compressors@1.1.4:
     resolution: {integrity: sha512-o2MxfRQi7KUMOoaCk4vKsn45bki0Qnmt+qhQ5gwG6/2bOp86JttjulhQ7XFxu0qeMRdluqFGWjeuKDht0xuO9g==}
 
+  hyparquet-writer@0.18.6:
+    resolution: {integrity: sha512-Yjs73pkYze0npMkZEFj85mwm2F/AoAabGhU7PnUu8AbWwVOsKqniAfitcEE72PC7D7An1ajNIy+wzqIANvjRdw==}
+
   hyparquet@1.34.3:
     resolution: {integrity: sha512-Sxq16XJzbvlPSnbaPRfyKUzWobHMo2rhsqeXTGZFV7ck6Ll3TGxpC+py6swsycWruldeHOXqghoBGXEvhCWawg==}
 
   hysnappy@1.1.1:
     resolution: {integrity: sha512-/V9XcN2NtRyWjR4LYMfvnvasVVF8jbT/ej0eofBQjZel91E3D813FQ3mQC6gDSMMTCq/FJh28XHeyqr3I/oBRw==}
+
+  icebird@0.10.4:
+    resolution: {integrity: sha512-+kKRAwsVklqiYFA9bGbjGjtZw6BNL7iDDB0TNnkMjLRokobBv/eLKWdJkakiKw/jzA6EBrbpQ6OsromIVRnPBg==}
+    peerDependencies:
+      '@aws-sdk/credential-providers': ^3.0.0
+    peerDependenciesMeta:
+      '@aws-sdk/credential-providers':
+        optional: true
 
   icechunk-js@0.6.1:
     resolution: {integrity: sha512-yCx+8eOnM201is2OsNU7IrKkr/srJwTyyKx712NyMsZo1fPqhUfmi+hNsnYP6xANbVwuiG7CFozU2m3Jy6ab3Q==}
@@ -3791,6 +3808,9 @@ packages:
 
   sprintf-js@1.0.3:
     resolution: {integrity: sha512-D9cPgkvLlV3t3IzL0D0YLvGA9Ahk4PcvVwUbN0dSGr1aP0Nrt4AEnTUbuGvquEC0mA64Gqt1fzirlRs5ibXx8g==}
+
+  squirreling@0.17.13:
+    resolution: {integrity: sha512-yiy/iyq3PtwvrG9kHgWlotpyap2C1oM9yHhU8K/H+UVF9XHtX3XdVbhm6KlGOP9lOeVMl+imc23G2vtXpS+fSA==}
 
   stac-js@0.5.9:
     resolution: {integrity: sha512-Fqbtrsu5X5nQM6yI+mUzLHdorvhU70xZSXrmqhxSaGrldZcjM6Oyb1MCo9zjn/7Y7ZGtIFwpxOBLjdf+TUXc1A==}
@@ -7124,9 +7144,20 @@ snapshots:
       fzstd: 0.1.1
       hysnappy: 1.1.1
 
+  hyparquet-writer@0.18.6:
+    dependencies:
+      hyparquet: 1.34.3
+
   hyparquet@1.34.3: {}
 
   hysnappy@1.1.1: {}
+
+  icebird@0.10.4:
+    dependencies:
+      hyparquet: 1.34.3
+      hyparquet-compressors: 1.1.4
+      hyparquet-writer: 0.18.6
+      squirreling: 0.17.13
 
   icechunk-js@0.6.1(zarrita@0.7.7):
     dependencies:
@@ -8834,6 +8865,8 @@ snapshots:
   splaytree-ts@1.0.2: {}
 
   sprintf-js@1.0.3: {}
+
+  squirreling@0.17.13: {}
 
   stac-js@0.5.9:
     dependencies:

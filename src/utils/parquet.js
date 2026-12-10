@@ -15,6 +15,8 @@ import {
   VECTOR_NOTICE_TOO_BIG,
   VECTOR_NOTICE_TOO_LARGE,
 } from './parquetShared.js';
+import { collect, executeSql } from 'squirreling';
+import { completeConditions, conditionColumns, conditionsKey, conditionsToSql } from './queryBuilder.js';
 import {
   createPartitionPlaceholder,
   GLOB_UNRESOLVED,
@@ -377,6 +379,25 @@ export function bboxFromWkb(buffer) {
   }
 }
 
+// A column's type as the query builder reads it: the names Iceberg uses, so one
+// builder serves both formats. A column the builder cannot filter gets a name
+// that `columnKind` does not know.
+export function parquetColumnType(element) {
+  if (element.num_children) {return 'struct';}
+  const logical = element.logical_type?.type;
+  const converted = element.converted_type;
+  if (logical === 'STRING' || converted === 'UTF8') {return 'string';}
+  if (logical === 'DATE' || converted === 'DATE') {return 'date';}
+  if (logical === 'TIMESTAMP' || converted?.startsWith('TIMESTAMP')) {return 'timestamp';}
+  if (logical === 'DECIMAL' || converted === 'DECIMAL') {return 'decimal';}
+  switch (element.type) {
+    case 'BOOLEAN': return 'boolean';
+    case 'INT32': case 'INT64': return 'long';
+    case 'FLOAT': case 'DOUBLE': return 'double';
+    default: return 'binary';
+  }
+}
+
 export async function loadParquetMetadata(url, { signal } = {}) {
   // hyparquet spreads `requestInit` into both its byte-length probe and every
   // ranged fetch, so an AbortSignal here cancels the whole download.
@@ -390,6 +411,13 @@ export async function loadParquetMetadata(url, { signal } = {}) {
   const columnElements = new Map(schema.children.map(e => [e.element.name, e.element]));
   const totalRows = Number(metadata.num_rows);
   const geoInfo = detectGeometryInfo(metadata, columnNames);
+  // The columns the query builder offers. The geometry column is one of them,
+  // typed with its CRS, and the builder takes it only when it is lon/lat.
+  const columnFields = schema.children.map((e) => {
+    const { name } = e.element;
+    if (name !== geoInfo?.geometryColumn) {return { name, type: parquetColumnType(e.element) };}
+    return { name, type: MAP_RENDERABLE_CRS.includes(geoInfo.crs) ? 'geometry' : `geometry(${geoInfo.crs})` };
+  });
   const standaloneBbox = geoInfo?.bboxMapping || detectBboxColumns(columnNames);
 
   return {
@@ -397,6 +425,7 @@ export async function loadParquetMetadata(url, { signal } = {}) {
     metadata,
     columnNames,
     columnElements,
+    columnFields,
     totalRows,
     geometryColumn: geoInfo?.geometryColumn || null,
     bboxMapping: standaloneBbox,
@@ -473,6 +502,117 @@ function toStyleValue(value, { dateOnly = false, stringInts = false } = {}) {
   return undefined;
 }
 
+// The column that carries a row's position in the file through the query.
+const ROW_INDEX = '__portolan_row';
+
+// The compressed bytes of `column` in each row group, from the file footer.
+// A nested column has one chunk per leaf, and all of them count.
+function columnBytesByGroup(metadata, column) {
+  return metadata.row_groups.map(group => (group.columns ?? [])
+    .filter(chunk => chunk.meta_data?.path_in_schema?.[0] === column)
+    .reduce((sum, chunk) => sum + Number(chunk.meta_data.total_compressed_size ?? 0), 0));
+}
+
+/**
+ * Read the rows that match a query, up to `limit` of them, one row group at a
+ * time, so the read stops as soon as it has enough. Returns `{ rows, indexes,
+ * more }`. `rows` are row objects with `columns` and the columns the query
+ * reads. `indexes` are the rows' positions in the file, so a caller can read the
+ * geometry of a row later. `more` says that a row past `limit` matches.
+ *
+ * With `maxBytes`, the second step stops before its compressed chunks pass
+ * that many bytes, because a read of one row can fetch the whole chunk of its
+ * row group. The result is then `{ overBytes }`, the bytes the read needed.
+ *
+ * Each row group is read in two steps. The first step reads only the columns
+ * that the conditions test. The second step reads the other columns, and only
+ * for the rows from the first match to the last match of the group. A group
+ * with no match costs the tested columns only. A query that matches few rows
+ * of a large file thus reads a small part of its other columns.
+ */
+async function readMatchingRows({ file, metadata, columns, conditions, limit, signal, maxBytes = Infinity }) {
+  // The same SQL condition that an Iceberg read uses, run on the rows of one
+  // row group at a time. A row keeps its position in the file under ROW_INDEX.
+  const query = `SELECT * FROM t WHERE (${conditionsToSql(conditions)})`;
+  const tested = conditionColumns(conditions);
+  const wanted = [...new Set([...columns, ...tested])];
+  // The bytes the second step reads, by row group. The tested columns are
+  // read for every group in the first step, so they do not count.
+  const spanBytes = Number.isFinite(maxBytes)
+    ? wanted.filter(name => !tested.includes(name))
+      .map(name => columnBytesByGroup(metadata, name))
+      .reduce((sums, bytes) => sums.map((sum, g) => sum + bytes[g]), metadata.row_groups.map(() => 0))
+    : null;
+  let bytesRead = 0;
+  let groupIndex = -1;
+  const rows = [];
+  const indexes = [];
+  let nextStart = 0;
+  for (const group of metadata.row_groups) {
+    groupIndex++;
+    if (signal?.aborted) {
+      const err = new Error('Aborted');
+      err.name = 'AbortError';
+      throw err;
+    }
+    const groupStart = nextStart;
+    const groupEnd = groupStart + Number(group.num_rows);
+    nextStart = groupEnd;
+    // eslint-disable-next-line no-await-in-loop -- row groups are read in order so the read can stop early
+    const testRows = await parquetReadObjects({
+      file, metadata, compressors, columns: tested, rowStart: groupStart, rowEnd: groupEnd,
+    });
+    const tagged = testRows.map((row, i) => ({ ...row, [ROW_INDEX]: groupStart + i }));
+    // eslint-disable-next-line no-await-in-loop -- see above
+    const matches = await collect(executeSql({ tables: { t: tagged }, query, signal }));
+    if (matches.length === 0) {continue;}
+    const room = limit - rows.length;
+    const kept = matches.map(match => match[ROW_INDEX]).sort((x, y) => x - y).slice(0, room);
+    if (kept.length > 0) {
+      if (spanBytes) {
+        bytesRead += spanBytes[groupIndex];
+        if (bytesRead > maxBytes) {return { rows, indexes, more: true, overBytes: bytesRead };}
+      }
+      const first = kept[0];
+      // eslint-disable-next-line no-await-in-loop -- see above
+      const spanRows = await parquetReadObjects({
+        file, metadata, compressors, columns: wanted, rowStart: first, rowEnd: kept.at(-1) + 1,
+      });
+      for (const index of kept) {
+        rows.push(spanRows[index - first]);
+        indexes.push(index);
+      }
+    }
+    if (matches.length > room) {return { rows, indexes, more: true };}
+  }
+  return { rows, indexes, more: false };
+}
+
+// The rows of the last few queries the table preview ran, with their geometry,
+// by file URL and conditions. The map draws a query from these rows, so it
+// does not read the file again. A file over MAX_MAP_PARQUET_BYTES can then
+// show a query on the map too, because the preview read only the matching rows.
+const MATCHED_ROWS_LIMIT = 4;
+const matchedRowsCache = new Map();
+
+function matchedRowsKey(url, conditions) {
+  return `${url}\n${conditionsKey(conditions)}`;
+}
+
+function rememberMatchedRows(url, conditions, result) {
+  const key = matchedRowsKey(url, conditions);
+  matchedRowsCache.delete(key);
+  matchedRowsCache.set(key, result);
+  while (matchedRowsCache.size > MATCHED_ROWS_LIMIT) {
+    matchedRowsCache.delete(matchedRowsCache.keys().next().value);
+  }
+}
+
+// For tests: forget the rows of earlier queries.
+export function clearMatchedRows() {
+  matchedRowsCache.clear();
+}
+
 /**
  * Load a GeoParquet file as a GeoJSON FeatureCollection for map display.
  *
@@ -514,15 +654,23 @@ function toStyleValue(value, { dateOnly = false, stringInts = false } = {}) {
  * which for `fill-color` is solid black. The caller decides what to do about
  * it; silently rendering black is not an option.
  */
-export async function loadGeoJsonFromParquet(url, { signal, fields = [] } = {}) {
+export async function loadGeoJsonFromParquet(url, { signal, fields = [], conditions = [] } = {}) {
   const maxFeatures = MAX_MAP_FEATURES;
   const {
     file, metadata, totalRows, geometryColumn, crs, crsDefinition, columnNames, columnElements,
   } = await loadParquetMetadata(url, { signal });
 
+  // A query the table preview ran already holds the matching rows with their
+  // geometry. The map draws those rows and reads no more of the file.
+  const queried = completeConditions(conditions).length > 0;
+  const matched = queried ? matchedRowsCache.get(matchedRowsKey(url, conditions)) ?? null : null;
+
   // Authoritative size gate on the *actual* byte length (from the HEAD/range
   // probe in asyncBufferFromUrl), not the self-declared STAC `file:size`.
-  if (file.byteLength > MAX_MAP_PARQUET_BYTES) {
+  // A query skips it. A query reads the tested columns and the matching rows,
+  // not the whole file. MAX_MAP_FEATURES caps the rows it draws, and the read
+  // of the matching rows has its own byte cap.
+  if (!queried && file.byteLength > MAX_MAP_PARQUET_BYTES) {
     return { exceeded: true, reason: VECTOR_NOTICE_TOO_BIG, byteLength: file.byteLength };
   }
   if (!geometryColumn) {
@@ -539,7 +687,8 @@ export async function loadGeoJsonFromParquet(url, { signal, fields = [] } = {}) 
     throw new Error(`GeoParquet CRS ${crs} is not supported for map display`);
   }
   const guard = transform ? createDomainGuard(crs, crsDefinition) : null;
-  if (totalRows > maxFeatures) {
+  // A query counts the rows that match, which can be few in a large file.
+  if (!queried && totalRows > maxFeatures) {
     return { exceeded: true, reason: VECTOR_NOTICE_TOO_LARGE, totalRows };
   }
 
@@ -560,14 +709,32 @@ export async function loadGeoJsonFromParquet(url, { signal, fields = [] } = {}) 
   // `rowEnd` bounds the read even when the footer's `num_rows` understates
   // the real row count (hyparquet never cross-checks it against the row
   // groups). Reading one row past the cap detects the over-cap case.
-  const rows = await parquetReadObjects({
-    file,
-    metadata,
-    compressors,
-    columns: [geometryColumn, ...attributeColumns],
-    rowStart: 0,
-    rowEnd: maxFeatures + 1,
-  });
+  // A query that matches more rows than the map holds draws the first
+  // MAX_MAP_FEATURES of them, the same rows the table shows.
+  let rows;
+  if (matched) {
+    ({ rows } = matched);
+  } else if (queried) {
+    // The read of the matching rows has a byte cap of its own, because the
+    // whole-file cap above does not apply to a query.
+    const result = await readMatchingRows({
+      file, metadata, columns: [geometryColumn, ...attributeColumns],
+      conditions, limit: maxFeatures, signal, maxBytes: MAX_MAP_PARQUET_BYTES,
+    });
+    if (result.overBytes) {
+      return { exceeded: true, reason: VECTOR_NOTICE_TOO_BIG, byteLength: result.overBytes };
+    }
+    ({ rows } = result);
+  } else {
+    rows = await parquetReadObjects({
+      file,
+      metadata,
+      compressors,
+      columns: [geometryColumn, ...attributeColumns],
+      rowStart: 0,
+      rowEnd: maxFeatures + 1,
+    });
+  }
 
   if (rows.length > maxFeatures) {
     // The footer under-declared its row count; report what we actually know.
@@ -696,11 +863,34 @@ export async function readMirrorRowTotal(url, { signal } = {}) {
   return sum > 0 ? sum : null;
 }
 
-export async function loadParquetRows(file, metadata, columnNames, geometryColumn) {
+/**
+ * Read the rows of the table preview, at most MAX_ROWS of them. With
+ * `conditions`, only the rows that match, and `rowIndexes` gives the file
+ * position of each, so the preview can find the geometry of a row. `matchedAll`
+ * is false when more rows match than the preview holds.
+ *
+ * The query reads no geometry, so the table shows as soon as the rows are
+ * known. `loadQueryGeometry` reads the geometry for the map after that.
+ */
+export async function loadParquetRows(file, metadata, columnNames, geometryColumn, { conditions = [], signal } = {}) {
   const totalRows = Number(metadata.num_rows);
-  const rowEnd = Math.min(totalRows, MAX_ROWS);
   const columnsToRead = columnNames.filter(n => n !== geometryColumn);
 
+  if (completeConditions(conditions).length > 0) {
+    const result = await readMatchingRows({
+      file, metadata, columns: columnsToRead, conditions, limit: MAX_ROWS, signal,
+    });
+    return {
+      rows: result.rows.map(row => columnsToRead.map(name => row[name])),
+      rowIndexes: result.indexes,
+      loadedRows: result.rows.length,
+      totalRows: result.rows.length,
+      matchedAll: !result.more,
+      columns: columnsToRead,
+    };
+  }
+
+  const rowEnd = Math.min(totalRows, MAX_ROWS);
   const rows = await readParquet({
     file,
     metadata,
@@ -715,6 +905,59 @@ export async function loadParquetRows(file, metadata, columnNames, geometryColum
     totalRows,
     columns: columnsToRead,
   };
+}
+
+/**
+ * Read the geometry of the rows of a table query, so the map can draw the
+ * query from them. `data` is what `loadParquetRows` returned for `conditions`.
+ * The rows, with their geometry, are kept for `loadGeoJsonFromParquet`, which
+ * then reads no more of the file at `url`.
+ *
+ * When more rows match than the table holds, the map draws the rows of the
+ * table, as the table shows them. The geometry chunks of the row groups with a
+ * match must fit in MAX_MAP_PARQUET_BYTES, because a read of one row can fetch
+ * its whole chunk. Returns true when the rows are kept. With false, the map
+ * reads the matching rows of the file itself.
+ */
+export async function loadQueryGeometry(file, metadata, geometryColumn, data, { url, conditions, signal } = {}) {
+  if (!url || !geometryColumn || !data?.rowIndexes) {return false;}
+  const bytes = columnBytesByGroup(metadata, geometryColumn);
+  // The row indexes of the matches, by row group, in file order.
+  const groups = new Map();
+  let groupStart = 0;
+  let group = 0;
+  for (const index of data.rowIndexes) {
+    while (index >= groupStart + Number(metadata.row_groups[group].num_rows)) {
+      groupStart += Number(metadata.row_groups[group].num_rows);
+      group++;
+    }
+    if (!groups.has(group)) {groups.set(group, []);}
+    groups.get(group).push(index);
+  }
+  const budget = [...groups.keys()].reduce((sum, g) => sum + bytes[g], 0);
+  if (budget > MAX_MAP_PARQUET_BYTES) {return false;}
+
+  const geometries = new Map();
+  for (const indexes of groups.values()) {
+    if (signal?.aborted) {
+      const err = new Error('Aborted');
+      err.name = 'AbortError';
+      throw err;
+    }
+    const first = indexes[0];
+    // eslint-disable-next-line no-await-in-loop -- one row group at a time keeps memory bounded
+    const span = await parquetReadObjects({
+      file, metadata, compressors, columns: [geometryColumn], rowStart: first, rowEnd: indexes.at(-1) + 1,
+    });
+    for (const index of indexes) {geometries.set(index, span[index - first]?.[geometryColumn] ?? null);}
+  }
+  const rows = data.rows.map((row, i) => {
+    const object = Object.fromEntries(data.columns.map((name, c) => [name, row[c]]));
+    object[geometryColumn] = geometries.get(data.rowIndexes[i]) ?? null;
+    return object;
+  });
+  rememberMatchedRows(url, conditions, { rows, indexes: data.rowIndexes, more: !data.matchedAll });
+  return true;
 }
 
 export async function loadGeometryTypesForRows(file, metadata, geometryColumn, rowEnd) {

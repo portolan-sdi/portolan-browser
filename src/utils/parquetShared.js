@@ -35,9 +35,29 @@ export const VECTOR_NOTICE_ERROR = 'error';
 // draw. Calling that a load failure points the user at the network when the
 // problem is the declared CRS or the coordinates themselves.
 export const VECTOR_NOTICE_REPROJECTION = 'reprojection';
+// Iceberg only. The table has no geometry or geography column to draw.
+export const VECTOR_NOTICE_NO_GEOMETRY = 'noGeometry';
+// The map draws a table or a file directly because no tile asset is linked. This
+// is a warning and not a failure. Something is on the map beside it.
+export const VECTOR_NOTICE_NO_TILES = 'noTiles';
+// Iceberg only. The table has a geometry column, but no row in the page on
+// screen has a geometry in it, so the map has nothing to draw. A filter can
+// cause this, and so can a stretch of a sparse table.
+export const VECTOR_NOTICE_NO_GEOMETRY_IN_ROWS = 'noGeometryInRows';
 // The central tile server does not serve this layer, and the direct PMTiles
 // fallback is switched off, so nothing was drawn for it.
 export const VECTOR_NOTICE_TILE_SERVER = 'tileServer';
+// Iceberg only. The geometry column names its CRS with the `srid:` spelling,
+// which the browser does not read. The notice carries `crs`, the spelling the
+// column declares, and `recommend`, the `EPSG:` spelling of the same code.
+// The browser asks for the `EPSG:` spelling because an `srid:` code carries no
+// reference to the authority that defines it.
+export const VECTOR_NOTICE_CRS_SRID = 'crsSrid';
+// Iceberg only. The geometry column says it has no coordinate reference system,
+// which `srid:0` means. The coordinates are plain numbers, so no map of the
+// Earth can hold them. The notice carries `crs`. This is not a defect in the
+// table, so the message says what the reader can still do with it.
+export const VECTOR_NOTICE_CRS_NONE = 'crsNone';
 
 // Error code on a rejection that says the files a pattern names cannot be
 // reached from the browser: an href whose wildcard no item expands, or a

@@ -11,6 +11,7 @@ vi.mock('../../src/utils/parquet', () => ({
   findParquetAssets: assets => assets,
   loadParquetMetadata: vi.fn(),
   loadParquetRows: vi.fn(),
+  loadQueryGeometry: vi.fn(async () => true),
   getBboxForRow: vi.fn(),
   GLOB_UNRESOLVED: 'globUnresolved',
   isLoadableParquetAsset: () => true,
