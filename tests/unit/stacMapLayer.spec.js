@@ -2366,6 +2366,31 @@ describe('StacMapLayer', () => {
         expect(seen).toEqual([other.href])
       })
 
+      it('releases the file when the query ends, so the map does not stay on the file the preview left', async () => {
+        // The preview ends the query of the file it leaves, and it reports that
+        // file and not the one it moves to. A pin that outlived the query would
+        // hold the map on the file the reader left. The map must draw what it
+        // draws with no query.
+        const seen = []
+        layer._loadParquetDeps = async () => ({
+          loadGeoJsonFromParquet: async (url) => { seen.push(url); return ok() },
+        })
+        const other = { href: 'https://example.com/other.parquet', type: 'application/vnd.apache.parquet', roles: ['data'], title: 'Other' }
+        await layer.setAssets([parquetAsset(), other])
+        const withoutQuery = layer.getAssetOverlays().map(o => o.title)
+
+        // The reader queried the second file, so the map drew that one alone.
+        await layer.setParquetQuery([{ column: 'id', kind: 'number', op: 'gt', value: '1' }], other.href)
+        expect(layer.getAssetOverlays().map(o => o.title)).toEqual(['Other'])
+
+        // The reader selected another asset. The preview ends the query of the
+        // file it read, which is still the second one.
+        await layer.setParquetQuery([], other.href)
+
+        expect(layer._parquetTarget).toBeNull()
+        expect(layer.getAssetOverlays().map(o => o.title)).toEqual(withoutQuery)
+      })
+
       it('queries a partition file that no asset names', async () => {
         const seen = []
         layer._loadParquetDeps = async () => ({

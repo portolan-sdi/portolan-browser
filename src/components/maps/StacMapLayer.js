@@ -1154,9 +1154,16 @@ export default class StacMapLayer {
   // The reader ran or cleared a query on a GeoParquet file. `conditions` are the
   // complete conditions of the query builder, and an empty list ends the query.
   // `url` is the file that the preview read, so the map queries the same file.
+  //
+  // The end of a query also releases the pin on that file. The preview ends the
+  // query of the file it leaves when the reader selects another asset, and it
+  // reports the file it read, not the one it moves to. A pin that outlived the
+  // query would hold the map on the file the reader left, while the table below
+  // shows the new one. With no query and no pin, the map draws every GeoParquet
+  // asset again, which is what it draws before any query runs.
   setParquetQuery(conditions = [], url = null) {
     const next = completeConditions(conditions);
-    const nextTarget = url || this._parquetTarget;
+    const nextTarget = next.length > 0 ? (url || this._parquetTarget) : null;
     if (!this._clearedForQuery && nextTarget === this._parquetTarget
       && conditionsKey(next) === conditionsKey(this._parquetConditions)) {
       return Promise.resolve();
