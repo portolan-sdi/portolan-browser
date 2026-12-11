@@ -8,6 +8,7 @@ on:
     paths:
       - 'src/codegen/**'
       - 'tests/integration/**'
+      - '.github/workflows/codegen-integration.yml'
   schedule:
     - cron: "0 0 1 * *"
 
