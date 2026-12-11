@@ -563,6 +563,21 @@ export function snapshotMetadataFiles(metadata, url) {
   return files;
 }
 
+// The tag names of each snapshot, from the `refs` of the table metadata. The
+// key is the snapshot id as a string. A branch such as `main` is not a tag.
+function snapshotTags(metadata) {
+  const tags = new Map();
+  const refs = metadata.refs && typeof metadata.refs === 'object' ? metadata.refs : {};
+  for (const [name, ref] of Object.entries(refs)) {
+    if (ref?.type !== 'tag' || ref['snapshot-id'] == null) {continue;}
+    const id = String(ref['snapshot-id']);
+    if (!tags.has(id)) {tags.set(id, []);}
+    tags.get(id).push(name);
+  }
+  for (const names of tags.values()) {names.sort();}
+  return tags;
+}
+
 /**
  * Summarize the snapshots in a table's metadata for the snapshots tab, newest
  * first. Everything comes from `metadata.json`, so no data file is read.
@@ -578,10 +593,14 @@ export function snapshotMetadataFiles(metadata, url) {
  *
  * `metadataUrl` is the URL of a metadata file for the snapshot, from
  * `snapshotMetadataFiles`. It is null when the caller gives no `url`.
+ *
+ * `tags` lists the names of the tags that point at the snapshot, in sort
+ * order. A tag is a named reference in `refs` with the type `tag`.
  */
 export function summarizeSnapshots(metadata, url = null) {
   const currentId = metadata['current-snapshot-id'] != null ? String(metadata['current-snapshot-id']) : null;
   const files = url ? snapshotMetadataFiles(metadata, url) : new Map();
+  const tags = snapshotTags(metadata);
   const snapshots = (metadata.snapshots ?? []).map((snapshot) => {
     const { summary } = snapshot;
     const total = summaryCount(summary, 'total-records');
@@ -602,6 +621,7 @@ export function summarizeSnapshots(metadata, url = null) {
       sequence: Number(snapshot['sequence-number']) || 0,
       metadataUrl: files.get(String(snapshot['snapshot-id']))?.url ?? null,
       metadataExact: files.get(String(snapshot['snapshot-id']))?.exact ?? false,
+      tags: tags.get(String(snapshot['snapshot-id'])) ?? [],
     };
   });
   return snapshots.sort((a, b) =>
