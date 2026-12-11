@@ -209,3 +209,7 @@ STAC Browser is built by [moreGeo](https://moregeo.it) and contributors, with fu
 Radiant Earth, Natural Resources Canada, EOEPCA / ESA, Spacebel, Planet, CloudFerro, and Geobeyond. The
 [upstream repository](https://github.com/radiantearth/stac-browser) lists what each of them funded.
 Portolan Browser is built on that work.
+
+<!-- ops-sync:begin — synced from portolan-sdi/portolan-ops. Edit there. -->
+[![CI by RunsOn](https://img.shields.io/badge/CI%20by-RunsOn-blue)](https://runs-on.com/)
+<!-- ops-sync:end -->
