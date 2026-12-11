@@ -19,6 +19,11 @@ Portolan Browser 0.1.0 forked from upstream 5.1.0-dev.
 
 ## [Unreleased][]
 
+### Added
+
+- The map zooms to fit the rows of a GeoParquet or Iceberg query when it draws them. A page of the same query
+  and a basemap switch do not move the map. A rerun of the query zooms again, and a failed rerun keeps the camera.
+
 ### Changed
 
 - A catalog page shows its child catalogs directly below the description. The links, the providers and the

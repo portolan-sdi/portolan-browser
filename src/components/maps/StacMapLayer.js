@@ -159,6 +159,39 @@ export function isGlobalBbox(bbox) {
   return lonSpan >= 300;
 }
 
+// The bounding box [west, south, east, north] of the geometries in a GeoJSON
+// FeatureCollection, or null when no feature has a coordinate. The map fits a
+// query result to this box.
+export function featureCollectionBbox(collection) {
+  let xmin = Infinity;
+  let ymin = Infinity;
+  let xmax = -Infinity;
+  let ymax = -Infinity;
+  const visit = (coords) => {
+    if (!Array.isArray(coords)) {return;}
+    if (typeof coords[0] === 'number') {
+      const [x, y] = coords;
+      if (!Number.isFinite(x) || !Number.isFinite(y)) {return;}
+      if (x < xmin) {xmin = x;}
+      if (x > xmax) {xmax = x;}
+      if (y < ymin) {ymin = y;}
+      if (y > ymax) {ymax = y;}
+      return;
+    }
+    for (const part of coords) {visit(part);}
+  };
+  const visitGeometry = (geometry) => {
+    if (!geometry) {return;}
+    if (Array.isArray(geometry.geometries)) {
+      for (const member of geometry.geometries) {visitGeometry(member);}
+      return;
+    }
+    visit(geometry.coordinates);
+  };
+  for (const feature of collection?.features ?? []) {visitGeometry(feature?.geometry);}
+  return xmin === Infinity ? null : [xmin, ymin, xmax, ymax];
+}
+
 function cogKey(asset) {
   return asset.getKey?.() ?? asset.key;
 }
@@ -422,6 +455,17 @@ export default class StacMapLayer {
     this._lastQueried = null;
     // True from clearForQuery until the next setAssets, while the map holds no data.
     this._clearedForQuery = false;
+    // The key of the query result that the map last zoomed to, or null. The map
+    // zooms to a query result once, so a basemap switch or a page of the same
+    // query does not move the map again. See _fitQueryResult.
+    this._fittedQueryKey = null;
+    // True from clearForQuery until the preview reports the result or the
+    // failure of the query. See _takeRerun.
+    this._queryPending = false;
+    // True from the result of a rerun until the map zooms to it. A rerun of the
+    // same query zooms again. A failed rerun keeps the camera, and so does a
+    // redraw while the rerun reads, such as a basemap switch.
+    this._refitQuery = false;
     this._autoStac = null;
     this._overlayEpoch = 0;
     this._glStyleLayerIds = [];
@@ -853,6 +897,8 @@ export default class StacMapLayer {
     let firstNotice = null;
     let noGeometryNotice = null;
     let drawnRows = 0;
+    let drawnCollection = null;
+    let drawnQueryKey = null;
     const notice = (n) => { if (!firstNotice) {firstNotice = { format: iceberg ? 'iceberg' : 'geoparquet', ...n };} };
 
     for (let i = 0; i < sorted.length && rendered === 0; i++) {
@@ -898,6 +944,9 @@ export default class StacMapLayer {
         const cacheKey = this._parquetCacheKey(url, kind);
         // The view this read is for, kept to compare with the view wanted when it ends.
         const readView = this._icebergViewKey();
+        // The query result this read is for. A read that ends after the query
+        // changed holds old rows, and the map does not zoom to them.
+        const readQueryKey = this._queryResultKey();
         let result = this._readCachedParquet(cacheKey);
         // Only a fresh load should report dropped features: a basemap switch
         // re-runs setAssets against the cache, and re-warning there would
@@ -971,6 +1020,8 @@ export default class StacMapLayer {
         drawnRows = iceberg
           ? Math.min(result.totalRows ?? MAX_ICEBERG_MAP_ROWS, MAX_ICEBERG_MAP_ROWS)
           : result.featureCollection.features.length;
+        drawnCollection = result.featureCollection;
+        drawnQueryKey = readQueryKey;
         rendered++;
       } catch (err) {
         if (err?.name === 'AbortError') {
@@ -1002,6 +1053,12 @@ export default class StacMapLayer {
         offset: iceberg ? this._icebergOffset : 0,
       });
     }
+    // Rows of a page that the reader has since left do not move the map. The
+    // refresh below draws the current page and zooms to it.
+    if (rendered > 0 && epoch === this._overlayEpoch
+      && (!iceberg || this._icebergDrawnView === this._icebergViewKey())) {
+      this._fitQueryResult(iceberg ? 'iceberg' : 'parquet', drawnCollection, drawnQueryKey);
+    }
     // The reader paged or filtered the table while this draw was reading. The
     // source holds the old rows now, so bring it to the view that is wanted.
     if (iceberg && rendered > 0 && epoch === this._overlayEpoch && this._icebergDrawnView !== this._icebergViewKey()) {
@@ -1032,6 +1089,43 @@ export default class StacMapLayer {
     return null;
   }
 
+  // The string that names the query result the map draws, or null when the map
+  // draws no query. A page of an Iceberg query is the same result.
+  _queryResultKey() {
+    const format = this._queryFormat();
+    if (format === 'iceberg') {
+      return `iceberg|${this._icebergTarget ?? ''}|${this._icebergSnapshotId}|${this._icebergWhere}`;
+    }
+    if (format === 'parquet') {
+      return `parquet|${this._parquetTarget ?? ''}|${conditionsKey(this._parquetConditions)}`;
+    }
+    return null;
+  }
+
+  // Zoom the map to the rows of a query result that the map now draws, so the
+  // reader sees all of the result. `format` is the format of the drawn rows.
+  // The map zooms once for each result. A result with no geometry does not
+  // move the map.
+  // `readKey` is the key of the query that the rows came from. Rows of a query
+  // that the reader has since changed do not move the map.
+  _fitQueryResult(format, collection, readKey) {
+    if (this._queryFormat() !== format) {return;}
+    const key = this._queryResultKey();
+    if (readKey !== key) {return;}
+    if (key === this._fittedQueryKey && !this._refitQuery) {return;}
+    const bbox = featureCollectionBbox(collection);
+    if (!bbox) {return;}
+    this._fittedQueryKey = key;
+    this._refitQuery = false;
+    try {
+      // Fit the bounds of the result exactly. The overview zoom of fit() can
+      // put the rows of a result that spans the world off the screen.
+      this._fitBbox(bbox, undefined, { overview: false });
+    } catch (e) {
+      console.warn('Map fit to the query result failed', e);
+    }
+  }
+
   // Whether a query draws on the map: the "Show on map" box is set, or there
   // are no tiles, so the box does not show.
   _queriesShown() {
@@ -1055,6 +1149,8 @@ export default class StacMapLayer {
     const next = Boolean(show);
     if (next === this._showQueries) {return Promise.resolve();}
     this._showQueries = next;
+    // A result that shows again gets a new zoom.
+    this._fittedQueryKey = null;
     return this._onQueryChanged(this._queryFormat());
   }
 
@@ -1108,6 +1204,8 @@ export default class StacMapLayer {
     // With "Show on map" clear, the query does not change the map.
     if (!this._queriesShown()) {return;}
     this._clearedForQuery = true;
+    // The result of this run arms the zoom. See _takeRerun.
+    this._queryPending = true;
     this._abortInflightParquet();
     this._postNotice(null);
     this._removeCogLayers();
@@ -1117,8 +1215,20 @@ export default class StacMapLayer {
 
   // The query failed, so draw what the map showed before it.
   async restoreAfterQuery() {
+    // The map draws the old result again, and the camera stays where it is.
+    this._queryPending = false;
     if (!this._clearedForQuery) {return;}
     await this._redraw();
+  }
+
+  // Whether the preview reports the result of a run that clearForQuery
+  // started. The flag is then clear. A redraw can draw the old result before
+  // the result comes, for example after a basemap switch. The map then has the
+  // same filter as the run, but the run must still draw and zoom.
+  _takeRerun() {
+    const rerun = this._queryPending;
+    this._queryPending = false;
+    return rerun;
   }
 
   // Draw other rows of the Iceberg table: another page, the rows that match
@@ -1138,14 +1248,15 @@ export default class StacMapLayer {
     const nextSnapshot = snapshotId ? String(snapshotId) : '';
     const nextTarget = url || this._icebergTarget;
     const retarget = nextTarget !== this._icebergTarget;
+    const rerun = this._takeRerun();
     // A new filter or snapshot is a query, and the map draws its result. A page
     // is not a query, so it does not change what the map draws.
     // A query run that the map cleared for is a query too, even with the same
     // filter, so a rerun draws this table again after a GeoParquet query.
-    if (this._clearedForQuery || nextWhere !== this._icebergWhere || nextSnapshot !== this._icebergSnapshotId) {
+    if (this._clearedForQuery || rerun || nextWhere !== this._icebergWhere || nextSnapshot !== this._icebergSnapshotId) {
       this._queried('iceberg');
     }
-    if (!this._clearedForQuery && !retarget && nextOffset === this._icebergOffset && nextWhere === this._icebergWhere
+    if (!this._clearedForQuery && !rerun && !retarget && nextOffset === this._icebergOffset && nextWhere === this._icebergWhere
       && nextSnapshot === this._icebergSnapshotId) {
       return Promise.resolve();
     }
@@ -1153,6 +1264,8 @@ export default class StacMapLayer {
     this._icebergWhere = nextWhere;
     this._icebergSnapshotId = nextSnapshot;
     this._icebergTarget = nextTarget;
+    // The result of a rerun zooms the map again.
+    if (rerun) {this._refitQuery = this._queryFormat() === 'iceberg';}
     return this._onQueryChanged('iceberg', { retarget });
   }
 
@@ -1169,15 +1282,20 @@ export default class StacMapLayer {
   setParquetQuery(conditions = [], url = null) {
     const next = completeConditions(conditions);
     const nextTarget = next.length > 0 ? (url || this._parquetTarget) : null;
-    if (!this._clearedForQuery && nextTarget === this._parquetTarget
+    const rerun = this._takeRerun();
+    if (!this._clearedForQuery && !rerun && nextTarget === this._parquetTarget
       && conditionsKey(next) === conditionsKey(this._parquetConditions)) {
       return Promise.resolve();
     }
     // A new query, the end of one, or a rerun that the map cleared for draws
     // the file under it.
-    if (this._clearedForQuery || conditionsKey(next) !== conditionsKey(this._parquetConditions)) {this._queried('parquet');}
+    if (this._clearedForQuery || rerun || conditionsKey(next) !== conditionsKey(this._parquetConditions)) {
+      this._queried('parquet');
+    }
     this._parquetTarget = nextTarget;
     this._parquetConditions = next;
+    // The result of a rerun zooms the map again.
+    if (rerun) {this._refitQuery = this._queryFormat() === 'parquet';}
     return this._onQueryChanged('parquet');
   }
 
@@ -1187,6 +1305,7 @@ export default class StacMapLayer {
     const epoch = this._overlayEpoch;
     const seq = ++this._icebergPageSeq;
     const view = this._icebergViewKey();
+    const viewQueryKey = this._queryResultKey();
     const viewOffset = this._icebergOffset;
     // True while no newer page request and no teardown has replaced this one.
     const current = () => epoch === this._overlayEpoch && seq === this._icebergPageSeq;
@@ -1207,6 +1326,7 @@ export default class StacMapLayer {
         if (!current()) {return;}
         this.map.getSource(meta.sourceId)?.setData(result.featureCollection);
         this._icebergDrawnView = view;
+        this._fitQueryResult('iceberg', result.featureCollection, viewQueryKey);
         // The notice of the rows before these is out of date. Say again, below,
         // if these rows hold no geometry either.
         if (this._activeNotice?.format === 'iceberg') {this._postNotice(null);}
@@ -2128,12 +2248,19 @@ export default class StacMapLayer {
     if (!this.stac || !this.map) {return;}
     const bbox = this.stac.getBoundingBox();
     if (!bbox || bbox.length < 4) {return;}
+    this._fitBbox(bbox, padding);
+  }
+
+  // Move the map to show the bbox [west, south, east, north]. With `overview`,
+  // a bbox that spans the world starts 2 zoom levels in.
+  _fitBbox(bbox, padding = { top: 160, bottom: 50, left: 50, right: 50 }, { overview = true } = {}) {
+    if (!this.map || typeof this.map.fitBounds !== 'function') {return;}
     const bounds = [[bbox[0], bbox[1]], [bbox[2], bbox[3]]];
 
     // For global/near-global data, fitBounds lands at z0–1 where the world
     // repeats and vertical panning is locked. Start 2 levels in: compute the
     // fit camera and jump there with a higher zoom.
-    if (isGlobalBbox(bbox) && typeof this.map.cameraForBounds === 'function') {
+    if (overview && isGlobalBbox(bbox) && typeof this.map.cameraForBounds === 'function') {
       const cam = this.map.cameraForBounds(bounds, { padding });
       if (cam && cam.center) {
         // Center on the geographic midpoint of the bbox. cameraForBounds'

@@ -34,7 +34,7 @@ vi.mock('pmtiles', () => {
   return { PMTiles, SharedPromiseCache, Protocol }
 })
 
-import StacMapLayer, { isGlobalBbox } from '../../src/components/maps/StacMapLayer.js'
+import StacMapLayer, { isGlobalBbox, featureCollectionBbox } from '../../src/components/maps/StacMapLayer.js'
 import { tilejsonUrl, resetLookupCache, isTileServerUnusable } from '../../src/utils/tileServer.js'
 import { VECTOR_NOTICE_TILE_SERVER } from '../../src/utils/parquetShared.js'
 
@@ -2654,6 +2654,179 @@ describe('StacMapLayer', () => {
       })
     })
 
+    describe('the zoom to a query result', () => {
+      const tiles = { href: 'https://example.com/fields.pmtiles', type: 'application/vnd.pmtiles', title: 'Fields' }
+      const conditions = [{ column: 'id', kind: 'number', op: 'gt', value: '1' }]
+      const rows = (coords) => ok({
+        featureCollection: {
+          type: 'FeatureCollection',
+          features: coords.map(c => ({ type: 'Feature', geometry: { type: 'Point', coordinates: c }, properties: {} })),
+        },
+      })
+      const fittedBounds = () => map.fitBounds.mock.calls.map(call => call[0])
+
+      beforeEach(() => {
+        map.fitBounds = vi.fn()
+      })
+
+      it('zooms to the rows of a GeoParquet query', async () => {
+        layer._loadParquetDeps = async () => ({ loadGeoJsonFromParquet: async () => rows([[1, 2], [3, -4]]) })
+        await layer.setAssets([parquetAsset(), tiles])
+        expect(map.fitBounds).not.toHaveBeenCalled()
+
+        await layer.setParquetQuery(conditions)
+
+        expect(fittedBounds()).toEqual([[[1, -4], [3, 2]]])
+      })
+
+      it('zooms to the rows of an Iceberg query that replaces the first rows in place', async () => {
+        injectIcebergDeps(layer, (url, options) => (options.where ? rows([[5, 6], [7, 8]]) : rows([[0, 0]])))
+        await layer.setAssets([icebergAsset()])
+        map.sources.get('stac-iceberg-0').setData = vi.fn()
+        expect(map.fitBounds).not.toHaveBeenCalled()
+
+        await layer.setIcebergView({ where: '"id" > 1' })
+
+        expect(fittedBounds()).toEqual([[[5, 6], [7, 8]]])
+      })
+
+      it('does not zoom again for a page of the same query or a redraw', async () => {
+        injectIcebergDeps(layer, () => rows([[1, 2]]))
+        await layer.setAssets([icebergAsset(), tiles])
+        await layer.setIcebergView({ where: '"id" > 1' })
+        expect(map.fitBounds).toHaveBeenCalledTimes(1)
+        map.sources.get('stac-iceberg-0').setData = vi.fn()
+
+        await layer.setIcebergView({ where: '"id" > 1', offset: 1000 })
+        layer._assetsSig = null
+        await layer.setAssets([icebergAsset(), tiles])
+
+        expect(map.fitBounds).toHaveBeenCalledTimes(1)
+      })
+
+      it('zooms again when the reader reruns the query', async () => {
+        layer._loadParquetDeps = async () => ({ loadGeoJsonFromParquet: async () => rows([[1, 2]]) })
+        await layer.setAssets([parquetAsset(), tiles])
+        await layer.setParquetQuery(conditions)
+
+        layer.clearForQuery()
+        await layer.setParquetQuery(conditions)
+
+        expect(map.fitBounds).toHaveBeenCalledTimes(2)
+      })
+
+      it('does not zoom while the Show on map box is clear, and zooms when it is set', async () => {
+        injectIcebergDeps(layer, () => rows([[1, 2]]))
+        await layer.setAssets([icebergAsset(), tiles])
+        await layer.setShowQueries(false)
+
+        await layer.setIcebergView({ where: '"id" > 1' })
+        expect(map.fitBounds).not.toHaveBeenCalled()
+
+        await layer.setShowQueries(true)
+        expect(map.fitBounds).toHaveBeenCalledTimes(1)
+      })
+
+      it('does not zoom to the old rows of a read that ends after the query changed', async () => {
+        let releaseFirst
+        const first = new Promise(resolve => { releaseFirst = resolve })
+        injectIcebergDeps(layer, (url, options) => (options.where ? rows([[5, 6], [7, 8]]) : first))
+        const addSource = map.addSource.bind(map)
+        map.addSource = (id, spec) => addSource(id, { ...spec, setData: vi.fn() })
+
+        const drawing = layer.setAssets([icebergAsset()])
+        await tick()
+        await layer.setIcebergView({ where: '"id" > 1' })
+        releaseFirst(rows([[0, 0]]))
+        await drawing
+        await tick()
+        await tick()
+
+        expect(fittedBounds()).toEqual([[[5, 6], [7, 8]]])
+      })
+
+      it('fits a result that spans the world to its bounds, not to the overview zoom', async () => {
+        map.cameraForBounds = vi.fn(() => ({ center: [0, 0], zoom: 1 }))
+        map.jumpTo = vi.fn()
+        layer._loadParquetDeps = async () => ({ loadGeoJsonFromParquet: async () => rows([[-160, 0], [160, 10]]) })
+        await layer.setAssets([parquetAsset(), tiles])
+
+        await layer.setParquetQuery(conditions)
+
+        expect(fittedBounds()).toEqual([[[-160, 0], [160, 10]]])
+        expect(map.jumpTo).not.toHaveBeenCalled()
+      })
+
+      it('keeps the camera when a rerun fails and the map draws the old result again', async () => {
+        layer._loadParquetDeps = async () => ({ loadGeoJsonFromParquet: async () => rows([[1, 2]]) })
+        await layer.setAssets([parquetAsset(), tiles])
+        await layer.setParquetQuery(conditions)
+        expect(map.fitBounds).toHaveBeenCalledTimes(1)
+
+        layer.clearForQuery()
+        await layer.restoreAfterQuery()
+
+        expect(map.sources.has('stac-parquet-0')).toBe(true)
+        expect(map.fitBounds).toHaveBeenCalledTimes(1)
+      })
+
+      it('zooms to the page that the reader moved to while the first query read was pending', async () => {
+        let releaseFirst
+        const first = new Promise(resolve => { releaseFirst = resolve })
+        injectIcebergDeps(layer, (url, options) => (options.offset ? rows([[50, 60], [51, 61]]) : first))
+        const addSource = map.addSource.bind(map)
+        map.addSource = (id, spec) => addSource(id, { ...spec, setData: vi.fn() })
+        await layer.setAssets([icebergAsset(), tiles])
+
+        const drawing = layer.setIcebergView({ where: '"id" > 1' })
+        await tick()
+        await layer.setIcebergView({ where: '"id" > 1', offset: 1000 })
+        releaseFirst(rows([[0, 0]]))
+        await drawing
+        await tick()
+        await tick()
+
+        expect(fittedBounds()).toEqual([[[50, 60], [51, 61]]])
+      })
+
+      it('does not zoom to the old result that a basemap switch draws while a rerun reads', async () => {
+        layer._loadParquetDeps = async () => ({ loadGeoJsonFromParquet: async () => rows([[1, 2]]) })
+        await layer.setAssets([parquetAsset(), tiles])
+        await layer.setParquetQuery(conditions)
+        expect(map.fitBounds).toHaveBeenCalledTimes(1)
+
+        layer.clearForQuery()
+        await layer.readdAfterStyleChange()
+        expect(map.sources.has('stac-parquet-0')).toBe(true)
+        expect(map.fitBounds).toHaveBeenCalledTimes(1)
+
+        await layer.restoreAfterQuery()
+        expect(map.fitBounds).toHaveBeenCalledTimes(1)
+      })
+
+      it('zooms to the result of a rerun that ends after a basemap switch', async () => {
+        layer._loadParquetDeps = async () => ({ loadGeoJsonFromParquet: async () => rows([[1, 2]]) })
+        await layer.setAssets([parquetAsset(), tiles])
+        await layer.setParquetQuery(conditions)
+
+        layer.clearForQuery()
+        await layer.readdAfterStyleChange()
+        await layer.setParquetQuery(conditions)
+
+        expect(map.fitBounds).toHaveBeenCalledTimes(2)
+      })
+
+      it('does not zoom without a query, or for a result with no geometry', async () => {
+        injectIcebergDeps(layer, (url, options) => (options.where ? rows([]) : rows([[1, 2]])))
+        await layer.setAssets([icebergAsset()])
+        map.sources.get('stac-iceberg-0').setData = vi.fn()
+
+        await layer.setIcebergView({ where: '"id" > 1' })
+
+        expect(map.fitBounds).not.toHaveBeenCalled()
+      })
+    })
+
     it('prefers tiles over Iceberg and never loads the table', async () => {
       const iceberg = injectIcebergDeps(layer, () => ok())
       await layer.setAssets([
@@ -3430,5 +3603,25 @@ describe('StacMapLayer', () => {
       expect(styled.source).toBe('stac-tile-0')
       expect(styled['source-layer']).toBe('fields')
     })
+  })
+})
+
+describe('featureCollectionBbox', () => {
+  const feature = geometry => ({ type: 'Feature', geometry, properties: {} })
+
+  it('spans every coordinate of every geometry', () => {
+    expect(featureCollectionBbox({
+      type: 'FeatureCollection',
+      features: [
+        feature({ type: 'Point', coordinates: [10, 20] }),
+        feature({ type: 'Polygon', coordinates: [[[-5, 0], [0, 30], [2, -1], [-5, 0]]] }),
+        feature({ type: 'GeometryCollection', geometries: [{ type: 'Point', coordinates: [11, 3] }] }),
+      ],
+    })).toEqual([-5, -1, 11, 30])
+  })
+
+  it('returns null when no feature has a coordinate', () => {
+    expect(featureCollectionBbox({ type: 'FeatureCollection', features: [feature(null)] })).toBeNull()
+    expect(featureCollectionBbox(null)).toBeNull()
   })
 })
