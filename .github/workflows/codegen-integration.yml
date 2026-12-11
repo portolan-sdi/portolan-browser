@@ -14,7 +14,17 @@ on:
 jobs:
   codegen-integration:
     name: Run generated code (${{ matrix.language }})
-    runs-on: ubuntu-latest
+    # Only the rust cell runs long enough to gain from RunsOn.
+    runs-on: >-
+      ${{
+        matrix.language == 'rust'
+        && vars.RUNSON_ENABLED == 'true'
+        && (!github.event.pull_request
+            || github.event.pull_request.head.repo.full_name
+               == github.repository)
+        && format('runs-on={0}/runner=4cpu-linux-x64', github.run_id)
+        || 'ubuntu-latest'
+      }}
     timeout-minutes: 15
     strategy:
       fail-fast: false
