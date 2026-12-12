@@ -7,24 +7,24 @@ allowBuilds:
 
 # Upstream pins rollup: 4.63.0 breaks tree-shaking (radiantearth/stac-browser#1002)
 overrides:
-  rollup: 4.62.5
+  rollup: 4.70.1
   # pnpm resolves these transitive peers of the @developmentseed packages to
   # 9.3.3, which mixes two deck.gl minors in one layer graph. The app runs
   # @deck.gl/core 9.4.1, and the raster layers import TileLayer from
   # geo-layers, so every deck.gl package must sit on the same minor.
-  '@deck.gl/geo-layers': 9.4.1
-  '@deck.gl/mesh-layers': 9.4.1
-  '@deck.gl/extensions': 9.4.1
+  '@deck.gl/geo-layers': 9.4.2
+  '@deck.gl/mesh-layers': 9.4.2
+  '@deck.gl/extensions': 9.4.2
   # @codemirror/view 6.44.0-6.44.2 corrupts typed text in Chrome. After
   # select-all over several lines, typing leaves an empty last line, and
   # a second select-all and retype adds a stray "}". The JSON editor then
   # holds invalid JSON. tests/e2e/management.spec.js catches it. Remove
   # this cap when a 6.44+ release passes those tests.
-  '@codemirror/view': ~6.43.15
+  '@codemirror/view': ~6.44.0
   # Security overrides for transitive packages whose parents pin a vulnerable
   # range, so lock-file maintenance alone cannot fix them.
   # @loaders.gl/compression pins fflate 0.7.4 (GHSA alert fixed in 0.7.5).
-  'fflate@>=0.7.0 <0.7.5': 0.7.5
+  'fflate@>=0.7.0 <0.7.5': 0.8.4
   # remark-cli (unified-engine), js-beautify and @npmcli use glob 10 and
   # minimatch 9. All advisory fixes are in glob 14.0.6 and minimatch 11.0.8.
   # Dev tools only.
