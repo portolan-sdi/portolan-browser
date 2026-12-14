@@ -7,6 +7,12 @@ import {
   loadVectorTilejson,
   tilejsonLayerNames,
   markTileServerUnusable,
+  resolveRasterTileset,
+  rasterTilejsonUrl,
+  loadRasterTilejson,
+  rasterPreset,
+  rasterSourceSpec,
+  RASTER_NOTICE_ZOOM_IN,
 } from '../../utils/tileServer.js';
 import {
   resolveRenders, makeRenderTileLoader, renderFromClassification,
@@ -60,7 +66,10 @@ import {
   isCogAsset,
   isPmtilesAsset,
   isXyzVectorAsset,
+  isXyzRasterAsset,
   isTileJsonAsset,
+  serverRasterTileset,
+  hasServerRaster,
 } from '../../utils/mapAssets.js';
 
 const sharedCache = new SharedPromiseCache(300);
@@ -107,6 +116,23 @@ const SELF_CONTAINED_SOURCE_TYPES = ['raster', 'raster-dem', 'image', 'video'];
 // exists so the field dimension of the cache key cannot accumulate a copy per
 // style the user tries.
 const PARQUET_CACHE_MAX = 3;
+
+// How many source URLs one draw asks the tile server's raster index about.
+// Each href lands in its own shard of the index, so this is a request budget,
+// not a layer cap. A collection's overview, its item mirror and a handful of
+// bands fit inside it.
+const RASTER_LOOKUP_CAP = 8;
+
+// The STAC-GeoParquet copy of a collection's items. It is the key the service
+// uses for a mosaic of the whole collection, because a mosaic is rendered
+// from the mirror rather than from any one asset. `hasRole` is stac-js';
+// the plain `roles` array covers an asset that is not a stac-js object.
+function isCollectionMirrorAsset(asset) {
+  if (!asset) {return false;}
+  const roles = Array.isArray(asset.roles) ? asset.roles : [];
+  const mirror = asset.hasRole?.('collection-mirror') || roles.includes('collection-mirror');
+  return Boolean(mirror) && isLoadableParquetAsset(asset);
+}
 
 // GeoParquet asset hrefs come straight from untrusted STAC metadata and are
 // downloaded whole, so only http(s) is allowed — a `data:` URL would inline
@@ -258,6 +284,28 @@ function preferredTileAssets(assets) {
   return assets.filter(isPmtilesAsset);
 }
 
+// The raster tilesets to draw, as `{ asset, record }` pairs. `record` is the
+// rendering the service resolved for the asset — its record, the preset, and
+// the raster TileJSON — or null where the asset itself names an XYZ raster
+// template, a publisher's own endpoint, which wins over the service exactly
+// as its vector endpoint does.
+//
+// `serverRasters` is href -> rendering, as _resolveServerRasters resolved it.
+// An asset that is in it is drawn by the service and not decoded in the
+// browser (see hasServerRaster); a mosaic keyed by the collection's item
+// mirror draws as well, and replaces nothing, because the overview COG beside
+// it is the low-zoom tier of the same ladder rather than a second copy of it.
+function preferredRasterTileAssets(assets, serverRasters) {
+  const declared = assets.filter(isXyzRasterAsset).map(asset => ({ asset, record: null }));
+  const served = serverRasters
+    ? assets
+      .filter(asset => !isXyzRasterAsset(asset))
+      .map(asset => ({ asset, record: serverRasterTileset(asset, serverRasters) }))
+      .filter(entry => entry.record)
+    : [];
+  return [...declared, ...served];
+}
+
 // The assets whose URL is `target`, or all of them when none matches.
 function onlyTarget(assets, target, urlOf) {
   if (!target) {return assets;}
@@ -283,32 +331,40 @@ function onlyTarget(assets, target, urlOf) {
 // the map draws that asset and no other, so the map and the preview show the
 // same data. A GeoParquet query on a file that no asset names, such as one
 // partition of a `partition:glob`, draws that file directly.
-function preferredVisualAssets(assets, query = {}) {
+// `serverRasters` adds the raster channel: href -> the tile server's raster
+// record. Raster tiles rank with the vector tiles rather than against them —
+// the two draw different data — and they suppress a client-side read of the
+// same collection for the reason the tiles do: a server-rendered picture of
+// the whole collection shows more than a capped read of one file can.
+function preferredVisualAssets(assets, query = {}, serverRasters = null) {
   const { format = null, icebergTarget = null, parquetTarget = null } = query;
   const icebergs = () => onlyTarget(assets.filter(isLoadableIcebergAsset), icebergTarget, icebergMetadataUrl);
   const parquets = () => onlyTarget(assets.filter(isLoadableParquetAsset), parquetTarget, fetchableAssetHref);
+  const none = { tileAssets: [], rasterTileAssets: [], icebergAssets: [], parquetAssets: [] };
   if (format === 'iceberg') {
     const icebergAssets = icebergs();
-    if (icebergAssets.length > 0) {return { tileAssets: [], icebergAssets, parquetAssets: [] };}
+    if (icebergAssets.length > 0) {return { ...none, icebergAssets };}
   } else if (format === 'parquet') {
     let parquetAssets = parquets();
     const named = parquetAssets.some(asset => fetchableAssetHref(asset) === parquetTarget);
     if (!named && parquetTarget && isHttpHref(parquetTarget)) {
       parquetAssets = [{ href: parquetTarget, type: 'application/vnd.apache.parquet', roles: ['data'] }];
     }
-    if (parquetAssets.length > 0) {return { tileAssets: [], icebergAssets: [], parquetAssets };}
+    if (parquetAssets.length > 0) {return { ...none, parquetAssets };}
   }
   const tileAssets = preferredTileAssets(assets);
-  const icebergAssets = tileAssets.length > 0 ? [] : icebergs();
+  const rasterTileAssets = preferredRasterTileAssets(assets, serverRasters);
+  const drawsTiles = tileAssets.length > 0 || rasterTileAssets.length > 0;
+  const icebergAssets = drawsTiles ? [] : icebergs();
   // isLoadableParquetAsset, not isParquetAsset: the direct renderer downloads
   // one file, so a glob asset stays off the map and in the table preview.
-  const parquetAssets = tileAssets.length > 0 || icebergAssets.length > 0 ? [] : parquets();
-  return { tileAssets, icebergAssets, parquetAssets };
+  const parquetAssets = drawsTiles || icebergAssets.length > 0 ? [] : parquets();
+  return { tileAssets, rasterTileAssets, icebergAssets, parquetAssets };
 }
 
 // What a selection draws, so a layer can tell whether a query changes it.
-function renderKind({ tileAssets, icebergAssets, parquetAssets }) {
-  if (tileAssets.length > 0) {return 'tiles';}
+function renderKind({ tileAssets, rasterTileAssets = [], icebergAssets, parquetAssets }) {
+  if (tileAssets.length > 0 || rasterTileAssets.length > 0) {return 'tiles';}
   if (icebergAssets.length > 0) {return 'iceberg';}
   return parquetAssets.length > 0 ? 'parquet' : 'none';
 }
@@ -347,6 +403,19 @@ export default class StacMapLayer {
     this._zarrHeld = [];
     this._zarrZoomHandler = null;
     this._zarrZoomNoticeShown = false;
+    // The same hold for a server-rendered raster tileset, which draws nothing
+    // below its TileJSON's `minzoom`. See _noticeRasterZoom. This is the seam
+    // the seamless raster layer takes over: it will switch tiers at that zoom
+    // instead of reporting it, once the @cngeo layer lands.
+    this._rasterHeld = [];
+    this._rasterZoomHandler = null;
+    this._rasterZoomNoticeShown = false;
+    // Source href -> the tile server's raster record for it, for the assets
+    // this layer has resolved. `_serverRasterProbes` is the one probe per
+    // href, resolved or not, so a redraw re-reads nothing: whether the service
+    // renders an asset is a fact about the asset, not about this draw.
+    this._serverRasters = {};
+    this._serverRasterProbes = new Map();
     this._assetsSig = null;
     this._deckOverlay = null;
     this._overlayLayerIds = [];
@@ -524,11 +593,22 @@ export default class StacMapLayer {
 
   async autoLoadVisualAssets(stac) {
     if (!stac || typeof stac.getAssets !== 'function') {return;}
-    const { tileAssets, icebergAssets, parquetAssets } = preferredVisualAssets(stac.getAssets(), this._query());
-    const visualAssets = [tileAssets, icebergAssets, parquetAssets].find(list => list.length > 0) ?? [];
+    const assets = stac.getAssets();
+    // `stac` rather than `this.stac`: this call chooses the assets of the STAC
+    // object it was handed, which on a navigation is not yet the one the layer
+    // holds. See _rasterLookupCandidates.
+    const pendingRasters = this._pendingServerRasters(assets, stac);
+    const serverRasters = pendingRasters ? await pendingRasters : this._serverRasters;
+    const { tileAssets, rasterTileAssets, icebergAssets, parquetAssets } =
+      preferredVisualAssets(assets, this._query(), serverRasters);
+    // Tiles and raster tiles draw together: a vector tileset and a mosaic of
+    // the same collection are different data, so one does not stand in for
+    // the other. setAssets ranks the list again and reaches the same answer.
+    const tiles = [...tileAssets, ...rasterTileAssets.map(entry => entry.asset)];
+    const visualAssets = [tiles, icebergAssets, parquetAssets].find(list => list.length > 0) ?? [];
     if (visualAssets.length > 0) {
       this._autoStac = stac;
-      await this.setAssets(visualAssets, { auto: true });
+      await this.setAssets(visualAssets, { auto: true, stac });
     }
   }
 
@@ -602,7 +682,12 @@ export default class StacMapLayer {
     });
   }
 
-  async setAssets(assets, { auto = false } = {}) {
+  // `stac` names the STAC object the assets were chosen from, for a caller
+  // that holds one this layer has not been given yet. Only the raster probe
+  // reads it, and only to widen its batch to the right collection — see
+  // _rasterLookupCandidates. Every other caller leaves it out and gets
+  // `this.stac`.
+  async setAssets(assets, { auto = false, stac = null } = {}) {
     // A caller that names the assets ends the automatic choice of them.
     if (!auto) {this._autoStac = null;}
     this._clearedForQuery = false;
@@ -640,11 +725,21 @@ export default class StacMapLayer {
     // tile or Iceberg asset exists. At most one of the two lists is non-empty,
     // so one call handles whichever applies. A single call also keeps the
     // in-flight bookkeeping in one place: an empty list aborts every read.
-    const preferred = preferredVisualAssets(assets, this._query());
-    const { tileAssets, icebergAssets, parquetAssets } = preferred;
+    //
+    // The raster branch of the tile server's lookup is read first, because the
+    // ranking depends on it: an asset the service renders is drawn from its
+    // tiles instead of being decoded here. The read is one small shard per
+    // href, shared with the vector branch and memoised per href, so a redraw
+    // pays nothing for it.
+    const pendingRasters = this._pendingServerRasters(assets, stac ?? this.stac);
+    const serverRasters = pendingRasters ? await pendingRasters : this._serverRasters;
+    if (epoch !== this._overlayEpoch) {return;}
+    const preferred = preferredVisualAssets(assets, this._query(), serverRasters);
+    const { tileAssets, rasterTileAssets, icebergAssets, parquetAssets } = preferred;
     this._renderedKind = renderKind(preferred);
     await this._addTileAssets(tileAssets, epoch);
     if (epoch !== this._overlayEpoch) {return;}
+    this._addRasterTileAssets(rasterTileAssets);
     const parquetLoaded = icebergAssets.length > 0
       ? await this._addParquetAssets(icebergAssets, epoch, 'iceberg')
       : await this._addParquetAssets(parquetAssets, epoch);
@@ -1075,7 +1170,7 @@ export default class StacMapLayer {
   async _onQueryChanged(format, { retarget = false } = {}) {
     const candidates = this._autoStac?.getAssets?.() ?? this.assets;
     if (!candidates?.length) {return;}
-    const next = renderKind(preferredVisualAssets(candidates, this._query()));
+    const next = renderKind(preferredVisualAssets(candidates, this._query(), this._serverRasters));
     // A GeoParquet read has no in-place refresh, so its query redraws. So does a
     // map that clearForQuery emptied.
     // So does a draw of another table or file than the one on the map.
@@ -1590,13 +1685,229 @@ export default class StacMapLayer {
     this._trackOverlayLayer(sourceId, layerId);
   }
 
+  // The source URLs the tile server's raster index might hold for this draw:
+  // every COG and Zarr asset of the item or collection, which the index keys
+  // by its own href, and the collection's item mirror, which is the key of a
+  // mosaic of the whole collection.
+  //
+  // Capped, because each href is a separate shard of the index: a scene with
+  // thirteen bands would otherwise cost thirteen reads to learn what one of
+  // them answers.
+  //
+  // The item mirror is taken first, whatever the declaration order, and the
+  // cap then bounds what follows it. A mosaic is the one record that covers
+  // every item of the collection, so losing it costs the whole collection its
+  // tiles, while losing the thirteenth band costs that band a decode. A
+  // collection has one mirror, so this reserves one read of the budget.
+  //
+  // `stac` is passed in rather than read off `this`, because the caller may be
+  // choosing assets for a STAC object this layer has not been given yet. The
+  // previous item's assets would otherwise widen the batch and spend the
+  // budget on hrefs this draw never looks at.
+  _rasterLookupCandidates(assets, stac = this.stac) {
+    const all = typeof stac?.getAssets === 'function' ? stac.getAssets() : [];
+    const pool = [...(assets || []), ...all];
+    const hrefs = [];
+    const seen = new Set();
+    const take = asset => {
+      const href = assetHref(asset);
+      if (!href || seen.has(href)) {return;}
+      seen.add(href);
+      hrefs.push(href);
+    };
+    for (const asset of pool) {
+      if (isCollectionMirrorAsset(asset)) {take(asset);}
+    }
+    for (const asset of pool) {
+      if (hrefs.length >= RASTER_LOOKUP_CAP) {break;}
+      if (isCogAsset(asset) || isZarrAsset(asset)) {take(asset);}
+    }
+    return hrefs;
+  }
+
+  // The raster-index read this draw needs, or null when it needs none — the
+  // service is switched off, or the assets hold nothing it could render.
+  //
+  // Null rather than a resolved promise, because the caller must not await
+  // what it does not need: a draw that waits even one microtask before it
+  // starts reading changes where an interleaved page change lands, and the
+  // Iceberg and GeoParquet paths are written around that ordering.
+  _pendingServerRasters(assets, stac = this.stac) {
+    if (!this.options.tileServerUrl) {return null;}
+    const hrefs = this._rasterLookupCandidates(assets, stac);
+    return hrefs.length > 0 ? this._resolveServerRasters(hrefs) : null;
+  }
+
+  // Resolve the raster branch of the lookup for those URLs, and return the
+  // href -> rendering map the ranking reads. Always a map, never null: a
+  // service that is switched off, or that holds no raster record, is the same
+  // answer as far as the ranking is concerned.
+  async _resolveServerRasters(hrefs) {
+    const baseUrl = this.options.tileServerUrl;
+    if (!baseUrl) {return this._serverRasters;}
+    await Promise.all(hrefs.map(async href => {
+      if (!this._serverRasterProbes.has(href)) {
+        this._serverRasterProbes.set(
+          href,
+          this._probeServerRaster(baseUrl, href).catch(err => {
+            console.warn('Tile server raster lookup failed', href, err);
+            return null;
+          }),
+        );
+      }
+      const rendering = await this._serverRasterProbes.get(href);
+      if (rendering) {this._serverRasters[href] = rendering;}
+    }));
+    return this._serverRasters;
+  }
+
+  // One source URL resolved all the way to tiles the map can draw: a record
+  // from the lookup, a preset of that record, and the raster TileJSON of that
+  // preset. Null unless all three hold.
+  //
+  // The TileJSON is read here, before the ranking, and not when the source is
+  // added, so that the ranking cannot suppress a client-side decode in favour
+  // of tiles that then fail to materialise. The vector path can commit early
+  // and fall back later because a tile error tells it to; a raster tileset
+  // answers a tile outside its coverage with a miss by design, so there is no
+  // such signal to fall back on, and the check has to come first.
+  //
+  // `options.rasterPreset` is a seam, not a configuration option: nothing
+  // wires it from config.js today. The render picker (#135) and the seamless
+  // raster layer are what will set it, and until then the record's first
+  // preset is what draws.
+  async _probeServerRaster(baseUrl, href) {
+    const record = await resolveRasterTileset(baseUrl, href);
+    const preset = rasterPreset(record, this.options.rasterPreset ?? null);
+    if (!record || !preset) {
+      return null;
+    }
+
+    const url = rasterTilejsonUrl(baseUrl, record.id, preset);
+    const fields = await loadRasterTilejson(url);
+    if (!fields) {
+      return null;
+    }
+
+    // The document names the source it was rendered from, as the vector
+    // TileJSON does. The service guarantees that this field equals the key the
+    // record sits under in `by_raster_href`, whatever the kind: the asset href
+    // for a single dataset, and the item-mirror URL for a mosaic
+    // (tiles.portolan-sdi.org#47). `href` is that key, so one check covers
+    // every kind.
+    //
+    // A document that names no source at all is refused too, and that is the
+    // whole of the rule: these tiles replace a decode of the publisher's own
+    // file, so the only thing that ties them to that file is this field. An
+    // absent field is an unverified claim, not a weaker one. A server that
+    // does not set it serves no raster tiles here, and docs/options.md states
+    // the field as a requirement for a self-hosted server. There is no option
+    // to accept an unnamed source: a silent one would draw the wrong pixels
+    // over a collection and say nothing.
+    if (fields.source !== href) {
+      console.warn(
+        fields.source
+          ? 'Tile server raster tileset reports a different source'
+          : 'Tile server raster tileset names no source',
+        url, fields.source ?? null,
+      );
+      return null;
+    }
+
+    return { ...record, preset, fields };
+  }
+
+  // Draw the raster tilesets of this selection: one MapLibre raster source
+  // each, from the raster TileJSON the probe already read, or from the asset's
+  // own XYZ template where the publisher ships one.
+  //
+  // Nothing is fetched here, so nothing can be superseded mid-flight and this
+  // needs no epoch check. The source ids are their own series, so a collection
+  // can carry vector tiles and raster tiles at once without the two colliding.
+  _addRasterTileAssets(entries) {
+    for (let i = 0; i < entries.length; i++) {
+      const { asset, record } = entries[i];
+      const href = assetHref(asset);
+      const sourceId = `stac-raster-${i}`;
+
+      this._overlayAssetMeta.push({
+        title: asset.title || asset.getKey?.() || asset.key || `Raster tiles ${i + 1}`,
+        sourceId,
+        key: href,
+        tile: true,
+      });
+
+      try {
+        // A publisher's own tile endpoint carries no document, so its zoom
+        // range is whatever the asset declares.
+        const fields = record ? record.fields : {
+          tiles: [href],
+          tileSize: typeof asset.tileSize === 'number' ? asset.tileSize : 256,
+          ...(typeof asset.minzoom === 'number' ? { minzoom: asset.minzoom } : {}),
+          ...(typeof asset.maxzoom === 'number' ? { maxzoom: asset.maxzoom } : {}),
+        };
+        this._addXyzRasterSource(fields, sourceId, href);
+      } catch (err) {
+        console.warn('Failed to add raster tile asset', href, err);
+      }
+    }
+  }
+
+  // A MapLibre raster source for server-rendered XYZ tiles, modeled on
+  // _addRasterPmtiles: one raster source, one raster layer, both tracked as an
+  // overlay so the layer control can switch them.
+  //
+  // `fields` is a raster TileJSON as tileServer normalised it. Its zoom range
+  // is carried through to the source: below `minzoom` MapLibre draws nothing,
+  // which _noticeRasterZoom then reports, and above `maxzoom` it overzooms the
+  // last level it has, which is what a mosaic's GSD-derived maximum means.
+  //
+  // Unlike the vector path, these sources are not watched for tile errors.
+  // A raster tileset answers a tile outside its coverage with a miss by
+  // design, and falling back to a client-side decode of the whole collection
+  // on one such miss would trade a working map for a slow one.
+  _addXyzRasterSource(fields, sourceId, href = null) {
+    const spec = rasterSourceSpec(fields);
+    if (!spec) {
+      return false;
+    }
+
+    this._addOverlaySource(sourceId, spec);
+    if (href) {this._sourceArchiveHref[sourceId] = href;}
+
+    const layerId = `${sourceId}-raster`;
+    this._addLayerBelowLabels({
+      id: layerId,
+      type: 'raster',
+      source: sourceId,
+    });
+    this._trackOverlayLayer(sourceId, layerId);
+
+    if (typeof spec.minzoom === 'number' && spec.minzoom > 0) {
+      this._rasterHeld.push({ sourceId, minZoom: spec.minzoom });
+    }
+    this._noticeRasterZoom();
+    return true;
+  }
+
   // All COG assets of the current item — the full set the layer picker draws
   // from, independent of which one is selected/active.
+  //
+  // A COG the tile server renders is left out: its pixels are on the map
+  // already, as tiles, and decoding the same file here would draw a second
+  // copy of one dataset. See hasServerRaster for why that ranking is the way
+  // round it is.
+  //
+  // The probe this reads is settled by then, and nothing has to re-run the
+  // picker when one resolves: `_cogList` is built in _addCogAssets alone, and
+  // setAssets awaits every probe of the draw before it reaches that stage. The
+  // layer control holds no copy of its own either — it rebuilds the list from
+  // getAssetOverlays each time the user opens it. A test pins both facts.
   _collectCogAssets() {
     const all = typeof this.stac?.getAssets === 'function'
       ? this.stac.getAssets()
       : (this.assets || []);
-    return all.filter(isCogAsset);
+    return all.filter(asset => isCogAsset(asset) && !hasServerRaster(asset, this._serverRasters));
   }
 
   // Zarr assets of the current item that the browser can read. An `s3://`
@@ -1610,7 +1921,10 @@ export default class StacMapLayer {
       : (this.assets || []);
     return all.filter(a => {
       const url = fetchableAssetHref(a);
-      return isZarrAsset(a) && url !== null && isHttpZarrHref(url);
+      // A store the tile server renders is left out for the reason a rendered
+      // COG is: the tiles already show it. See _collectCogAssets.
+      return isZarrAsset(a) && url !== null && isHttpZarrHref(url)
+        && !hasServerRaster(a, this._serverRasters);
     });
   }
 
@@ -2092,7 +2406,63 @@ export default class StacMapLayer {
     this._activeNotice = notice ?? null;
     this._zarrRefusalShown = false;
     this._zarrZoomNoticeShown = false;
+    this._rasterZoomNoticeShown = false;
     this.options.onVectorNotice?.(notice ?? null);
+  }
+
+  // The same hold, for a raster tileset the service holds back from low zooms.
+  //
+  // A raster source draws nothing below its `minzoom` — a mosaic whose tiles
+  // start at z8 is blank at z4 — and a blank map under a layer that is
+  // switched on reads as a bug. So the message follows the viewport exactly as
+  // the Zarr one does: the held sources are kept and re-checked on every zoom,
+  // and the notice clears itself once the data draws.
+  //
+  // This is deliberately a report, not a switch. Choosing another tier at that
+  // zoom — an overview COG below the mosaic, item COGs above it — is the
+  // seamless raster layer's job (cng-map-widgets#19), and it will replace this
+  // notice with the tier it draws instead.
+  _noticeRasterZoom() {
+    if (this._rasterHeld.length === 0) {
+      this._clearRasterZoomNotice();
+      return;
+    }
+    if (!this._rasterZoomHandler && typeof this.map?.on === 'function') {
+      this._rasterZoomHandler = () => this._applyRasterZoomNotice();
+      this.map.on('zoomend', this._rasterZoomHandler);
+    }
+    this._applyRasterZoomNotice();
+  }
+
+  // Take down a raster zoom notice this layer put up, and only that one — the
+  // flag is what says the notice on screen is ours. See _clearZarrZoomNotice.
+  _clearRasterZoomNotice() {
+    if (!this._rasterZoomNoticeShown) {return;}
+    this._rasterZoomNoticeShown = false;
+    this._postNotice(null);
+  }
+
+  _applyRasterZoomNotice() {
+    const zoom = this.map?.getZoom?.();
+    if (typeof zoom !== 'number') {return;}
+    // With nothing held back there is no notice of ours to put up or take
+    // down, and clearing here would wipe another format's. _noticeRasterZoom
+    // owns the clearing, as it does on the Zarr path.
+    if (!this._rasterHeld?.length) {return;}
+    const held = this._rasterHeld.find(entry => entry.minZoom > zoom);
+    if (!held) {
+      this._clearRasterZoomNotice();
+      return;
+    }
+    // Another format's message holds the slot. This notice re-posts on every
+    // zoom, so it waits rather than replacing one that does not.
+    if (this._activeNotice && this._activeNotice.format !== 'raster') {return;}
+    this._postNotice({
+      format: 'raster',
+      reason: RASTER_NOTICE_ZOOM_IN,
+      minZoom: held.minZoom,
+    });
+    this._rasterZoomNoticeShown = true;
   }
 
   _applyZarrZoomNotice() {
@@ -2244,6 +2614,10 @@ export default class StacMapLayer {
     if (this._zarrZoomHandler) {
       try { this.map?.off?.('zoomend', this._zarrZoomHandler); } catch { /* map already gone */ }
       this._zarrZoomHandler = null;
+    }
+    if (this._rasterZoomHandler) {
+      try { this.map?.off?.('zoomend', this._rasterZoomHandler); } catch { /* map already gone */ }
+      this._rasterZoomHandler = null;
     }
     if (this._tileServerErrorHandler) {
       try { this.map?.off?.('error', this._tileServerErrorHandler); } catch { /* map already gone */ }
@@ -2494,6 +2868,12 @@ export default class StacMapLayer {
     // tile-server path and the direct PMTiles path.
     this._sourceArchiveHref = {};
     this._tileServerSourceIds.clear();
+    // The raster sources are gone with them, so nothing is held back below its
+    // minimum zoom any more, and no raster zoom notice of ours is on screen.
+    // Leaving the flag set would have the next zoomend clear a notice that by
+    // then belongs to another format. See _applyRasterZoomNotice.
+    this._rasterHeld = [];
+    this._rasterZoomNoticeShown = false;
   }
 
   _clearOverlayLayers() {

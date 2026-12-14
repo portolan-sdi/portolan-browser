@@ -49,6 +49,7 @@ import {
   ZARR_NOTICE_CHUNK_SHAPE, ZARR_NOTICE_CODEC, ZARR_NOTICE_CRS, ZARR_NOTICE_NO_GEO,
   ZARR_NOTICE_ORDER, ZARR_NOTICE_ZOOM_IN,
 } from '../utils/zarrLayers.js';
+import { RASTER_NOTICE_ZOOM_IN } from '../utils/tileServer.js';
 import { createLonLatTransform, ensureCrsDefinition } from '../utils/crs.js';
 import proj4 from 'proj4';
 
@@ -134,6 +135,9 @@ export default {
     vectorNoticeText() {
       if (!this.vectorNotice) {return null;}
       if (this.vectorNotice.format === 'zarr') {return this.zarrNoticeText;}
+      if (this.vectorNotice.reason === RASTER_NOTICE_ZOOM_IN) {
+        return this.$t('mapping.raster.zoomIn', { zoom: this.vectorNotice.minZoom });
+      }
       if (this.vectorNotice.reason === VECTOR_NOTICE_TILE_SERVER) {
         return this.$t('mapping.vectorFallback.tileServer');
       }
