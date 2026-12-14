@@ -536,7 +536,7 @@ than the whole index. The browser reads the whole `/lookup.json` document
 instead where it cannot compute the prefix. A page served over plain HTTP is
 such a case, because the Web Crypto digest needs a secure context.
 
-The same shard holds the vector index under `by_href` and the raster index
+The same shard contains the vector index under `by_href` and the raster index
 under `by_raster_href`. A shard without a raster index is a server without the
 raster branch. The browser takes that as the answer, because the whole document
 lacks the raster index for the same reason.
@@ -560,7 +560,7 @@ The server must serve the same routes as `tiles.portolan-sdi.org`:
 map for one shard, and `/vector/{tileset}/tilejson.json`. A server without
 the shard route still works, because the browser then reads `/lookup.json`.
 
-To serve raster tiles it must also hold a `by_raster_href` map in those same
+To serve raster tiles it must also include a `by_raster_href` map in those same
 documents, and serve `/raster/{tileset}/{preset}/tilejson.json` for every
 preset the map names. Each record of that map is
 `{ "id": ..., "kind": "cog" | "cog-mosaic" | "zarr", "presets": [...] }`. The
