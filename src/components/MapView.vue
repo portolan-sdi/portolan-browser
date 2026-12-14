@@ -167,6 +167,10 @@ export default {
     noTilesText() {
       const notice = this.vectorNotice;
       const count = notice.count.toLocaleString(this.$i18n.locale);
+      // A table of scene footprints is not a dataset that PMTiles would show
+      // better: the pictures the reader is after are in the items, and the
+      // publisher is asked for a mosaic rather than for raster PMTiles.
+      if (notice.imagery) {return this.$t('mapping.noTiles.imagery', { count });}
       if (notice.format !== 'iceberg') {return this.$t('mapping.noTiles.geoparquet', { count });}
       if (notice.offset > 0) {
         return this.$t('mapping.noTiles.icebergPage', {

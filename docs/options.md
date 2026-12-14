@@ -528,6 +528,11 @@ A mosaic is the exception to that replacement. It renders a whole collection,
 and the index keys it by the collection's item mirror instead of by one asset.
 It draws beside the collection's own overview rather than in place of it.
 
+The browser reads that mirror from the role `collection-mirror` first, and then
+from the keys `geoparquet-items`, `items` and `quads` or the role `stac-items`.
+The server resolves it the same way. Real catalogs do key their mirror correctly
+while they role it wrongly.
+
 The browser resolves a collection's source URL to a tileset through the
 server's href index. It reads one shard of that index, at
 `/lookup/{prefix}.json`. The prefix is the first 2 hex characters of the

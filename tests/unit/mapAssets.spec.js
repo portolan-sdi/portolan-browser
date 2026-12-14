@@ -2,6 +2,7 @@ import { describe, it, expect } from 'vitest'
 import {
   isMapRenderableAsset,
   isXyzRasterAsset,
+  isImageryCollection,
   serverRasterTileset,
   hasServerRaster,
 } from '../../src/utils/mapAssets.js'
@@ -98,5 +99,34 @@ describe('server-rendered rasters', () => {
   it('does not replace a decode with no record at all', () => {
     expect(hasServerRaster(cog, {})).toBe(false)
     expect(hasServerRaster(cog, null)).toBe(false)
+  })
+})
+
+// Whether what the map draws from a collection's mirror is an index of
+// pictures rather than a set of features. The no-tiles warning asks a vector
+// collection for tiles, and must ask an imagery collection for nothing of the
+// sort (publisher policy is against raster PMTiles).
+describe('isImageryCollection', () => {
+  const cog = 'image/tiff; application=geotiff; profile=cloud-optimized'
+
+  it('reads a collection whose items declare a COG as imagery', () => {
+    expect(isImageryCollection({ item_assets: { visual: { type: cog, roles: ['data', 'visual'] } } })).toBe(true)
+  })
+
+  it('reads a collection of features as features', () => {
+    expect(isImageryCollection({
+      item_assets: { data: { type: 'application/vnd.apache.parquet', roles: ['data'] } },
+    })).toBe(false)
+  })
+
+  // A thumbnail is a picture of the data, not the data.
+  it('does not read a thumbnail as imagery', () => {
+    expect(isImageryCollection({ item_assets: { thumbnail: { type: 'image/png', roles: ['thumbnail'] } } })).toBe(false)
+  })
+
+  it('reads a collection that declares no item assets as features', () => {
+    expect(isImageryCollection({ item_assets: {} })).toBe(false)
+    expect(isImageryCollection({})).toBe(false)
+    expect(isImageryCollection(null)).toBe(false)
   })
 })
