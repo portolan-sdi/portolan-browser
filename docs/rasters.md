@@ -45,8 +45,7 @@ same way. Real catalogs do key their mirror correctly while they role it wrongly
 that read the role alone left served mosaics undrawn.
 
 A collection of imagery with no served mosaic draws its scene footprints from that mirror. The
-map says so, and names opening a scene as the way to its pixels. Tiles of footprints are still
-footprints, so that message names no PMTiles asset.
+map says so, and names opening a scene as the way to its pixels.
 
 A tileset whose TileJSON holds it back from low zooms draws nothing there. The map says which zoom
 its tiles start at rather than leaving a blank. Another tier can draw at that zoom instead: an
