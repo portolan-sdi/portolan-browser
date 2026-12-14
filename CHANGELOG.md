@@ -22,12 +22,12 @@ Portolan Browser 0.1.0 forked from upstream 5.1.0-dev.
 ### Added
 
 - The map draws raster tiles the central tile server renders. It resolves a COG, a Zarr store or a
-  collection's item mirror through the `by_raster_href` branch of the server's lookup document, reads the
-  raster TileJSON of one preset, and adds a MapLibre raster source for it. An asset the server renders is
-  no longer decoded in the browser beside those tiles; a mosaic of a whole collection draws beside the
-  collection's overview rather than in place of it. A tileset held back from low zooms says which zoom its
-  tiles start at instead of leaving a blank map. An asset that names its own `{z}/{x}/{y}` picture
-  template draws the same way, without the server.
+  collection's item mirror through the `by_raster_href` branch of the server's lookup document. It then
+  reads the raster TileJSON of one preset and adds a MapLibre raster source for it. The browser no longer
+  decodes an asset the server renders. A mosaic of a whole collection draws beside the collection's
+  overview rather than in place of it. A tileset held back from low zooms says which zoom its tiles start
+  at instead of leaving a blank map. An asset that names its own `{z}/{x}/{y}` picture template draws the
+  same way, without the server.
 
 ### Changed
 

@@ -25,25 +25,25 @@ A tile server can render a raster instead, and where one does, none of these rul
 ## Server-rendered rasters
 
 The central Portolan tile server renders raster tiles of its own, for COGs, COG mosaics and Zarr
-stores. Where it renders an asset, the map adds a MapLibre raster source for the server's XYZ tiles
-and does not decode the file in the browser. The colours are then the server's: the preset baked
-into the tiles decides them, and the rules below describe nothing the user sees.
+stores. Where it renders an asset, the map adds a MapLibre raster source for the server's XYZ tiles.
+The browser does not decode the file. The colours are then the server's. The preset baked into the
+tiles decides them, and the rules below describe nothing the reader sees.
 
 The browser finds those tilesets through the `by_raster_href` map of the server's lookup document,
 which keys them by the source URL. That key is the asset's own href for a COG or a Zarr store, and
 the collection's item mirror for a mosaic of the whole collection. The browser reads the TileJSON of
-one preset before it ranks anything, so a tileset that does not resolve to usable tiles leaves the
-browser to decode the file as it otherwise would. See
+one preset before it ranks anything. A tileset that does not resolve to usable tiles therefore
+leaves the browser to decode the file as before. See
 [tileServerUrl](./options.md#tileserverurl) for the routes and for switching this off.
 
-A mosaic is a rendering of a whole collection rather than of one asset, so it draws beside the
+A mosaic renders a whole collection rather than one asset. It therefore draws beside the
 collection's overview rather than in place of it. The overview is the low-zoom tier of the same
 ladder.
 
 A tileset whose TileJSON holds it back from low zooms draws nothing there. The map says which zoom
 its tiles start at rather than leaving a blank. Another tier can draw at that zoom instead: an
-overview below the mosaic, and item COGs above it. That choice is the seamless raster layer's work
-and is not in this version.
+overview below the mosaic, and item COGs above it. A later raster layer makes that choice, and this
+version does not.
 
 ## Precedence
 
