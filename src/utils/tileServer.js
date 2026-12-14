@@ -145,14 +145,10 @@ export function loadShard(baseUrl, prefix, fetchImpl = fetch) {
   return loadShardIndex(baseUrl, prefix, HREF_INDEX, fetchImpl).then(r => r.map);
 }
 
-// The same two reads over the raster index.
-export function loadRasterLookup(baseUrl, fetchImpl = fetch) {
-  return loadIndex(baseUrl, RASTER_INDEX, fetchImpl);
-}
-
-export function loadRasterShard(baseUrl, prefix, fetchImpl = fetch) {
-  return loadShardIndex(baseUrl, prefix, RASTER_INDEX, fetchImpl).then(r => r.map);
-}
+// The raster index has no public reader of its own. `resolveRasterTilesets`
+// is the whole of what a caller needs from it, and a second door on the same
+// document would be one more thing to keep in step with the shard rules in
+// loadSourceIndex.
 
 export function resetLookupCache() {
   lookupCache.clear();

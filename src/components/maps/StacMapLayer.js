@@ -594,7 +594,10 @@ export default class StacMapLayer {
   async autoLoadVisualAssets(stac) {
     if (!stac || typeof stac.getAssets !== 'function') {return;}
     const assets = stac.getAssets();
-    const pendingRasters = this._pendingServerRasters(assets);
+    // `stac` rather than `this.stac`: this call chooses the assets of the STAC
+    // object it was handed, which on a navigation is not yet the one the layer
+    // holds. See _rasterLookupCandidates.
+    const pendingRasters = this._pendingServerRasters(assets, stac);
     const serverRasters = pendingRasters ? await pendingRasters : this._serverRasters;
     const { tileAssets, rasterTileAssets, icebergAssets, parquetAssets } =
       preferredVisualAssets(assets, this._query(), serverRasters);
@@ -605,7 +608,7 @@ export default class StacMapLayer {
     const visualAssets = [tiles, icebergAssets, parquetAssets].find(list => list.length > 0) ?? [];
     if (visualAssets.length > 0) {
       this._autoStac = stac;
-      await this.setAssets(visualAssets, { auto: true });
+      await this.setAssets(visualAssets, { auto: true, stac });
     }
   }
 
@@ -679,7 +682,12 @@ export default class StacMapLayer {
     });
   }
 
-  async setAssets(assets, { auto = false } = {}) {
+  // `stac` names the STAC object the assets were chosen from, for a caller
+  // that holds one this layer has not been given yet. Only the raster probe
+  // reads it, and only to widen its batch to the right collection — see
+  // _rasterLookupCandidates. Every other caller leaves it out and gets
+  // `this.stac`.
+  async setAssets(assets, { auto = false, stac = null } = {}) {
     // A caller that names the assets ends the automatic choice of them.
     if (!auto) {this._autoStac = null;}
     this._clearedForQuery = false;
@@ -723,7 +731,7 @@ export default class StacMapLayer {
     // tiles instead of being decoded here. The read is one small shard per
     // href, shared with the vector branch and memoised per href, so a redraw
     // pays nothing for it.
-    const pendingRasters = this._pendingServerRasters(assets);
+    const pendingRasters = this._pendingServerRasters(assets, stac ?? this.stac);
     const serverRasters = pendingRasters ? await pendingRasters : this._serverRasters;
     if (epoch !== this._overlayEpoch) {return;}
     const preferred = preferredVisualAssets(assets, this._query(), serverRasters);
@@ -1684,19 +1692,35 @@ export default class StacMapLayer {
   //
   // Capped, because each href is a separate shard of the index: a scene with
   // thirteen bands would otherwise cost thirteen reads to learn what one of
-  // them answers. The cap takes the assets in declaration order, which is the
-  // order the picker draws them in.
-  _rasterLookupCandidates(assets) {
-    const all = typeof this.stac?.getAssets === 'function' ? this.stac.getAssets() : [];
+  // them answers.
+  //
+  // The item mirror is taken first, whatever the declaration order, and the
+  // cap then bounds what follows it. A mosaic is the one record that covers
+  // every item of the collection, so losing it costs the whole collection its
+  // tiles, while losing the thirteenth band costs that band a decode. A
+  // collection has one mirror, so this reserves one read of the budget.
+  //
+  // `stac` is passed in rather than read off `this`, because the caller may be
+  // choosing assets for a STAC object this layer has not been given yet. The
+  // previous item's assets would otherwise widen the batch and spend the
+  // budget on hrefs this draw never looks at.
+  _rasterLookupCandidates(assets, stac = this.stac) {
+    const all = typeof stac?.getAssets === 'function' ? stac.getAssets() : [];
+    const pool = [...(assets || []), ...all];
     const hrefs = [];
     const seen = new Set();
-    for (const asset of [...(assets || []), ...all]) {
-      if (!isCogAsset(asset) && !isZarrAsset(asset) && !isCollectionMirrorAsset(asset)) {continue;}
+    const take = asset => {
       const href = assetHref(asset);
-      if (!href || seen.has(href)) {continue;}
+      if (!href || seen.has(href)) {return;}
       seen.add(href);
       hrefs.push(href);
+    };
+    for (const asset of pool) {
+      if (isCollectionMirrorAsset(asset)) {take(asset);}
+    }
+    for (const asset of pool) {
       if (hrefs.length >= RASTER_LOOKUP_CAP) {break;}
+      if (isCogAsset(asset) || isZarrAsset(asset)) {take(asset);}
     }
     return hrefs;
   }
@@ -1708,9 +1732,9 @@ export default class StacMapLayer {
   // what it does not need: a draw that waits even one microtask before it
   // starts reading changes where an interleaved page change lands, and the
   // Iceberg and GeoParquet paths are written around that ordering.
-  _pendingServerRasters(assets) {
+  _pendingServerRasters(assets, stac = this.stac) {
     if (!this.options.tileServerUrl) {return null;}
-    const hrefs = this._rasterLookupCandidates(assets);
+    const hrefs = this._rasterLookupCandidates(assets, stac);
     return hrefs.length > 0 ? this._resolveServerRasters(hrefs) : null;
   }
 
@@ -1770,10 +1794,23 @@ export default class StacMapLayer {
     // record sits under in `by_raster_href`, whatever the kind: the asset href
     // for a single dataset, and the item-mirror URL for a mosaic
     // (tiles.portolan-sdi.org#47). `href` is that key, so one check covers
-    // every kind. A mismatch means the lookup and the tileset disagree, so the
-    // tiles are left alone and the browser draws the file itself.
-    if (fields.source && fields.source !== href) {
-      console.warn('Tile server raster tileset reports a different source', url, fields.source);
+    // every kind.
+    //
+    // A document that names no source at all is refused too, and that is the
+    // whole of the rule: these tiles replace a decode of the publisher's own
+    // file, so the only thing that ties them to that file is this field. An
+    // absent field is an unverified claim, not a weaker one. A server that
+    // does not set it serves no raster tiles here, and docs/options.md states
+    // the field as a requirement for a self-hosted server. There is no option
+    // to accept an unnamed source: a silent one would draw the wrong pixels
+    // over a collection and say nothing.
+    if (fields.source !== href) {
+      console.warn(
+        fields.source
+          ? 'Tile server raster tileset reports a different source'
+          : 'Tile server raster tileset names no source',
+        url, fields.source ?? null,
+      );
       return null;
     }
 
@@ -1860,6 +1897,12 @@ export default class StacMapLayer {
   // already, as tiles, and decoding the same file here would draw a second
   // copy of one dataset. See hasServerRaster for why that ranking is the way
   // round it is.
+  //
+  // The probe this reads is settled by then, and nothing has to re-run the
+  // picker when one resolves: `_cogList` is built in _addCogAssets alone, and
+  // setAssets awaits every probe of the draw before it reaches that stage. The
+  // layer control holds no copy of its own either — it rebuilds the list from
+  // getAssetOverlays each time the user opens it. A test pins both facts.
   _collectCogAssets() {
     const all = typeof this.stac?.getAssets === 'function'
       ? this.stac.getAssets()

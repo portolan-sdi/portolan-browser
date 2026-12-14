@@ -565,7 +565,9 @@ documents, and serve `/raster/{tileset}/{preset}/tilejson.json` for every
 preset the map names. Each record of that map is
 `{ "id": ..., "kind": "cog" | "cog-mosaic" | "zarr", "presets": [...] }`. The
 TileJSON must state the tile templates and the zoom range. It must also give a
-`portolan:source` with the URL of the source it renders. A server that serves
+`portolan:source` with the URL of the source it renders. The browser refuses a
+raster tileset whose TileJSON omits that field, or reports another URL in it,
+and it draws the publisher's file in the browser instead. A server that serves
 no raster tiles needs none of this.
 
 <!-- vale Portolan-Mechanics.Headings = NO -->

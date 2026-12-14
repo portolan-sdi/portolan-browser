@@ -3571,6 +3571,27 @@ describe('StacMapLayer', () => {
       warn.mockRestore()
     })
 
+    // These tiles stand in for a decode of the publisher's own file, and
+    // `portolan:source` is the only thing that ties them to it. A document
+    // without the field makes an unverified claim, so it is refused as a
+    // disagreeing one is. docs/options.md states the field as a requirement
+    // for a self-hosted server, and there is no option to waive it.
+    it('decodes the COG when the TileJSON names no source at all', async () => {
+      const warn = vi.spyOn(console, 'warn').mockImplementation(() => {})
+      const url = `${TILE_SERVER}/raster/cat/col/overview/natural/tilejson.json`
+      serve({ [COG]: [cogRecord] }, {
+        [url]: { tiles: tilesOf('cat/col/overview', 'natural'), minzoom: 0, maxzoom: 16 },
+      })
+      const asset = cogAsset('overview')
+      layer.setStac(fakeStac([asset]))
+
+      await layer.setAssets([asset])
+
+      expect(rasterSources()).toEqual([])
+      expect(cogIds(layer)).toEqual(['overview'])
+      warn.mockRestore()
+    })
+
     it('decodes the COG when the raster TileJSON does not load', async () => {
       serve({ [COG]: [cogRecord] }, {})
       const asset = cogAsset('overview')
@@ -3636,6 +3657,23 @@ describe('StacMapLayer', () => {
         expect(cogIds(layer)).toEqual(['overview'])
       })
 
+      // A collection that lists a band per asset must not spend the whole
+      // lookup budget before it reaches the mirror: the mosaic covers every
+      // item, so losing it costs the collection its tiles. The mirror is
+      // probed first, whatever the declaration order, and the cap still
+      // bounds the batch.
+      it('is probed ahead of a long list of band assets', async () => {
+        const bands = Array.from({ length: 9 }, (_, i) => cogAsset(`band${i}`))
+        const mirror = mirrorAsset()
+        layer.setStac(fakeStac([...bands, mirror]))
+
+        await layer.setAssets([...bands, mirror])
+
+        expect(map.sources.get('stac-raster-0').tiles).toEqual(tilesOf('cat/col/mosaic', 'natural'))
+        const lookups = fetchMock.mock.calls.map(c => c[0]).filter(u => u.includes('/lookup'))
+        expect(lookups.length).toBeLessThanOrEqual(8)
+      })
+
       // The service keys a mosaic by the item-mirror URL and reports that same
       // URL as `portolan:source` (tiles.portolan-sdi.org#47). A mosaic that
       // reports another source is a disagreement between the lookup and the
@@ -3656,6 +3694,66 @@ describe('StacMapLayer', () => {
         expect(rasterSources()).toEqual([])
         warn.mockRestore()
       })
+    })
+
+    // The pickers read `_serverRasters`, and nothing refreshes them when a
+    // probe resolves later, because nothing has to: setAssets awaits every
+    // probe of the draw before _addCogAssets builds the list, and the layer
+    // control rebuilds its own list from getAssetOverlays each time the user
+    // opens it. This pins the ordering that makes the refresh unnecessary.
+    it('builds the layer picker only after the probe settles', async () => {
+      let release
+      let reached
+      const lookupStarted = new Promise(resolve => { reached = resolve })
+      const gate = new Promise(resolve => { release = resolve })
+      const url = `${TILE_SERVER}/raster/cat/col/overview/natural/tilejson.json`
+      fetchMock = vi.fn((u) => {
+        if (u.includes('/lookup')) {
+          reached()
+          return gate.then(() => ({
+            ok: true,
+            json: () => Promise.resolve({ by_raster_href: { [COG]: [cogRecord] } }),
+          }))
+        }
+        if (u.includes('/tilejson.json')) {
+          return okJson({ tiles: tilesOf('cat/col/overview', 'natural'), 'portolan:source': COG })
+        }
+        return notOk()
+      })
+      vi.stubGlobal('fetch', fetchMock)
+      const asset = cogAsset('overview')
+      layer.setStac(fakeStac([asset]))
+
+      const draw = layer.setAssets([asset])
+      await lookupStarted
+      // Mid-draw the picker lists nothing, so it cannot list a stale entry:
+      // the teardown cleared the list before the probe started.
+      expect(cogIds(layer)).toEqual([])
+      release()
+      await draw
+
+      // The settled draw lists the tiles, and no decode of the same file.
+      expect(cogIds(layer)).toEqual([])
+      expect(rasterSources()).toEqual(['stac-raster-0'])
+      expect(layer.getAssetOverlays().map(o => o.type)).toEqual(['maplibre'])
+    })
+
+    // A navigation hands the layer the next STAC object before `setStac`
+    // catches up. The probe must read the assets of that object, not the ones
+    // the layer still holds, or it spends the budget on hrefs this draw never
+    // shows.
+    it('probes the assets of the stac it is handed, not the previous one', async () => {
+      const url = `${TILE_SERVER}/raster/cat/col/mosaic/natural/tilejson.json`
+      serve({ [MIRROR]: [mosaicRecord] }, {
+        [url]: { tiles: tilesOf('cat/col/mosaic', 'natural'), 'portolan:source': MIRROR },
+      })
+      layer.setStac(fakeStac([cogAsset('previous-item')]))
+      const next = fakeStac([mirrorAsset()])
+
+      await layer.autoLoadVisualAssets(next)
+
+      expect([...layer._serverRasterProbes.keys()]).toEqual([MIRROR])
+      expect(map.sources.get('stac-raster-0').tiles).toEqual(tilesOf('cat/col/mosaic', 'natural'))
     })
 
     // A tileset the service holds back from low zooms draws nothing there,
