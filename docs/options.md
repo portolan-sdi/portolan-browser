@@ -517,17 +517,16 @@ The default is `"https://tiles.portolan-sdi.org"`. Set it to `null` to switch
 the feature off. The map then reads every PMTiles archive directly, which is
 the behavior of version 0.2.0 and earlier.
 
-The server serves vector tiles from PMTiles archives, and raster tiles it
-renders from COGs, COG mosaics and Zarr stores. Where it renders an asset, the
-map draws those tiles and does not decode the file in the browser. The server
-reads the file once and serves a cached picture of it. Two pictures of one
-dataset would stack on each other. A COG, a Zarr store or a GeoParquet file
-the server does not render still draws in the browser, as it always has.
+The server serves vector tiles from PMTiles archives, and it renders raster
+tiles for COGs, COG mosaics and Zarr stores. Where it renders an asset, the map
+draws those tiles instead of decoding the file in the browser. The server reads
+the file once and serves a cached picture of it, so the map would otherwise
+draw the same dataset twice. A COG, a Zarr store or a GeoParquet file the
+server does not render still draws in the browser, as it always has.
 
 A mosaic is the exception to that replacement. It renders a whole collection,
-and the index keys it by the collection's item mirror rather than by any one
-asset. It therefore draws beside the collection's own overview rather than in
-place of it.
+and the index keys it by the collection's item mirror instead of by one asset.
+It draws beside the collection's own overview rather than in place of it.
 
 The browser resolves a collection's source URL to a tileset through the
 server's href index. It reads one shard of that index, at
@@ -537,10 +536,10 @@ than the whole index. The browser reads the whole `/lookup.json` document
 instead where it cannot compute the prefix. A page served over plain HTTP is
 such a case, because the Web Crypto digest needs a secure context.
 
-One shard answers both branches: the vector index under `by_href`, and the
-raster index under `by_raster_href`. A shard that carries no raster index is a
-server without the raster branch. The browser takes that as the answer, because
-the whole document lacks the raster index for the same reason.
+The same shard holds the vector index under `by_href` and the raster index
+under `by_raster_href`. A shard without a raster index is a server without the
+raster branch. The browser takes that as the answer, because the whole document
+lacks the raster index for the same reason.
 
 The server serves the catalogs in the Portolan registry. A collection that the
 server does not serve falls back to the archive. See
@@ -561,11 +560,11 @@ The server must serve the same routes as `tiles.portolan-sdi.org`:
 map for one shard, and `/vector/{tileset}/tilejson.json`. A server without
 the shard route still works, because the browser then reads `/lookup.json`.
 
-To serve raster tiles it must also carry a `by_raster_href` map in those same
+To serve raster tiles it must also hold a `by_raster_href` map in those same
 documents, and serve `/raster/{tileset}/{preset}/tilejson.json` for every
 preset the map names. Each record of that map is
 `{ "id": ..., "kind": "cog" | "cog-mosaic" | "zarr", "presets": [...] }`. The
-TileJSON must carry the tile templates and the zoom range. It must also carry a
+TileJSON must state the tile templates and the zoom range. It must also give a
 `portolan:source` with the URL of the source it renders. A server that serves
 no raster tiles needs none of this.
 
@@ -603,9 +602,9 @@ reports a notice for a collection that the server does not serve, and draws
 nothing for it. This suits a deployment that must not read from publishers' origins.
 
 This option is about PMTiles archives only. A raster tileset needs no such
-option. The browser reads the raster TileJSON before it ranks the assets. An
-asset that the server does not render all the way to tiles draws in the
-browser, whatever this option is set to.
+option, because the browser reads the raster TileJSON before it ranks the
+assets. An asset that the server does not render all the way to tiles draws in
+the browser, whatever this option is set to.
 
 This option has no effect when [tileServerUrl](#tileserverurl) is `null`.
 
