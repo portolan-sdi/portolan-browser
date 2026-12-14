@@ -248,6 +248,12 @@ function rasterRecord(entry) {
 // The raster records the service holds for one source URL, in the order the
 // index lists them, with the unusable ones dropped. An empty array means the
 // service renders nothing for this URL, which is the common answer.
+//
+// `isTileServerUnusable` does not gate this branch. That mark records a
+// gateway that failed to serve vector tiles for one archive, and the map sets
+// it from a MapLibre tile error. A raster tileset answers a tile outside its
+// coverage with a miss by design, so this branch never sets the mark and must
+// not read it.
 export async function resolveRasterTilesets(baseUrl, href, fetchImpl = fetch) {
   if (!baseUrl || !href) {
     return [];
