@@ -1,16 +1,19 @@
 # Raster rendering <!-- omit in toc -->
 
 Portolan Browser decodes Cloud-Optimized GeoTIFF assets in the browser through
-[deck.gl-geotiff](https://github.com/developmentseed/deck.gl-raster). No tile server sits between the
-file and the map, so the colour of every pixel is decided from the STAC metadata alone. This page
-records where that colour comes from.
+[deck.gl-geotiff](https://github.com/developmentseed/deck.gl-raster). The colour of every pixel is
+then decided from the STAC metadata alone. This page records where that colour comes from.
 
 The same colouring rules apply to a Zarr store, which the browser draws through
 [deck.gl-zarr](https://developmentseed.org/deck.gl-raster/api/deck-gl-zarr/). See
 [Zarr on the map](./zarr.md) for what a Zarr store needs beyond its colours.
 
+A tile server can render a raster instead, and where one does, none of these rules apply to it. See
+[Server-rendered rasters](#server-rendered-rasters).
+
 ## Table of contents <!-- omit in toc -->
 
+- [Server-rendered rasters](#server-rendered-rasters)
 - [Precedence](#precedence)
 - [Class colour hints](#class-colour-hints)
 - [Colormaps in a render](#colormaps-in-a-render)
@@ -18,6 +21,29 @@ The same colouring rules apply to a Zarr store, which the browser draws through
   - [Interval list](#interval-list)
   - [Linear stops](#linear-stops)
 - [Legend](#legend)
+
+## Server-rendered rasters
+
+The central Portolan tile server renders raster tiles of its own, for COGs, COG mosaics and Zarr
+stores. Where it renders an asset, the map adds a MapLibre raster source for the server's XYZ tiles
+and does not decode the file in the browser. The colours are then the server's: the preset baked
+into the tiles decides them, and the rules below describe nothing the user sees.
+
+The browser finds those tilesets through the `by_raster_href` map of the server's lookup document,
+which keys them by the source URL. That key is the asset's own href for a COG or a Zarr store, and
+the collection's item mirror for a mosaic of the whole collection. The browser reads the TileJSON of
+one preset before it ranks anything, so a tileset that does not resolve to usable tiles leaves the
+browser to decode the file as it otherwise would. See
+[tileServerUrl](./options.md#tileserverurl) for the routes and for switching this off.
+
+A mosaic is a rendering of a whole collection rather than of one asset, so it draws beside the
+collection's overview rather than in place of it. The overview is the low-zoom tier of the same
+ladder.
+
+A tileset whose TileJSON holds it back from low zooms draws nothing there. The map says which zoom
+its tiles start at rather than leaving a blank. Another tier can draw at that zoom instead: an
+overview below the mosaic, and item COGs above it. That choice is the seamless raster layer's work
+and is not in this version.
 
 ## Precedence
 

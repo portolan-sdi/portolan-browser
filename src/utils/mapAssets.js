@@ -24,6 +24,14 @@ export const MVT_MIME_TYPES = [
   'application/x-protobuf',
 ];
 
+// The pictures a raster tile endpoint serves. The central Portolan tile
+// server renders PNG; a publisher's own endpoint may render any of these.
+export const RASTER_TILE_MIME_TYPES = [
+  'image/png',
+  'image/jpeg',
+  'image/webp',
+];
+
 export function assetHref(asset) {
   return asset.getAbsoluteUrl?.() || asset.href || '';
 }
@@ -46,6 +54,16 @@ export function isXyzVectorAsset(asset) {
   return MVT_MIME_TYPES.some(mt => type.includes(mt));
 }
 
+// A tile template that serves pictures rather than vector tiles. A thumbnail
+// is also a picture, so the tile template is what separates the two: an asset
+// without `{z}/{x}/{y}` in its href names one image, not a tileset.
+export function isXyzRasterAsset(asset) {
+  const type = asset.type || '';
+  const href = assetHref(asset);
+  if (!href.includes('{z}') || !href.includes('{x}') || !href.includes('{y}')) {return false;}
+  return RASTER_TILE_MIME_TYPES.some(mt => type.includes(mt));
+}
+
 export function isTileJsonAsset(asset) {
   const type = asset.type || '';
   const roles = Array.isArray(asset.roles) ? asset.roles : [];
@@ -62,14 +80,54 @@ export function isMapRenderableAsset(asset) {
   return isCogAsset(asset)
     || isPmtilesAsset(asset)
     || isXyzVectorAsset(asset)
+    || isXyzRasterAsset(asset)
     || isTileJsonAsset(asset)
     || isLoadableParquetAsset(asset)
     || isLoadableIcebergAsset(asset);
 }
 
+// The raster tileset the central tile server renders for an asset, or null.
+//
+// `index` is the resolved raster branch of the server's lookup: source URL ->
+// a rendering, which is one of the server's records (`id`, `kind`, `presets`)
+// with the preset and the raster TileJSON the map draws it from. The key is
+// the asset's own href for a COG or a Zarr store, and the item-mirror URL for
+// a mosaic of the collection the asset belongs to, so one map answers both.
+//
+// Only a rendering that resolved all the way to a usable TileJSON is in the
+// index. That is what lets the ranking below stand down a client-side decode
+// without risking a blank map.
+export function serverRasterTileset(asset, index) {
+  if (!index) {return null;}
+  const href = assetHref(asset);
+  return (href && index[href]) || null;
+}
+
+// Whether server-rendered tiles stand in for decoding this asset in the
+// browser. True only for a record that renders the asset's own pixels: a
+// mosaic renders the collection's items, not this asset, so it adds a layer
+// without replacing one.
+//
+// This is the ranking the seamless-raster plan asks for (D3): where the
+// service renders a COG or a Zarr store, its XYZ tiles outrank a
+// whole-collection client-side decode of the same pixels. The service reads
+// the file once and serves a CDN-cached picture; the browser would fetch and
+// decode the overviews itself, and drawing both stacks two pictures of one
+// dataset. Vector and PMTiles preferences are untouched: a vector tileset
+// never reaches this map.
+export function hasServerRaster(asset, index) {
+  const record = serverRasterTileset(asset, index);
+  return Boolean(record) && record.kind !== 'cog-mosaic';
+}
+
 // Whether the map has a tile asset to draw. Tiles are the default view of a
 // table: they show every row. Without one, the map draws a capped read of the
 // table itself, and the data previews warn about that.
+//
+// Raster tiles are deliberately not counted here. This answers "can a query
+// replace what the map draws of this table", and a picture of a raster is not
+// a view of a table's rows: it neither shows them nor can it be replaced by a
+// filtered set of them.
 export function hasTileAsset(assets) {
   return (assets || []).some(asset => isPmtilesAsset(asset) || isXyzVectorAsset(asset) || isTileJsonAsset(asset));
 }

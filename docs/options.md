@@ -517,16 +517,30 @@ The default is `"https://tiles.portolan-sdi.org"`. Set it to `null` to switch
 the feature off. The map then reads every PMTiles archive directly, which is
 the behavior of version 0.2.0 and earlier.
 
-The server serves vector tiles only. A COG, a Zarr store and a GeoParquet file
-still render in the browser, whatever value this option has.
+The server serves vector tiles from PMTiles archives, and raster tiles it
+renders from COGs, COG mosaics and Zarr stores. Where it renders an asset, the
+map draws those tiles in place of decoding the file in the browser: the server
+reads the file once and serves a cached picture of it, and drawing both would
+stack two pictures of one dataset. A COG, a Zarr store or a GeoParquet file
+the server does not render still draws in the browser, as it always has.
 
-The browser resolves a collection's archive URL to a tileset through the
+A mosaic is the exception to that replacement. It is a rendering of a whole
+collection, keyed by the collection's item mirror rather than by any one
+asset, so it draws beside the collection's own overview rather than in place
+of it.
+
+The browser resolves a collection's source URL to a tileset through the
 server's href index. It reads one shard of that index, at
 `/lookup/{prefix}.json`. The prefix is the first 2 hex characters of the
-SHA-256 digest of the archive URL. A shard is small, so this costs much less
+SHA-256 digest of the source URL. A shard is small, so this costs much less
 than the whole index. The browser reads the whole `/lookup.json` document
 instead where it cannot compute the prefix. A page served over plain HTTP is
 such a case, because the Web Crypto digest needs a secure context.
+
+One shard answers both branches: the vector index under `by_href`, and the
+raster index under `by_raster_href`. A shard that carries no raster index is a
+server without the raster branch, and the browser takes that as the answer
+rather than reading the whole document for the same nothing.
 
 The server serves the catalogs in the Portolan registry. A collection that the
 server does not serve falls back to the archive. See
@@ -547,6 +561,14 @@ The server must serve the same routes as `tiles.portolan-sdi.org`:
 map for one shard, and `/vector/{tileset}/tilejson.json`. A server without
 the shard route still works, because the browser then reads `/lookup.json`.
 
+To serve raster tiles it must also carry a `by_raster_href` map in those same
+documents, and serve `/raster/{tileset}/{preset}/tilejson.json` for every
+preset the map names. Each record of that map is
+`{ "id": ..., "kind": "cog" | "cog-mosaic" | "zarr", "presets": [...] }`, and
+the TileJSON must carry the tile templates, the zoom range, and a
+`portolan:source` naming the source it was rendered from. A server that serves
+no raster tiles needs none of this.
+
 <!-- vale Portolan-Mechanics.Headings = NO -->
 ### tileServerFallbackToPmtiles
 <!-- vale Portolan-Mechanics.Headings = YES -->
@@ -561,6 +583,11 @@ The map falls back in these cases:
 - The TileJSON declares no vector layers, which a raster tileset does.
 - The TileJSON reports a different source archive than the asset.
 - The server resolves the archive but then fails to serve its tiles.
+
+This option is about PMTiles archives only. A raster tileset the server cannot
+serve needs no option: the browser checks the raster TileJSON before it ranks
+anything, so an asset the server does not render all the way to tiles simply
+draws in the browser, whatever this is set to.
 
 The last case needs a reload of the layer. The browser commits to the server
 before it requests a tile, so only a tile request shows this fault. The

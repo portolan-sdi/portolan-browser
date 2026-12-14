@@ -3431,4 +3431,292 @@ describe('StacMapLayer', () => {
       expect(styled['source-layer']).toBe('fields')
     })
   })
+
+  // The raster branch of the same service: `by_raster_href` resolves a COG,
+  // a Zarr store or a collection's item mirror to a rendered tileset, and the
+  // map draws its XYZ tiles instead of decoding the file itself.
+  describe('server-rendered raster tiles', () => {
+    const TILE_SERVER = 'https://tiles.test'
+    const okJson = (body) => Promise.resolve({ ok: true, json: () => Promise.resolve(body) })
+    const notOk = () => Promise.resolve({ ok: false })
+    const COG = 'https://example.com/overview.tif'
+    const MIRROR = 'https://example.com/items.parquet'
+    const cogRecord = { id: 'cat/col/overview', kind: 'cog', presets: ['natural', 'nir'] }
+    const mosaicRecord = { id: 'cat/col/mosaic', kind: 'cog-mosaic', presets: ['natural'] }
+
+    const tilesOf = (id, preset) => [`${TILE_SERVER}/raster/${id}/${preset}/{z}/{x}/{y}.png`]
+
+    const mirrorAsset = () => ({
+      href: MIRROR,
+      type: 'application/vnd.apache.parquet',
+      roles: ['collection-mirror'],
+      title: 'Items',
+      getAbsoluteUrl: () => MIRROR,
+    })
+
+    // The service, as these tests need it: a lookup document carrying the
+    // raster index, and one raster TileJSON for every preset of every record.
+    function serveRasters(records, tilejson = {}) {
+      return vi.fn((url) => {
+        if (url.includes('/lookup')) {
+          return okJson({ by_href: {}, by_raster_href: records })
+        }
+        if (url.includes('/tilejson.json')) {
+          return okJson(tilejson[url] ?? notFound)
+        }
+        return notOk()
+      })
+    }
+    const notFound = null
+
+    let notices
+    let fetchMock
+    const lastNotice = () => notices[notices.length - 1]
+    const cogIds = l => l.getAssetOverlays().filter(o => o.type === 'deckgl').map(o => o.id)
+    const rasterSources = () => [...map.sources.keys()].filter(id => id.startsWith('stac-raster-'))
+
+    beforeEach(() => {
+      resetLookupCache()
+      pmtilesTestHooks.header = null
+      pmtilesTestHooks.metadata = null
+      notices = []
+      map.getZoom = () => 12
+      layer = new StacMapLayer(map, {
+        tileServerUrl: TILE_SERVER,
+        onVectorNotice: n => notices.push(n),
+      })
+    })
+
+    afterEach(() => {
+      vi.unstubAllGlobals()
+    })
+
+    function serve(records, tilejson) {
+      fetchMock = serveRasters(records, tilejson)
+      vi.stubGlobal('fetch', fetchMock)
+    }
+
+    it('draws the service tiles and leaves the COG undecoded', async () => {
+      const url = `${TILE_SERVER}/raster/cat/col/overview/natural/tilejson.json`
+      serve({ [COG]: [cogRecord] }, {
+        [url]: {
+          tiles: tilesOf('cat/col/overview', 'natural'),
+          minzoom: 0,
+          maxzoom: 16,
+          bounds: [-91, 38, -89, 39],
+          tileSize: 256,
+          'portolan:source': COG,
+        },
+      })
+      const asset = cogAsset('overview')
+      layer.setStac(fakeStac([asset]))
+
+      await layer.setAssets([asset])
+
+      expect(rasterSources()).toEqual(['stac-raster-0'])
+      expect(map.sources.get('stac-raster-0')).toEqual({
+        type: 'raster',
+        tiles: tilesOf('cat/col/overview', 'natural'),
+        tileSize: 256,
+        minzoom: 0,
+        maxzoom: 16,
+        bounds: [-91, 38, -89, 39],
+      })
+      expect(map.layers.get('stac-raster-0-raster').type).toBe('raster')
+      // The ranking: the service renders this asset, so the browser does not
+      // decode the same pixels beside it.
+      expect(cogIds(layer)).toEqual([])
+      expect(fetchMock.mock.calls.map(c => c[0])).toContain(url)
+    })
+
+    it('requests the preset the reader configured', async () => {
+      const url = `${TILE_SERVER}/raster/cat/col/overview/nir/tilejson.json`
+      serve({ [COG]: [cogRecord] }, {
+        [url]: { tiles: tilesOf('cat/col/overview', 'nir'), 'portolan:source': COG },
+      })
+      layer = new StacMapLayer(map, {
+        tileServerUrl: TILE_SERVER,
+        rasterPreset: 'nir',
+        onVectorNotice: n => notices.push(n),
+      })
+      const asset = cogAsset('overview')
+      layer.setStac(fakeStac([asset]))
+
+      await layer.setAssets([asset])
+
+      expect(map.sources.get('stac-raster-0').tiles).toEqual(tilesOf('cat/col/overview', 'nir'))
+    })
+
+    // The same disagreement the vector path refuses: the lookup and the
+    // tileset do not name the same source, so the tiles are left alone and
+    // the browser decodes the file itself.
+    it('decodes the COG when the TileJSON names another source', async () => {
+      const warn = vi.spyOn(console, 'warn').mockImplementation(() => {})
+      const url = `${TILE_SERVER}/raster/cat/col/overview/natural/tilejson.json`
+      serve({ [COG]: [cogRecord] }, {
+        [url]: {
+          tiles: tilesOf('cat/col/overview', 'natural'),
+          'portolan:source': 'https://example.com/other.tif',
+        },
+      })
+      const asset = cogAsset('overview')
+      layer.setStac(fakeStac([asset]))
+
+      await layer.setAssets([asset])
+
+      expect(rasterSources()).toEqual([])
+      expect(cogIds(layer)).toEqual(['overview'])
+      warn.mockRestore()
+    })
+
+    it('decodes the COG when the raster TileJSON does not load', async () => {
+      serve({ [COG]: [cogRecord] }, {})
+      const asset = cogAsset('overview')
+      layer.setStac(fakeStac([asset]))
+
+      await layer.setAssets([asset])
+
+      expect(rasterSources()).toEqual([])
+      expect(cogIds(layer)).toEqual(['overview'])
+    })
+
+    it('reads no raster index when the service is switched off', async () => {
+      fetchMock = vi.fn(() => notOk())
+      vi.stubGlobal('fetch', fetchMock)
+      layer = new StacMapLayer(map, { tileServerUrl: null })
+      const asset = cogAsset('overview')
+      layer.setStac(fakeStac([asset]))
+
+      await layer.setAssets([asset])
+
+      expect(fetchMock).not.toHaveBeenCalled()
+      expect(cogIds(layer)).toEqual(['overview'])
+    })
+
+    // A mosaic of the whole collection is keyed by the item mirror it was
+    // built from. It draws, it outranks a capped read of that mirror, and it
+    // leaves the collection's own overview COG alone: that is the low-zoom
+    // tier of the same ladder, not a second copy of the mosaic.
+    describe('a mosaic keyed by the item mirror', () => {
+      const url = `${TILE_SERVER}/raster/cat/col/mosaic/natural/tilejson.json`
+
+      beforeEach(() => {
+        serve({ [MIRROR]: [mosaicRecord] }, {
+          [url]: {
+            tiles: tilesOf('cat/col/mosaic', 'natural'),
+            minzoom: 8,
+            maxzoom: 17,
+            'portolan:source': MIRROR,
+          },
+        })
+      })
+
+      it('draws the mosaic in place of a read of the mirror', async () => {
+        const mirror = mirrorAsset()
+        layer.setStac(fakeStac([mirror]))
+
+        await layer.setAssets([mirror])
+
+        expect(map.sources.get('stac-raster-0').tiles).toEqual(tilesOf('cat/col/mosaic', 'natural'))
+        expect(layer._renderedKind).toBe('tiles')
+        // The mirror is never downloaded: the tiles already show its items.
+        expect(fetchMock.mock.calls.map(c => c[0])).not.toContain(MIRROR)
+      })
+
+      it('keeps the collection overview on the map beside it', async () => {
+        const overview = cogAsset('overview')
+        const mirror = mirrorAsset()
+        layer.setStac(fakeStac([overview, mirror]))
+
+        await layer.setAssets([overview, mirror])
+
+        expect(rasterSources()).toEqual(['stac-raster-0'])
+        expect(cogIds(layer)).toEqual(['overview'])
+      })
+    })
+
+    // A tileset the service holds back from low zooms draws nothing there,
+    // and a blank map under a switched-on layer reads as a bug.
+    describe('the zoom hold', () => {
+      const url = `${TILE_SERVER}/raster/cat/col/mosaic/natural/tilejson.json`
+
+      async function drawMosaic(zoom) {
+        map.getZoom = () => zoom
+        serve({ [MIRROR]: [mosaicRecord] }, {
+          [url]: {
+            tiles: tilesOf('cat/col/mosaic', 'natural'),
+            minzoom: 8,
+            maxzoom: 17,
+            'portolan:source': MIRROR,
+          },
+        })
+        const mirror = mirrorAsset()
+        layer.setStac(fakeStac([mirror]))
+        await layer.setAssets([mirror])
+      }
+
+      it('reports the zoom the tiles start at', async () => {
+        await drawMosaic(4)
+
+        expect(lastNotice()).toEqual({
+          format: 'raster',
+          reason: 'raster-zoom-in',
+          minZoom: 8,
+        })
+      })
+
+      it('says nothing where the tiles already draw', async () => {
+        await drawMosaic(12)
+
+        expect(failureNotices(notices).filter(Boolean)).toEqual([])
+      })
+
+      it('takes the notice down once the user zooms in', async () => {
+        await drawMosaic(4)
+        expect(lastNotice().reason).toBe('raster-zoom-in')
+
+        map.getZoom = () => 9
+        map.fire('zoomend', {})
+
+        expect(lastNotice()).toBeNull()
+      })
+
+      it('registers one zoom listener and drops it on remove', async () => {
+        await drawMosaic(4)
+        expect(map.listeners.get('zoomend')).toHaveLength(1)
+
+        await layer.readdAfterStyleChange()
+        expect(map.listeners.get('zoomend')).toHaveLength(1)
+
+        layer.remove()
+        expect(map.listeners.get('zoomend')).toHaveLength(0)
+      })
+    })
+
+    // A publisher's own raster endpoint. It needs no lookup at all, and it
+    // wins over the service exactly as a publisher's vector endpoint does.
+    it('draws a raster tile template the asset declares', async () => {
+      fetchMock = vi.fn(() => notOk())
+      vi.stubGlobal('fetch', fetchMock)
+      const asset = {
+        href: 'https://tiles.example.com/naip/{z}/{x}/{y}.png',
+        type: 'image/png',
+        title: 'NAIP',
+        minzoom: 2,
+        maxzoom: 18,
+      }
+      layer.setStac(fakeStac([asset]))
+
+      await layer.setAssets([asset])
+
+      expect(map.sources.get('stac-raster-0')).toEqual({
+        type: 'raster',
+        tiles: ['https://tiles.example.com/naip/{z}/{x}/{y}.png'],
+        tileSize: 256,
+        minzoom: 2,
+        maxzoom: 18,
+      })
+      expect(fetchMock).not.toHaveBeenCalled()
+    })
+  })
 })

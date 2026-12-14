@@ -318,6 +318,9 @@
     },
     "nobasemap": "No basemaps available.",
     "nodata": "No spatial information available in the metadata.",
+    "raster": {
+      "zoomIn": "Zoom in to level {zoom} to see these tiles. The tile server renders this layer from that level up."
+    },
     "styles": {
       "legend": "Legend",
       "select": "Select map style"

@@ -318,6 +318,9 @@
     },
     "nobasemap": "No hay mapas base disponibles.",
     "nodata": "No hay información espacial en los metadatos.",
+    "raster": {
+      "zoomIn": "Acerque al nivel {zoom} para ver estas teselas. El servidor de teselas dibuja esta capa a partir de ese nivel."
+    },
     "styles": {
       "legend": "Leyenda",
       "select": "Seleccionar estilo del mapa"
