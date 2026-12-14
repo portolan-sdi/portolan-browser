@@ -1766,17 +1766,15 @@ export default class StacMapLayer {
     }
 
     // The document names the source it was rendered from, as the vector
-    // TileJSON does. For a single dataset that must be this asset, and a
-    // mismatch means the lookup and the tileset disagree, so the tiles are
-    // left alone and the browser draws the file itself. A mosaic names the
-    // item mirror it was built from rather than any one asset, so the check
-    // only warns there.
+    // TileJSON does. The service guarantees that this field equals the key the
+    // record sits under in `by_raster_href`, whatever the kind: the asset href
+    // for a single dataset, and the item-mirror URL for a mosaic
+    // (tiles.portolan-sdi.org#47). `href` is that key, so one check covers
+    // every kind. A mismatch means the lookup and the tileset disagree, so the
+    // tiles are left alone and the browser draws the file itself.
     if (fields.source && fields.source !== href) {
-      if (record.kind !== 'cog-mosaic') {
-        console.warn('Tile server raster tileset reports a different source', url, fields.source);
-        return null;
-      }
-      console.warn('Tile server mosaic reports a different source', url, fields.source);
+      console.warn('Tile server raster tileset reports a different source', url, fields.source);
+      return null;
     }
 
     return { ...record, preset, fields };

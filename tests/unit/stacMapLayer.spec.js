@@ -3549,7 +3549,9 @@ describe('StacMapLayer', () => {
 
     // The same disagreement the vector path refuses: the lookup and the
     // tileset do not name the same source, so the tiles are left alone and
-    // the browser decodes the file itself.
+    // the browser decodes the file itself. The service guarantees that
+    // `portolan:source` equals the key the record sits under, for every kind
+    // of record, so this check is strict for a mosaic too (see below).
     it('decodes the COG when the TileJSON names another source', async () => {
       const warn = vi.spyOn(console, 'warn').mockImplementation(() => {})
       const url = `${TILE_SERVER}/raster/cat/col/overview/natural/tilejson.json`
@@ -3632,6 +3634,27 @@ describe('StacMapLayer', () => {
 
         expect(rasterSources()).toEqual(['stac-raster-0'])
         expect(cogIds(layer)).toEqual(['overview'])
+      })
+
+      // The service keys a mosaic by the item-mirror URL and reports that same
+      // URL as `portolan:source` (tiles.portolan-sdi.org#47). A mosaic that
+      // reports another source is a disagreement between the lookup and the
+      // tileset, so it is refused like any other kind.
+      it('draws nothing when the TileJSON names another source', async () => {
+        const warn = vi.spyOn(console, 'warn').mockImplementation(() => {})
+        serve({ [MIRROR]: [mosaicRecord] }, {
+          [url]: {
+            tiles: tilesOf('cat/col/mosaic', 'natural'),
+            'portolan:source': 'https://example.com/other-items.parquet',
+          },
+        })
+        const mirror = mirrorAsset()
+        layer.setStac(fakeStac([mirror]))
+
+        await layer.setAssets([mirror])
+
+        expect(rasterSources()).toEqual([])
+        warn.mockRestore()
       })
     })
 
