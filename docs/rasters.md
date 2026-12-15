@@ -47,6 +47,10 @@ that read the role alone left served mosaics undrawn.
 A collection of imagery with no served mosaic draws its scene footprints from that mirror. The
 map says so, and names opening a scene as the way to its pixels.
 
+A collection of imagery with a mirror can also be searched scene by scene, and its scenes drawn on
+the map one at a time, from the **Scenes** mode of the item table's toolbar. Whether a per-scene
+layer is offered at all depends on the mosaic: see [Scene search](./scene-search.md#scenes-and-mosaics).
+
 Where the mosaic does draw, the item footprints draw over it as thin outlines. They come from the
 same mirror the mosaic is keyed by, so the outlines and the pixels agree about which items the
 collection has. A click opens the item the reader pointed at, from the `self` link of its own row.

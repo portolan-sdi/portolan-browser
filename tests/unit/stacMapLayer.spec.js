@@ -3924,6 +3924,29 @@ describe('StacMapLayer', () => {
           expect(bound).toEqual([true])
         })
 
+        // Two separate facts. The pixels are wall to wall as soon as the
+        // mosaic's tiles go on the map; the outlines need a mirror read that
+        // can refuse. A host asking "does a mosaic draw here?" — the scene
+        // search does — is told by the draw.
+        it('reports the mosaic itself even where the footprint tier refuses the mirror', async () => {
+          const seen = []
+          layer = new StacMapLayer(map, {
+            tileServerUrl: TILE_SERVER,
+            onMosaic: () => seen.push(true),
+          })
+          layer._loadParquetDeps = async () => ({
+            loadMirrorFootprints: async () => { throw new Error('mirror over the byte cap') },
+          })
+          const mirror = mirrorAsset()
+          layer.setStac(fakeStac([mirror]))
+
+          await layer.setAssets([mirror])
+          await layer._footprintPending
+
+          expect(seen).toEqual([true])
+          expect(layer.getMosaicFootprintLayerIds()).toEqual([])
+        })
+
         it('reads one mirror once, however often the collection is drawn', async () => {
           const read = injectMirror()
           const mirror = mirrorAsset()
@@ -4235,13 +4258,19 @@ describe('MapView footprint navigation', () => {
     }
     const vm = {
       map,
-      stacLayer: { getMosaicFootprintLayerIds: () => extra.ids ?? ['fp-fill', 'fp-line'] },
+      stacLayer: {
+        getMosaicFootprintLayerIds: () => extra.ids ?? ['fp-fill', 'fp-line'],
+        // The scene search draws its answer over the same items. Where it has,
+        // a click belongs to the panel and not to the item page.
+        getSceneFootprintLayerIds: () => extra.sceneIds ?? [],
+      },
       _footprintCursorLayers: new Set(),
       _footprintClickBound: false,
       $store: { getters: { toBrowserPath: url => `/external/${url.replace(/^https?:\/\//, '')}` } },
       $router: { push: path => pushed.push(path) },
     }
     vm.openStacItem = MapView.methods.openStacItem.bind(vm)
+    vm._sceneFeaturesAt = MapView.methods._sceneFeaturesAt.bind(vm)
     vm.setup = () => MapView.methods._setupFootprintInteraction.call(vm)
     return { vm, pushed, handlers, cursor }
   }
@@ -4316,11 +4345,13 @@ describe('MapView footprint navigation', () => {
 
   it('starts each map of a run with nothing bound', async () => {
     const maps = []
+    const mosaic = []
     const vm = {
       stacLayer: null,
       map: null,
       stac: null,
       $refs: { map: {} },
+      $emit: (type, value) => { if (type === 'mosaic') {mosaic.push(value)} },
       availableStyles: [], activeStyleIndex: 0, activeLegend: [],
       styleApplied: false, vectorNotice: null,
       _showingStacLayer: false,
@@ -4343,7 +4374,11 @@ describe('MapView footprint navigation', () => {
 
     expect(maps).toHaveLength(2)
     expect(vm._footprintClickBound).toBe(false)
+    expect(vm._sceneInteractionBound).toBe(false)
     expect(vm._footprintCursorLayers.size).toBe(0)
+    // Each map starts out knowing of no mosaic: whether one draws is a fact
+    // about the collection it is about to show.
+    expect(mosaic).toEqual([false, false])
   })
 
   it('binds nothing before a mirror has been read', () => {

@@ -6,6 +6,13 @@ allowBuilds:
 
 
 # Upstream pins rollup: 4.63.0 breaks tree-shaking (radiantearth/stac-browser#1002)
+minimumReleaseAgeExclude:
+  - '@cngeo/extract-core@0.5.0'
+  - '@cngeo/maplibre@0.5.0'
+  - '@cngeo/spec@0.5.0'
+  - '@cngeo/stac@0.5.0'
+  - '@cngeo/timeline@0.5.0'
+
 overrides:
   rollup: 4.62.5
   # pnpm resolves these transitive peers of the @developmentseed packages to

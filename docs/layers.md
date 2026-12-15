@@ -185,3 +185,8 @@ tile layers instead. See [Server-rendered rasters](./rasters.md#server-rendered-
 Where a collection's mosaic draws, the picker also lists a row for the item
 footprints over it. The row switches the outlines off for a reader who wants
 the imagery alone.
+
+A scene added from [scene search](./scene-search.md) is listed the same way,
+under its own id. A row whose layer knows its extent — a scene does — also
+carries a "zoom to" button, which takes the map there without switching
+anything on or off.
