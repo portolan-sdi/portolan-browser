@@ -144,6 +144,25 @@ describe('socialMeta', () => {
     expect(socialMeta({ type: 'Catalog', id: 'sub' }, base).title).toBe('sub');
   });
 
+  it('uses the page title when the asset title is generic', () => {
+    for (const generic of ['Thumbnail', 'overview', ' Preview image ', 'Thumb', 'image']) {
+      const data = { type: 'Collection', id: 'c1', title: 'Roads', assets: { thumbnail: { href: 't.png', title: generic } } };
+      expect(socialMeta(data, base).imageAlt, generic).toBe('Roads');
+    }
+  });
+
+  it('uses the page title when the asset title repeats its key or role', () => {
+    const data = { type: 'Collection', id: 'c1', title: 'Roads', assets: { 'map-tile': { href: 't.png', roles: ['overview', 'visual'], title: 'Visual' } } };
+    expect(socialMeta(data, base).imageAlt).toBe('Roads');
+    const keyed = { type: 'Collection', id: 'c1', title: 'Roads', assets: { rendered_preview: { href: 't.png', roles: ['thumbnail'], title: 'rendered_preview' } } };
+    expect(socialMeta(keyed, base).imageAlt).toBe('Roads');
+  });
+
+  it('keeps a meaningful asset title', () => {
+    const data = { type: 'Collection', id: 'c1', title: 'Roads', assets: { thumbnail: { href: 't.png', title: 'Thumbnail of Amsterdam roads' } } };
+    expect(socialMeta(data, base).imageAlt).toBe('Thumbnail of Amsterdam roads');
+  });
+
   it('uses the fallback image when there is no usable image', () => {
     const meta = socialMeta({ id: 'x', assets: { d: { href: 'd.tif', roles: ['overview'] } } }, base);
     expect(meta.image).toBe(FALLBACK);

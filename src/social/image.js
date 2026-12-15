@@ -39,7 +39,7 @@ function assetCandidates(data, role) {
   return assets
     .filter(([, asset]) => isObject(asset) && typeof asset.href === 'string' && asset.href)
     .filter(([key, asset]) => hasRole(asset, key, role))
-    .map(([, asset]) => asset);
+    .map(([key, asset]) => ({ ...asset, key }));
 }
 
 function previewLinks(data) {
@@ -53,7 +53,7 @@ function previewLinks(data) {
  * `preview` links.
  *
  * @param {Object} data - A STAC Catalog, Collection or Item as plain JSON
- * @returns {{href: string, title: (string|undefined)}|null} The href may be relative to the object
+ * @returns {{href: string, title: (string|undefined), key: (string|undefined), roles: (Array|undefined)}|null} The href may be relative to the object
  */
 export function pickImage(data) {
   if (!isObject(data)) {
@@ -66,7 +66,7 @@ export function pickImage(data) {
   for (const group of groups) {
     const found = group.find(isWebImage);
     if (found) {
-      return { href: found.href, title: typeof found.title === 'string' ? found.title : undefined };
+      return { href: found.href, title: typeof found.title === 'string' ? found.title : undefined, key: found.key, roles: found.roles };
     }
   }
   return null;

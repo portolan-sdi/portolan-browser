@@ -87,11 +87,23 @@ function titleOf(data, { siteName, isRoot }) {
   return text(field(data, 'title')) || (isRoot && text(siteName)) || text(data.id);
 }
 
+// Titles that name the kind of image, not what it shows.
+const GENERIC_ALTS = ['thumbnail', 'thumb', 'overview', 'preview', 'image', 'thumbnail image', 'overview image', 'preview image'];
+
+const normalize = value => text(value).toLowerCase().replace(/[\s_-]+/g, ' ');
+
+// An asset title is worth keeping when it says more than its key, its roles, or "Thumbnail".
+function isMeaningfulAlt(picked) {
+  const alt = normalize(picked.title);
+  const names = [picked.key, ...(Array.isArray(picked.roles) ? picked.roles : [])].map(normalize);
+  return alt !== '' && !GENERIC_ALTS.includes(alt) && !names.includes(alt);
+}
+
 function imageOf(data, { baseUrl, url, fallbackImage }) {
   const picked = pickImage(data);
   const image = picked && absoluteUrl(picked.href, baseUrl || url);
   if (image) {
-    return { image, alt: picked.title };
+    return { image, alt: isMeaningfulAlt(picked) ? picked.title : undefined };
   }
   return { image: absoluteUrl(fallbackImage, url) || '', alt: undefined };
 }

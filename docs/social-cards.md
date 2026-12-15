@@ -20,7 +20,7 @@ Both write the same tags and come from the same code ([`src/social`](../src/soci
 | `og:title`, `twitter:title` | The `title` of the object, else its `id`. The root catalog falls back to [`catalogTitle`](options.md#catalogtitle). |
 | `og:description`, `twitter:description`, `description` | The `description`, as plain text (Markdown removed), cut at a word boundary at about 200 characters. |
 | `og:image`, `twitter:image` | The first usable image from an asset with the role `thumbnail`, an asset with the role `overview`, or a `preview` link, in that order. The browser resolves relative links against the object and skips formats a chat app cannot show (GeoTIFF, SVG). With no usable image, [`socialImage`](options.md#socialimage). |
-| `og:image:alt`, `twitter:image:alt` | The title of the asset, else the title of the object. |
+| `og:image:alt`, `twitter:image:alt` | The title of the asset when it describes the image. The title of the object replaces a missing title and a generic one such as "Thumbnail". It also replaces a title that repeats the asset key or role. |
 | `og:url` | The page's own address. |
 | `og:site_name` | [`catalogTitle`](options.md#catalogtitle). |
 | `twitter:card` | Always `summary_large_image`. |
@@ -40,11 +40,12 @@ This runs `vite build`, then `helpers/social-prerender.js`. The script reads `di
 the browser uses for that object, such as `dist/roads/collection.json/index.html`. The root catalog goes into `dist/index.html`
 itself. Everything else in the page, including the script that starts the app, stays as built. A visitor still gets the full app.
 The script also follows an API catalog: the collections that a `data` link lists, and the first page of each `items` link.
+The script visits catalogs and collections before items, so a large collection cannot use up the page limit before its siblings are reached.
 
 | Option | Environment variable | Default | Meaning |
 | --- | --- | --- | --- |
 | `--site-url <origin>` | `SOCIAL_SITE_URL` | none | **Required.** The origin that serves the browser. Link previews need absolute URLs. The script appends the [`pathPrefix`](options.md#pathprefix) to it. |
-| `--max-pages <n>` | `SOCIAL_MAX_PAGES` | 1000 | Stops after this many objects, to keep the build bounded. Objects beyond it only get the site-wide tags. |
+| `--max-pages <n>` | `SOCIAL_MAX_PAGES` | 1000 | Stops after this many objects, to keep the build bounded. Objects beyond it only get the site-wide tags, and the script reports how many were left. |
 | `--concurrency <n>` | `SOCIAL_CONCURRENCY` | 6 | Parallel requests to the catalog. |
 | `--dist <dir>` | none | `dist` | The build output. |
 
