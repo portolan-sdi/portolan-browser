@@ -54,8 +54,8 @@ The layer picker lists a row for the tier. A reader who wants the imagery alone 
 outlines off there.
 
 The tier starts nine zoom levels under the mosaic's `maxzoom`, and never under its `minzoom`. The
-service derives that maximum from the items' ground resolution. Nine levels under it, a scene
-covers enough of the screen to see and to click. The tier ladder in `@cngeo/stac` puts its own
+service derives that maximum from the items' ground resolution. At the zoom where the tier starts,
+a scene covers enough of the screen to see and to click. The tier ladder in `@cngeo/stac` puts its own
 footprints at the same place, three levels under the zoom where item pixels take over.
 
 A tileset whose TileJSON holds it back from low zooms draws nothing there. The map says which zoom
