@@ -146,6 +146,15 @@ export default [
     }
   },
 
+  // Node scripts: build helpers and the social-card prerender
+  {
+    files: ['helpers/**/*.js'],
+    languageOptions: {
+      ecmaVersion: 'latest',
+      globals: globals.node
+    }
+  },
+
   // Ignore patterns
   {
     ignores: [

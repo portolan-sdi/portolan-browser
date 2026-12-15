@@ -23,6 +23,11 @@ Portolan Browser 0.1.0 forked from upstream 5.1.0-dev.
 
 - The map zooms to fit the rows of a GeoParquet or Iceberg query when it draws them. A page of the same query
   and a basemap switch do not move the map. A rerun of the query zooms again, and a failed rerun keeps the camera.
+- Links to a page show a preview card in chat and social apps: the title of the catalog, collection or item,
+  about 200 characters of its description, and its thumbnail as a large image. A page without a thumbnail shows
+  a Portolan card instead, which the new `socialImage` option replaces. The page now keeps the Open Graph and X tags
+  current as it navigates, and `pnpm run build:social` bakes them into a page per STAC object so the apps that do
+  not run JavaScript see them too. See [social cards](docs/social-cards.md).
 - The Snapshots tab of an Iceberg table shows each tag of a snapshot as a badge next to the snapshot id. The
   snapshot drop-down above the data table also names the tags. A table with no tags looks the same as before.
 - The map draws raster tiles the central tile server renders. It resolves a COG, a Zarr store or a
