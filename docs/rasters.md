@@ -39,6 +39,14 @@ browser to decode the file as before. See
 A mosaic renders a whole collection rather than one asset, so it draws beside the collection's
 overview rather than in place of it. The overview is the low-zoom tier of the same ladder.
 
+The browser reads a collection's mirror from the role `collection-mirror` first, and then from the
+keys `geoparquet-items`, `items` and `quads` or the role `stac-items`. The server resolves it the
+same way. Real catalogs do key their mirror correctly while they role it wrongly, and a browser
+that read the role alone left served mosaics undrawn.
+
+A collection of imagery with no served mosaic draws its scene footprints from that mirror. The
+map says so, and names opening a scene as the way to its pixels.
+
 A tileset whose TileJSON holds it back from low zooms draws nothing there. The map says which zoom
 its tiles start at rather than leaving a blank. Another tier can draw at that zoom instead: an
 overview below the mosaic, and item COGs above it. A later raster layer makes that choice, and this

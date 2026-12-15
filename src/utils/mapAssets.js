@@ -120,6 +120,21 @@ export function hasServerRaster(asset, index) {
   return Boolean(record) && record.kind !== 'cog-mosaic';
 }
 
+// Whether a collection holds pictures rather than features: its items carry
+// COG assets, as `item_assets` declares them. A mirror of such a collection
+// is a table of scene footprints, so what the map draws from it is an index
+// of the imagery, not the imagery.
+//
+// `item_assets` is what this reads, and only that. The alternative is to open
+// an item, which the map does not do to write a notice, and a collection-level
+// COG says nothing here: a vector collection may ship an overview picture
+// beside its features.
+export function isImageryCollection(stac) {
+  const declared = stac?.item_assets;
+  if (!declared || typeof declared !== 'object') {return false;}
+  return Object.values(declared).some(definition => definition && isCogAsset(definition));
+}
+
 // Whether the map has a tile asset to draw. Tiles are the default view of a
 // table: they show every row. Without one, the map draws a capped read of the
 // table itself, and the data previews warn about that.

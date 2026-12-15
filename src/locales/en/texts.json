@@ -314,7 +314,8 @@
     "noTiles": {
       "geoparquet": "Showing {count} features from the GeoParquet file. Add a PMTiles asset for better visualization.",
       "iceberg": "Showing the first {count} rows of the Iceberg table. Add a PMTiles asset for better visualization.",
-      "icebergPage": "Showing rows {from}–{to} of the Iceberg table. Add a PMTiles asset for better visualization."
+      "icebergPage": "Showing rows {from}–{to} of the Iceberg table. Add a PMTiles asset for better visualization.",
+      "imagery": "Showing {count} scene footprints from the GeoParquet file. Open a scene to see its imagery. The map draws the whole collection where the tile server serves a mosaic of it."
     },
     "nobasemap": "No basemaps available.",
     "nodata": "No spatial information available in the metadata.",

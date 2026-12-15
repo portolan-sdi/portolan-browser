@@ -35,6 +35,7 @@ vi.mock('pmtiles', () => {
 })
 
 import StacMapLayer, { isGlobalBbox } from '../../src/components/maps/StacMapLayer.js'
+import MapView from '../../src/components/MapView.vue'
 import { tilejsonUrl, resetLookupCache, isTileServerUnusable } from '../../src/utils/tileServer.js'
 import { VECTOR_NOTICE_TILE_SERVER } from '../../src/utils/parquetShared.js'
 
@@ -2290,7 +2291,7 @@ describe('StacMapLayer', () => {
         injectIcebergDeps(layer, () => ok({ totalRows: 205915 }))
         await layer.setAssets([icebergAsset()])
 
-        expect(lastNotice()).toEqual({ format: 'iceberg', reason: 'noTiles', count: 1000, offset: 0 })
+        expect(lastNotice()).toEqual({ format: 'iceberg', reason: 'noTiles', count: 1000, offset: 0, imagery: false })
       })
 
       it('counts a small table by its rows', async () => {
@@ -2304,7 +2305,7 @@ describe('StacMapLayer', () => {
         injectParquetDeps(layer)
         await layer.setAssets([parquetAsset()])
 
-        expect(lastNotice()).toEqual({ format: 'geoparquet', reason: 'noTiles', count: 1, offset: 0 })
+        expect(lastNotice()).toEqual({ format: 'geoparquet', reason: 'noTiles', count: 1, offset: 0, imagery: false })
       })
 
       it('names the rows of the page after the reader pages', async () => {
@@ -2314,7 +2315,7 @@ describe('StacMapLayer', () => {
 
         await layer.setIcebergView({ offset: 1000 })
 
-        expect(lastNotice()).toEqual({ format: 'iceberg', reason: 'noTiles', count: 1000, offset: 1000 })
+        expect(lastNotice()).toEqual({ format: 'iceberg', reason: 'noTiles', count: 1000, offset: 1000, imagery: false })
       })
 
       it('does not warn when tiles draw', async () => {
@@ -2322,6 +2323,46 @@ describe('StacMapLayer', () => {
         await layer.setAssets([icebergAsset(), tiles])
 
         expect(notices.filter(Boolean)).toEqual([])
+      })
+
+      // A mirror of an imagery collection is a table of scene footprints, and
+      // PMTiles of it would still be footprints. Publisher policy is against
+      // raster PMTiles, so the warning must not ask for one here.
+      it('marks a collection whose items carry imagery', async () => {
+        injectParquetDeps(layer)
+        const mirror = parquetAsset()
+        layer.setStac({
+          ...fakeStac([mirror]),
+          item_assets: {
+            visual: { type: 'image/tiff; application=geotiff; profile=cloud-optimized', roles: ['data', 'visual'] },
+          },
+        })
+
+        await layer.setAssets([mirror])
+
+        expect(lastNotice()).toEqual({
+          format: 'geoparquet', reason: 'noTiles', count: 1, offset: 0, imagery: true,
+        })
+      })
+
+      it('reads an imagery collection as its own message in MapView', () => {
+        const seen = []
+        const text = MapView.computed.noTilesText.call({
+          vectorNotice: { format: 'geoparquet', reason: 'noTiles', count: 1200, offset: 0, imagery: true },
+          $i18n: { locale: 'en' },
+          $t: (key, values) => { seen.push(values); return key },
+        })
+        expect(text).toBe('mapping.noTiles.imagery')
+        expect(seen[0]).toEqual({ count: '1,200' })
+      })
+
+      it('keeps asking a vector collection for tiles', () => {
+        const text = MapView.computed.noTilesText.call({
+          vectorNotice: { format: 'geoparquet', reason: 'noTiles', count: 12, offset: 0, imagery: false },
+          $i18n: { locale: 'en' },
+          $t: key => key,
+        })
+        expect(text).toBe('mapping.noTiles.geoparquet')
       })
 
       it('drops the warning while a query shows the table, and raises it again after', async () => {
@@ -3454,6 +3495,19 @@ describe('StacMapLayer', () => {
       getAbsoluteUrl: () => MIRROR,
     })
 
+    // The same mirror as a real catalog publishes it: keyed
+    // `geoparquet-items` and roled for metadata, never `collection-mirror`.
+    // Taken from planet-disasterdata's nepal-flash-flood post-event
+    // PlanetScope collection, whose served mosaic the browser missed.
+    const keyedMirrorAsset = (roles = ['metadata', 'stac-items']) => ({
+      href: MIRROR,
+      type: 'application/vnd.apache.parquet',
+      roles,
+      title: 'Items',
+      getKey: () => 'geoparquet-items',
+      getAbsoluteUrl: () => MIRROR,
+    })
+
     // The service, as these tests need it: a lookup document carrying the
     // raster index, and one raster TileJSON for every preset of every record.
     function serveRasters(records, tilejson = {}) {
@@ -3655,6 +3709,47 @@ describe('StacMapLayer', () => {
 
         expect(rasterSources()).toEqual(['stac-raster-0'])
         expect(cogIds(layer)).toEqual(['overview'])
+      })
+
+      // The spec's role is a MUST and real catalogs break it. The service
+      // resolves the mirror by role first and by key second for that reason,
+      // so the browser asks about the same href rather than about nothing.
+      it('is found by its key when the roles do not name it', async () => {
+        const mirror = keyedMirrorAsset()
+        layer.setStac(fakeStac([mirror]))
+
+        await layer.setAssets([mirror])
+
+        const read = fetchMock.mock.calls.map(c => c[0])
+        expect(read.some(u => u.includes('/lookup'))).toBe(true)
+        expect(map.sources.get('stac-raster-0')).toMatchObject({
+          type: 'raster',
+          tiles: tilesOf('cat/col/mosaic', 'natural'),
+          minzoom: 8,
+          maxzoom: 17,
+        })
+        expect(layer._renderedKind).toBe('tiles')
+      })
+
+      it('is found by an items role when the key is the publisher\'s own', async () => {
+        const mirror = { ...keyedMirrorAsset(['stac-items']), getKey: () => 'scenes' }
+        layer.setStac(fakeStac([mirror]))
+
+        await layer.setAssets([mirror])
+
+        expect(map.sources.get('stac-raster-0').tiles).toEqual(tilesOf('cat/col/mosaic', 'natural'))
+      })
+
+      // The budget is for tables that may be mirrors. A thumbnail or a style
+      // is neither, and asking the service about one spends a read.
+      it('leaves a table that is neither keyed nor roled as a mirror alone', async () => {
+        const table = { ...keyedMirrorAsset(['data']), getKey: () => 'buildings' }
+        layer.setStac(fakeStac([table]))
+
+        await layer.setAssets([table])
+
+        expect(fetchMock.mock.calls.map(c => c[0]).some(u => u.includes('/lookup'))).toBe(false)
+        expect(rasterSources()).toEqual([])
       })
 
       // A collection that lists a band per asset must not spend the whole

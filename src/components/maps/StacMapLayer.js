@@ -68,6 +68,7 @@ import {
   isXyzVectorAsset,
   isXyzRasterAsset,
   isTileJsonAsset,
+  isImageryCollection,
   serverRasterTileset,
   hasServerRaster,
 } from '../../utils/mapAssets.js';
@@ -123,15 +124,43 @@ const PARQUET_CACHE_MAX = 3;
 // bands fit inside it.
 const RASTER_LOOKUP_CAP = 8;
 
+// The keys a collection's item mirror is found under when its roles do not
+// name it. The list is the tile service's own
+// (`portolan_tiles_sync.mosaics.ITEMS_ASSET_KEYS`), so both sides of the
+// lookup resolve a mirror to the same URL. The roles beside it name an items
+// table in catalogs that spell the role their own way.
+const MIRROR_ASSET_KEYS = ['geoparquet-items', 'items', 'quads'];
+const MIRROR_ITEM_ROLES = ['stac-items', 'items'];
+
 // The STAC-GeoParquet copy of a collection's items. It is the key the service
 // uses for a mosaic of the whole collection, because a mosaic is rendered
-// from the mirror rather than from any one asset. `hasRole` is stac-js';
-// the plain `roles` array covers an asset that is not a stac-js object.
+// from the mirror rather than from any one asset.
+//
+// The spec makes role `collection-mirror` with the parquet media type a MUST,
+// and real catalogs break it: the collection this was reported against keys
+// its mirror `geoparquet-items` and roles it `["metadata", "stac-items"]`, so
+// a role-only rule read it as an ordinary table and asked the service about
+// nothing. The service resolves the same href by role first and by key
+// second, for the same reason, so a browser that recognised less than the
+// service left served mosaics undrawn.
+//
+// Every branch still wants a parquet asset. The service's key fallback takes
+// an asset of any media type, but it then reads that href as parquet, so a
+// mirror that is not one renders no mosaic either way, and this keeps an
+// `items` link to a JSON file out of the request budget. A wrong guess is
+// cheap in any case: it costs one shard read, the budget caps those, and the
+// `portolan:source` echo is what proves a match (see _probeServerRaster).
+//
+// `hasRole` and `getKey` are stac-js'; the plain `roles` and `key` cover an
+// asset that is not a stac-js object.
 function isCollectionMirrorAsset(asset) {
   if (!asset) {return false;}
+  if (!isLoadableParquetAsset(asset)) {return false;}
   const roles = Array.isArray(asset.roles) ? asset.roles : [];
-  const mirror = asset.hasRole?.('collection-mirror') || roles.includes('collection-mirror');
-  return Boolean(mirror) && isLoadableParquetAsset(asset);
+  const hasRole = r => Boolean(asset.hasRole?.(r)) || roles.includes(r);
+  if (hasRole('collection-mirror')) {return true;}
+  const key = typeof asset.getKey === 'function' ? asset.getKey() : asset.key;
+  return MIRROR_ASSET_KEYS.includes(key) || MIRROR_ITEM_ROLES.some(hasRole);
 }
 
 // GeoParquet asset hrefs come straight from untrusted STAC metadata and are
@@ -1095,6 +1124,7 @@ export default class StacMapLayer {
         reason: VECTOR_NOTICE_NO_TILES,
         count: drawnRows,
         offset: iceberg ? this._icebergOffset : 0,
+        imagery: isImageryCollection(this.stac),
       });
     }
     // The reader paged or filtered the table while this draw was reading. The
@@ -1314,6 +1344,7 @@ export default class StacMapLayer {
             reason: VECTOR_NOTICE_NO_TILES,
             count: Math.max(0, Math.min(left, MAX_ICEBERG_MAP_ROWS)),
             offset: viewOffset,
+            imagery: isImageryCollection(this.stac),
           });
         }
       } catch (err) {
