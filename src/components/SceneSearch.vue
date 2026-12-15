@@ -374,6 +374,13 @@ export default {
     reset() {
       clearTimeout(this.clickTimer);
       this.addAllCancelled = true;
+      // Invalidates any seq a queued add or an "Add all" loop captured before
+      // this call: destroy() below stops the old model from emitting, but not
+      // from finishing an add() already past its own call into the manager,
+      // and that call must not go on to draw on the map this reset just
+      // cleared for the collection prepare() is about to build. See
+      // makeManager, toggleScene and addAll.
+      this.prepareSeq++;
       this.model?.destroy?.();
       this.search?.close?.();
       this.model = null;
@@ -434,10 +441,19 @@ export default {
     // browser's own raster stack rather than the widget's. `remove` reports
     // itself back, which is how the model keeps `added` true when a scene
     // leaves the map by any route.
+    //
+    // Fixed to the prepare() that built it: destroy() stops the model it
+    // belongs to from emitting, but not from finishing an add() already in
+    // flight, and that add() still calls here. A call that lands after
+    // reset() has moved the panel on to another collection must not draw on,
+    // or read state about, the map that reset() already cleared.
     makeManager() {
+      const seq = this.prepareSeq;
+      const stale = () => seq !== this.prepareSeq;
       const listeners = new Set();
       this.manager = {
         add: async (spec) => {
+          if (stale()) {return;}
           const sceneId = this.addingSceneId;
           const scene = sceneId ? this.scenes.find(s => s.id === sceneId) : null;
           await this.mapApi.addScene({
@@ -446,9 +462,11 @@ export default {
             href: spec.source?.url,
             bbox: spec.bbox ?? sceneBbox(scene),
           });
+          if (stale()) {return;}
           if (sceneId) {this.layerIds.set(sceneId, spec.id);}
         },
         remove: (layerId) => {
+          if (stale()) {return false;}
           if (!this.mapApi.removeScene(layerId)) {return false;}
           for (const fn of listeners) {fn({ type: 'remove', id: layerId });}
           return true;
@@ -571,8 +589,15 @@ export default {
 
     // Add the scene, or take it off again. The one primitive every way of
     // choosing a scene goes through, as cng-map-widgets#23 settles.
+    //
+    // Clears the card's own click timer, the way focusScene does: a reader
+    // who clicks a card and then its icon within the click delay must not
+    // have the deferred single-click action fire afterward and undo what the
+    // icon just did.
     async toggleScene(scene) {
+      clearTimeout(this.clickTimer);
       if (!this.model || !this.canAddLayers) {return;}
+      const seq = this.prepareSeq;
       if (this.added.has(scene.id)) {
         // Through the manager, so the model hears that the layer has gone and
         // the card's own icon agrees with the map. Nothing writes to the
@@ -584,7 +609,7 @@ export default {
       }
       if (this.adding.has(scene.id)) {return;}
       this.addQueue = this.addQueue.then(async () => {
-        if (!this.alive || this.added.has(scene.id)) {return;}
+        if (!this.alive || seq !== this.prepareSeq || this.added.has(scene.id)) {return;}
         this.addingSceneId = scene.id;
         try {
           await this.model.add(scene.id);
@@ -608,17 +633,23 @@ export default {
     // whole of a 200-scene answer is not something to hand it.
     async addAll() {
       if (!this.canAddLayers || this.addingAll) {return;}
+      // The collection this run is for. reset() bumps this on a stac change,
+      // which is how a run started for a collection that has since gone
+      // notices: without this, its loop reads this.addingAll (and this.model,
+      // through toggleScene) after reset() has cleared them for whichever
+      // collection prepare() is now building.
+      const seq = this.prepareSeq;
       const wanted = this.scenes.slice(0, this.addAllMax).filter(scene => !this.added.has(scene.id));
       this.addAllCancelled = false;
       this.addingAll = { done: 0, total: wanted.length };
       for (const scene of wanted) {
-        if (this.addAllCancelled || !this.alive) {break;}
+        if (this.addAllCancelled || !this.alive || seq !== this.prepareSeq) {break;}
         // eslint-disable-next-line no-await-in-loop -- each scene is a COG this browser opens; in parallel they flood the decoder
         await this.toggleScene(scene);
-        if (!this.alive) {return;}
+        if (!this.alive || seq !== this.prepareSeq) {return;}
         this.addingAll = { done: this.addingAll.done + 1, total: wanted.length };
       }
-      this.addingAll = null;
+      if (seq === this.prepareSeq) {this.addingAll = null;}
     },
 
     cancelAddAll() {

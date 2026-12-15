@@ -6,7 +6,7 @@ import { mount } from '@vue/test-utils'
 // model, the footprint GeoJSON and the area are the real @cngeo/maplibre
 // code, because the interaction pattern under test is the one that runs over
 // them.
-const hooks = vi.hoisted(() => ({ scenes: [], searches: [], specs: [], failAdd: new Set(), built: [], closed: [] }))
+const hooks = vi.hoisted(() => ({ scenes: [], searches: [], specs: [], failAdd: new Set(), built: [], closed: [], pauseAdd: null }))
 
 vi.mock('../../src/utils/sceneSearch.js', async (importOriginal) => {
   const actual = await importOriginal()
@@ -84,6 +84,9 @@ function makeMapApi() {
       setFootprints: (geojson) => { calls.footprints.push(geojson) },
       addScene: async (layer) => {
         if (hooks.failAdd.has(layer.id)) {throw new Error('cannot open')}
+        // A test holds this open to land a collection change in the middle of
+        // an open, the way a slow COG header read would.
+        if (hooks.pauseAdd) {await hooks.pauseAdd}
         added.set(layer.id, layer)
       },
       removeScene: id => added.delete(id),
@@ -156,6 +159,7 @@ describe('SceneSearch', () => {
     hooks.failAdd = new Set()
     hooks.built = []
     hooks.closed = []
+    hooks.pauseAdd = null
     vi.useFakeTimers({ shouldAdvanceTime: true })
   })
 
@@ -243,6 +247,25 @@ describe('SceneSearch', () => {
     expect(cards(wrapper)[0].find('.icon-check').exists()).toBe(true)
   })
 
+  // A click on the card body defers to the click delay, so a second click can
+  // still make it a double click. A click on the icon does not wait, and the
+  // deferred action from the card body must not go on to undo it.
+  it('does not undo an icon click with the card body\'s own deferred click still pending', async () => {
+    const { wrapper, map } = await factory()
+    await wrapper.vm.runSearch()
+    await flush(wrapper)
+
+    await cards(wrapper)[0].trigger('click', { detail: 1 })
+    await addIcon(cards(wrapper)[0]).trigger('click')
+    await flush(wrapper)
+    // The card body's own timer, if still armed, fires here.
+    vi.advanceTimersByTime(300)
+    await flush(wrapper)
+
+    expect([...map.added.keys()]).toEqual(['c:a'])
+    expect(addIcon(cards(wrapper)[0]).attributes('aria-pressed')).toBe('true')
+  })
+
   it('takes the scene off again on the next click of the same card', async () => {
     const { wrapper, map } = await factory()
     await wrapper.vm.runSearch()
@@ -326,6 +349,38 @@ describe('SceneSearch', () => {
     expect(map.added.size).toBe(10)
     expect([...map.added.keys()][0]).toBe('c:s0')
     expect(wrapper.find('.scene-add-all').text()).toContain('sceneSearch.addTop')
+  })
+
+  // A collection change lands while "Add all" is still opening one of its
+  // scenes — the same window the collection-change watch test above covers,
+  // but mid-loop rather than mid-click. The loop's own bookkeeping must not
+  // read this.addingAll, or go on to touch this.layerIds, for a reset() that
+  // has already moved the panel on to another collection.
+  it('does not throw, or touch the new collection\'s state, when it changes mid "Add all"', async () => {
+    hooks.scenes = [scene('s0'), scene('s1', { bbox: box(0.1, 0) })]
+    const { wrapper } = await factory()
+    await wrapper.vm.runSearch()
+    await flush(wrapper)
+
+    let resumeAdd
+    hooks.pauseAdd = new Promise(resolve => { resumeAdd = resolve })
+    const addAllDone = wrapper.vm.addAll()
+    await flush(wrapper)
+
+    hooks.scenes = [scene('z')]
+    await wrapper.setProps({ stac: stacFor('other') })
+    await flush(wrapper)
+
+    resumeAdd()
+    await expect(addAllDone).resolves.toBeUndefined()
+    await flush(wrapper)
+
+    expect(wrapper.vm.ready).toBe(true)
+    expect(hooks.built).toEqual(['c', 'other'])
+    // Nothing the stale "Add all" did after the switch landed in state that
+    // now belongs to "other".
+    expect(wrapper.vm.layerIds.size).toBe(0)
+    expect(wrapper.vm.addingAll).toBe(null)
   })
 
   it('says which scene could not be drawn, and leaves the rest alone', async () => {
