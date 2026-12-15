@@ -309,7 +309,8 @@
       "overflow": "{count} capas más no mostradas",
       "sceneFootprints": "Huellas de los elementos (GeoParquet)",
       "title": "Capas",
-      "unnamed": "Sin nombre #{id}"
+      "unnamed": "Sin nombre #{id}",
+      "zoomTo": "Ir a {layer}"
     },
     "location": {
       "description": "Ve a tu ubicación"
@@ -441,6 +442,45 @@
     "more": "Leer más"
   },
   "reset": "Restablecer",
+  "sceneSearch": {
+    "add": "Añadir la escena {scene} al mapa",
+    "addAll": "Añadir las {count}",
+    "addFailed": "No se pudo dibujar esta escena.",
+    "addTop": "Añadir las {count} primeras",
+    "addingAll": "Añadiendo {done} de {total}",
+    "any": "Cualquiera",
+    "anyValue": "Cualquiera",
+    "button": "Escenas",
+    "columns": {
+      "constellation": "Constelación",
+      "eo:cloud_cover": "Nubosidad (%), como máximo",
+      "platform": "Plataforma"
+    },
+    "failed": "No se pudo completar la búsqueda.",
+    "found": "{count} escena | {count} escenas",
+    "foundCapped": "Las {count} primeras de {matched} escenas",
+    "from": "Desde",
+    "help": "Busca en los ítems de esta colección las escenas que cubren un lugar y una fecha. Un clic añade una escena al mapa; un doble clic va hacia ella.",
+    "idle": "Elige un lugar y una fecha, y busca.",
+    "mosaicNote": "El mosaico del mapa ya dibuja estas escenas, así que un resultado lleva el mapa hasta él en lugar de añadir una capa.",
+    "newestFirst": "Más recientes primero",
+    "none": "Ninguna escena coincide.",
+    "oldestFirst": "Más antiguas primero",
+    "order": "Orden",
+    "prepareFailed": "No se pudo leer el espejo de ítems: {message}",
+    "preparing": "Leyendo el espejo de ítems…",
+    "readingRowGroups": "Leídos {done} de {total} grupos de filas",
+    "remove": "Quitar la escena {scene} del mapa",
+    "results": "Escenas encontradas",
+    "search": "Buscar",
+    "searching": "Buscando…",
+    "stop": "Detener",
+    "thisView": "Solo esta vista",
+    "to": "Hasta",
+    "toggle": "Buscar escenas entre los ítems de esta colección",
+    "unsupported": "Esta colección no publica un espejo de ítems donde buscar escenas.",
+    "zoomTo": "Ir a la escena {scene}"
+  },
   "search": {
     "collectionsRequired": "Seleccione al menos una colección para buscar elementos.",
     "addCollections": "Presione enter para añadir una colección",

@@ -54,6 +54,9 @@
   "license": "ISC",
   "dependencies": {
     "@apidevtools/json-schema-ref-parser": "^16.0.0",
+    "@cngeo/extract-core": "0.5.0",
+    "@cngeo/maplibre": "0.5.0",
+    "@cngeo/stac": "0.5.0",
     "@codemirror/commands": "^6.10.4",
     "@codemirror/lang-json": "^6.0.2",
     "@codemirror/lint": "^6.9.7",

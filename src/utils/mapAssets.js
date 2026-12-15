@@ -129,6 +129,66 @@ export function hasServerRaster(asset, index) {
 // an item, which the map does not do to write a notice, and a collection-level
 // COG says nothing here: a vector collection may ship an overview picture
 // beside its features.
+// The keys a collection's item mirror is found under when its roles do not
+// name it. The list is the tile service's own
+// (`portolan_tiles_sync.mosaics.ITEMS_ASSET_KEYS`), so both sides of the
+// lookup resolve a mirror to the same URL. The roles beside it name an items
+// table in catalogs that spell the role their own way.
+export const MIRROR_ASSET_KEYS = ['geoparquet-items', 'items', 'quads'];
+export const MIRROR_ITEM_ROLES = ['stac-items', 'items'];
+
+// The STAC-GeoParquet copy of a collection's items. It is the key the service
+// uses for a mosaic of the whole collection, because a mosaic is rendered
+// from the mirror rather than from any one asset.
+//
+// The spec makes role `collection-mirror` with the parquet media type a MUST,
+// and real catalogs break it: the collection this was reported against keys
+// its mirror `geoparquet-items` and roles it `["metadata", "stac-items"]`, so
+// a role-only rule read it as an ordinary table and asked the service about
+// nothing. The service resolves the same href by role first and by key
+// second, for the same reason, so a browser that recognised less than the
+// service left served mosaics undrawn.
+//
+// Every branch still wants a parquet asset. The service's key fallback takes
+// an asset of any media type, but it then reads that href as parquet, so a
+// mirror that is not one renders no mosaic either way, and this keeps an
+// `items` link to a JSON file out of the request budget. A wrong guess is
+// cheap in any case: it costs one shard read, the budget caps those, and the
+// `portolan:source` echo is what proves a match (see _probeServerRaster).
+//
+// `hasRole` and `getKey` are stac-js'; the plain `roles` and `key` cover an
+// asset that is not a stac-js object.
+export function mirrorRank(asset) {
+  if (!asset) {return -1;}
+  if (!isLoadableParquetAsset(asset)) {return -1;}
+  const roles = Array.isArray(asset.roles) ? asset.roles : [];
+  const hasRole = r => Boolean(asset.hasRole?.(r)) || roles.includes(r);
+  // The service's own order: role first, then the keys in its own sequence,
+  // then an items role. See portolan_tiles_sync.mosaics.items_asset_href.
+  if (hasRole('collection-mirror')) {return 0;}
+  const key = typeof asset.getKey === 'function' ? asset.getKey() : asset.key;
+  const keyRank = MIRROR_ASSET_KEYS.indexOf(key);
+  if (keyRank >= 0) {return 1 + keyRank;}
+  return MIRROR_ITEM_ROLES.some(hasRole) ? 1 + MIRROR_ASSET_KEYS.length : -1;
+}
+
+// The one asset of these that the service would read as the mirror. A
+// collection shipping both `quads` and `geoparquet-items` would otherwise
+// spend two of the eight lookup slots asking about the same mosaic, and the
+// service answers for one of them only.
+export function pickCollectionMirror(assets) {
+  let best = null;
+  let bestRank = Infinity;
+  for (const asset of assets) {
+    const rank = mirrorRank(asset);
+    if (rank >= 0 && rank < bestRank) {
+      best = asset;
+      bestRank = rank;
+    }
+  }
+  return best;
+}
+
 export function isImageryCollection(stac) {
   const declared = stac?.item_assets;
   if (!declared || typeof declared !== 'object') {return false;}

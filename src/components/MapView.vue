@@ -1,7 +1,10 @@
 <template>
   <div class="map-container" :class="{ expanded: isExpanded }">
     <div ref="map" class="map" :id="mapId" tabindex="0" role="region" :aria-label="$t('map')">
-      <LayerControl :map="map" :basemaps="basemaps" :activeBasemapIndex="activeBasemapIndex" :stacLayer="stacLayer" @switch-basemap="switchBasemap" />
+      <LayerControl
+        :map="map" :basemaps="basemaps" :activeBasemapIndex="activeBasemapIndex" :stacLayer="stacLayer"
+        @switch-basemap="switchBasemap" @zoom-to-layer="zoomToLayer"
+      />
       <TerrainControl :is3D="is3D" @toggle="toggle3D" />
       <StylePicker
         :styles="availableStyles"
@@ -108,7 +111,7 @@ export default {
       default: true
     }
   },
-  emits: ['empty', 'changed', 'query-shown'],
+  emits: ['empty', 'changed', 'query-shown', 'mosaic', 'scene-hover', 'scene-click'],
   data() {
     return {
       selection: null,
@@ -337,6 +340,9 @@ export default {
         // to build. The old map took its own with it on remove(), so a second
         // collection in this component starts from nothing bound.
         this._resetFootprintInteraction();
+        // Whether a mosaic draws is a fact about the collection this map is
+        // about to show, and nothing is known about it yet.
+        this.$emit('mosaic', false);
         await this.createMap(this.$refs.map, this.stac, this.onfocusOnly);
         this._addExpandControl();
         // A style switches ramps and layers by zoom, so the legend describes
@@ -359,7 +365,17 @@ export default {
         onVectorNotice: (notice) => { this.vectorNotice = notice; },
         // The footprint tier over a mosaic arrives after the draw, when the
         // item mirror has been read, so its handlers are bound then.
-        onMosaicFootprints: () => { this._setupFootprintInteraction(); },
+        onMosaicFootprints: () => {
+          this._setupFootprintInteraction();
+        },
+        // A served mosaic of the collection's items is the page's proof that
+        // the pixels are already wall to wall, which is what the scene search
+        // needs to know: over a mosaic a per-scene layer may only redraw what
+        // is there. Reported from the draw, not from the footprint tier, which
+        // reads the mirror and can refuse it. See sceneLayersUseful.
+        onMosaic: () => {
+          this.$emit('mosaic', true);
+        },
       }));
 
       this.stacLayer.setStac(this.stac);
@@ -593,6 +609,8 @@ export default {
     _resetFootprintInteraction() {
       this._footprintCursorLayers = new Set();
       this._footprintClickBound = false;
+      // The scene handlers belong to the same map, and go with it.
+      this._sceneInteractionBound = false;
     },
 
     _setupFootprintInteraction() {
@@ -613,6 +631,10 @@ export default {
       if (this._footprintClickBound) {return;}
       this._footprintClickBound = true;
       this.map.on('click', (e) => {
+        // A scene search showing its answer owns the click: the result under
+        // the pointer is added or removed, and the item page is not opened
+        // from under it. See _setupSceneInteraction.
+        if (this._sceneFeaturesAt(e.point).length > 0) {return;}
         // Read the layer ids at click time: a later draw owns different ones.
         const ids = this.stacLayer?.getMosaicFootprintLayerIds?.() ?? [];
         if (ids.length === 0) {return;}
@@ -621,6 +643,85 @@ export default {
         // overlap, that is the one drawn over the others.
         this.openStacItem(features[0]?.properties?._itemUrl);
       });
+    },
+
+    // The scene-search answer on the map. A click on a footprint does what
+    // that scene's card does, and a hover highlights it in both places;
+    // cng-map-widgets#23 settles that the click acts on the TOP result under
+    // the pointer, which the panel resolves from its own list order.
+    //
+    // Bound once per map, over layer ids read at event time: each search
+    // replaces the layers, and a handler that captured them would go stale.
+    _setupSceneInteraction() {
+      if (this._sceneInteractionBound) {return;}
+      this._sceneInteractionBound = true;
+      this.map.on('mousemove', (e) => {
+        // Nothing to hover and nothing to tell a panel about while no answer
+        // is on the map: without this, every pixel of mouse movement for the
+        // rest of the page view emits a new `scene-hover` array, rippling a
+        // reactive prop down through Catalog and ParquetViewer for nothing.
+        // Also where the tier's own `mouseenter`/`mouseleave` own the cursor
+        // and this must not touch it — see the comment this replaces.
+        if ((this.stacLayer?.getSceneFootprintLayerIds?.() ?? []).length === 0) {return;}
+        const ids = this._sceneFeaturesAt(e.point);
+        this.$emit('scene-hover', ids);
+        this.map.getCanvas().style.cursor = ids.length > 0 ? 'pointer' : '';
+      });
+      this.map.on('mouseout', () => { this.$emit('scene-hover', []); });
+      this.map.on('click', (e) => {
+        const ids = this._sceneFeaturesAt(e.point);
+        if (ids.length > 0) {this.$emit('scene-click', ids);}
+      });
+    },
+
+    // The ids of the scenes whose footprint covers a point of the screen.
+    _sceneFeaturesAt(point) {
+      const layerIds = this.stacLayer?.getSceneFootprintLayerIds?.() ?? [];
+      if (layerIds.length === 0) {return [];}
+      const features = this.map.queryRenderedFeatures(point, { layers: layerIds });
+      return [...new Set(features.map(feature => feature.properties?.id).filter(Boolean))];
+    },
+
+    // --- What the scene-search panel asks of the map -----------------------
+
+    setSceneFootprints(geojson) {
+      if (!this.stacLayer) {return;}
+      this.stacLayer.setSceneFootprints(geojson);
+      // The footprint tier over a mosaic draws the same items in the same
+      // colour. One set of outlines at a time, so the answer is readable.
+      this.stacLayer.setMosaicFootprintsVisible(!geojson?.features?.length);
+      this._setupSceneInteraction();
+    },
+
+    // "Zoom to" in the layer panel, for a layer that declares its own extent.
+    zoomToLayer(layer) {
+      if (!Array.isArray(layer?.bbox)) {return;}
+      this.zoomToBbox(layer.bbox, 'EPSG:4326');
+    },
+
+    addSceneLayer(scene) {
+      if (!this.stacLayer) {throw new Error('The map has no layer to add a scene to');}
+      return this.stacLayer.addSceneLayer(scene);
+    },
+
+    hasSceneLayer(id) {
+      return Boolean(this.stacLayer?.hasSceneLayer?.(id));
+    },
+
+    // The view as `[west, south, east, north]`, which is what a scene search
+    // takes as its area.
+    getBoundsArray() {
+      const bounds = this.map?.getBounds?.();
+      if (!bounds) {return null;}
+      return [bounds.getWest(), bounds.getSouth(), bounds.getEast(), bounds.getNorth()];
+    },
+
+    removeSceneLayer(id) {
+      return Boolean(this.stacLayer?.removeSceneLayer(id));
+    },
+
+    clearSceneLayers() {
+      this.stacLayer?.clearSceneLayers();
     },
 
     // Navigate to an item's own page. The URL comes from the `self` link of a

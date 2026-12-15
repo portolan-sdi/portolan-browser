@@ -153,6 +153,7 @@ The full list is in the **[options documentation](docs/options.md)**.
 | Translations and locales | [localization.md](docs/localization.md) |
 | Metadata rendering and custom fields | [metadata.md](docs/metadata.md) |
 | Raster rendering, colormaps, and legends | [rasters.md](docs/rasters.md) |
+| Searching a collection of imagery scene by scene | [scene-search.md](docs/scene-search.md) |
 | Zarr and Icechunk on the map | [zarr.md](docs/zarr.md) |
 | Widgets | [widgets.md](docs/widgets.md) |
 | Actions on links and assets | [actions.md](docs/actions.md) |

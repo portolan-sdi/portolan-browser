@@ -69,6 +69,7 @@ import {
   isXyzRasterAsset,
   isTileJsonAsset,
   isImageryCollection,
+  pickCollectionMirror,
   serverRasterTileset,
   hasServerRaster,
 } from '../../utils/mapAssets.js';
@@ -155,64 +156,27 @@ export function footprintTierZoom(fields) {
   return Math.max(min, max - FOOTPRINT_TIER_DROP);
 }
 
-// The keys a collection's item mirror is found under when its roles do not
-// name it. The list is the tile service's own
-// (`portolan_tiles_sync.mosaics.ITEMS_ASSET_KEYS`), so both sides of the
-// lookup resolve a mirror to the same URL. The roles beside it name an items
-// table in catalogs that spell the role their own way.
-const MIRROR_ASSET_KEYS = ['geoparquet-items', 'items', 'quads'];
-const MIRROR_ITEM_ROLES = ['stac-items', 'items'];
+// The footprints of a scene search's answer, over the collection the search
+// read. One source, as the imagery-search widget draws its own
+// (`cng-layer-imagery-footprints`), in the colour the footprint tier above
+// uses, because they outline the same items.
+const SCENE_RESULT_SOURCE = 'stac-scene-results';
 
-// The STAC-GeoParquet copy of a collection's items. It is the key the service
-// uses for a mosaic of the whole collection, because a mosaic is rendered
-// from the mirror rather than from any one asset.
-//
-// The spec makes role `collection-mirror` with the parquet media type a MUST,
-// and real catalogs break it: the collection this was reported against keys
-// its mirror `geoparquet-items` and roles it `["metadata", "stac-items"]`, so
-// a role-only rule read it as an ordinary table and asked the service about
-// nothing. The service resolves the same href by role first and by key
-// second, for the same reason, so a browser that recognised less than the
-// service left served mosaics undrawn.
-//
-// Every branch still wants a parquet asset. The service's key fallback takes
-// an asset of any media type, but it then reads that href as parquet, so a
-// mirror that is not one renders no mosaic either way, and this keeps an
-// `items` link to a JSON file out of the request budget. A wrong guess is
-// cheap in any case: it costs one shard read, the budget caps those, and the
-// `portolan:source` echo is what proves a match (see _probeServerRaster).
-//
-// `hasRole` and `getKey` are stac-js'; the plain `roles` and `key` cover an
-// asset that is not a stac-js object.
-function mirrorRank(asset) {
-  if (!asset) {return -1;}
-  if (!isLoadableParquetAsset(asset)) {return -1;}
-  const roles = Array.isArray(asset.roles) ? asset.roles : [];
-  const hasRole = r => Boolean(asset.hasRole?.(r)) || roles.includes(r);
-  // The service's own order: role first, then the keys in its own sequence,
-  // then an items role. See portolan_tiles_sync.mosaics.items_asset_href.
-  if (hasRole('collection-mirror')) {return 0;}
-  const key = typeof asset.getKey === 'function' ? asset.getKey() : asset.key;
-  const keyRank = MIRROR_ASSET_KEYS.indexOf(key);
-  if (keyRank >= 0) {return 1 + keyRank;}
-  return MIRROR_ITEM_ROLES.some(hasRole) ? 1 + MIRROR_ASSET_KEYS.length : -1;
-}
+// The media type a scene's display asset is drawn as. The search hands over a
+// GeoTIFF href (`@cngeo/stac` refuses anything else), and the COG list reads
+// the type off the asset it is given.
+const SCENE_ASSET_TYPE = 'image/tiff; application=geotiff; profile=cloud-optimized';
 
-// The one asset of these that the service would read as the mirror. A
-// collection shipping both `quads` and `geoparquet-items` would otherwise
-// spend two of the eight lookup slots asking about the same mosaic, and the
-// service answers for one of them only.
-function pickCollectionMirror(assets) {
-  let best = null;
-  let bestRank = Infinity;
-  for (const asset of assets) {
-    const rank = mirrorRank(asset);
-    if (rank >= 0 && rank < bestRank) {
-      best = asset;
-      bestRank = rank;
-    }
-  }
-  return best;
+// What `_syncCogLayers` answers when another draw superseded it. The run then
+// stops before it opens anything, so its caller cannot read the outcome of an
+// open from the props cache. A caller that waits on one descriptor — only
+// `addSceneLayer` does — asks again instead of reporting a failure.
+const SYNC_SUPERSEDED = 'superseded';
+
+// A scene's id in the raster list. Prefixed so a scene and a collection asset
+// of the same name cannot collide in the layer picker or the props cache.
+function sceneDescriptorId(sceneId) {
+  return `scene:${sceneId}`;
 }
 
 // GeoParquet asset hrefs come straight from untrusted STAC metadata and are
@@ -460,6 +424,16 @@ export default class StacMapLayer {
     this.layerIds = [];
     this.sourceIds = [];
     this._cogList = [];
+    // The scenes a reader added from the scene search, in the same descriptor
+    // shape as the COG list and drawn by the same deck overlay. Kept apart
+    // from it because the two have different lifetimes: the COG list is
+    // rebuilt by every draw of the collection, while a scene stays on the map
+    // until the reader takes it off.
+    this._sceneList = [];
+    // The footprints of the current scene-search answer, and the layers that
+    // draw them. The GeoJSON is kept so a basemap change can put them back.
+    this._sceneFootprints = null;
+    this._sceneFootprintLayerIds = [];
     // COG assets the layer picker had to leave out (see COG_LAYER_CAP).
     this._cogOverflow = 0;
     // The notice currently on the map, and whether a Zarr refusal is what put
@@ -509,6 +483,12 @@ export default class StacMapLayer {
     // Called once the footprint tier is on the map, so a host can bind the
     // click and hover handlers its layers need. MapView passes one.
     this._onMosaicFootprints = options.onMosaicFootprints || null;
+    // Called when a served mosaic of the collection's own items goes on the
+    // map, whether or not the footprint tier follows it. The two are separate
+    // facts: the tier reads the mirror and can refuse it (a CRS the map cannot
+    // draw, a file over the byte cap), while the pixels are already there. A
+    // host that asks "does this collection draw wall to wall?" wants this one.
+    this._onMosaic = options.onMosaic || null;
     this._assetsSig = null;
     this._deckOverlay = null;
     this._overlayLayerIds = [];
@@ -804,7 +784,13 @@ export default class StacMapLayer {
     this._removeCogLayers();
     this._removeOverlayLayers();
 
-    if (!assets || assets.length === 0) {return;}
+    if (!assets || assets.length === 0) {
+      // The teardown above took the deck overlay with it, and the scenes a
+      // reader added are not this collection's assets: nothing below would
+      // put them back, so they are redrawn here.
+      if (this._sceneList.length > 0) {await this._syncCogLayers(this._overlayEpoch);}
+      return;
+    }
 
     // Captured synchronously, right after this call's own teardown bumped it:
     // any later setAssets teardown bumps it again, marking this run stale.
@@ -1947,6 +1933,7 @@ export default class StacMapLayer {
         // file, so the outlines and the pixels cannot disagree about which
         // items the collection has.
         if (record?.kind === 'cog-mosaic') {
+          this._onMosaic?.();
           this._footprintPending = this._addMosaicFootprints(href, fields, i, this._overlayEpoch);
         }
       } catch (err) {
@@ -2029,6 +2016,168 @@ export default class StacMapLayer {
    */
   getMosaicFootprintLayerIds() {
     return this._mosaicFootprintLayerIds.filter(id => this.map?.getLayer(id));
+  }
+
+  /**
+   * Show or hide the footprint tier over a mosaic.
+   *
+   * The scene search draws the footprints of its own answer in the same
+   * colour, over the same items. Two sets of outlines on one collection read
+   * as a drawing error, so the panel switches this tier off while its results
+   * are on the map and back on when they go.
+   */
+  setMosaicFootprintsVisible(visible) {
+    const value = visible ? 'visible' : 'none';
+    for (const id of this.getMosaicFootprintLayerIds()) {
+      try { this.map.setLayoutProperty(id, 'visibility', value); } catch { /* layer went with a redraw */ }
+    }
+  }
+
+  /**
+   * Draw one scene the reader chose in the scene search.
+   *
+   * The scene's own COG, read in this browser: the tile service's raster index
+   * keys a collection's own files and its item mirror, never a per-item asset
+   * href, so there are no server tiles to prefer here (verified against
+   * tiles.portolan-sdi.org, and the same finding cng-map-widgets#23 records).
+   * The descriptor is the shape the COG list uses, so one deck overlay, one
+   * decoder pool and one layer picker serve the collection's own rasters and
+   * the scenes alike.
+   *
+   * Resolves once the layer has been built, and throws when the COG cannot be
+   * opened, so the panel can say which scene failed. A scene already on the
+   * map is left alone.
+   */
+  async addSceneLayer({ id, title, href, bbox } = {}) {
+    if (!id || typeof href !== 'string') {throw new Error('A scene layer needs an id and an href');}
+    if (!isHttpHref(href)) {throw new Error(`Refusing a scene asset that is not http(s): ${href}`);}
+    if (this.hasSceneLayer(id)) {return;}
+    this._sceneList.push({
+      id: sceneDescriptorId(id),
+      sceneId: id,
+      scene: true,
+      bbox: Array.isArray(bbox) ? bbox : null,
+      title: title || id,
+      asset: { href, type: SCENE_ASSET_TYPE, roles: ['data'] },
+      render: null,
+      legend: [],
+      visible: true,
+    });
+    // The open happens inside the sync, which swallows a failure so one bad
+    // COG cannot take the others off the map. The panel needs the answer for
+    // this one scene, so its cache entry is read back here.
+    //
+    // A sync that another draw superseded — a basemap switch, a new
+    // collection, the picker switching a layer — returns before it opens
+    // anything, and leaves no cache entry. That is not a failure of this
+    // scene, so ask once more. The second run is the newest, which is what
+    // makes one retry enough.
+    let synced = await this._syncCogLayers();
+    let pending = this._cogLayerCache.get(sceneDescriptorId(id));
+    if (!pending && synced === SYNC_SUPERSEDED) {
+      synced = await this._syncCogLayers();
+      pending = this._cogLayerCache.get(sceneDescriptorId(id));
+    }
+    if (!pending) {
+      // A second superseded run leaves the scene listed: it is in the raster
+      // list, the sync that superseded this one draws it, and the panel's own
+      // `hasScene` reports it. Dropping it here would take a drawn layer out
+      // of the picker.
+      if (synced === SYNC_SUPERSEDED) {return;}
+      this._dropSceneDescriptor(id);
+      throw new Error(`The scene "${id}" could not be drawn`);
+    }
+    try {
+      await pending;
+    } catch (err) {
+      this._dropSceneDescriptor(id);
+      throw err;
+    }
+  }
+
+  /** Take a scene off the map. True when one was there. */
+  removeSceneLayer(id) {
+    if (!this._dropSceneDescriptor(id)) {return false;}
+    this._cogLayerCache.delete(sceneDescriptorId(id));
+    this._syncCogLayers();
+    return true;
+  }
+
+  hasSceneLayer(id) {
+    return this._sceneList.some(d => d.sceneId === id);
+  }
+
+  /** The scenes on the map now, as the ids the search knows them by. */
+  getSceneLayerIds() {
+    return this._sceneList.map(d => d.sceneId);
+  }
+
+  /** Take every scene off the map. */
+  clearSceneLayers() {
+    if (this._sceneList.length === 0) {return;}
+    for (const descriptor of this._sceneList) {this._cogLayerCache.delete(descriptor.id);}
+    this._sceneList = [];
+    this._syncCogLayers();
+  }
+
+  _dropSceneDescriptor(id) {
+    const before = this._sceneList.length;
+    this._sceneList = this._sceneList.filter(d => d.sceneId !== id);
+    return this._sceneList.length !== before;
+  }
+
+  /**
+   * The footprints of a scene search's answer: one outline per scene found,
+   * with the hovered one picked out. Replaces whatever the last search drew,
+   * and an empty answer (or null) takes them off the map.
+   *
+   * These are the layers a click on the map resolves against — the top result
+   * under the pointer is what that click adds, as cng-map-widgets#23 settles.
+   */
+  setSceneFootprints(geojson) {
+    this._removeSceneFootprintLayers();
+    this._sceneFootprints = geojson?.features?.length ? geojson : null;
+    if (!this._sceneFootprints || !this.map) {return;}
+
+    this._addSource(SCENE_RESULT_SOURCE, { type: 'geojson', data: this._sceneFootprints });
+    const fillLayerId = `${SCENE_RESULT_SOURCE}-fill`;
+    this._addLayerBelowLabels({
+      id: fillLayerId,
+      type: 'fill',
+      source: SCENE_RESULT_SOURCE,
+      paint: {
+        'fill-color': MOSAIC_FOOTPRINT_COLOR,
+        // The hovered scene is the one the reader is pointing at, in the list
+        // or on the map. The rest stay faint enough to see the picture under
+        // them, and solid enough for a click to land on the scene itself.
+        'fill-opacity': ['case', ['boolean', ['get', 'hovered'], false], 0.25, 0.06],
+      },
+    });
+    const lineLayerId = `${SCENE_RESULT_SOURCE}-line`;
+    this._addLayerBelowLabels({
+      id: lineLayerId,
+      type: 'line',
+      source: SCENE_RESULT_SOURCE,
+      paint: {
+        'line-color': MOSAIC_FOOTPRINT_COLOR,
+        'line-width': ['case', ['boolean', ['get', 'hovered'], false], 3, 1.5],
+        'line-opacity': 0.9,
+      },
+    });
+    this._sceneFootprintLayerIds = [fillLayerId, lineLayerId];
+  }
+
+  /** The layers of the scene-search footprints, for hover and click handling. */
+  getSceneFootprintLayerIds() {
+    return this._sceneFootprintLayerIds.filter(id => this.map?.getLayer(id));
+  }
+
+  _removeSceneFootprintLayers() {
+    if (this._sceneFootprintLayerIds.length === 0 && !this._sceneFootprints) {return;}
+    this._removeLayersById(this._sceneFootprintLayerIds);
+    this._removeSourceById(SCENE_RESULT_SOURCE);
+    this._sceneFootprintLayerIds = [];
+    this._sceneFootprints = null;
   }
 
   // A MapLibre raster source for server-rendered XYZ tiles, modeled on
@@ -2347,6 +2496,14 @@ export default class StacMapLayer {
   // toggling a COG from the layer picker): they run outside any teardown, so
   // the current epoch is the correct one by definition. setAssets-driven
   // paths must always pass their captured epoch explicitly.
+  // Every raster the deck overlay draws: the collection's own COGs and Zarr
+  // variables, then the scenes a reader added on top of them. Draw order is
+  // list order, so a scene chosen from the search draws over the collection's
+  // mosaic or overview rather than under it.
+  _rasterDescriptors() {
+    return this._sceneList.length > 0 ? [...this._cogList, ...this._sceneList] : this._cogList;
+  }
+
   async _syncCogLayers(epoch = this._overlayEpoch) {
     this._cogSyncFailed = false;
     // A deck overlay needs a map that can host a control. Tests exercise the
@@ -2361,7 +2518,7 @@ export default class StacMapLayer {
     const seq = ++this._cogSyncSeq;
     const stale = () => epoch !== this._overlayEpoch || seq !== this._cogSyncSeq;
 
-    const visible = this._cogList.filter(d => d.visible);
+    const visible = this._rasterDescriptors().filter(d => d.visible);
     if (visible.length === 0) {
       if (this._deckOverlay) {
         try { this.map.removeControl(this._deckOverlay); } catch { /* already removed */ }
@@ -2379,10 +2536,10 @@ export default class StacMapLayer {
 
     try {
       const { MapboxOverlay, COGLayer, DecoderPool, GeoTIFF } = await this._loadDeckDeps();
-      if (stale()) {return;}
+      if (stale()) {return SYNC_SUPERSEDED;}
 
       // Drop cached props no longer listed (e.g. evicted by the cap).
-      const liveIds = new Set(this._cogList.map(d => d.id));
+      const liveIds = new Set(this._rasterDescriptors().map(d => d.id));
       for (const id of [...this._cogLayerCache.keys()]) {
         if (!liveIds.has(id)) {this._cogLayerCache.delete(id);}
       }
@@ -2437,7 +2594,7 @@ export default class StacMapLayer {
           return null;
         }
       }));
-      if (stale()) {return;}
+      if (stale()) {return SYNC_SUPERSEDED;}
       this._cogSyncFailed = failed;
       if (zarrNotice) {
         // The refusal takes the one notice slot. The held-back list is dropped
@@ -2748,20 +2905,23 @@ export default class StacMapLayer {
         });
       }
     }
-    for (const d of this._cogList) {
+    for (const d of this._rasterDescriptors()) {
       overlays.push({
         id: d.id,
         title: d.title || d.id,
         type: 'deckgl',
         visible: d.visible,
         legend: d.legend || [],
+        // A scene a reader added carries its own extent, so the layer picker
+        // can offer "zoom to" for it the way cng-map-widgets#23 does.
+        ...(d.scene ? { scene: true, bbox: d.bbox } : {}),
       });
     }
     return overlays;
   }
 
   setCogVisible(id, visible) {
-    const descriptor = this._cogList.find(d => d.id === id);
+    const descriptor = this._rasterDescriptors().find(d => d.id === id);
     if (!descriptor || descriptor.visible === visible) {return;}
     descriptor.visible = visible;
     return this._syncCogLayers();
@@ -2787,6 +2947,11 @@ export default class StacMapLayer {
 
   remove() {
     this._clearLayers();
+    // The scenes go with the map they were added to. A new map belongs to
+    // another collection, and its own search starts from nothing added.
+    this._sceneList = [];
+    this._sceneFootprintLayerIds = [];
+    this._sceneFootprints = null;
     this._removeCogLayers();
     this._removeOverlayLayers();
     if (this._zarrZoomHandler) {
@@ -2809,6 +2974,11 @@ export default class StacMapLayer {
 
   async readdAfterStyleChange() {
     const { stac, children, assets, _activeGlStyle, _activeGlStyleBaseUrl, _autoStac } = this;
+    // The footprints of a scene search survive a basemap change: they describe
+    // the answer the panel still shows, not the style under it. _clearLayers
+    // below takes their source with everything else, so they are re-added once
+    // the collection's own layers are back.
+    const sceneFootprints = this._sceneFootprints;
     // A basemap/style change may leave some of our sources and layers behind
     // (MapLibre's setStyle does not always wipe imperatively-added sources).
     // Tear them down through the removal helpers, which both delete the map
@@ -2844,6 +3014,10 @@ export default class StacMapLayer {
     // neither does a setAssets that bailed early (no assets, stale epoch).
     if (_activeGlStyle && this._glStyleApplyCount === appliedBefore) {
       this.applyGlStyle(_activeGlStyle, _activeGlStyleBaseUrl);
+    }
+    if (sceneFootprints) {
+      this._sceneFootprintLayerIds = [];
+      this.setSceneFootprints(sceneFootprints);
     }
   }
 
@@ -2981,9 +3155,23 @@ export default class StacMapLayer {
 
   _removeSourceById(id) {
     if (this.map.getSource(id)) {
+      this._removeLayersOf(id);
       this.map.removeSource(id);
     }
     this.sourceIds = this.sourceIds.filter(sid => sid !== id);
+  }
+
+  // Every layer of the style that draws from one source. MapLibre refuses to
+  // remove a source a layer still uses, and this instance does not track each
+  // layer it adds: a footprint layer is deliberately out of `layerIds`, so the
+  // layer picker does not list it. The style itself is the record that holds
+  // either way.
+  _removeLayersOf(sourceId) {
+    for (const layer of this.map.getStyle()?.layers ?? []) {
+      if (layer.source !== sourceId) {continue;}
+      if (this.map.getLayer(layer.id)) {this.map.removeLayer(layer.id);}
+      this.layerIds = this.layerIds.filter(lid => lid !== layer.id);
+    }
   }
 
   _clearLayers() {
@@ -2994,6 +3182,9 @@ export default class StacMapLayer {
     }
     for (const id of [...this.sourceIds]) {
       if (this.map.getSource(id)) {
+        // A layer of this source that `layerIds` does not hold is still on the
+        // map, and MapLibre refuses the source while it is.
+        this._removeLayersOf(id);
         this.map.removeSource(id);
       }
     }
