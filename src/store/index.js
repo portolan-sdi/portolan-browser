@@ -5,7 +5,8 @@ import urijs from 'urijs';
 
 import i18n, { loadMessages, detectDataLanguage, updateExternals } from '../i18n';
 import Utils, { BrowserError } from '../utils';
-import { escapedBrowserPathRE, externalBrowserPathRE, reservedBrowserPathSegments } from '../router/index.js';
+import { escapedBrowserPathRE, externalBrowserPathRE } from '../router/index.js';
+import { relativeBrowserPath } from '../social/route.js';
 import { toAbsolute } from 'stac-js/src/http.js';
 import { addMissingChildren, getDisplayTitle, createSTAC } from '../models/stac';
 import { STAC } from 'stac-js';
@@ -504,9 +505,7 @@ function getStore(config, router) {
           return path;
         }
         else {
-          const path = relative.toString();
-          const firstSegment = path.split(/[/?#]/, 1)[0];
-          return reservedBrowserPathSegments.includes(firstSegment.toLowerCase()) ? `/browse/${path}` : `/${path}`;
+          return relativeBrowserPath(relative.toString());
         }
       },
       fromBrowserPath: (state, getters) => url => {
