@@ -291,6 +291,10 @@ export default {
   created() {
     this.stacLayer = null;
     this._showingStacLayer = false;
+    // The footprint tier binds its handlers when it appears, and appears again
+    // on every redraw. These keep one set of handlers on the map.
+    this._footprintCursorLayers = new Set();
+    this._footprintClickBound = false;
   },
   async mounted() {
     await this.showStacLayer();
@@ -347,6 +351,9 @@ export default {
       this.stacLayer = markRaw(new StacMapLayer(this.map, {
         ...this.stacLayerOptions,
         onVectorNotice: (notice) => { this.vectorNotice = notice; },
+        // The footprint tier over a mosaic arrives after the draw, when the
+        // item mirror has been read, so its handlers are bound then.
+        onMosaicFootprints: () => { this._setupFootprintInteraction(); },
       }));
 
       this.stacLayer.setStac(this.stac);
@@ -569,6 +576,49 @@ export default {
           };
         }
       });
+    },
+
+    // The footprints over a server mosaic are a way into the items: a click
+    // opens the scene the reader pointed at. The outlines mark up imagery the
+    // page already shows, so this is bound whether or not the page wants the
+    // children popover, and it is bound once however many mirrors are read.
+    _setupFootprintInteraction() {
+      const layerIds = this.stacLayer?.getMosaicFootprintLayerIds?.() ?? [];
+      if (layerIds.length === 0) {return;}
+
+      for (const layerId of layerIds) {
+        if (this._footprintCursorLayers.has(layerId)) {continue;}
+        this._footprintCursorLayers.add(layerId);
+        this.map.on('mouseenter', layerId, () => {
+          this.map.getCanvas().style.cursor = 'pointer';
+        });
+        this.map.on('mouseleave', layerId, () => {
+          this.map.getCanvas().style.cursor = '';
+        });
+      }
+
+      if (this._footprintClickBound) {return;}
+      this._footprintClickBound = true;
+      this.map.on('click', (e) => {
+        // Read the layer ids at click time: a later draw owns different ones.
+        const ids = this.stacLayer?.getMosaicFootprintLayerIds?.() ?? [];
+        if (ids.length === 0) {return;}
+        const features = this.map.queryRenderedFeatures(e.point, { layers: ids });
+        // The topmost feature, as the children popover takes it. Where scenes
+        // overlap, that is the one drawn over the others.
+        this.openStacItem(features[0]?.properties?._itemUrl);
+      });
+    },
+
+    // Navigate to an item's own page. The URL comes from the `self` link of a
+    // mirror row, so the store resolves it the way it resolves any other link
+    // of this catalog: inside the catalog where it belongs there, and through
+    // the external route where it does not.
+    openStacItem(url) {
+      if (!url) {return;}
+      const path = this.$store?.getters?.toBrowserPath?.(url);
+      if (!path) {return;}
+      this.$router?.push(path);
     },
 
     _addExpandControl() {

@@ -34,7 +34,7 @@ vi.mock('pmtiles', () => {
   return { PMTiles, SharedPromiseCache, Protocol }
 })
 
-import StacMapLayer, { isGlobalBbox } from '../../src/components/maps/StacMapLayer.js'
+import StacMapLayer, { isGlobalBbox, footprintTierZoom } from '../../src/components/maps/StacMapLayer.js'
 import MapView from '../../src/components/MapView.vue'
 import { tilejsonUrl, resetLookupCache, isTileServerUnusable } from '../../src/utils/tileServer.js'
 import { VECTOR_NOTICE_TILE_SERVER } from '../../src/utils/parquetShared.js'
@@ -3583,6 +3583,27 @@ describe('StacMapLayer', () => {
       expect(fetchMock.mock.calls.map(c => c[0])).toContain(url)
     })
 
+    // Only a mosaic has item footprints to draw: a record for one COG renders
+    // that file, and the file is not an index of anything.
+    it('draws no footprints for a single rendered COG', async () => {
+      const url = `${TILE_SERVER}/raster/cat/col/overview/natural/tilejson.json`
+      serve({ [COG]: [cogRecord] }, {
+        [url]: { tiles: tilesOf('cat/col/overview', 'natural'), 'portolan:source': COG },
+      })
+      const read = []
+      layer._loadParquetDeps = async () => ({
+        loadMirrorFootprints: async (u) => { read.push(u); return null },
+      })
+      const asset = cogAsset('overview')
+      layer.setStac(fakeStac([asset]))
+
+      await layer.setAssets([asset])
+      await layer._footprintPending
+
+      expect(read).toEqual([])
+      expect(layer.getMosaicFootprintLayerIds()).toEqual([])
+    })
+
     it('requests the preset the reader configured', async () => {
       const url = `${TILE_SERVER}/raster/cat/col/overview/nir/tilejson.json`
       serve({ [COG]: [cogRecord] }, {
@@ -3769,6 +3790,133 @@ describe('StacMapLayer', () => {
         expect(lookups.length).toBeLessThanOrEqual(8)
       })
 
+      // The footprint tier: the same mirror the mosaic is keyed by, drawn as
+      // outlines over the imagery so a reader can see the scene boundaries and
+      // open one. It arrives after the draw, so each test awaits the read.
+      describe('the footprint tier', () => {
+        const FOOTPRINTS = {
+          type: 'FeatureCollection',
+          features: [{
+            type: 'Feature',
+            geometry: { type: 'Polygon', coordinates: [[[0, 0], [1, 0], [1, 1], [0, 0]]] },
+            properties: { _itemId: 'scene-a', _itemUrl: 'https://example.com/items/a/a.json' },
+          }],
+        }
+
+        const injectMirror = (data = FOOTPRINTS) => {
+          const read = []
+          layer._loadParquetDeps = async () => ({
+            loadMirrorFootprints: async (url) => { read.push(url); return data },
+          })
+          return read
+        }
+
+        it('draws the footprints of the mosaiced collection', async () => {
+          const read = injectMirror()
+          const mirror = mirrorAsset()
+          layer.setStac(fakeStac([mirror]))
+
+          await layer.setAssets([mirror])
+          await layer._footprintPending
+
+          expect(read).toEqual([MIRROR])
+          expect(map.sources.get('stac-mosaic-footprints-0')).toEqual({ type: 'geojson', data: FOOTPRINTS })
+          expect(layer.getMosaicFootprintLayerIds()).toEqual([
+            'stac-mosaic-footprints-0-fill',
+            'stac-mosaic-footprints-0-line',
+          ])
+          // Thin, and barely filled: the imagery underneath is the point.
+          expect(map.layers.get('stac-mosaic-footprints-0-line').paint['line-width']).toBe(1)
+          expect(map.layers.get('stac-mosaic-footprints-0-fill').paint['fill-opacity']).toBeLessThan(0.1)
+        })
+
+        // The outlines are for picking a scene out of imagery, so they start
+        // where the scenes are worth picking out. See footprintTierZoom.
+        it('holds the footprints back to the imagery zooms', async () => {
+          injectMirror()
+          const mirror = mirrorAsset()
+          layer.setStac(fakeStac([mirror]))
+
+          await layer.setAssets([mirror])
+          await layer._footprintPending
+
+          // This mosaic reports minzoom 8 and maxzoom 17.
+          expect(map.layers.get('stac-mosaic-footprints-0-line').minzoom).toBe(8)
+          expect(map.layers.get('stac-mosaic-footprints-0-fill').minzoom).toBe(8)
+        })
+
+        it('tells the host once the tier is on the map, so it can bind a click', async () => {
+          const bound = []
+          layer = new StacMapLayer(map, {
+            tileServerUrl: TILE_SERVER,
+            onMosaicFootprints: () => bound.push(true),
+          })
+          injectMirror()
+          const mirror = mirrorAsset()
+          layer.setStac(fakeStac([mirror]))
+
+          await layer.setAssets([mirror])
+          await layer._footprintPending
+
+          expect(bound).toEqual([true])
+        })
+
+        it('reads one mirror once, however often the collection is drawn', async () => {
+          const read = injectMirror()
+          const mirror = mirrorAsset()
+          layer.setStac(fakeStac([mirror]))
+
+          await layer.setAssets([mirror])
+          await layer._footprintPending
+          await layer.readdAfterStyleChange()
+          await layer._footprintPending
+
+          expect(read).toEqual([MIRROR])
+          expect(layer.getMosaicFootprintLayerIds()).toHaveLength(2)
+        })
+
+        it('draws nothing when the mirror has no footprint to show', async () => {
+          injectMirror({ type: 'FeatureCollection', features: [] })
+          const mirror = mirrorAsset()
+          layer.setStac(fakeStac([mirror]))
+
+          await layer.setAssets([mirror])
+          await layer._footprintPending
+
+          expect(layer.getMosaicFootprintLayerIds()).toEqual([])
+          expect(map.sources.has('stac-mosaic-footprints-0')).toBe(false)
+        })
+
+        it('keeps the imagery when the mirror cannot be read', async () => {
+          const warn = vi.spyOn(console, 'warn').mockImplementation(() => {})
+          layer._loadParquetDeps = async () => ({
+            loadMirrorFootprints: async () => { throw new Error('network') },
+          })
+          const mirror = mirrorAsset()
+          layer.setStac(fakeStac([mirror]))
+
+          await layer.setAssets([mirror])
+          await layer._footprintPending
+
+          expect(layer.getMosaicFootprintLayerIds()).toEqual([])
+          expect(map.sources.get('stac-raster-0').tiles).toEqual(tilesOf('cat/col/mosaic', 'natural'))
+          warn.mockRestore()
+        })
+
+        it('drops its layers with the rest of the overlay', async () => {
+          injectMirror()
+          const mirror = mirrorAsset()
+          layer.setStac(fakeStac([mirror]))
+          await layer.setAssets([mirror])
+          await layer._footprintPending
+
+          layer._removeOverlayLayers()
+
+          expect(layer.getMosaicFootprintLayerIds()).toEqual([])
+          expect(map.layers.has('stac-mosaic-footprints-0-line')).toBe(false)
+        })
+      })
+
       // The service keys a mosaic by the item-mirror URL and reports that same
       // URL as `portolan:source` (tiles.portolan-sdi.org#47). A mosaic that
       // reports another source is a disagreement between the lookup and the
@@ -3934,5 +4082,121 @@ describe('StacMapLayer', () => {
       })
       expect(fetchMock).not.toHaveBeenCalled()
     })
+  })
+})
+
+// Where the footprint tier starts, from a mosaic's own TileJSON. The seamless
+// ladder puts its own three levels under the zoom the item pixels take over,
+// which is six under the items' native zoom; the service derives a mosaic's
+// maxzoom from that same resolution.
+describe('footprintTierZoom', () => {
+  it('starts nine levels under the mosaic maximum', () => {
+    expect(footprintTierZoom({ minzoom: 0, maxzoom: 18 })).toBe(9)
+    expect(footprintTierZoom({ minzoom: 4, maxzoom: 20 })).toBe(11)
+  })
+
+  it('never starts below the zoom the imagery itself starts at', () => {
+    expect(footprintTierZoom({ minzoom: 10, maxzoom: 15 })).toBe(10)
+    expect(footprintTierZoom({ minzoom: 8, maxzoom: 17 })).toBe(8)
+  })
+
+  it('reads a document with no zoom range as a MapLibre source would', () => {
+    expect(footprintTierZoom({})).toBe(13)
+    expect(footprintTierZoom(null)).toBe(13)
+  })
+})
+
+// Clicking a footprint opens the scene. The URL comes from the mirror row, and
+// the store turns it into a route the way it does for every other link of the
+// catalog.
+describe('MapView footprint navigation', () => {
+  const ITEM = 'https://example.com/items/a/a.json'
+
+  const context = (extra = {}) => {
+    const pushed = []
+    const cursor = { style: {} }
+    const handlers = { click: [], mouseenter: [], mouseleave: [] }
+    const map = {
+      on: (type, a, b) => {
+        const fn = typeof a === 'function' ? a : b
+        const layer = typeof a === 'function' ? null : a
+        handlers[type]?.push({ layer, fn })
+      },
+      getCanvas: () => cursor,
+      queryRenderedFeatures: () => extra.features ?? [],
+    }
+    const vm = {
+      map,
+      stacLayer: { getMosaicFootprintLayerIds: () => extra.ids ?? ['fp-fill', 'fp-line'] },
+      _footprintCursorLayers: new Set(),
+      _footprintClickBound: false,
+      $store: { getters: { toBrowserPath: url => `/external/${url.replace(/^https?:\/\//, '')}` } },
+      $router: { push: path => pushed.push(path) },
+    }
+    vm.openStacItem = MapView.methods.openStacItem.bind(vm)
+    vm.setup = () => MapView.methods._setupFootprintInteraction.call(vm)
+    return { vm, pushed, handlers, cursor }
+  }
+
+  it('pushes the route of the item under the pointer', () => {
+    const { vm, pushed, handlers } = context({
+      features: [{ properties: { _itemId: 'a', _itemUrl: ITEM } }],
+    })
+    vm.setup()
+
+    handlers.click[0].fn({ point: { x: 1, y: 2 } })
+
+    expect(pushed).toEqual(['/external/example.com/items/a/a.json'])
+  })
+
+  it('stays on the page for a footprint whose row names no item page', () => {
+    const { vm, pushed, handlers } = context({ features: [{ properties: { _itemId: 'a', _itemUrl: null } }] })
+    vm.setup()
+
+    handlers.click[0].fn({ point: { x: 1, y: 2 } })
+
+    expect(pushed).toEqual([])
+  })
+
+  it('stays on the page for a click on no footprint', () => {
+    const { vm, pushed, handlers } = context({ features: [] })
+    vm.setup()
+
+    handlers.click[0].fn({ point: { x: 1, y: 2 } })
+
+    expect(pushed).toEqual([])
+  })
+
+  // The repo's own affordance for a clickable footprint, as the children
+  // layers have it.
+  it('points the cursor at a footprint', () => {
+    const { vm, handlers, cursor } = context({})
+    vm.setup()
+
+    expect(handlers.mouseenter.map(h => h.layer)).toEqual(['fp-fill', 'fp-line'])
+    handlers.mouseenter[0].fn()
+    expect(cursor.style.cursor).toBe('pointer')
+    handlers.mouseleave[0].fn()
+    expect(cursor.style.cursor).toBe('')
+  })
+
+  // The tier is rebuilt on every draw, and a handler per draw would navigate
+  // once per draw.
+  it('binds one click handler however often the tier appears', () => {
+    const { vm, handlers } = context({})
+    vm.setup()
+    vm.setup()
+    vm.setup()
+
+    expect(handlers.click).toHaveLength(1)
+    expect(handlers.mouseenter).toHaveLength(2)
+  })
+
+  it('binds nothing before a mirror has been read', () => {
+    const { vm, handlers } = context({ ids: [] })
+    vm.setup()
+
+    expect(handlers.click).toHaveLength(0)
+    expect(handlers.mouseenter).toHaveLength(0)
   })
 })

@@ -305,6 +305,7 @@
       "base": "Base Layers",
       "footprint": "Footprint",
       "overflow": "{count} more layer(s) not shown",
+      "sceneFootprints": "Item footprints (GeoParquet)",
       "title": "Layers",
       "unnamed": "Unnamed #{id}"
     },

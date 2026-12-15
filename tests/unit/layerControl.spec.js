@@ -92,3 +92,72 @@ describe('LayerControl asset toggles', () => {
     expect(wrapper.props('stacLayer').setOverlayVisible).toHaveBeenCalledWith('stac-tile-1', true)
   })
 })
+
+// The footprints over a server mosaic sit over the imagery, thin as they are,
+// so the reader gets a row of their own to switch them off.
+describe('LayerControl mosaic footprints', () => {
+  const footprintLayer = async ({ ids, visibility = 'visible' }) => {
+    const set = []
+    const map = {
+      getLayer: id => ({ id }),
+      getLayoutProperty: () => visibility,
+      setLayoutProperty: (id, prop, value) => set.push([id, prop, value]),
+    }
+    const stacLayer = {
+      getFootprintLayerIds: () => [],
+      getChildrenLayerIds: () => [],
+      getMosaicFootprintLayerIds: () => ids,
+      getAssetOverlays: () => [],
+      getCogOverflowCount: () => 0,
+      setCogVisible: () => {},
+      setOverlayVisible: vi.fn(),
+    }
+    // Mounted without `map`, as the other factory is: the watcher that gives
+    // the popover its target only fires on the change.
+    const wrapper = mount(LayerControl, {
+      props: { basemaps: [], activeBasemapIndex: 0, stacLayer },
+      global: {
+        mocks: { $t: (key, params) => (params ? `${key}:${JSON.stringify(params)}` : key) },
+        stubs: {
+          BPopover: { template: '<div><slot /></div>' },
+          BFormCheckbox: { template: '<label><slot /></label>' },
+          BIconLayersFill: true,
+        },
+      },
+    })
+    await wrapper.setProps({ map })
+    wrapper.vm.update()
+    await wrapper.vm.$nextTick()
+    return { wrapper, set }
+  }
+
+  it('offers a row for the footprints of a mosaiced collection', async () => {
+    const { wrapper } = await footprintLayer({ ids: ['fp-fill', 'fp-line'] })
+    expect(wrapper.text()).toContain('mapping.layers.sceneFootprints')
+  })
+
+  it('offers no row where no mirror has been read', async () => {
+    const { wrapper } = await footprintLayer({ ids: [] })
+    expect(wrapper.text()).not.toContain('mapping.layers.sceneFootprints')
+  })
+
+  it('switches every footprint layer off together', async () => {
+    const { wrapper, set } = await footprintLayer({ ids: ['fp-fill', 'fp-line'] })
+    const row = wrapper.vm.overlayLayers.find(l => l.id === 'mosaic-footprints')
+
+    expect(row.visible).toBe(true)
+    wrapper.vm.toggleOverlay(row, false)
+
+    expect(set).toEqual([
+      ['fp-fill', 'visibility', 'none'],
+      ['fp-line', 'visibility', 'none'],
+    ])
+    expect(row.visible).toBe(false)
+  })
+
+  it('reads a switched-off tier as switched off', async () => {
+    const { wrapper } = await footprintLayer({ ids: ['fp-fill'], visibility: 'none' })
+    const row = wrapper.vm.overlayLayers.find(l => l.id === 'mosaic-footprints')
+    expect(row.visible).toBe(false)
+  })
+})
