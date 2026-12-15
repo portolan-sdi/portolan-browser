@@ -1,6 +1,6 @@
 import { describe, expect, it } from 'vitest';
 import {
-  checkPrerenderable, crawl, discover, hasRelativeAssets, parseArgs, renderPage, routeFile,
+  checkPrerenderable, crawl, discover, isStructural, hasRelativeAssets, parseArgs, renderPage, routeFile,
   DEFAULT_CONCURRENCY, DEFAULT_MAX_PAGES
 } from '../../helpers/social-prerender.js';
 
@@ -193,6 +193,61 @@ describe('crawl', () => {
     const cyc = { type: 'Catalog', id: 'c', links: [{ rel: 'child', href: 'catalog.json' }] };
     const objects = await crawl({ rootUrl: CATALOG, load: async () => cyc, maxPages: 50, concurrency: 2 });
     expect(objects).toHaveLength(1);
+  });
+});
+
+describe('isStructural', () => {
+  it('tells catalogs and collections from items', () => {
+    expect(isStructural({ type: 'Catalog' })).toBe(true);
+    expect(isStructural({ type: 'Collection' })).toBe(true);
+    expect(isStructural({ type: 'Feature' })).toBe(false);
+  });
+});
+
+describe('discover tiers', () => {
+  it('marks child links and collections as structural, item links and features as items', () => {
+    const data = {
+      links: [{ rel: 'child', href: 'a.json' }, { rel: 'data', href: 'collections' }, { rel: 'item', href: 'i.json' }, { rel: 'items', href: 'items' }],
+      collections: [{ type: 'Collection', id: 'c', links: [] }],
+      features: [{ type: 'Feature', id: 'f', links: [] }]
+    };
+    const tiers = discover(data, CATALOG).map(f => [f.url.split('/').pop(), f.structural]);
+    expect(tiers).toEqual([['a.json', true], ['collections', true], ['i.json', false], ['items', false], ['c', true], ['f', false]]);
+  });
+});
+
+describe('crawl priority', () => {
+  const root = 'https://data.example.com/stac/catalog.json';
+  const u = path => `https://data.example.com/stac/${path}`;
+  const docs = {
+    [root]: { type: 'Catalog', id: 'root', links: [{ rel: 'child', href: 'a/collection.json' }, { rel: 'child', href: 'b/collection.json' }] },
+    [u('a/collection.json')]: { type: 'Collection', id: 'a', links: [1, 2, 3, 4].map(n => ({ rel: 'item', href: `i${n}.json` })) },
+    [u('b/collection.json')]: { type: 'Collection', id: 'b', links: [{ rel: 'child', href: 'sub/collection.json' }] },
+    [u('b/sub/collection.json')]: { type: 'Collection', id: 'sub', links: [] },
+    ...Object.fromEntries([1, 2, 3, 4].map(n => [u(`a/i${n}.json`), { type: 'Feature', id: `i${n}`, links: [] }]))
+  };
+  const load = async url => docs[url];
+
+  it('visits every catalog and collection before any item', async () => {
+    const order = [];
+    await crawl({ rootUrl: root, load: async url => { order.push(docs[url].id); return docs[url]; }, maxPages: 100, concurrency: 1 });
+    expect(order.slice(0, 4)).toEqual(['root', 'a', 'b', 'sub']);
+    expect(order.slice(4).sort()).toEqual(['i1', 'i2', 'i3', 'i4']);
+  });
+
+  it('spends the cap on structure first and reports what was left', async () => {
+    const warnings = [];
+    const objects = await crawl({ rootUrl: root, load, maxPages: 5, concurrency: 2, warn: m => warnings.push(m) });
+    const ids = objects.map(o => o.data.id);
+    expect(ids).toEqual(expect.arrayContaining(['root', 'a', 'b', 'sub']));
+    expect(objects).toHaveLength(5);
+    expect(warnings).toEqual(['stopped at 5 pages, 3 discovered objects have no page']);
+  });
+
+  it('stays quiet when the cap is not reached', async () => {
+    const warnings = [];
+    await crawl({ rootUrl: root, load, maxPages: 100, concurrency: 2, warn: m => warnings.push(m) });
+    expect(warnings).toEqual([]);
   });
 });
 

@@ -16,7 +16,9 @@ import { injectMeta } from '../src/social/html.js';
 export const DEFAULT_MAX_PAGES = 1000;
 export const DEFAULT_CONCURRENCY = 6;
 const FETCH_TIMEOUT_MS = 20000;
-const CHILD_RELS = ['child', 'item', 'items', 'data'];
+// Links to catalogs and collections (structure), and to items.
+const STRUCTURAL_RELS = ['child', 'data'];
+const ITEM_RELS = ['item', 'items'];
 const OBJECT_TYPES = ['Catalog', 'Collection', 'Feature'];
 
 const HELP = `Usage: node helpers/social-prerender.js --site-url <origin> [options]
@@ -167,6 +169,16 @@ export function routeFile(routePath) {
   return [...decoded, 'index.html'].join('/');
 }
 
+/**
+ * Whether a STAC object is a catalog or a collection, as opposed to an item.
+ *
+ * @param {Object} data
+ * @returns {boolean}
+ */
+export function isStructural(data) {
+  return data?.type === 'Catalog' || data?.type === 'Collection';
+}
+
 function isStacObject(data) {
   return data !== null && typeof data === 'object' && OBJECT_TYPES.includes(data.type) && typeof data.id === 'string';
 }
@@ -186,29 +198,47 @@ function selfOrDerivedUrl(data, listUrl) {
  *
  * @param {Object} data - The parsed document
  * @param {string} url - Where it was fetched from
- * @returns {Array<{url: string, data: (Object|undefined)}>}
+ * @returns {Array<{url: string, structural: boolean, data: (Object|undefined)}>} `structural` is true for catalogs and collections
  */
 export function discover(data, url) {
   const found = [];
   const links = Array.isArray(data?.links) ? data.links : [];
   for (const link of links) {
-    const target = link && CHILD_RELS.includes(link.rel) ? absoluteUrl(link.href, url) : null;
+    const structural = STRUCTURAL_RELS.includes(link?.rel);
+    const target = structural || ITEM_RELS.includes(link?.rel) ? absoluteUrl(link.href, url) : null;
     if (target) {
-      found.push({ url: target });
+      found.push({ url: target, structural });
     }
   }
   const members = [...(Array.isArray(data?.collections) ? data.collections : []), ...(Array.isArray(data?.features) ? data.features : [])];
   for (const member of members) {
     const memberUrl = isStacObject(member) ? selfOrDerivedUrl(member, url) : null;
     if (memberUrl) {
-      found.push({ url: memberUrl, data: member });
+      found.push({ url: memberUrl, structural: isStructural(member), data: member });
     }
   }
   return found;
 }
 
 /**
- * Walks the catalog breadth first from its root.
+ * The next entry to fetch: structure first, items only once no structural
+ * entry is queued or still being fetched (which could add more).
+ *
+ * @param {{structural: Array, items: Array}} queues
+ * @param {number} activeStructural - Structural fetches in flight
+ * @returns {Object|undefined}
+ */
+export function nextEntry(queues, activeStructural) {
+  if (queues.structural.length > 0) {
+    return queues.structural.shift();
+  }
+  return activeStructural === 0 ? queues.items.shift() : undefined;
+}
+
+/**
+ * Walks the catalog from its root. Every catalog and collection is visited
+ * before any item, so a cap spent on one big collection's items cannot
+ * starve its siblings.
  *
  * @param {Object} options
  * @param {string} options.rootUrl
@@ -221,17 +251,18 @@ export function discover(data, url) {
 export function crawl({ rootUrl, load, maxPages, concurrency, warn = () => {} }) {
   const key = url => toAbsolute(url, null);
   const seen = new Set([key(rootUrl)]);
-  const queue = [{ url: rootUrl }];
+  const queues = { structural: [{ url: rootUrl, structural: true }], items: [] };
   const objects = [];
   let started = 0;
   let active = 0;
+  let activeStructural = 0;
 
   return new Promise(done => {
     const enqueue = entry => {
       const id = key(entry.url);
       if (!seen.has(id)) {
         seen.add(id);
-        queue.push(entry);
+        (entry.structural ? queues.structural : queues.items).push(entry);
       }
     };
     const handle = (entry, data) => {
@@ -240,24 +271,37 @@ export function crawl({ rootUrl, load, maxPages, concurrency, warn = () => {} })
       }
       discover(data, entry.url).forEach(enqueue);
     };
-    const pump = () => {
-      while (active < concurrency && queue.length > 0 && started < maxPages) {
-        const entry = queue.shift();
-        // Objects that came inside a list response cost no request but count as pages.
-        started++;
-        active++;
-        Promise.resolve(entry.data ?? load(entry.url))
-          .then(data => handle(entry, data))
-          .catch(error => warn(`${entry.url}: ${error.message}`))
-          .finally(() => {
-            active--;
-            pump();
-          });
+    const hasRoom = () => active < concurrency && started < maxPages;
+    function start(entry, onSettled) {
+      // Objects that came inside a list response cost no request but count as pages.
+      started++;
+      active++;
+      if (entry.structural) {
+        activeStructural++;
+      }
+      Promise.resolve(entry.data ?? load(entry.url))
+        .then(data => handle(entry, data))
+        .catch(error => warn(`${entry.url}: ${error.message}`))
+        .finally(() => {
+          active--;
+          if (entry.structural) {
+            activeStructural--;
+          }
+          onSettled();
+        });
+    }
+    function pump() {
+      for (let entry = hasRoom() && nextEntry(queues, activeStructural); entry; entry = hasRoom() && nextEntry(queues, activeStructural)) {
+        start(entry, pump);
       }
       if (active === 0) {
+        const left = queues.structural.length + queues.items.length;
+        if (left > 0) {
+          warn(`stopped at ${maxPages} pages, ${left} discovered objects have no page`);
+        }
         done(objects);
       }
-    };
+    }
     pump();
   });
 }
@@ -361,7 +405,7 @@ export async function main(argv, env, io = { log: console.log, warn: console.war
       load: url => fetchJson(url, headers),
       maxPages: args.maxPages,
       concurrency: args.concurrency,
-      warn: message => io.warn(`skipped ${message}`)
+      warn: message => io.warn(message.startsWith('stopped at') ? message : `skipped ${message}`)
     });
     const root = objects.find(object => catalogBrowserPath(object.url, config.catalogUrl) === '/');
     if (!root) {
