@@ -21,6 +21,8 @@ Portolan Browser 0.1.0 forked from upstream 5.1.0-dev.
 
 ### Added
 
+- The map zooms to fit the rows of a GeoParquet or Iceberg query when it draws them. A page of the same query
+  and a basemap switch do not move the map. A rerun of the query zooms again, and a failed rerun keeps the camera.
 - Links to a page show a preview card in chat and social apps: the title of the catalog, collection or item,
   about 200 characters of its description, and its thumbnail as a large image. A page without a thumbnail shows
   a Portolan card instead, which the new `socialImage` option replaces. The page now keeps the Open Graph and X tags
