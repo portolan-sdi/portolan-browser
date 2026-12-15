@@ -7,6 +7,9 @@
         @changed="dataChanged"
         @empty="handleEmptyMap" popover
         hideFootprint
+        @mosaic="hasMosaic = $event"
+        @scene-hover="sceneHover = $event"
+        @scene-click="onSceneFootprintClick"
       />
     </section>
     <b-row>
@@ -48,6 +51,8 @@
         <div class="data-previews">
           <ParquetViewer
             v-if="hasAssets" v-model:showOnMap="showQueryOnMap" :showingQuery="mapShowsQuery" :assets="assets"
+            :stac="data" :mapApi="sceneMapApi" :hasMosaic="hasMosaic"
+            :sceneClick="sceneClick" :sceneHover="sceneHover"
             @zoom-to-bbox="zoomToBbox"
             @highlight-bbox="highlightBbox"
             @query-change="setParquetQuery" @query-start="clearMapForQuery"
@@ -155,6 +160,14 @@ export default defineComponent({
       // The map draws a query result now, in place of the tiles.
       mapShowsQuery: false,
       thumbnailOpen: false,
+      // The tile service renders a mosaic of this collection, which the map
+      // reports once it has resolved one.
+      hasMosaic: false,
+      // A click on a scene footprint the search drew: the scenes under the
+      // pointer, and a sequence number so two clicks on one scene are two
+      // events. `sceneHover` is the same list as the pointer moves.
+      sceneClick: null,
+      sceneHover: [],
       filters: {},
       loadingCollections: null,
       isSearchingCollections: false,
@@ -162,6 +175,27 @@ export default defineComponent({
     };
   },
   computed: {
+    // What the scene-search panel may ask of the map. The panel never touches
+    // a MapLibre map itself, and this is the whole of what it can do to one:
+    // draw the footprints of its answer, add and remove a scene, and go to a
+    // box. Built once; each call reads the map view as it stands.
+    sceneMapApi() {
+      return {
+        getBounds: () => this.$refs.mapView?.getBoundsArray?.() ?? null,
+        setFootprints: geojson => this.$refs.mapView?.setSceneFootprints?.(geojson),
+        // The panel reports a scene it could not draw, so an absent map is an
+        // error here rather than a silent no-op, unlike its siblings.
+        addScene: (scene) => {
+          const add = this.$refs.mapView?.addSceneLayer;
+          if (!add) {return Promise.reject(new Error('The page has no map to draw a scene on'));}
+          return add.call(this.$refs.mapView, scene);
+        },
+        removeScene: id => Boolean(this.$refs.mapView?.removeSceneLayer?.(id)),
+        hasScene: id => Boolean(this.$refs.mapView?.hasSceneLayer?.(id)),
+        clearScenes: () => this.$refs.mapView?.clearSceneLayers?.(),
+        zoomToBbox: bbox => this.$refs.mapView?.zoomToBbox?.(bbox, 'EPSG:4326'),
+      };
+    },
     ...mapState(['data', 'apiCatalogPriority', 'apiItemsLink', 'apiItemsPagination', 'apiItemsNumberMatched', 'nextCollectionsLink', 'stateQueryParameters']),
     ...mapGetters(['catalogs', 'collectionLink', 'isApiChildrenLoading', 'isCollection', 'items', 'getApiItemsLoading', 'parentLink', 'rootLink']),
     ignoredMetadataFields() {
@@ -392,6 +426,9 @@ export default defineComponent({
       if (this.$refs.mapView?.setIcebergView) {
         this.$refs.mapView.setIcebergView(view);
       }
+    },
+    onSceneFootprintClick(ids) {
+      this.sceneClick = { ids, seq: (this.sceneClick?.seq ?? 0) + 1 };
     },
     setParquetQuery(query) {
       if (this.$refs.mapView?.setParquetQuery) {
