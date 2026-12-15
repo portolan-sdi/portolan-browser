@@ -305,6 +305,7 @@
       "base": "Capas base",
       "footprint": "Huella",
       "overflow": "{count} capas más no mostradas",
+      "sceneFootprints": "Huellas de los elementos (GeoParquet)",
       "title": "Capas",
       "unnamed": "Sin nombre #{id}"
     },
