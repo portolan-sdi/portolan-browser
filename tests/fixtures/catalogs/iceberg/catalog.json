@@ -1,0 +1,21 @@
+{
+  "type": "Catalog",
+  "stac_version": "1.1.0",
+  "id": "iceberg-test-catalog",
+  "title": "Iceberg rendering test catalog",
+  "description": "Local entry point for the Iceberg test tables. Serve this catalog with node tests/fixtures/serve-catalogs.mjs, which puts it on port 8082. The child is the Iceberg geospatial test fixtures catalog on Source Cooperative.",
+  "links": [
+    {
+      "rel": "root",
+      "href": "./catalog.json",
+      "type": "application/json",
+      "title": "Iceberg rendering test catalog"
+    },
+    {
+      "rel": "child",
+      "href": "https://data.source.coop/c-loftus/iceberg-geo-test-fixtures/catalog.json",
+      "type": "application/json",
+      "title": "Iceberg v3 geospatial test fixtures"
+    }
+  ]
+}

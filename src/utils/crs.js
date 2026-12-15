@@ -16,6 +16,36 @@ import proj4 from 'proj4';
 // build a transform for is rejected for map display.
 export const MAP_RENDERABLE_CRS = [null, 'OGC:CRS84', 'EPSG:4326'];
 
+// The Iceberg spec leaves the CRS of a geometry or geography type open. It calls
+// for "any string that uniquely identifies a coordinate reference system", and
+// it lists `OGC:CRS84`, `EPSG:4326`, `IGNF:ATI` and `SRID:0` as examples
+// without a meaning for any of them. It also gives a reader no place to resolve
+// a code, and it defines no spatial reference table. A bare `srid:<code>` is
+// therefore an opaque label. `EPSG:<code>` names the authority that defines the
+// code, and `projjson:<property>` carries the definition in a table property,
+// so the browser reads those two.
+const SRID_SPELLING = /^SRID:(\d+)$/i;
+
+// The `EPSG:` spelling of the same code, for a CRS written as `srid:<code>`.
+// Null for `srid:0`, which has no EPSG code, and for any other CRS.
+export function epsgSpellingFor(crs) {
+  const match = typeof crs === 'string' ? crs.match(SRID_SPELLING) : null;
+  return match && Number(match[1]) !== 0 ? `EPSG:${match[1]}` : null;
+}
+
+// Whether a CRS says that the geometry has no coordinate reference system.
+// `srid:0` is the GeoParquet spec's recommendation for that case, and a zero
+// code has no other sensible reading. The Iceberg spec itself attaches no
+// meaning to it.
+//
+// Such a column holds plain numbers in no projection. The browser cannot place
+// it on a map of the Earth, so it says that rather than ask for an `EPSG:`
+// spelling. A query on the column still answers in the column's own numbers.
+export function isUnreferencedCrs(crs) {
+  const match = typeof crs === 'string' ? crs.match(SRID_SPELLING) : null;
+  return Boolean(match) && Number(match[1]) === 0;
+}
+
 // Web Mercator is only defined inside the square world extent (half the
 // equator's circumference, in metres). proj4 does not refuse input past it:
 // eastings wrap back across the antimeridian and northings saturate at ±90,
@@ -252,3 +282,43 @@ export function reprojectGeometry(geometry, transform, guard = null) {
   return coordinates === null ? null : { ...geometry, coordinates };
 }
 
+// Loads in progress or done, by CRS. A failed load is removed, so a later call
+// tries again.
+const definitionLoads = new Map();
+
+/**
+ * Make sure that proj4 knows an `EPSG:<code>` CRS. proj4 has a few codes built
+ * in. For any other code, this loads the proj4 definition from epsg.io and
+ * registers it. A table or a file that names only the code, such as an Iceberg
+ * `geometry(EPSG:3067)` column, then gets a transform. Resolves to true when
+ * proj4 knows the CRS afterwards. Two calls for one code share one request.
+ *
+ * @param {string} crs
+ * @param {{fetchImpl?: typeof fetch}} [options] for tests
+ * @returns {Promise<boolean>}
+ */
+export function ensureCrsDefinition(crs, { fetchImpl = globalThis.fetch } = {}) {
+  if (typeof crs !== 'string' || !crs) {return Promise.resolve(false);}
+  if (proj4.defs(crs)) {return Promise.resolve(true);}
+  const match = crs.match(/^EPSG:(\d+)$/i);
+  if (!match || typeof fetchImpl !== 'function') {return Promise.resolve(false);}
+  let load = definitionLoads.get(crs);
+  if (!load) {
+    load = (async () => {
+      const response = await fetchImpl(`https://epsg.io/${match[1]}.proj4`);
+      if (!response.ok) {return false;}
+      const definition = (await response.text()).trim();
+      if (!definition) {return false;}
+      proj4.defs(crs, definition);
+      return true;
+    })().catch((err) => {
+      console.warn('Failed to fetch CRS definition for', crs, err);
+      return false;
+    }).then((known) => {
+      if (!known) {definitionLoads.delete(crs);}
+      return known;
+    });
+    definitionLoads.set(crs, load);
+  }
+  return load;
+}

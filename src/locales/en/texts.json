@@ -59,6 +59,11 @@
   "builtOn": "built on",
   "cancel": "Cancel",
   "catalog": {
+    "details": {
+      "hide": "Hide links and details",
+      "label": "Links and details",
+      "show": "Show links and details"
+    },
     "license": "License",
     "temporalExtent": "Temporal Extent"
   },
@@ -126,6 +131,13 @@
     "installDependencies": "Install dependencies:"
   },
   "externalInfo": "This {type} is provided by an external data source.",
+  "externalRecovery": {
+    "cancelled": "The redirect was cancelled. Use the link above to open the catalog.",
+    "dataHost": "The host {host} serves a website, not data. The data for this path is served by {dataHost}.",
+    "found": "The requested URL could not be loaded, but a catalog was found here:",
+    "options": "The requested URL could not be loaded. A catalog was found at more than one URL. Please pick the one you meant:",
+    "redirect": "Redirecting in {seconds} second... | Redirecting in {seconds} seconds..."
+  },
   "favorites": {
     "add": "Add to favorites",
     "empty": "No favorites have been added yet. To add favorites, use the 'Favorite' button on the page of a catalog, collection, or item.",
@@ -172,6 +184,39 @@
     "description": "Go to parent",
     "descriptionWithTitle": "@:goToParent.description: {title}",
     "label": "Up"
+  },
+  "iceberg": {
+    "dataPreview": "Iceberg data preview",
+    "loadFailed": "Failed to load Iceberg data: {message}",
+    "loadingRows": "Loading rows...",
+    "pager": {
+      "next": "Next {count} rows",
+      "previous": "Previous {count} rows"
+    },
+    "query": {
+      "dropped": "This snapshot has no column for {count} condition of the query, so the query no longer uses it. | This snapshot has no columns for {count} conditions of the query, so the query no longer uses them.",
+      "snapshot": "Snapshot"
+    },
+    "rowRange": "Rows {from}–{to}",
+    "snapshots": {
+      "collection": "collection",
+      "committed": "Committed",
+      "copyMetadata": "Metadata",
+      "copyMetadataCurrent": "Copy the URL of the current metadata file. No metadata file of its own is listed for this snapshot, so read the file at snapshot {id}.",
+      "copyMetadataExact": "Copy the URL of the metadata file of this snapshot, for a tool such as DuckDB",
+      "files": "Files",
+      "load": "Load",
+      "none": "This table has no snapshots.",
+      "operation": "Operation",
+      "pinnedMismatch": "The collection names snapshot {id}, which is not the table's current snapshot.",
+      "rows": "Rows",
+      "snapshot": "Snapshot",
+      "tableCurrent": "table current"
+    },
+    "tabs": {
+      "data": "Data",
+      "snapshots": "Snapshots"
+    }
   },
   "in": "in {catalog}",
   "index": {
@@ -249,18 +294,37 @@
     },
     "fit": "Fit to extent",
     "focusHint": "Click or tap the map to zoom and pan",
+    "iceberg": {
+      "crsNone": "The geometry column declares {crs}, so it has no coordinate reference system. Its coordinates are plain numbers, and no map of the Earth can hold them. You can still read the table and filter it.",
+      "crsSrid": "The geometry column declares {crs}. A bare srid code does not name the authority that defines it, and the browser has no place to look it up. Ask the publisher for {recommend}, or for a projjson: CRS in a table property.",
+      "loadError": "Could not load the Iceberg table for display.",
+      "noGeometry": "The Iceberg table has no geometry or geography column, so the browser cannot place it on the map.",
+      "noGeometryInRows": "None of these rows has a geometry, so the map has nothing to draw."
+    },
     "layers": {
       "base": "Base Layers",
       "footprint": "Footprint",
       "overflow": "{count} more layer(s) not shown",
+      "sceneFootprints": "Item footprints (GeoParquet)",
       "title": "Layers",
       "unnamed": "Unnamed #{id}"
     },
     "location": {
       "description": "Go to your location"
     },
+    "noTiles": {
+      "geoparquet": "Showing {count} features from the GeoParquet file. Add a PMTiles asset for better visualization.",
+      "iceberg": "Showing the first {count} rows of the Iceberg table. Add a PMTiles asset for better visualization.",
+      "icebergPage": "Showing rows {from}–{to} of the Iceberg table. Add a PMTiles asset for better visualization.",
+      "imagery": "Showing {count} scene footprints from the GeoParquet file. Open a scene to see its imagery. The map draws the whole collection where the tile server serves a mosaic of it.",
+      "imageryIceberg": "Showing the first {count} scene footprints of the Iceberg table. Open a scene to see its imagery. The map draws the whole collection where the tile server serves a mosaic of it.",
+      "imageryIcebergPage": "Showing scene footprints {from}–{to} of the Iceberg table. Open a scene to see its imagery. The map draws the whole collection where the tile server serves a mosaic of it."
+    },
     "nobasemap": "No basemaps available.",
     "nodata": "No spatial information available in the metadata.",
+    "raster": {
+      "zoomIn": "Zoom in to level {zoom} to see these tiles. The tile server renders this layer from that level up."
+    },
     "styles": {
       "legend": "Legend",
       "select": "Select map style"
@@ -268,6 +332,7 @@
     "vectorFallback": {
       "loadError": "Could not load the GeoParquet data for display.",
       "reprojectionFailed": "None of the features could be placed on the map. The file declares {crs}, but its coordinates fall outside that system — the declared CRS may not match the data.",
+      "tileServer": "The tile server does not serve this layer, and direct file access is switched off, so it is not on the map.",
       "tooBig": "GeoParquet file is too large to load on the map ({size} MB, limit {maxSize} MB).",
       "tooLarge": "GeoParquet data has {count} features — too many to show on the map directly (limit: {max})."
     },
@@ -326,6 +391,8 @@
     "loadingRows": "Loading row ({count})... | Loading rows ({count})...",
     "networkError": "Unable to preview: cross-origin access not allowed or network error.",
     "pageRows": "Row {from}–{to} of {total} | Rows {from}–{to} of {total}",
+    "parquetDataPreview": "Parquet data preview",
+    "partitionedData": "Partitioned data | Partitioned data ({count} file) | Partitioned data ({count} files)",
     "partitionPreview": "Preview of the only partition: {name}. | Preview of the first of {count} partitions: {name}.",
     "partitionLoadedRowCount": "{loaded} of {total} row in this partition | {loaded} of {total} rows in this partition",
     "partitionRowCount": "{count} row in this partition | {count} rows in this partition",
@@ -557,5 +624,53 @@
   },
   "widgets": {
     "featured": "Featured"
+  },
+  "query": {
+    "showOnMap": "Show on map",
+    "showingPmtiles": "(Currently showing PMTiles)",
+    "showingQuery": "(Showing query)",
+    "showingTiles": "(Currently showing tiles)",
+    "add": "Add condition",
+    "bboxPlaceholder": "west, south, east, north (lon/lat)",
+    "button": "Query",
+    "clear": "Clear",
+    "column": "Column",
+    "datePlaceholder": "2024-01-31",
+    "errors": {
+      "invalidBbox": "Condition {row} needs a box as four numbers: west, south, east, north.",
+      "invalidDate": "Condition {row} needs a date, such as 2024-01-31.",
+      "invalidNumber": "Condition {row} needs a number."
+    },
+    "false": "false",
+    "help": "Show the rows that match all of these conditions.",
+    "limitHelp": "Find rows that match all of these conditions and render at most {limit}",
+    "matchingRows": "{count} matching row | {count} matching rows",
+    "matchingRowsCapped": "First {count} matching rows",
+    "noColumns": "This table has no columns that a query can filter.",
+    "numberPlaceholder": "10",
+    "operator": "Operator",
+    "operators": {
+      "contains": "contains",
+      "eq": "is",
+      "geoContains": "contains the box",
+      "gt": "is greater than",
+      "gte": "is at least",
+      "intersects": "intersects the box",
+      "isNull": "is empty",
+      "lt": "is less than",
+      "lte": "is at most",
+      "ne": "is not",
+      "notNull": "is not empty",
+      "starts": "starts with",
+      "within": "is within the box"
+    },
+    "remove": "Remove condition",
+    "run": "Run query",
+    "running": "Running query...",
+    "sridColumn": "The browser cannot filter the geometry column {columns}, because it declares {crs}. | The browser cannot filter the geometry columns {columns}, because they declare {crs}.",
+    "textPlaceholder": "text",
+    "toggle": "Show or hide the query builder",
+    "true": "true",
+    "value": "Value"
   }
 }

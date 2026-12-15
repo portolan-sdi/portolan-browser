@@ -23,11 +23,16 @@ import { asyncBufferFromUrl, parquetMetadataAsync, parquetRead, parquetSchema } 
 import {
   createLonLatTransform,
   loadGeoJsonFromParquet,
+  loadParquetRows,
+  loadQueryGeometry,
+  clearMatchedRows,
   reprojectGeometry,
   loadGeometryTypesForRows,
   getBboxForRow,
   bboxFromGeoJson,
   readMirrorRowTotal,
+  loadMirrorFootprints,
+  MAX_FOOTPRINTS,
   MAX_MAP_FEATURES,
   MAX_MIRROR_BYTES,
   MAX_MAP_PARQUET_BYTES,
@@ -106,14 +111,20 @@ const RD_AMSTERDAM_LONLAT = [4.898009884440856, 52.37421815184261]
 // Wires the hyparquet mocks so that loadParquetMetadata sees a GeoParquet
 // file with a `geometry` column, `numRows` rows, and (optionally) a CRS, and
 // parquetRead delivers `rows` in whatever format the caller asked for.
-function mockParquetFile({ numRows, rows = [], crs = null, geo = true, columns = ['geometry', 'name'], byteLength = 1000 }) {
+// `schema` stands in for the footer's own schema elements, so a test can give
+// a column a native GEOMETRY/GEOGRAPHY logical type instead of a `geo` key.
+function mockParquetFile({ numRows, rows = [], crs = null, geo = true, columns = ['geometry', 'name'], byteLength = 1000, schema = undefined, keyValueMetadata = [] }) {
   const geoMeta = {
     primary_column: 'geometry',
     columns: { geometry: crs ? { crs } : {} },
   }
   const metadata = {
     num_rows: BigInt(numRows),
-    key_value_metadata: geo ? [{ key: 'geo', value: JSON.stringify(geoMeta) }] : [],
+    key_value_metadata: [
+      ...(geo ? [{ key: 'geo', value: JSON.stringify(geoMeta) }] : []),
+      ...keyValueMetadata,
+    ],
+    schema,
   }
   asyncBufferFromUrl.mockResolvedValue({ byteLength })
   parquetMetadataAsync.mockResolvedValue(metadata)
@@ -532,6 +543,135 @@ describe('loadGeoJsonFromParquet', () => {
   })
 })
 
+describe('a query that the table preview and the map share', () => {
+  const coordinates = result => result.featureCollection.features.map(f => f.geometry.coordinates)
+  const POINT = i => ({ type: 'Point', coordinates: [i, i] })
+  // Two row groups of 4 rows. Rows 1 and 6 are named 'hit'.
+  const table = Array.from({ length: 8 }, (_, i) => ({ geometry: POINT(i), name: i === 1 || i === 6 ? 'hit' : `r${i}`, id: i }))
+  const metadata = { num_rows: 8n, row_groups: [{ num_rows: 4n }, { num_rows: 4n }], key_value_metadata: [
+    { key: 'geo', value: JSON.stringify({ primary_column: 'geometry', columns: { geometry: {} } }) },
+  ] }
+  const URL = 'https://example.com/huge.parquet'
+  const hit = [{ id: 1, column: 'name', kind: 'text', op: 'eq', value: 'hit' }]
+
+  beforeEach(() => {
+    vi.clearAllMocks()
+    clearMatchedRows()
+    asyncBufferFromUrl.mockResolvedValue({ byteLength: MAX_MAP_PARQUET_BYTES + 1 })
+    parquetMetadataAsync.mockResolvedValue(metadata)
+    parquetSchema.mockReturnValue({ children: ['geometry', 'name', 'id'].map(name => ({ element: { name } })) })
+    parquetRead.mockImplementation(async (opts) => {
+      opts.onComplete(table.slice(opts.rowStart, opts.rowEnd)
+        .map(row => Object.fromEntries(opts.columns.map(c => [c, row[c]]))))
+    })
+  })
+  const reads = () => parquetRead.mock.calls.map(([o]) => ({ columns: o.columns, rowStart: o.rowStart, rowEnd: o.rowEnd }))
+
+  it('reads the tested column of each group, and the other columns only at the matches', async () => {
+    const data = await loadParquetRows({}, metadata, ['geometry', 'name', 'id'], 'geometry', { conditions: hit })
+
+    expect(data.rowIndexes).toEqual([1, 6])
+    expect(data.rows).toEqual([['hit', 1], ['hit', 6]])
+    expect(reads()).toEqual([
+      { columns: ['name'], rowStart: 0, rowEnd: 4 },
+      { columns: ['name', 'id'], rowStart: 1, rowEnd: 2 },
+      { columns: ['name'], rowStart: 4, rowEnd: 8 },
+      { columns: ['name', 'id'], rowStart: 6, rowEnd: 7 },
+    ])
+  })
+
+  it('reads no other column of a group with no match', async () => {
+    const none = [{ id: 1, column: 'name', kind: 'text', op: 'eq', value: 'nothing' }]
+    const data = await loadParquetRows({}, metadata, ['geometry', 'name', 'id'], 'geometry', { conditions: none })
+
+    expect(data.rows).toEqual([])
+    expect(reads().every(read => read.columns.length === 1)).toBe(true)
+  })
+
+  const columns = ['geometry', 'name', 'id']
+  // The table query, then the geometry for the map, as ParquetViewer runs them.
+  const query = async (conditions = hit, extra = {}) => {
+    const data = await loadParquetRows({}, metadata, columns, 'geometry', { conditions })
+    const kept = await loadQueryGeometry({}, metadata, 'geometry', data, { url: URL, conditions, ...extra })
+    return { data, kept }
+  }
+
+  it('reads no geometry for the table', async () => {
+    await loadParquetRows({}, metadata, columns, 'geometry', { conditions: hit })
+
+    expect(reads().every(read => !read.columns.includes('geometry'))).toBe(true)
+  })
+
+  it('reads the geometry of the matches only, and lets the map draw them on a file over the size cap', async () => {
+    const { kept } = await query()
+    expect(kept).toBe(true)
+    expect(reads().filter(read => read.columns.includes('geometry'))).toEqual([
+      { columns: ['geometry'], rowStart: 1, rowEnd: 2 },
+      { columns: ['geometry'], rowStart: 6, rowEnd: 7 },
+    ])
+    parquetRead.mockClear()
+
+    const result = await loadGeoJsonFromParquet(URL, { conditions: hit, fields: ['name'] })
+
+    expect(result.exceeded).toBe(false)
+    expect(result.featureCollection.features).toEqual([
+      { type: 'Feature', geometry: POINT(1), properties: { name: 'hit' } },
+      { type: 'Feature', geometry: POINT(6), properties: { name: 'hit' } },
+    ])
+    expect(parquetRead).not.toHaveBeenCalled()
+  })
+
+  it('keeps no rows when the geometry of the matched row groups is over the byte cap, and the map does not read them either', async () => {
+    const heavy = {
+      ...metadata,
+      row_groups: metadata.row_groups.map(group => ({
+        ...group,
+        columns: [{ meta_data: { path_in_schema: ['geometry'], total_compressed_size: BigInt(MAX_MAP_PARQUET_BYTES) } }],
+      })),
+    }
+    parquetMetadataAsync.mockResolvedValue(heavy)
+    const data = await loadParquetRows({}, heavy, columns, 'geometry', { conditions: hit })
+
+    expect(await loadQueryGeometry({}, heavy, 'geometry', data, { url: URL, conditions: hit })).toBe(false)
+    expect(reads().every(read => !read.columns.includes('geometry'))).toBe(true)
+    parquetRead.mockClear()
+
+    const result = await loadGeoJsonFromParquet(URL, { conditions: hit })
+
+    expect(result).toMatchObject({ exceeded: true, reason: 'tooBig', byteLength: 2 * MAX_MAP_PARQUET_BYTES })
+    // The first group fits the cap, so its rows are read. The second one does not.
+    expect(reads().filter(read => read.columns.includes('geometry'))).toEqual([
+      { columns: ['geometry', 'name'], rowStart: 1, rowEnd: 2 },
+    ])
+  })
+
+  it('keeps the rows of the table when more rows match than the table holds, and the map draws them', async () => {
+    const data = await loadParquetRows({}, metadata, columns, 'geometry', { conditions: hit })
+
+    expect(await loadQueryGeometry({}, metadata, 'geometry', { ...data, matchedAll: false }, { url: URL, conditions: hit })).toBe(true)
+    parquetRead.mockClear()
+
+    const result = await loadGeoJsonFromParquet(URL, { conditions: hit })
+
+    expect(result.exceeded).toBe(false)
+    expect(coordinates(result)).toEqual([[1, 1], [6, 6]])
+    expect(parquetRead).not.toHaveBeenCalled()
+  })
+
+  it('reads the matching rows of a file over the size cap for a query the preview did not run', async () => {
+    await query()
+    const other = [{ id: 1, column: 'name', kind: 'text', op: 'eq', value: 'r2' }]
+
+    expect(coordinates(await loadGeoJsonFromParquet(URL, { conditions: other }))).toEqual([[2, 2]])
+    expect(coordinates(await loadGeoJsonFromParquet('https://example.com/other.parquet', { conditions: hit })))
+      .toEqual([[1, 1], [6, 6]])
+  })
+
+  it('keeps the size cap for a file with no query', async () => {
+    expect(await loadGeoJsonFromParquet(URL)).toMatchObject({ exceeded: true, reason: 'tooBig' })
+  })
+})
+
 describe('loadGeoJsonFromParquet reprojection', () => {
   beforeEach(() => {
     vi.clearAllMocks()
@@ -653,6 +793,94 @@ describe('loadGeoJsonFromParquet reprojection', () => {
     closeTo(result.featureCollection.features[0].geometry.coordinates, [10, 0])
   })
 
+  it('reads a native GEOGRAPHY column, whose CRS is a string rather than PROJJSON', async () => {
+    // A GEOGRAPHY logical type is always a geographic CRS, so OGC:CRS84 needs
+    // no reprojection. The fixture-backed GEOMETRY case lives in
+    // tests/unit/parquet.spec.js.
+    mockParquetFile({
+      numRows: 1,
+      rows: [{ shape: POLYGON }],
+      geo: false,
+      columns: ['id', 'shape'],
+      schema: [
+        { name: 'schema', num_children: 2 },
+        { name: 'id', type: 'INT32' },
+        { name: 'shape', type: 'BYTE_ARRAY', logical_type: { type: 'GEOGRAPHY', crs: 'OGC:CRS84' } },
+      ],
+    })
+    const result = await loadGeoJsonFromParquet('https://example.com/geography.parquet')
+    expect(result.reprojectedFrom).toBeNull()
+    expect(result.featureCollection.features[0].geometry).toEqual(POLYGON)
+    expect(parquetRead).toHaveBeenCalledWith(expect.objectContaining({ columns: ['shape'] }))
+  })
+
+  // Parquet's Geospatial.md suggests four forms for the `crs` string of a
+  // native logical type, and Portolan v0.3 asks a file without a `geo` key
+  // for one of the two PROJJSON ones. Each form gets a case below.
+  const nativeCrsFile = (crs, extra = {}) => mockParquetFile({
+    numRows: 1,
+    rows: [{ shape: { type: 'Point', coordinates: RD_ORIGIN } }],
+    geo: false,
+    columns: ['shape'],
+    schema: [
+      { name: 'schema', num_children: 1 },
+      { name: 'shape', type: 'BYTE_ARRAY', logical_type: { type: 'GEOMETRY', crs } },
+    ],
+    ...extra,
+  })
+
+  it('reprojects a native GEOMETRY column from inline PROJJSON in the logical type', async () => {
+    nativeCrsFile(JSON.stringify(RD_NEW_PROJJSON))
+    const result = await loadGeoJsonFromParquet('https://example.com/native-rd.parquet')
+    expect(result.reprojectedFrom).toBe('EPSG:28992')
+    closeTo(result.featureCollection.features[0].geometry.coordinates, RD_ORIGIN_LONLAT)
+  })
+
+  it('resolves a projjson:<key> reference against the file key-value metadata', async () => {
+    nativeCrsFile('projjson:rd_new', {
+      keyValueMetadata: [{ key: 'rd_new', value: JSON.stringify(RD_NEW_PROJJSON) }],
+    })
+    const result = await loadGeoJsonFromParquet('https://example.com/native-rd.parquet')
+    expect(result.reprojectedFrom).toBe('EPSG:28992')
+    closeTo(result.featureCollection.features[0].geometry.coordinates, RD_ORIGIN_LONLAT)
+  })
+
+  it('refuses a projjson:<key> reference the file does not carry', async () => {
+    nativeCrsFile('projjson:absent')
+    await expect(loadGeoJsonFromParquet('https://example.com/native-rd.parquet'))
+      .rejects.toThrow('GeoParquet CRS unidentified is not supported for map display')
+  })
+
+  it('refuses inline PROJJSON that will not parse rather than guessing lon/lat', async () => {
+    nativeCrsFile('{"type":"ProjectedCRS"')
+    await expect(loadGeoJsonFromParquet('https://example.com/native-rd.parquet'))
+      .rejects.toThrow('GeoParquet CRS unidentified is not supported for map display')
+  })
+
+  it('refuses an srid: reference, which identifies no CRS on its own', async () => {
+    // An SRID is database-specific: 4326 happens to be WGS84 in PostGIS, but
+    // the number alone cannot be assumed to mean that.
+    nativeCrsFile('srid:4326')
+    await expect(loadGeoJsonFromParquet('https://example.com/native-rd.parquet'))
+      .rejects.toThrow('GeoParquet CRS unidentified is not supported for map display')
+  })
+
+  it('reprojects a native GEOMETRY column whose logical type names a projected CRS', async () => {
+    mockParquetFile({
+      numRows: 1,
+      rows: [{ shape: { type: 'Point', coordinates: [1113194.9079327357, 0] } }],
+      geo: false,
+      columns: ['shape'],
+      schema: [
+        { name: 'schema', num_children: 1 },
+        { name: 'shape', type: 'BYTE_ARRAY', logical_type: { type: 'GEOMETRY', crs: 'EPSG:3857' } },
+      ],
+    })
+    const result = await loadGeoJsonFromParquet('https://example.com/webmerc.parquet')
+    expect(result.reprojectedFrom).toBe('EPSG:3857')
+    closeTo(result.featureCollection.features[0].geometry.coordinates, [10, 0])
+  })
+
   it('leaves lon/lat data untouched and reports no reprojection', async () => {
     mockParquetFile({ numRows: 1, rows: [{ geometry: POLYGON }] })
     const result = await loadGeoJsonFromParquet('https://example.com/data.parquet')
@@ -742,10 +970,15 @@ describe('createLonLatTransform prime meridian handling', () => {
   it('applies a prime meridian declared in grads', () => {
     // Without the unit conversion the Paris offset is dropped entirely and
     // longitude comes back as 0 — the Bay of Biscay instead of Paris.
+    // The expected values are PROJ's, with the NTF -> WGS84 datum shift:
+    //   echo 600000 2428000 | cs2cs -d 8 EPSG:27572 EPSG:4326
+    // proj4 2.23 (with wkt-parser 1.9) applies that shift: it resolves the base CRS
+    // id (EPSG:4807) to towgs84 -168,-60,320. The Paris meridian itself is
+    // 2.33722917° on the NTF datum.
     const transform = createLonLatTransform('EPSG:27572', NTF_PARIS_PROJJSON)
     const [lon, lat] = transform.forward([600000, 2428000])
-    expect(lon).toBeCloseTo(2.3372291699, 6)
-    expect(lat).toBeCloseTo(48.8504, 3)
+    expect(lon).toBeCloseTo(2.33650566, 6)
+    expect(lat).toBeCloseTo(48.85034659, 6)
   })
 
   it('refuses a definition whose prime meridian cannot be converted', () => {
@@ -1131,5 +1364,116 @@ describe('readMirrorRowTotal', () => {
   it('returns null for an empty mirror', async () => {
     mirror({ counts: [] })
     expect(await readMirrorRowTotal('https://example.test/items.parquet')).toBeNull()
+  })
+})
+
+// The footprint tier over a server mosaic reads the mirror as an index of a
+// collection: the shape, the id, and the item's own page. Never the item
+// properties, because a tier of outlines has nothing to style them with.
+describe('loadMirrorFootprints', () => {
+  const MIRROR = 'https://example.test/items.parquet'
+  const ITEM = 'https://example.test/items/a/a.json'
+
+  beforeEach(() => {
+    vi.clearAllMocks()
+  })
+
+  const row = (id, links) => ({ geometry: POLYGON, id, links })
+
+  const mirror = ({ rows, columns = ['geometry', 'id', 'links'], byteLength = 34424, geo = true, crs = null }) =>
+    mockParquetFile({ numRows: rows.length, rows, columns, byteLength, geo, crs })
+
+  it('reads one feature per item, with its id and its own page', async () => {
+    mirror({ rows: [row('a', [{ rel: 'self', href: ITEM }, { rel: 'parent', href: '../collection.json' }])] })
+
+    const collection = await loadMirrorFootprints(MIRROR)
+
+    expect(collection).toEqual({
+      type: 'FeatureCollection',
+      features: [{ type: 'Feature', geometry: POLYGON, properties: { _itemId: 'a', _itemUrl: ITEM } }],
+    })
+  })
+
+  it('reads the geometry, the id and the links, and no other column', async () => {
+    mirror({ rows: [row('a', [])], columns: ['geometry', 'id', 'links', 'datetime', 'eo:cloud_cover'] })
+
+    await loadMirrorFootprints(MIRROR)
+
+    expect(parquetRead).toHaveBeenCalledWith(
+      expect.objectContaining({ columns: ['geometry', 'id', 'links'], rowStart: 0 })
+    )
+  })
+
+  // A mirror row's `self` href may be relative, as every other href of a
+  // Portolan catalog may be. It resolves against the file it was read from.
+  it('resolves a relative self link against the mirror', async () => {
+    mirror({ rows: [row('a', [{ rel: 'Self', href: './items/a/a.json' }])] })
+
+    const collection = await loadMirrorFootprints(MIRROR)
+
+    expect(collection.features[0].properties._itemUrl).toBe(ITEM)
+  })
+
+  // The hrefs are publisher metadata and this one ends in a router push.
+  it('refuses a self link that is not http(s)', async () => {
+    mirror({ rows: [row('a', [{ rel: 'self', href: 'javascript:alert(1)' }])] })
+
+    const collection = await loadMirrorFootprints(MIRROR)
+
+    expect(collection.features[0].properties._itemUrl).toBeNull()
+  })
+
+  it('draws a row with no usable link, so the outline is still there', async () => {
+    mirror({ rows: [row('a', null), row('b', [{ rel: 'parent', href: '../collection.json' }])] })
+
+    const collection = await loadMirrorFootprints(MIRROR)
+
+    expect(collection.features.map(f => f.properties)).toEqual([
+      { _itemId: 'a', _itemUrl: null },
+      { _itemId: 'b', _itemUrl: null },
+    ])
+  })
+
+  it('stops at the footprint cap', async () => {
+    mirror({ rows: ['a', 'b', 'c', 'd', 'e'].map(id => row(id, [])) })
+
+    await loadMirrorFootprints(MIRROR, { limit: 3 })
+
+    expect(parquetRead).toHaveBeenCalledWith(expect.objectContaining({ rowStart: 0, rowEnd: 3 }))
+    expect(MAX_FOOTPRINTS).toBe(2000)
+  })
+
+  it('refuses a mirror over the byte cap without reading its rows', async () => {
+    mirror({ rows: [row('a', [])], byteLength: MAX_MIRROR_BYTES + 1 })
+
+    expect(await loadMirrorFootprints(MIRROR)).toBeNull()
+    expect(parquetRead).not.toHaveBeenCalled()
+  })
+
+  // No `geo` metadata and no column a reader can take for one: a mirror that
+  // answers no question about where its items are.
+  it('refuses a file with no geometry column', async () => {
+    mirror({ rows: [{ id: 'a', links: [] }], columns: ['id', 'links'], geo: false })
+
+    expect(await loadMirrorFootprints(MIRROR)).toBeNull()
+    expect(parquetRead).not.toHaveBeenCalled()
+  })
+
+  // The data path reprojects. This one does not: a mirror is lon/lat by
+  // specification, and moving footprints that are not would put them where no
+  // item is.
+  it('refuses a mirror in a CRS the map cannot draw', async () => {
+    mirror({ rows: [row('a', [])], crs: RD_NEW_PROJJSON })
+
+    expect(await loadMirrorFootprints(MIRROR)).toBeNull()
+    expect(parquetRead).not.toHaveBeenCalled()
+  })
+
+  it('skips a row with no geometry', async () => {
+    mirror({ rows: [{ geometry: null, id: 'a', links: [] }, row('b', [])] })
+
+    const collection = await loadMirrorFootprints(MIRROR)
+
+    expect(collection.features.map(f => f.properties._itemId)).toEqual(['b'])
   })
 })

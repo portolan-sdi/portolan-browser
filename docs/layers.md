@@ -30,8 +30,10 @@ every reader that does not know the field still renders the item.
 ## What opens by default
 
 Where the catalog says nothing, the browser opens one raster. On the item page
-that is the first asset with the `visual` role, or the first COG the item lists
-when no asset has that role. When the map receives a selection with no COG in
+that is the first asset with the `visual` role. Where no asset has that role,
+the browser takes the first asset with the `overview` role. Where no asset has
+either role, it takes the first COG the item lists. When the map receives a
+selection with no COG in
 it, as after the user shows a GeoParquet asset on an item that also has
 rasters, the map layer chooses for itself. It prefers, in order, the
 `visual` role, the `overview` role, an EPSG:3857 projection, and 8-bit samples.
@@ -175,3 +177,11 @@ The picker lists the raster assets of the item, up to 16. Listing is cheap,
 because an asset is decoded only after it is switched on, but a longer list
 stops being usable. Where an item has more rasters, the picker says how many it
 left out, and "show on map" on an unlisted asset swaps it into the list.
+
+An asset the tile server renders is not in that list. It is on the map as
+server-rendered tiles rather than as a decoded file, so it is listed with the
+tile layers instead. See [Server-rendered rasters](./rasters.md#server-rendered-rasters).
+
+Where a collection's mosaic draws, the picker also lists a row for the item
+footprints over it. The row switches the outlines off for a reader who wants
+the imagery alone.

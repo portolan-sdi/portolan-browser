@@ -131,6 +131,21 @@ export default {
           layerIds: childrenIds,
         });
       }
+      // The item footprints over a server mosaic. Their own row, above the
+      // asset rows, because they mark up what those rows draw rather than
+      // being a dataset of their own. The reader can switch them off: thin as
+      // they are, they still sit over the imagery.
+      const sceneFootprintIds = this.stacLayer.getMosaicFootprintLayerIds?.() || [];
+      if (sceneFootprintIds.length > 0) {
+        const vis = this.map?.getLayoutProperty(sceneFootprintIds[0], 'visibility');
+        layers.push({
+          id: 'mosaic-footprints',
+          title: this.$t('mapping.layers.sceneFootprints'),
+          type: 'maplibre',
+          visible: vis !== 'none',
+          layerIds: sceneFootprintIds,
+        });
+      }
       const assetOverlays = this.stacLayer.getAssetOverlays();
       layers.push(...assetOverlays);
       this.overlayLayers = layers;

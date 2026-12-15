@@ -21,6 +21,56 @@ Portolan Browser 0.1.0 forked from upstream 5.1.0-dev.
 
 ### Added
 
+- The map draws raster tiles the central tile server renders. It resolves a COG, a Zarr store or a
+  collection's item mirror through the `by_raster_href` branch of the server's lookup document. It then
+  reads the raster TileJSON of one preset and adds a MapLibre raster source for it. The browser no longer
+  decodes an asset the server renders. A mosaic of a whole collection draws beside the collection's
+  overview rather than in place of it. A tileset held back from low zooms says which zoom its tiles start
+  at instead of leaving a blank map. An asset that names its own `{z}/{x}/{y}` picture template draws the
+  same way, without the server.
+- The item footprints of a collection draw over its server-rendered mosaic, as thin outlines from the
+  same item mirror the mosaic is keyed by. A click opens the item the reader pointed at. The tier
+  starts nine zoom levels under the mosaic's own maximum, where a scene covers enough of the screen
+  to click, and the layer picker lists a row that switches it off.
+
+### Changed
+
+- A catalog page shows its child catalogs directly below the description. The links, the providers and the
+  metadata move to a rail on the right, and each link is one line with an icon for its relation type. A button
+  on the rail collapses it, and the browser remembers the choice. Below 1100 px the page is one column: the
+  links are above the child catalogs and the metadata is below them. Collection and item pages do not change.
+
+### Fixed
+
+- The map finds a collection's item mirror by key as well as by role, so a served mosaic of the collection
+  draws. A mirror keyed `geoparquet-items`, `items` or `quads`, or roled `stac-items`, now reaches the tile
+  server's raster index. Before, only the role `collection-mirror` did, and collections that role their
+  mirror otherwise never asked the server about their mosaic.
+- The warning under a collection of imagery no longer asks for a PMTiles asset. The map draws scene
+  footprints from the mirror of such a collection, and tiles of footprints are still footprints, so the
+  warning names opening a scene and a served mosaic instead. A collection of features is unchanged.
+- The map opens an asset of type `application/vnd.zarr+icechunk` with the Icechunk reader first.
+  Before, it tried the plain Zarr reader first, and five requests failed before the Icechunk reader opened the store.
+- A GeoParquet file in an NTF (Paris) CRS, such as EPSG:27572, now lands on the map with the NTF to WGS84
+  datum shift. proj4 2.23 applies the shift. Before, features sat about 50 m away from their true position.
+
+### Security
+
+- The lockfile is refreshed. pnpm overrides move fflate, glob and minimatch to patched versions where a parent
+  package pins a vulnerable range. 44 of the 46 open Dependabot alerts close.
+
+## [0.2.0][] - 2026-11-24
+
+Second release of the Portolan fork, and the reference implementation for
+[Portolan 0.3](https://github.com/portolan-sdi/portolan-spec). The release also
+draws Zarr and Icechunk stores client-side and syncs with upstream STAC Browser 5.1.0.
+
+### Added
+
+- An external URL that fails to load now offers a way out. A `source.coop` URL redirects to
+  `data.source.coop`, which serves the data. Otherwise the browser probes `catalog.json` and
+  `collection.json` beside the URL and beside its parent. One hit redirects after a countdown
+  that the user can cancel, and several hits list the choices on the error page
 - A search box on the start page filters the registry list. Every word of the query must appear
   in the catalog title, its registry id, or its URL. The catalog URL field no longer filters the list
 - A categorical COG takes its colours from the `color_hint` values of its own `classification:classes`,
@@ -51,6 +101,21 @@ Portolan Browser 0.1.0 forked from upstream 5.1.0-dev.
   browser fetches a chunk: the chunk amplification, the request and pixel cost of the
   view, an unsupported codec, a CRS that proj4 cannot build a transform for, and a
   missing spatial reference. [docs/zarr.md](docs/zarr.md) states the rules for a publisher
+- Support for catalogs published against Portolan spec v0.3.0:
+  - A classification class that sets `nodata: true` draws transparent and stays out of
+    the legend, whatever its name. The name set and the band `nodata` value stay as
+    fallbacks for catalogs that write no flag
+  - An asset whose href uses a scheme the browser cannot fetch, such as `s3://`, renders
+    and downloads through its https `alternate`. The page still displays and copies the
+    href the catalog states. An asset with neither stays off the map
+  - A partitioned collection that declares `partition:glob` with no wildcard asset href
+    previews its first partition. The browser lists the bucket behind the glob: an
+    S3-compatible service from the `custom-s3` storage scheme, Amazon S3, Google Cloud
+    Storage, or Azure Blob Storage with a storage scheme that names the endpoint
+  - Parquet whose geometry column uses the native GEOMETRY or GEOGRAPHY logical type,
+    with no GeoParquet `geo` key, renders as vector data. The CRS comes from the logical
+    type: inline PROJJSON, a `projjson:<key>` reference, or an authority code
+  - A COG with the `overview` role opens by default when no asset has the `visual` role
 
 ### Changed
 
@@ -493,7 +558,8 @@ project this fork is based on. These version numbers are upstream's, not Portola
 For releases prior to v4.0.0, please refer to the
 [release notes in the GitHub Releases](https://github.com/radiantearth/stac-browser/releases).
 
-[Unreleased]: https://github.com/portolan-sdi/portolan-browser/compare/v0.1.0...HEAD
+[Unreleased]: https://github.com/portolan-sdi/portolan-browser/compare/v0.2.0...HEAD
+[0.2.0]: https://github.com/portolan-sdi/portolan-browser/releases/tag/v0.2.0
 [0.1.0]: https://github.com/portolan-sdi/portolan-browser/releases/tag/v0.1.0
 [5.1.0]: https://github.com/radiantearth/stac-browser/compare/v5.1.0-rc.1...v5.1.0
 [5.1.0-rc.1]: https://github.com/radiantearth/stac-browser/compare/v5.0.0...v5.1.0-rc.1

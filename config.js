@@ -42,6 +42,8 @@ export default {
   displayOverviewsForChildren: false,
   maxDisplayPixels: null,
   buildTileUrlTemplate: null,
+  tileServerUrl: "https://tiles.portolan-sdi.org",
+  tileServerFallbackToPmtiles: true,
   getMapSourceOptions: null,
   getStacLayerOptions: null,
   pathPrefix: "/",
