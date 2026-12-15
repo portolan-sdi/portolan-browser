@@ -32,18 +32,18 @@ Portolan Browser 0.1.0 forked from upstream 5.1.0-dev.
   same item mirror the mosaic is keyed by. A click opens the item the reader pointed at. The tier
   starts nine zoom levels under the mosaic's own maximum, where a scene covers enough of the screen
   to click, and the layer picker lists a row that switches it off.
-- A collection of imagery with an item mirror can be searched scene by scene, from a **Scenes** mode
-  beside **Query** in the item table's toolbar. A search takes the viewport, a time range and whatever
-  the mirror can filter on — cloud cover, platform, constellation — and answers with cards carrying
-  thumbnails where the table has them. A click on a card draws that scene's COG on the map or takes it
-  off again, a double click or the card's zoom icon goes to it, a click on its footprint does what the
-  card does for the top result under the pointer, and "Add all" draws up to ten. Where the tile server
-  renders a mosaic of the collection and the answer's footprints tile rather than overlap, no per-scene
-  layer is offered at all: a result takes the map there over the pixels the mosaic already draws. The
-  search reads the mirror over ranged requests, so it works on mirrors the footprint tier refuses as
-  too large. See [Scene search](docs/scene-search.md).
-- The layer picker's rows carry a "zoom to" button where the layer knows its own extent, which takes
-  the map there without switching the layer on or off.
+- A **Scenes** mode beside **Query** in the item table's toolbar searches a collection of imagery that
+  has an item mirror. A search takes the current viewport, a time range and the filters of the mirror,
+  such as cloud cover, platform and constellation. The answer is a list of cards. A card shows a
+  thumbnail where the table has one. A click on a card draws that scene's COG, or takes it off the map.
+  A double click on a card takes the map to the scene, and so does the card's zoom icon. A click on a
+  footprint acts on the top result under the pointer. "Add all" draws up to ten scenes. Where the tile
+  server renders the collection's mosaic and the footprints of the answer do not overlap, the mode
+  offers no per-scene layer. A result then takes the map over the pixels the mosaic draws. The search
+  reads the mirror over ranged requests, so it works on a mirror the footprint tier refuses as too
+  large. See [Scene search](docs/scene-search.md).
+- A row of the layer picker shows a "zoom to" button where the layer knows its own extent. The button
+  takes the map to the layer, and switches nothing on or off.
 
 ### Changed
 
