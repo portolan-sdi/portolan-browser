@@ -21,6 +21,11 @@ Portolan Browser 0.1.0 forked from upstream 5.1.0-dev.
 
 ### Added
 
+- Links to a page show a preview card in chat and social apps: the title of the catalog, collection or item,
+  about 200 characters of its description, and its thumbnail as a large image. A page without a thumbnail shows
+  a Portolan card instead, which the new `socialImage` option replaces. The page now keeps the Open Graph and X tags
+  current as it navigates, and `pnpm run build:social` bakes them into a page per STAC object so the apps that do
+  not run JavaScript see them too. See [social cards](docs/social-cards.md).
 - The map draws raster tiles the central tile server renders. It resolves a COG, a Zarr store or a
   collection's item mirror through the `by_raster_href` branch of the server's lookup document. It then
   reads the raster TileJSON of one preset and adds a MapLibre raster source for it. The browser no longer
