@@ -2356,6 +2356,39 @@ describe('StacMapLayer', () => {
         expect(seen[0]).toEqual({ count: '1,200' })
       })
 
+      // An Iceberg mirror pages, and which rows reached the map is the whole
+      // point of that message. The imagery wording keeps the range.
+      it('names the page of an imagery collection on an Iceberg mirror', () => {
+        const seen = []
+        const text = MapView.computed.noTilesText.call({
+          vectorNotice: { format: 'iceberg', reason: 'noTiles', count: 1000, offset: 2000, imagery: true },
+          $i18n: { locale: 'en' },
+          $t: (key, values) => { seen.push(values); return key },
+        })
+        expect(text).toBe('mapping.noTiles.imageryIcebergPage')
+        expect(seen[0]).toEqual({ from: '2,001', to: '3,000' })
+      })
+
+      it('names the table of an imagery collection on a first Iceberg page', () => {
+        const seen = []
+        const text = MapView.computed.noTilesText.call({
+          vectorNotice: { format: 'iceberg', reason: 'noTiles', count: 1000, offset: 0, imagery: true },
+          $i18n: { locale: 'en' },
+          $t: (key, values) => { seen.push(values); return key },
+        })
+        expect(text).toBe('mapping.noTiles.imageryIceberg')
+        expect(seen[0]).toEqual({ count: '1,000' })
+      })
+
+      it('keeps the page of a vector collection on an Iceberg mirror', () => {
+        const text = MapView.computed.noTilesText.call({
+          vectorNotice: { format: 'iceberg', reason: 'noTiles', count: 1000, offset: 2000, imagery: false },
+          $i18n: { locale: 'en' },
+          $t: key => key,
+        })
+        expect(text).toBe('mapping.noTiles.icebergPage')
+      })
+
       it('keeps asking a vector collection for tiles', () => {
         const text = MapView.computed.noTilesText.call({
           vectorNotice: { format: 'geoparquet', reason: 'noTiles', count: 12, offset: 0, imagery: false },
@@ -3845,6 +3878,36 @@ describe('StacMapLayer', () => {
           expect(map.layers.get('stac-mosaic-footprints-0-fill').minzoom).toBe(8)
         })
 
+        // A collection may ship more than one table that the widened rule
+        // matches. The service reads one of them as the mirror, so a second
+        // request would ask about a mosaic nobody keys on it.
+        it('spends one lookup slot on a collection with two mirror-shaped tables', () => {
+          const quads = {
+            href: 'https://example.com/quads.parquet',
+            type: 'application/vnd.apache.parquet',
+            getKey: () => 'quads',
+            getAbsoluteUrl: () => 'https://example.com/quads.parquet',
+          }
+          const mirror = keyedMirrorAsset()
+
+          const hrefs = layer._rasterLookupCandidates([quads, mirror], fakeStac([quads, mirror]))
+
+          expect(hrefs).toEqual([MIRROR])
+        })
+
+        it('prefers the table the publisher roled as the mirror', () => {
+          const keyed = keyedMirrorAsset()
+          const roled = {
+            ...mirrorAsset(),
+            href: 'https://example.com/roled.parquet',
+            getAbsoluteUrl: () => 'https://example.com/roled.parquet',
+          }
+
+          const hrefs = layer._rasterLookupCandidates([keyed, roled], fakeStac([keyed, roled]))
+
+          expect(hrefs).toEqual(['https://example.com/roled.parquet'])
+        })
+
         it('tells the host once the tier is on the map, so it can bind a click', async () => {
           const bound = []
           layer = new StacMapLayer(map, {
@@ -3901,6 +3964,51 @@ describe('StacMapLayer', () => {
           expect(layer.getMosaicFootprintLayerIds()).toEqual([])
           expect(map.sources.get('stac-raster-0').tiles).toEqual(tilesOf('cat/col/mosaic', 'natural'))
           warn.mockRestore()
+        })
+
+        // applyGlStyle clears the overlay layers without the teardown that
+        // follows a new draw, so the ids have to go with them there too.
+        it('forgets its layers when a style clears them', async () => {
+          injectMirror()
+          const mirror = mirrorAsset()
+          layer.setStac(fakeStac([mirror]))
+          await layer.setAssets([mirror])
+          await layer._footprintPending
+
+          layer._clearOverlayLayers()
+
+          expect(layer.getMosaicFootprintLayerIds()).toEqual([])
+          expect(layer._mosaicFootprintLayerIds).toEqual([])
+        })
+
+        it('holds two layer ids however many times the style changes', async () => {
+          injectMirror()
+          const mirror = mirrorAsset()
+          layer.setStac(fakeStac([mirror]))
+          await layer.setAssets([mirror])
+          await layer._footprintPending
+          await layer.readdAfterStyleChange()
+          await layer._footprintPending
+          await layer.readdAfterStyleChange()
+          await layer._footprintPending
+
+          expect(layer._mosaicFootprintLayerIds).toHaveLength(2)
+        })
+
+        // A mirror the reader cannot draw refuses the same way every time, and
+        // reaching that answer costs a metadata read.
+        it('reads a refusing mirror once', async () => {
+          const read = injectMirror(null)
+          const mirror = mirrorAsset()
+          layer.setStac(fakeStac([mirror]))
+
+          await layer.setAssets([mirror])
+          await layer._footprintPending
+          await layer.readdAfterStyleChange()
+          await layer._footprintPending
+
+          expect(read).toEqual([MIRROR])
+          expect(layer.getMosaicFootprintLayerIds()).toEqual([])
         })
 
         it('drops its layers with the rest of the overlay', async () => {
@@ -4190,6 +4298,52 @@ describe('MapView footprint navigation', () => {
 
     expect(handlers.click).toHaveLength(1)
     expect(handlers.mouseenter).toHaveLength(2)
+  })
+
+  // showStacLayer removes the map and builds another for every collection the
+  // component is given. The handlers of the old map went with it.
+  it('binds the tier again on the map of the next collection', () => {
+    const { vm, handlers } = context({})
+    vm.setup()
+    expect(handlers.click).toHaveLength(1)
+
+    MapView.methods._resetFootprintInteraction.call(vm)
+    vm.setup()
+
+    expect(handlers.click).toHaveLength(2)
+    expect(handlers.mouseenter).toHaveLength(4)
+  })
+
+  it('starts each map of a run with nothing bound', async () => {
+    const maps = []
+    const vm = {
+      stacLayer: null,
+      map: null,
+      stac: null,
+      $refs: { map: {} },
+      availableStyles: [], activeStyleIndex: 0, activeLegend: [],
+      styleApplied: false, vectorNotice: null,
+      _showingStacLayer: false,
+      refreshLegend: () => {},
+      _addExpandControl: () => {},
+      createMap(_el) {
+        const map = { on: () => {}, remove: () => {} };
+        maps.push(map)
+        this.map = map
+      },
+    }
+    vm._resetFootprintInteraction = MapView.methods._resetFootprintInteraction.bind(vm)
+    vm.createMap = vm.createMap.bind(vm)
+    vm._resetFootprintInteraction()
+
+    await MapView.methods.showStacLayer.call(vm)
+    vm._footprintCursorLayers.add('stac-mosaic-footprints-0-fill')
+    vm._footprintClickBound = true
+    await MapView.methods.showStacLayer.call(vm)
+
+    expect(maps).toHaveLength(2)
+    expect(vm._footprintClickBound).toBe(false)
+    expect(vm._footprintCursorLayers.size).toBe(0)
   })
 
   it('binds nothing before a mirror has been read', () => {

@@ -184,14 +184,35 @@ const MIRROR_ITEM_ROLES = ['stac-items', 'items'];
 //
 // `hasRole` and `getKey` are stac-js'; the plain `roles` and `key` cover an
 // asset that is not a stac-js object.
-function isCollectionMirrorAsset(asset) {
-  if (!asset) {return false;}
-  if (!isLoadableParquetAsset(asset)) {return false;}
+function mirrorRank(asset) {
+  if (!asset) {return -1;}
+  if (!isLoadableParquetAsset(asset)) {return -1;}
   const roles = Array.isArray(asset.roles) ? asset.roles : [];
   const hasRole = r => Boolean(asset.hasRole?.(r)) || roles.includes(r);
-  if (hasRole('collection-mirror')) {return true;}
+  // The service's own order: role first, then the keys in its own sequence,
+  // then an items role. See portolan_tiles_sync.mosaics.items_asset_href.
+  if (hasRole('collection-mirror')) {return 0;}
   const key = typeof asset.getKey === 'function' ? asset.getKey() : asset.key;
-  return MIRROR_ASSET_KEYS.includes(key) || MIRROR_ITEM_ROLES.some(hasRole);
+  const keyRank = MIRROR_ASSET_KEYS.indexOf(key);
+  if (keyRank >= 0) {return 1 + keyRank;}
+  return MIRROR_ITEM_ROLES.some(hasRole) ? 1 + MIRROR_ASSET_KEYS.length : -1;
+}
+
+// The one asset of these that the service would read as the mirror. A
+// collection shipping both `quads` and `geoparquet-items` would otherwise
+// spend two of the eight lookup slots asking about the same mosaic, and the
+// service answers for one of them only.
+function pickCollectionMirror(assets) {
+  let best = null;
+  let bestRank = Infinity;
+  for (const asset of assets) {
+    const rank = mirrorRank(asset);
+    if (rank >= 0 && rank < bestRank) {
+      best = asset;
+      bestRank = rank;
+    }
+  }
+  return best;
 }
 
 // GeoParquet asset hrefs come straight from untrusted STAC metadata and are
@@ -1772,7 +1793,8 @@ export default class StacMapLayer {
   // cap then bounds what follows it. A mosaic is the one record that covers
   // every item of the collection, so losing it costs the whole collection its
   // tiles, while losing the thirteenth band costs that band a decode. A
-  // collection has one mirror, so this reserves one read of the budget.
+  // collection has one mirror, so this reserves one read of the budget, and
+  // takes the one asset the service itself would read as that mirror.
   //
   // `stac` is passed in rather than read off `this`, because the caller may be
   // choosing assets for a STAC object this layer has not been given yet. The
@@ -1789,9 +1811,8 @@ export default class StacMapLayer {
       seen.add(href);
       hrefs.push(href);
     };
-    for (const asset of pool) {
-      if (isCollectionMirrorAsset(asset)) {take(asset);}
-    }
+    const mirror = pickCollectionMirror(pool);
+    if (mirror) {take(mirror);}
     for (const asset of pool) {
       if (hrefs.length >= RASTER_LOOKUP_CAP) {break;}
       if (isCogAsset(asset) || isZarrAsset(asset)) {take(asset);}
@@ -1951,11 +1972,16 @@ export default class StacMapLayer {
       // One read per mirror per layer instance. A basemap switch or a style
       // change re-runs the draw against the same collection, and the outlines
       // are the same outlines.
-      let data = this._footprintCache.get(mirrorHref);
-      if (!data) {
+      // A refusal is remembered as well. A mirror in a CRS the map cannot draw,
+      // or one over the byte cap, refuses the same way on every redraw, and
+      // the metadata read that reaches that answer is a request each time.
+      let data;
+      if (this._footprintCache.has(mirrorHref)) {
+        data = this._footprintCache.get(mirrorHref);
+      } else {
         data = await deps.loadMirrorFootprints(mirrorHref);
         if (epoch !== this._overlayEpoch) {return;}
-        if (data) {this._footprintCache.set(mirrorHref, data);}
+        this._footprintCache.set(mirrorHref, data ?? null);
       }
       if (!data || data.features.length === 0) {return;}
 
@@ -3026,10 +3052,6 @@ export default class StacMapLayer {
     // then belongs to another format. See _applyRasterZoomNotice.
     this._rasterHeld = [];
     this._rasterZoomNoticeShown = false;
-    // The footprint tier went with the overlay layers. Its ids would otherwise
-    // name layers this map no longer has, and the layer control would offer a
-    // row that switches nothing.
-    this._mosaicFootprintLayerIds = [];
   }
 
   _clearOverlayLayers() {
@@ -3038,6 +3060,10 @@ export default class StacMapLayer {
     }
     this._overlayLayerIds = [];
     this._overlayLayerIdsBySource.clear();
+    // The footprint tier goes with them, on this path as on the teardown one.
+    // Its ids would otherwise name layers this map no longer has, and the list
+    // would grow by two on every style change.
+    this._mosaicFootprintLayerIds = [];
     this._clearGlStyleExtras();
   }
 
