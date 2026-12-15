@@ -10,7 +10,7 @@ import { mapState, mapGetters } from "vuex";
 import Utils from "../utils";
 import { getDisplayTitle } from "../models/stac";
 import { STAC } from "stac-js";
-import { DESCRIPTION_LENGTH, socialMeta, summarize } from "../social";
+import { DESCRIPTION_LENGTH, runtimeFallbackImage, socialMeta, summarize } from "../social";
 import { applyMeta } from "../social/dom";
 import AuthImage from "./AuthImage.vue";
 
@@ -91,12 +91,7 @@ export default {
       return this.description ? summarize(this.description, DESCRIPTION_LENGTH) : '';
     },
     fallbackImage() {
-      const image = this.socialImage;
-      if (typeof image !== 'string' || !image) {
-        return null;
-      }
-      // Like the logo: a root-relative path needs the deployment's base path.
-      return image.startsWith('/') ? import.meta.env.BASE_URL + image.replace(/^\//, '') : image;
+      return runtimeFallbackImage(this.socialImage, import.meta.env.BASE_URL, document.baseURI);
     },
     documentTitle() {
       const titles = new Set();

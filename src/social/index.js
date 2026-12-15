@@ -58,6 +58,26 @@ export function absoluteUrl(href, base) {
   }
 }
 
+/**
+ * The configured fallback image as an absolute URL, for the running app.
+ * A root-relative path gets the deployment's base path, and the result is
+ * resolved against the document's base, not the page: with a relative base
+ * (a DYNAMIC_CONFIG build) the page URL is nested and would point into a
+ * folder that does not exist.
+ *
+ * @param {string} image - The `socialImage` option
+ * @param {string} basePath - import.meta.env.BASE_URL
+ * @param {string} documentBase - document.baseURI
+ * @returns {string|null}
+ */
+export function runtimeFallbackImage(image, basePath, documentBase) {
+  if (typeof image !== 'string' || !image) {
+    return null;
+  }
+  const path = image.startsWith('/') && !image.startsWith('//') ? basePath + image.replace(/^\//, '') : image;
+  return absoluteUrl(path, documentBase);
+}
+
 // An Item keeps its title and description in `properties`.
 function field(data, name) {
   return data[name] ?? (data.properties !== null && typeof data.properties === 'object' ? data.properties[name] : undefined);

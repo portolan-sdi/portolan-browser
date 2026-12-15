@@ -3,12 +3,9 @@ import { reservedBrowserPathSegments } from '../router/index.js';
 
 /**
  * @param {string} relative - The object URL relative to the catalog URL
- * @returns {string|null}
+ * @returns {string}
  */
 export function relativeBrowserPath(relative) {
-  if (relative.startsWith('//') || relative.startsWith('../') || /^[a-z][a-z0-9+.-]*:/i.test(relative)) {
-    return null;
-  }
   const firstSegment = relative.split(/[/?#]/, 1)[0];
   return reservedBrowserPathSegments.includes(firstSegment.toLowerCase()) ? `/browse/${relative}` : `/${relative}`;
 }
@@ -28,5 +25,11 @@ export function relativeBrowserPath(relative) {
 export function catalogBrowserPath(url, catalogUrl, base = catalogUrl) {
   const absolute = toAbsolute(url, base, false);
   const relative = absolute.relativeTo(catalogUrl);
-  return relativeBrowserPath(relative.toString());
+  const path = relative.toString();
+  // Another origin comes back absolute; a sibling or parent folder starts with "../".
+  // A colon in a folder name, as in "S2A:1/item.json", is a normal relative path.
+  if (relative.is('absolute') || path.startsWith('//') || path.startsWith('../')) {
+    return null;
+  }
+  return relativeBrowserPath(path);
 }

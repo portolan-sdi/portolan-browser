@@ -1,8 +1,8 @@
 import { describe, expect, it } from 'vitest';
-import { absoluteUrl, META_TAGS, pickImage, socialMeta, summarize, truncateAtWord } from '../../src/social/index.js';
+import { absoluteUrl, META_TAGS, runtimeFallbackImage, pickImage, socialMeta, summarize, truncateAtWord } from '../../src/social/index.js';
 import { applyMeta } from '../../src/social/dom.js';
 import { escapeHtml, injectMeta } from '../../src/social/html.js';
-import { catalogBrowserPath } from '../../src/social/route.js';
+import { catalogBrowserPath, relativeBrowserPath } from '../../src/social/route.js';
 
 const CATALOG = 'https://data.example.com/stac/catalog.json';
 const FALLBACK = 'https://site.example.com/social-card.png';
@@ -243,5 +243,28 @@ describe('catalogBrowserPath', () => {
     expect(catalogBrowserPath('https://data.example.com/stac/a%20b/i.json', CATALOG)).toBe('/a%20b/i.json');
     expect(catalogBrowserPath('https://other.example.com/x.json', CATALOG)).toBeNull();
     expect(catalogBrowserPath('https://data.example.com/other/x.json', CATALOG)).toBeNull();
+  });
+});
+
+describe('relativeBrowserPath', () => {
+  it('keeps a colon in the first segment, as the store did before the split', () => {
+    expect(relativeBrowserPath('urn:x:1/item.json')).toBe('/urn:x:1/item.json');
+    expect(catalogBrowserPath('https://data.example.com/stac/S2A:1/item.json', CATALOG)).toBe('/S2A:1/item.json');
+  });
+});
+
+describe('runtimeFallbackImage', () => {
+  it('applies the base path and resolves against the document base', () => {
+    expect(runtimeFallbackImage('/social-card.png', '/browser/', 'https://x.org/browser/a/b.json')).toBe('https://x.org/browser/social-card.png');
+    expect(runtimeFallbackImage('https://cdn.org/c.png', '/', 'https://x.org/')).toBe('https://cdn.org/c.png');
+  });
+
+  it('is not thrown by a relative base in a nested page', () => {
+    expect(runtimeFallbackImage('/social-card.png', './', 'https://x.org/browser/')).toBe('https://x.org/browser/social-card.png');
+  });
+
+  it('gives null for nothing usable', () => {
+    expect(runtimeFallbackImage('', '/', 'https://x.org/')).toBeNull();
+    expect(runtimeFallbackImage(null, '/', 'https://x.org/')).toBeNull();
   });
 });
