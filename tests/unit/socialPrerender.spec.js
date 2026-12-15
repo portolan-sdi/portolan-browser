@@ -72,6 +72,15 @@ describe('hasRelativeAssets', () => {
     expect(hasRelativeAssets(TEMPLATE + '<!-- <base href="/x/">')).toBe(false);
     expect(hasRelativeAssets('<base href="/x/"><!-- open')).toBe(true);
   });
+
+  it('never reports a comment-only input as live, even when a cut could spell a new marker', () => {
+    // Removing "<!-- -->" from "<!-<!-- -->-->" with a single joined-string pass
+    // leaves "<!---->", which still reads as "<!--": js/incomplete-multi-character-sanitization.
+    // There is no real <base> or asset reference here, so the right answer is false either way;
+    // this guards against a fix that joins live stretches back into one string, which an
+    // adjacent test (above) shows can hide a real, live <base> tag instead.
+    expect(hasRelativeAssets('<!-<!-- -->-->')).toBe(false);
+  });
 });
 
 describe('routeFile', () => {

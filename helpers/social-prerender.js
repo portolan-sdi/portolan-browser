@@ -105,44 +105,43 @@ export function checkPrerenderable(config, env, siteUrl) {
   return { origin, appRoot: new URL(config.pathPrefix || '/', origin).href };
 }
 
-/**
- * The page with its HTML comments cut out. It scans for each opening marker
- * and drops through the next closing one, or to the end when none follows, so
- * no pass can join the text around a cut into a new comment marker.
- *
- * @param {string} html
- * @returns {string}
- */
-function withoutComments(html) {
-  const parts = [];
-  let pos = 0;
-  for (;;) {
-    const open = html.indexOf('<!--', pos);
-    if (open === -1) {
-      parts.push(html.slice(pos));
-      break;
-    }
-    parts.push(html.slice(pos, open));
-    const close = html.indexOf('-->', open + 4);
-    if (close === -1) {
-      break;
-    }
-    pos = close + 3;
-  }
-  return parts.join('');
-}
+const RELATIVE_ASSET_PATTERN = /(?:src|href)=["']\.\/assets\//;
+const BASE_TAG_PATTERN = /<base\b/i;
 
 /**
  * Whether the built page loads its assets from the page's own folder, which
  * would break in the nested folders the prerender writes.
  *
+ * Scans the text outside `<!-- ... -->` comments (the runtime-config block of
+ * a normal build is a comment that holds a <base>) and tests each live
+ * stretch for a relative asset or a <base> tag as soon as it is found. A
+ * stretch is tested before it is ever joined to another: stitching the text
+ * around a cut back into one string first, then testing that, could let the
+ * leftovers of a cut spell out a new "<!--" that hides real, live markup
+ * inside what then looks like a comment (js/incomplete-multi-character-sanitization).
+ * An unterminated comment is treated as running to the end of the page, since
+ * there is no closing marker to say otherwise.
+ *
  * @param {string} html
  * @returns {boolean}
  */
 export function hasRelativeAssets(html) {
-  // The runtime-config block of a normal build is a comment that holds a <base>.
-  const live = withoutComments(html);
-  return /(?:src|href)=["']\.\/assets\//.test(live) || /<base\b/i.test(live);
+  let pos = 0;
+  for (;;) {
+    const open = html.indexOf('<!--', pos);
+    const live = html.slice(pos, open === -1 ? html.length : open);
+    if (RELATIVE_ASSET_PATTERN.test(live) || BASE_TAG_PATTERN.test(live)) {
+      return true;
+    }
+    if (open === -1) {
+      return false;
+    }
+    const close = html.indexOf('-->', open + 4);
+    if (close === -1) {
+      return false;
+    }
+    pos = close + 3;
+  }
 }
 
 /**
