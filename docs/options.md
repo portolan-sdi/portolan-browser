@@ -164,7 +164,7 @@ Should be an image that browsers can display, e.g. PNG, JPEG, WebP, or SVG.
 
 The image a link preview shows for a page that has no thumbnail of its own. Defaults to `/social-card.png`, a 1200 × 630 pixel PNG
 in `public/`. A path that starts with `/` is relative to the deployment's `pathPrefix`, anything else is used as given, so use a full URL
-if the image lives elsewhere. Should be a PNG or JPEG, as most social networks do not show SVG or WebP.
+if you host the image elsewhere. Should be a PNG or JPEG, as most social networks do not show SVG or WebP.
 Set it to `null` to show no fallback image. See [social cards](social-cards.md).
 
 ### footerLinks

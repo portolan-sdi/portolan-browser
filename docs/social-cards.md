@@ -1,15 +1,15 @@
-# Social Cards
+# Social cards
 
-When someone pastes a link to a page of your browser into Slack, Discord, X, LinkedIn or Bluesky, the chat app shows a preview
-card: the title of the catalog, collection or item, about 200 characters of its description, and its thumbnail as a large image.
-A page without a thumbnail shows a branded fallback card instead.
+When someone pastes a link to a page of your browser into Slack, Discord, X, LinkedIn, or Bluesky, the chat app shows a preview
+card. The card has the title of the catalog, collection, or item, and about 200 characters of its description. It also has the
+thumbnail as a large image. A page without a thumbnail shows a branded fallback card instead.
 
-The tags that produce the card are set in two places, because the apps that unfurl links do not all run JavaScript.
+The browser app and a build step both write the tags that produce the card, because the apps that unfurl links do not all run JavaScript.
 
 | Kind | Tags set by | Seen by |
 | --- | --- | --- |
 | Runtime | The browser app, on every page it shows | Anyone who opens the page, and the few crawlers that run JavaScript |
-| Prerender | `pnpm run build:social`, once, at build time | Slack, X, Discord, LinkedIn, Facebook and most other unfurlers |
+| Prerender | `pnpm run build:social`, once, at build time | Slack, X, Discord, LinkedIn, Facebook, and most other unfurlers |
 
 Both write the same tags and come from the same code ([`src/social`](../src/social)), so they agree.
 
@@ -19,7 +19,7 @@ Both write the same tags and come from the same code ([`src/social`](../src/soci
 | --- | --- |
 | `og:title`, `twitter:title` | The `title` of the object, else its `id`. The root catalog falls back to [`catalogTitle`](options.md#catalogtitle). |
 | `og:description`, `twitter:description`, `description` | The `description`, as plain text (Markdown removed), cut at a word boundary at about 200 characters. |
-| `og:image`, `twitter:image` | The first usable image: an asset with the role `thumbnail`, then one with the role `overview`, then a `preview` link. Relative links are resolved against the object. Formats a chat app cannot show (GeoTIFF, SVG) are skipped. Without one, [`socialImage`](options.md#socialimage). |
+| `og:image`, `twitter:image` | The first usable image from an asset with the role `thumbnail`, an asset with the role `overview`, or a `preview` link, in that order. The browser resolves relative links against the object and skips formats a chat app cannot show (GeoTIFF, SVG). With no usable image, [`socialImage`](options.md#socialimage). |
 | `og:image:alt`, `twitter:image:alt` | The title of the asset, else the title of the object. |
 | `og:url` | The page's own address. |
 | `og:site_name` | [`catalogTitle`](options.md#catalogtitle). |
@@ -35,40 +35,40 @@ SB_historyMode=history \
 pnpm run build:social -- --site-url https://browser.example.com
 ```
 
-This runs `vite build`, then `helpers/social-prerender.js`. The script reads `dist/index.html`, crawls the catalog from
-`catalogUrl` through its `child` and `item` links, and for each object writes `dist/<path>/index.html`, where `<path>` is the route
-the browser uses for that object (for example `dist/roads/collection.json/index.html`). The root catalog goes into `dist/index.html`
-itself. Everything else in the page, including the script that starts the app, is unchanged, so a visitor still gets the full app.
-It also follows an API catalog: the collections listed by a `data` link, and the first page of each `items` link.
+This runs `vite build`, then `helpers/social-prerender.js`. The script reads `dist/index.html` and crawls the catalog from
+`catalogUrl` through its `child` and `item` links. For each object it writes `dist/<path>/index.html`, where `<path>` is the route
+the browser uses for that object, such as `dist/roads/collection.json/index.html`. The root catalog goes into `dist/index.html`
+itself. Everything else in the page, including the script that starts the app, stays as built. A visitor still gets the full app.
+The script also follows an API catalog: the collections that a `data` link lists, and the first page of each `items` link.
 
 | Option | Environment variable | Default | Meaning |
 | --- | --- | --- | --- |
-| `--site-url <origin>` | `SOCIAL_SITE_URL` | none | **Required.** The origin the browser is served from. Link previews need absolute URLs. The [`pathPrefix`](options.md#pathprefix) is added to it. |
+| `--site-url <origin>` | `SOCIAL_SITE_URL` | none | **Required.** The origin that serves the browser. Link previews need absolute URLs. The script appends the [`pathPrefix`](options.md#pathprefix) to it. |
 | `--max-pages <n>` | `SOCIAL_MAX_PAGES` | 1000 | Stops after this many objects, to keep the build bounded. Objects beyond it only get the site-wide tags. |
 | `--concurrency <n>` | `SOCIAL_CONCURRENCY` | 6 | Parallel requests to the catalog. |
 | `--dist <dir>` | none | `dist` | The build output. |
 
-An object that cannot be fetched is reported and skipped. The command fails if the root catalog cannot be read.
+The script reports an object it cannot fetch and skips it. The command fails when it cannot read the root catalog.
 
-Your host must serve `dist/<path>/index.html` for `<path>/`, which static hosts, nginx and the [Docker image](docker.md) do by default.
+Your host must answer a request for `<path>/` with `dist/<path>/index.html`. Static hosts, nginx, and the [Docker image](docker.md) do this by default.
 Other paths keep falling back to the root `index.html`, as [history mode](options.md#history) requires.
 
 ### Limits
 
 The prerender needs to know the catalog and the page addresses at build time, so it refuses to run, saying why, when:
 
-- **No `catalogUrl` is configured.** The browser then opens whatever catalog the visitor enters, so there is nothing to crawl.
+- **You configure no `catalogUrl`.** The browser then opens whatever catalog the visitor enters, so there is nothing to crawl.
 - **`historyMode` is `hash`.** Crawlers drop everything after `#`, so every page would look like `/`. Use [`history`](options.md#history).
-- **The build uses `DYNAMIC_CONFIG`**, which is the default of the Docker image. There `catalogUrl` is read when the container starts,
-  not at build time, and the built page loads its files relative to its own folder, which breaks in the nested folders the prerender writes.
+- **The build uses `DYNAMIC_CONFIG`**, which is the default of the Docker image. There the container reads `catalogUrl` at start,
+  not at build time. The built page also loads its files relative to its own folder, which breaks in the nested folders the prerender writes.
 
-In these cases unfurlers see only the site-wide tags from `index.html` (the catalog title and the fallback image), while the runtime tags
-still work for people and crawlers that run JavaScript. A catalog that changes needs `build:social` run again to refresh its cards.
+In these cases unfurlers see only the site-wide tags from `index.html`: the catalog title and the fallback image. The runtime tags
+still work for people and crawlers that run JavaScript. After the catalog changes, run `build:social` again to refresh its cards.
 
 ## Fallback card
 
-[`socialImage`](options.md#socialimage) is a 1200 × 630 pixel PNG, `public/social-card.png` by default. To make your own, either
-replace the file, or render one in the same style:
+[`socialImage`](options.md#socialimage) is a 1200 × 630 pixel image in Portable Network Graphics (PNG) format, and defaults to `public/social-card.png`.
+To make your own, replace the file or render one in the same style:
 
 ```bash
 pnpm exec playwright install chromium
