@@ -42,6 +42,17 @@ describe('summarize', () => {
   it('cuts inside a single word that is longer than the limit', () => {
     expect(truncateAtWord('x'.repeat(50), 10)).toBe('x'.repeat(9) + '…');
   });
+
+  it('cuts inside a long word without splitting a surrogate pair', () => {
+    // U+1F600, outside the Basic Multilingual Plane: one code point, two UTF-16 code units.
+    const emoji = '😀';
+    const text = 'a'.repeat(18) + emoji + 'b'.repeat(20);
+    for (let maxLength = 17; maxLength <= 22; maxLength++) {
+      const out = truncateAtWord(text, maxLength);
+      // A lone high or low surrogate means the pair got split.
+      expect(out).not.toMatch(/[\uD800-\uDBFF](?![\uDC00-\uDFFF])|(?<![\uD800-\uDBFF])[\uDC00-\uDFFF]/);
+    }
+  });
 });
 
 describe('pickImage', () => {
