@@ -656,14 +656,15 @@ export default {
       if (this._sceneInteractionBound) {return;}
       this._sceneInteractionBound = true;
       this.map.on('mousemove', (e) => {
+        // Nothing to hover and nothing to tell a panel about while no answer
+        // is on the map: without this, every pixel of mouse movement for the
+        // rest of the page view emits a new `scene-hover` array, rippling a
+        // reactive prop down through Catalog and ParquetViewer for nothing.
+        // Also where the tier's own `mouseenter`/`mouseleave` own the cursor
+        // and this must not touch it — see the comment this replaces.
+        if ((this.stacLayer?.getSceneFootprintLayerIds?.() ?? []).length === 0) {return;}
         const ids = this._sceneFeaturesAt(e.point);
         this.$emit('scene-hover', ids);
-        // The answer's own outlines hide the footprint tier, whose
-        // `mouseleave` would otherwise clear the cursor, so this handler has
-        // to clear it as well as set it. Only while the answer is on the map:
-        // where it is not, the tier owns the cursor and clearing it here would
-        // undo the tier's own `mouseenter`.
-        if ((this.stacLayer?.getSceneFootprintLayerIds?.() ?? []).length === 0) {return;}
         this.map.getCanvas().style.cursor = ids.length > 0 ? 'pointer' : '';
       });
       this.map.on('mouseout', () => { this.$emit('scene-hover', []); });
