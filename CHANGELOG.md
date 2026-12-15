@@ -30,8 +30,8 @@ Portolan Browser 0.1.0 forked from upstream 5.1.0-dev.
   same way, without the server.
 - The item footprints of a collection draw over its server-rendered mosaic, as thin outlines from the
   same item mirror the mosaic is keyed by. A click opens the item the reader pointed at. The tier
-  starts nine zoom levels under the mosaic's own maximum, where a scene is a few hundred pixels
-  across, and the layer picker carries a row that switches it off.
+  starts nine zoom levels under the mosaic's own maximum, where a scene covers enough of the screen
+  to click, and the layer picker lists a row that switches it off.
 
 ### Changed
 
