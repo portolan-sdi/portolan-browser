@@ -47,6 +47,17 @@ that read the role alone left served mosaics undrawn.
 A collection of imagery with no served mosaic draws its scene footprints from that mirror. The
 map says so, and names opening a scene as the way to its pixels.
 
+Where the mosaic does draw, the item footprints draw over it as thin outlines. They come from the
+same mirror the mosaic is keyed by, so the outlines and the pixels agree about which items the
+collection has. A click opens the item the reader pointed at, from the `self` link of its own row.
+The layer picker lists a row for the tier. A reader who wants the imagery alone switches the
+outlines off there.
+
+The tier starts nine zoom levels under the mosaic's `maxzoom`, and never under its `minzoom`. The
+service derives that maximum from the items' ground resolution. At the zoom where the tier starts,
+a scene covers enough of the screen to see and to click. The tier ladder in `@cngeo/stac` puts its own
+footprints at the same place, three levels under the zoom where item pixels take over.
+
 A tileset whose TileJSON holds it back from low zooms draws nothing there. The map says which zoom
 its tiles start at rather than leaving a blank. Another tier can draw at that zoom instead: an
 overview below the mosaic, and item COGs above it. A later raster layer makes that choice, and this

@@ -28,6 +28,10 @@ Portolan Browser 0.1.0 forked from upstream 5.1.0-dev.
   overview rather than in place of it. A tileset held back from low zooms says which zoom its tiles start
   at instead of leaving a blank map. An asset that names its own `{z}/{x}/{y}` picture template draws the
   same way, without the server.
+- The item footprints of a collection draw over its server-rendered mosaic, as thin outlines from the
+  same item mirror the mosaic is keyed by. A click opens the item the reader pointed at. The tier
+  starts nine zoom levels under the mosaic's own maximum, where a scene covers enough of the screen
+  to click, and the layer picker lists a row that switches it off.
 
 ### Changed
 

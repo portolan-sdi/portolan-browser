@@ -181,3 +181,7 @@ left out, and "show on map" on an unlisted asset swaps it into the list.
 An asset the tile server renders is not in that list. It is on the map as
 server-rendered tiles rather than as a decoded file, so it is listed with the
 tile layers instead. See [Server-rendered rasters](./rasters.md#server-rendered-rasters).
+
+Where a collection's mosaic draws, the picker also lists a row for the item
+footprints over it. The row switches the outlines off for a reader who wants
+the imagery alone.

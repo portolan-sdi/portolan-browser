@@ -31,6 +31,8 @@ import {
   getBboxForRow,
   bboxFromGeoJson,
   readMirrorRowTotal,
+  loadMirrorFootprints,
+  MAX_FOOTPRINTS,
   MAX_MAP_FEATURES,
   MAX_MIRROR_BYTES,
   MAX_MAP_PARQUET_BYTES,
@@ -1362,5 +1364,116 @@ describe('readMirrorRowTotal', () => {
   it('returns null for an empty mirror', async () => {
     mirror({ counts: [] })
     expect(await readMirrorRowTotal('https://example.test/items.parquet')).toBeNull()
+  })
+})
+
+// The footprint tier over a server mosaic reads the mirror as an index of a
+// collection: the shape, the id, and the item's own page. Never the item
+// properties, because a tier of outlines has nothing to style them with.
+describe('loadMirrorFootprints', () => {
+  const MIRROR = 'https://example.test/items.parquet'
+  const ITEM = 'https://example.test/items/a/a.json'
+
+  beforeEach(() => {
+    vi.clearAllMocks()
+  })
+
+  const row = (id, links) => ({ geometry: POLYGON, id, links })
+
+  const mirror = ({ rows, columns = ['geometry', 'id', 'links'], byteLength = 34424, geo = true, crs = null }) =>
+    mockParquetFile({ numRows: rows.length, rows, columns, byteLength, geo, crs })
+
+  it('reads one feature per item, with its id and its own page', async () => {
+    mirror({ rows: [row('a', [{ rel: 'self', href: ITEM }, { rel: 'parent', href: '../collection.json' }])] })
+
+    const collection = await loadMirrorFootprints(MIRROR)
+
+    expect(collection).toEqual({
+      type: 'FeatureCollection',
+      features: [{ type: 'Feature', geometry: POLYGON, properties: { _itemId: 'a', _itemUrl: ITEM } }],
+    })
+  })
+
+  it('reads the geometry, the id and the links, and no other column', async () => {
+    mirror({ rows: [row('a', [])], columns: ['geometry', 'id', 'links', 'datetime', 'eo:cloud_cover'] })
+
+    await loadMirrorFootprints(MIRROR)
+
+    expect(parquetRead).toHaveBeenCalledWith(
+      expect.objectContaining({ columns: ['geometry', 'id', 'links'], rowStart: 0 })
+    )
+  })
+
+  // A mirror row's `self` href may be relative, as every other href of a
+  // Portolan catalog may be. It resolves against the file it was read from.
+  it('resolves a relative self link against the mirror', async () => {
+    mirror({ rows: [row('a', [{ rel: 'Self', href: './items/a/a.json' }])] })
+
+    const collection = await loadMirrorFootprints(MIRROR)
+
+    expect(collection.features[0].properties._itemUrl).toBe(ITEM)
+  })
+
+  // The hrefs are publisher metadata and this one ends in a router push.
+  it('refuses a self link that is not http(s)', async () => {
+    mirror({ rows: [row('a', [{ rel: 'self', href: 'javascript:alert(1)' }])] })
+
+    const collection = await loadMirrorFootprints(MIRROR)
+
+    expect(collection.features[0].properties._itemUrl).toBeNull()
+  })
+
+  it('draws a row with no usable link, so the outline is still there', async () => {
+    mirror({ rows: [row('a', null), row('b', [{ rel: 'parent', href: '../collection.json' }])] })
+
+    const collection = await loadMirrorFootprints(MIRROR)
+
+    expect(collection.features.map(f => f.properties)).toEqual([
+      { _itemId: 'a', _itemUrl: null },
+      { _itemId: 'b', _itemUrl: null },
+    ])
+  })
+
+  it('stops at the footprint cap', async () => {
+    mirror({ rows: ['a', 'b', 'c', 'd', 'e'].map(id => row(id, [])) })
+
+    await loadMirrorFootprints(MIRROR, { limit: 3 })
+
+    expect(parquetRead).toHaveBeenCalledWith(expect.objectContaining({ rowStart: 0, rowEnd: 3 }))
+    expect(MAX_FOOTPRINTS).toBe(2000)
+  })
+
+  it('refuses a mirror over the byte cap without reading its rows', async () => {
+    mirror({ rows: [row('a', [])], byteLength: MAX_MIRROR_BYTES + 1 })
+
+    expect(await loadMirrorFootprints(MIRROR)).toBeNull()
+    expect(parquetRead).not.toHaveBeenCalled()
+  })
+
+  // No `geo` metadata and no column a reader can take for one: a mirror that
+  // answers no question about where its items are.
+  it('refuses a file with no geometry column', async () => {
+    mirror({ rows: [{ id: 'a', links: [] }], columns: ['id', 'links'], geo: false })
+
+    expect(await loadMirrorFootprints(MIRROR)).toBeNull()
+    expect(parquetRead).not.toHaveBeenCalled()
+  })
+
+  // The data path reprojects. This one does not: a mirror is lon/lat by
+  // specification, and moving footprints that are not would put them where no
+  // item is.
+  it('refuses a mirror in a CRS the map cannot draw', async () => {
+    mirror({ rows: [row('a', [])], crs: RD_NEW_PROJJSON })
+
+    expect(await loadMirrorFootprints(MIRROR)).toBeNull()
+    expect(parquetRead).not.toHaveBeenCalled()
+  })
+
+  it('skips a row with no geometry', async () => {
+    mirror({ rows: [{ geometry: null, id: 'a', links: [] }, row('b', [])] })
+
+    const collection = await loadMirrorFootprints(MIRROR)
+
+    expect(collection.features.map(f => f.properties._itemId)).toEqual(['b'])
   })
 })

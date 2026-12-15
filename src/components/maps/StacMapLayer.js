@@ -124,6 +124,37 @@ const PARQUET_CACHE_MAX = 3;
 // bands fit inside it.
 const RASTER_LOOKUP_CAP = 8;
 
+// The footprint tier over a server mosaic: one outline per item of the
+// collection, from the same mirror the mosaic is keyed by, so a reader can see
+// which scene they are looking at and open it.
+const MOSAIC_FOOTPRINT_SOURCE = 'stac-mosaic-footprints';
+
+// The colour the @cngeo seamless layer draws its own footprint tier in. Shared
+// so one collection looks the same in either host.
+const MOSAIC_FOOTPRINT_COLOR = '#e8590c';
+
+// How far under a mosaic's own maximum zoom the footprint tier starts.
+//
+// The seamless ladder puts its footprint tier at `itemZoom - 3`, and derives
+// `itemZoom` as three-to-six levels under the items' native zoom (@cngeo/stac
+// seamless.js). The service sets a mosaic's `maxzoom` from the same gsd, by
+// the same formula, so nine levels under `maxzoom` is that number on this
+// side of the contract. At nine levels under native resolution a scene is a
+// few hundred pixels across: large enough to see and to click.
+const FOOTPRINT_TIER_DROP = 9;
+
+// The zoom the footprint tier starts at, from the mosaic's own TileJSON.
+//
+// Never under the mosaic's `minzoom`: this tier marks up imagery, and
+// outlines over a basemap with no imagery under them are a different feature
+// (the no-tiles fallback draws those). A document without a zoom range gets
+// the defaults a MapLibre raster source would use.
+export function footprintTierZoom(fields) {
+  const min = typeof fields?.minzoom === 'number' ? fields.minzoom : 0;
+  const max = typeof fields?.maxzoom === 'number' ? fields.maxzoom : 22;
+  return Math.max(min, max - FOOTPRINT_TIER_DROP);
+}
+
 // The keys a collection's item mirror is found under when its roles do not
 // name it. The list is the tile service's own
 // (`portolan_tiles_sync.mosaics.ITEMS_ASSET_KEYS`), so both sides of the
@@ -153,14 +184,35 @@ const MIRROR_ITEM_ROLES = ['stac-items', 'items'];
 //
 // `hasRole` and `getKey` are stac-js'; the plain `roles` and `key` cover an
 // asset that is not a stac-js object.
-function isCollectionMirrorAsset(asset) {
-  if (!asset) {return false;}
-  if (!isLoadableParquetAsset(asset)) {return false;}
+function mirrorRank(asset) {
+  if (!asset) {return -1;}
+  if (!isLoadableParquetAsset(asset)) {return -1;}
   const roles = Array.isArray(asset.roles) ? asset.roles : [];
   const hasRole = r => Boolean(asset.hasRole?.(r)) || roles.includes(r);
-  if (hasRole('collection-mirror')) {return true;}
+  // The service's own order: role first, then the keys in its own sequence,
+  // then an items role. See portolan_tiles_sync.mosaics.items_asset_href.
+  if (hasRole('collection-mirror')) {return 0;}
   const key = typeof asset.getKey === 'function' ? asset.getKey() : asset.key;
-  return MIRROR_ASSET_KEYS.includes(key) || MIRROR_ITEM_ROLES.some(hasRole);
+  const keyRank = MIRROR_ASSET_KEYS.indexOf(key);
+  if (keyRank >= 0) {return 1 + keyRank;}
+  return MIRROR_ITEM_ROLES.some(hasRole) ? 1 + MIRROR_ASSET_KEYS.length : -1;
+}
+
+// The one asset of these that the service would read as the mirror. A
+// collection shipping both `quads` and `geoparquet-items` would otherwise
+// spend two of the eight lookup slots asking about the same mosaic, and the
+// service answers for one of them only.
+function pickCollectionMirror(assets) {
+  let best = null;
+  let bestRank = Infinity;
+  for (const asset of assets) {
+    const rank = mirrorRank(asset);
+    if (rank >= 0 && rank < bestRank) {
+      best = asset;
+      bestRank = rank;
+    }
+  }
+  return best;
 }
 
 // GeoParquet asset hrefs come straight from untrusted STAC metadata and are
@@ -445,6 +497,18 @@ export default class StacMapLayer {
     // renders an asset is a fact about the asset, not about this draw.
     this._serverRasters = {};
     this._serverRasterProbes = new Map();
+    // The footprint tier over a mosaic: the layers it owns, and one read of
+    // each mirror it has drawn. The cache is per layer instance, as the
+    // parquet cache is, because a redraw of one collection wants the same
+    // outlines it had.
+    this._mosaicFootprintLayerIds = [];
+    this._footprintCache = new Map();
+    // The read in flight, for a test to await. Production never awaits it:
+    // see _addMosaicFootprints.
+    this._footprintPending = null;
+    // Called once the footprint tier is on the map, so a host can bind the
+    // click and hover handlers its layers need. MapView passes one.
+    this._onMosaicFootprints = options.onMosaicFootprints || null;
     this._assetsSig = null;
     this._deckOverlay = null;
     this._overlayLayerIds = [];
@@ -1729,7 +1793,8 @@ export default class StacMapLayer {
   // cap then bounds what follows it. A mosaic is the one record that covers
   // every item of the collection, so losing it costs the whole collection its
   // tiles, while losing the thirteenth band costs that band a decode. A
-  // collection has one mirror, so this reserves one read of the budget.
+  // collection has one mirror, so this reserves one read of the budget, and
+  // takes the one asset the service itself would read as that mirror.
   //
   // `stac` is passed in rather than read off `this`, because the caller may be
   // choosing assets for a STAC object this layer has not been given yet. The
@@ -1746,9 +1811,8 @@ export default class StacMapLayer {
       seen.add(href);
       hrefs.push(href);
     };
-    for (const asset of pool) {
-      if (isCollectionMirrorAsset(asset)) {take(asset);}
-    }
+    const mirror = pickCollectionMirror(pool);
+    if (mirror) {take(mirror);}
     for (const asset of pool) {
       if (hrefs.length >= RASTER_LOOKUP_CAP) {break;}
       if (isCogAsset(asset) || isZarrAsset(asset)) {take(asset);}
@@ -1878,10 +1942,93 @@ export default class StacMapLayer {
           ...(typeof asset.maxzoom === 'number' ? { maxzoom: asset.maxzoom } : {}),
         };
         this._addXyzRasterSource(fields, sourceId, href);
+        // A mosaic renders the items of the collection, and `href` is the
+        // mirror that lists them. The footprint tier comes from that same
+        // file, so the outlines and the pixels cannot disagree about which
+        // items the collection has.
+        if (record?.kind === 'cog-mosaic') {
+          this._footprintPending = this._addMosaicFootprints(href, fields, i, this._overlayEpoch);
+        }
       } catch (err) {
         console.warn('Failed to add raster tile asset', href, err);
       }
     }
+  }
+
+  // The item footprints of a collection whose mosaic is on the map, read from
+  // the mirror the mosaic is keyed by and drawn as thin outlines over the
+  // imagery.
+  //
+  // Deliberately not awaited by the draw. The imagery is the point of the
+  // page and it is already on the map; the outlines arrive when the mirror
+  // has been read. The epoch check is what keeps a superseded read off the
+  // map, as it does for every other asynchronous add here. `_footprintPending`
+  // is the seam a test awaits.
+  async _addMosaicFootprints(mirrorHref, fields, index, epoch) {
+    if (!mirrorHref) {return;}
+    try {
+      const deps = await this._loadParquetDeps();
+      if (epoch !== this._overlayEpoch) {return;}
+      // One read per mirror per layer instance. A basemap switch or a style
+      // change re-runs the draw against the same collection, and the outlines
+      // are the same outlines.
+      // A refusal is remembered as well. A mirror in a CRS the map cannot draw,
+      // or one over the byte cap, refuses the same way on every redraw, and
+      // the metadata read that reaches that answer is a request each time.
+      let data;
+      if (this._footprintCache.has(mirrorHref)) {
+        data = this._footprintCache.get(mirrorHref);
+      } else {
+        data = await deps.loadMirrorFootprints(mirrorHref);
+        if (epoch !== this._overlayEpoch) {return;}
+        this._footprintCache.set(mirrorHref, data ?? null);
+      }
+      if (!data || data.features.length === 0) {return;}
+
+      const sourceId = `${MOSAIC_FOOTPRINT_SOURCE}-${index}`;
+      const minzoom = footprintTierZoom(fields);
+      this._addOverlaySource(sourceId, { type: 'geojson', data });
+
+      // A fill this faint is not a layer the reader sees as a layer. It is
+      // there because a click has to land on the scene rather than on its
+      // 1 px edge, and MapLibre hit-tests what it draws.
+      const fillLayerId = `${sourceId}-fill`;
+      this._addLayerBelowLabels({
+        id: fillLayerId,
+        type: 'fill',
+        source: sourceId,
+        minzoom,
+        paint: { 'fill-color': MOSAIC_FOOTPRINT_COLOR, 'fill-opacity': 0.04 },
+      });
+      this._trackOverlayLayer(sourceId, fillLayerId);
+
+      const lineLayerId = `${sourceId}-line`;
+      this._addLayerBelowLabels({
+        id: lineLayerId,
+        type: 'line',
+        source: sourceId,
+        minzoom,
+        paint: {
+          'line-color': MOSAIC_FOOTPRINT_COLOR,
+          'line-width': 1,
+          'line-opacity': 0.9,
+        },
+      });
+      this._trackOverlayLayer(sourceId, lineLayerId);
+      this._mosaicFootprintLayerIds.push(fillLayerId, lineLayerId);
+      this._onMosaicFootprints?.();
+    } catch (err) {
+      console.warn('Failed to read the item footprints of a mosaiced collection', mirrorHref, err);
+    }
+  }
+
+  /**
+   * The layers of the footprint tier over a server mosaic, for the layer
+   * control's own row and for the click and hover handlers in MapView. Empty
+   * until a mirror has been read.
+   */
+  getMosaicFootprintLayerIds() {
+    return this._mosaicFootprintLayerIds.filter(id => this.map?.getLayer(id));
   }
 
   // A MapLibre raster source for server-rendered XYZ tiles, modeled on
@@ -2913,6 +3060,10 @@ export default class StacMapLayer {
     }
     this._overlayLayerIds = [];
     this._overlayLayerIdsBySource.clear();
+    // The footprint tier goes with them, on this path as on the teardown one.
+    // Its ids would otherwise name layers this map no longer has, and the list
+    // would grow by two on every style change.
+    this._mosaicFootprintLayerIds = [];
     this._clearGlStyleExtras();
   }
 

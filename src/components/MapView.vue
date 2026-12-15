@@ -167,17 +167,22 @@ export default {
     noTilesText() {
       const notice = this.vectorNotice;
       const count = notice.count.toLocaleString(this.$i18n.locale);
+      const page = {
+        from: (notice.offset + 1).toLocaleString(this.$i18n.locale),
+        to: (notice.offset + notice.count).toLocaleString(this.$i18n.locale),
+      };
       // A table of scene footprints is not a dataset that PMTiles would show
-      // better: the pictures the reader is after are in the items, and the
-      // publisher is asked for a mosaic rather than for raster PMTiles.
-      if (notice.imagery) {return this.$t('mapping.noTiles.imagery', { count });}
-      if (notice.format !== 'iceberg') {return this.$t('mapping.noTiles.geoparquet', { count });}
-      if (notice.offset > 0) {
-        return this.$t('mapping.noTiles.icebergPage', {
-          from: (notice.offset + 1).toLocaleString(this.$i18n.locale),
-          to: (notice.offset + notice.count).toLocaleString(this.$i18n.locale),
-        });
+      // better. The pictures the reader is after are in the items, and the
+      // publisher is asked for a mosaic rather than for raster PMTiles. Which
+      // rows reached the map still matters, so each format keeps its own
+      // wording and an Iceberg page still names its range.
+      if (notice.imagery) {
+        if (notice.format !== 'iceberg') {return this.$t('mapping.noTiles.imagery', { count });}
+        if (notice.offset > 0) {return this.$t('mapping.noTiles.imageryIcebergPage', page);}
+        return this.$t('mapping.noTiles.imageryIceberg', { count });
       }
+      if (notice.format !== 'iceberg') {return this.$t('mapping.noTiles.geoparquet', { count });}
+      if (notice.offset > 0) {return this.$t('mapping.noTiles.icebergPage', page);}
       return this.$t('mapping.noTiles.iceberg', { count });
     },
     // Why an Iceberg table is not on the map.
@@ -291,6 +296,7 @@ export default {
   created() {
     this.stacLayer = null;
     this._showingStacLayer = false;
+    this._resetFootprintInteraction();
   },
   async mounted() {
     await this.showStacLayer();
@@ -327,6 +333,10 @@ export default {
 
         if (!this.$refs.map) {return;}
 
+        // The handlers of the footprint tier belong to the map this is about
+        // to build. The old map took its own with it on remove(), so a second
+        // collection in this component starts from nothing bound.
+        this._resetFootprintInteraction();
         await this.createMap(this.$refs.map, this.stac, this.onfocusOnly);
         this._addExpandControl();
         // A style switches ramps and layers by zoom, so the legend describes
@@ -347,6 +357,9 @@ export default {
       this.stacLayer = markRaw(new StacMapLayer(this.map, {
         ...this.stacLayerOptions,
         onVectorNotice: (notice) => { this.vectorNotice = notice; },
+        // The footprint tier over a mosaic arrives after the draw, when the
+        // item mirror has been read, so its handlers are bound then.
+        onMosaicFootprints: () => { this._setupFootprintInteraction(); },
       }));
 
       this.stacLayer.setStac(this.stac);
@@ -569,6 +582,56 @@ export default {
           };
         }
       });
+    },
+
+    // The footprints over a server mosaic are a way into the items: a click
+    // opens the scene the reader pointed at. The outlines mark up imagery the
+    // page already shows, so this is bound whether or not the page wants the
+    // children popover, and it is bound once however many mirrors are read.
+    // The footprint tier binds its handlers when it appears, and appears again
+    // on every redraw. These keep one set of handlers per map.
+    _resetFootprintInteraction() {
+      this._footprintCursorLayers = new Set();
+      this._footprintClickBound = false;
+    },
+
+    _setupFootprintInteraction() {
+      const layerIds = this.stacLayer?.getMosaicFootprintLayerIds?.() ?? [];
+      if (layerIds.length === 0) {return;}
+
+      for (const layerId of layerIds) {
+        if (this._footprintCursorLayers.has(layerId)) {continue;}
+        this._footprintCursorLayers.add(layerId);
+        this.map.on('mouseenter', layerId, () => {
+          this.map.getCanvas().style.cursor = 'pointer';
+        });
+        this.map.on('mouseleave', layerId, () => {
+          this.map.getCanvas().style.cursor = '';
+        });
+      }
+
+      if (this._footprintClickBound) {return;}
+      this._footprintClickBound = true;
+      this.map.on('click', (e) => {
+        // Read the layer ids at click time: a later draw owns different ones.
+        const ids = this.stacLayer?.getMosaicFootprintLayerIds?.() ?? [];
+        if (ids.length === 0) {return;}
+        const features = this.map.queryRenderedFeatures(e.point, { layers: ids });
+        // The topmost feature, as the children popover takes it. Where scenes
+        // overlap, that is the one drawn over the others.
+        this.openStacItem(features[0]?.properties?._itemUrl);
+      });
+    },
+
+    // Navigate to an item's own page. The URL comes from the `self` link of a
+    // mirror row, so the store resolves it the way it resolves any other link
+    // of this catalog: inside the catalog where it belongs there, and through
+    // the external route where it does not.
+    openStacItem(url) {
+      if (!url) {return;}
+      const path = this.$store?.getters?.toBrowserPath?.(url);
+      if (!path) {return;}
+      this.$router?.push(path);
     },
 
     _addExpandControl() {

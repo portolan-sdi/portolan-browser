@@ -305,6 +305,7 @@
       "base": "Base Layers",
       "footprint": "Footprint",
       "overflow": "{count} more layer(s) not shown",
+      "sceneFootprints": "Item footprints (GeoParquet)",
       "title": "Layers",
       "unnamed": "Unnamed #{id}"
     },
@@ -315,7 +316,9 @@
       "geoparquet": "Showing {count} features from the GeoParquet file. Add a PMTiles asset for better visualization.",
       "iceberg": "Showing the first {count} rows of the Iceberg table. Add a PMTiles asset for better visualization.",
       "icebergPage": "Showing rows {from}–{to} of the Iceberg table. Add a PMTiles asset for better visualization.",
-      "imagery": "Showing {count} scene footprints from the GeoParquet file. Open a scene to see its imagery. The map draws the whole collection where the tile server serves a mosaic of it."
+      "imagery": "Showing {count} scene footprints from the GeoParquet file. Open a scene to see its imagery. The map draws the whole collection where the tile server serves a mosaic of it.",
+      "imageryIceberg": "Showing the first {count} scene footprints of the Iceberg table. Open a scene to see its imagery. The map draws the whole collection where the tile server serves a mosaic of it.",
+      "imageryIcebergPage": "Showing scene footprints {from}–{to} of the Iceberg table. Open a scene to see its imagery. The map draws the whole collection where the tile server serves a mosaic of it."
     },
     "nobasemap": "No basemaps available.",
     "nodata": "No spatial information available in the metadata.",

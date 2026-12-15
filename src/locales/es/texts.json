@@ -305,6 +305,7 @@
       "base": "Capas base",
       "footprint": "Huella",
       "overflow": "{count} capas más no mostradas",
+      "sceneFootprints": "Huellas de los elementos (GeoParquet)",
       "title": "Capas",
       "unnamed": "Sin nombre #{id}"
     },
@@ -315,7 +316,9 @@
       "geoparquet": "Se muestran {count} entidades del archivo GeoParquet. Añade un recurso PMTiles para una mejor visualización.",
       "iceberg": "Se muestran las primeras {count} filas de la tabla Iceberg. Añade un recurso PMTiles para una mejor visualización.",
       "icebergPage": "Se muestran las filas {from}–{to} de la tabla Iceberg. Añade un recurso PMTiles para una mejor visualización.",
-      "imagery": "Se muestran {count} huellas de escenas del archivo GeoParquet. Abre una escena para ver sus imágenes. El mapa dibuja la colección completa donde el servidor de teselas sirve un mosaico de ella."
+      "imagery": "Se muestran {count} huellas de escenas del archivo GeoParquet. Abre una escena para ver sus imágenes. El mapa dibuja la colección completa donde el servidor de teselas sirve un mosaico de ella.",
+      "imageryIceberg": "Se muestran las primeras {count} huellas de escenas de la tabla Iceberg. Abre una escena para ver sus imágenes. El mapa dibuja la colección completa donde el servidor de teselas sirve un mosaico de ella.",
+      "imageryIcebergPage": "Se muestran las huellas de escenas {from}–{to} de la tabla Iceberg. Abre una escena para ver sus imágenes. El mapa dibuja la colección completa donde el servidor de teselas sirve un mosaico de ella."
     },
     "nobasemap": "No hay mapas base disponibles.",
     "nodata": "No hay información espacial en los metadatos.",
