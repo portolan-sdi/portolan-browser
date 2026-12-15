@@ -2863,6 +2863,33 @@ describe('StacMapLayer', () => {
         expect(fittedBounds()).toEqual([[[50, 60], [51, 61]]])
       })
 
+      it('does not zoom to a later page of the same query after a rerun whose own page had no geometry', async () => {
+        // The rerun's own page can come back with no geometry (the rows that
+        // matched before no longer do). The map should not zoom for it, and it
+        // must not leave a zoom armed for whatever page the reader turns to next.
+        let offsetZeroCalls = 0
+        injectIcebergDeps(layer, (url, options) => {
+          if (options.offset) {return rows([[50, 60]])}
+          offsetZeroCalls++
+          return offsetZeroCalls === 1 ? rows([[1, 2]]) : rows([])
+        })
+        // A rerun tears the source down and rebuilds it, which would otherwise
+        // lose a one-off setData mock. Give every source this layer adds one.
+        const addSource = map.addSource.bind(map)
+        map.addSource = (id, spec) => addSource(id, { ...spec, setData: vi.fn() })
+        await layer.setAssets([icebergAsset(), tiles])
+        await layer.setIcebergView({ where: '"id" > 1' })
+        expect(map.fitBounds).toHaveBeenCalledTimes(1)
+
+        layer.clearForQuery()
+        layer._parquetResultCache.clear()
+        await layer.setIcebergView({ where: '"id" > 1' })
+        expect(map.fitBounds).toHaveBeenCalledTimes(1)
+
+        await layer.setIcebergView({ where: '"id" > 1', offset: 1000 })
+        expect(map.fitBounds).toHaveBeenCalledTimes(1)
+      })
+
       it('does not zoom to the old result that a basemap switch draws while a rerun reads', async () => {
         layer._loadParquetDeps = async () => ({ loadGeoJsonFromParquet: async () => rows([[1, 2]]) })
         await layer.setAssets([parquetAsset(), tiles])

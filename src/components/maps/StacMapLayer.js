@@ -1302,10 +1302,14 @@ export default class StacMapLayer {
     const key = this._queryResultKey();
     if (readKey !== key) {return;}
     if (key === this._fittedQueryKey && !this._refitQuery) {return;}
+    // Consume the one-shot rerun permission as soon as it is used, even when
+    // this particular draw has no geometry to fit. Left armed, it would let a
+    // later, unrelated draw of the same key — a page the reader only turned
+    // to, not a rerun — move the map, which breaks "paging does not zoom".
+    this._refitQuery = false;
     const bbox = featureCollectionBbox(collection);
     if (!bbox) {return;}
     this._fittedQueryKey = key;
-    this._refitQuery = false;
     try {
       // Fit the bounds of the result exactly. The overview zoom of fit() can
       // put the rows of a result that spans the world off the screen.
