@@ -9,6 +9,9 @@
 import { mapState, mapGetters } from "vuex";
 import Utils from "../utils";
 import { getDisplayTitle } from "../models/stac";
+import { STAC } from "stac-js";
+import { DESCRIPTION_LENGTH, socialMeta, summarize } from "../social";
+import { applyMeta } from "../social/dom";
 import AuthImage from "./AuthImage.vue";
 
 export default {
@@ -17,8 +20,8 @@ export default {
     AuthImage
   },
   computed: {
-    ...mapState(['catalogImage', 'catalogTitle', 'catalogTitleAfterImage', 'description', 'loading', 'url', 'uiLanguage']),
-    ...mapGetters(['description', 'root', 'rootLink', 'title']),
+    ...mapState(['catalogImage', 'catalogTitle', 'catalogTitleAfterImage', 'data', 'description', 'loading', 'page', 'socialImage', 'url', 'uiLanguage']),
+    ...mapGetters(['description', 'isRoot', 'root', 'rootLink', 'title']),
     logo() {
       if (this.catalogImage) {
         const link = Utils.createLink(this.catalogImage, 'icon', this.catalogTitle || this.rootLink?.title);
@@ -65,6 +68,36 @@ export default {
         return this.fallbackTitle;
       }
     },
+    // The link-preview tags (Open Graph, X). Crawlers that do not run JavaScript
+    // see the ones that `build:social` bakes in, see docs/social-cards.md.
+    socialMeta() {
+      const stac = this.data instanceof STAC && !this.page ? this.data : null;
+      // Not used, but the page URL changes with the route and the tags must follow.
+      this.$route?.fullPath;
+      const meta = socialMeta(stac ? stac.toJSON() : {}, {
+        url: window.location.href,
+        baseUrl: stac ? this.url : null,
+        siteName: this.catalogTitle || this.longTitle,
+        isRoot: this.isRoot,
+        locale: this.uiLanguage,
+        fallbackImage: this.fallbackImage
+      });
+      // Pages that are not a STAC object (search, favorites, ...) name themselves.
+      meta.title = this.title || meta.title || this.longTitle || this.fallbackTitle;
+      meta.description = this.pageDescription || meta.description;
+      return meta;
+    },
+    pageDescription() {
+      return this.description ? summarize(this.description, DESCRIPTION_LENGTH) : '';
+    },
+    fallbackImage() {
+      const image = this.socialImage;
+      if (typeof image !== 'string' || !image) {
+        return null;
+      }
+      // Like the logo: a root-relative path needs the deployment's base path.
+      return image.startsWith('/') ? import.meta.env.BASE_URL + image.replace(/^\//, '') : image;
+    },
     documentTitle() {
       const titles = new Set();
       if (this.title) {
@@ -80,20 +113,13 @@ export default {
     documentTitle: {
       immediate: true,
       handler(documentTitle) {
-        const title = documentTitle || this.fallbackTitle;
-        document.title = title;
-        document.getElementById('og-title').setAttribute("content", title);
+        document.title = documentTitle || this.fallbackTitle;
       }
     },
-    description: {
+    socialMeta: {
       immediate: true,
-      handler(description) {
-        if (!description) {
-          return;
-        }
-        const summary = Utils.summarizeMd(description, 200);
-        document.getElementById('meta-description').setAttribute("content", summary);
-        document.getElementById('og-description').setAttribute("content", summary);
+      handler(meta) {
+        applyMeta(document, meta);
       }
     },
     uiLanguage: {
@@ -105,7 +131,6 @@ export default {
 
         // Update the HTML lang tag
         document.documentElement.setAttribute("lang", locale);
-        document.getElementById('og-locale').setAttribute("content", locale);
       }
     },
   },

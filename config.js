@@ -4,6 +4,7 @@ export default {
   catalogTitle: "Portolan Browser",
   catalogTitleAfterImage: null,
   catalogImage: "/portolan-logo.svg",
+  socialImage: "/social-card.png",
   allowExternalAccess: true, // Must be true if catalogUrl is not given
   allowedDomains: [],
   enforcedColorMode: "light",

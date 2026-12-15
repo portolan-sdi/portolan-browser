@@ -4,13 +4,23 @@
     <meta charset="utf-8">
     <meta http-equiv="X-UA-Compatible" content="IE=edge">
     <meta name="viewport" content="width=device-width, initial-scale=1">
+    <!-- Link-preview tags. The app rewrites them on every page (src/social) and
+         `pnpm run build:social` bakes them into static HTML for unfurlers that
+         do not run JavaScript. Keep the ids: both look the tags up by id. -->
     <meta name="description" id="meta-description" content="">
-    <meta name="og:type" content="website">
-    <meta name="og:url" id="og-url" content="<%- catalogUrl %>">
-    <meta property="og:title" id="og-title" content="<%- catalogTitle %>"/>
-    <meta name="og:description" id="og-description" content="">
-    <meta name="og:locale" id="og-locale" content="en">
-    <meta name="og:site_name" content="<%- catalogTitle %>">
+    <meta property="og:type" id="og-type" content="website">
+    <meta property="og:url" id="og-url" content="">
+    <meta property="og:title" id="og-title" content="<%- catalogTitle %>">
+    <meta property="og:description" id="og-description" content="">
+    <meta property="og:locale" id="og-locale" content="en">
+    <meta property="og:site_name" id="og-site-name" content="<%- catalogTitle %>">
+    <meta property="og:image" id="og-image" content="">
+    <meta property="og:image:alt" id="og-image-alt" content="">
+    <meta name="twitter:card" id="twitter-card" content="summary_large_image">
+    <meta name="twitter:title" id="twitter-title" content="<%- catalogTitle %>">
+    <meta name="twitter:description" id="twitter-description" content="">
+    <meta name="twitter:image" id="twitter-image" content="">
+    <meta name="twitter:image:alt" id="twitter-image-alt" content="">
     <!--RC
     <base href="<%- pathPrefix %>" id="stac-browser-base">
     <script defer="defer" src="./runtime-config.js"></script>
