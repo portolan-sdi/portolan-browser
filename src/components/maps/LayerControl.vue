@@ -20,12 +20,26 @@
           <h5>{{ $t('mapping.layers.title') }}</h5>
           <ul>
             <li v-for="layer in overlayLayers" :key="layer.id">
-              <b-form-checkbox
-                :model-value="layer.visible"
-                @update:model-value="toggleOverlay(layer, $event)"
-              >
-                {{ layer.title }}
-              </b-form-checkbox>
+              <span class="layer-row">
+                <b-form-checkbox
+                  :model-value="layer.visible"
+                  @update:model-value="toggleOverlay(layer, $event)"
+                >
+                  {{ layer.title }}
+                </b-form-checkbox>
+                <!-- A layer that knows its own extent can be gone to. A scene
+                     the reader added from the scene search is the case this
+                     exists for, and it is the layer panel's half of the
+                     interaction cng-map-widgets#23 settles. -->
+                <button
+                  v-if="layer.bbox" type="button" class="layer-zoom"
+                  :aria-label="$t('mapping.layers.zoomTo', { layer: layer.title })"
+                  :title="$t('mapping.layers.zoomTo', { layer: layer.title })"
+                  @click="$emit('zoom-to-layer', layer)"
+                >
+                  <b-icon-zoom-in />
+                </button>
+              </span>
               <!-- A categorical raster is unreadable without the class names,
                    so the swatches sit under the layer they belong to. -->
               <ul v-if="layer.legend && layer.legend.length > 0" class="layer-legend">
@@ -47,10 +61,12 @@
 
 <script>
 import { defineAsyncComponent } from 'vue';
+import BIconZoomIn from '~icons/bi/zoom-in';
 
 export default {
   name: 'LayerControl',
   components: {
+    BIconZoomIn,
     BPopover: defineAsyncComponent(() => import('bootstrap-vue-next').then(m => m.BPopover)),
   },
   props: {
@@ -71,7 +87,7 @@ export default {
       default: null,
     },
   },
-  emits: ['switch-basemap'],
+  emits: ['switch-basemap', 'zoom-to-layer'],
   data() {
     return {
       buttonId: null,
@@ -212,6 +228,27 @@ export default {
       font-size: 0.8rem;
       font-style: italic;
       opacity: 0.75;
+    }
+  }
+
+  .layer-row {
+    display: flex;
+    align-items: center;
+    gap: 0.25rem;
+  }
+
+  .layer-zoom {
+    border: none;
+    background: none;
+    padding: 0 0.15rem;
+    line-height: 1;
+    color: inherit;
+    cursor: pointer;
+    opacity: 0.6;
+
+    &:hover,
+    &:focus-visible {
+      opacity: 1;
     }
   }
 

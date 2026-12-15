@@ -10,6 +10,7 @@
 - [Options](./options.md)
 - [Raster rendering](./rasters.md)
 - [Release process](./release.md)
+- [Scene search](./scene-search.md)
 - [Styling & Theming](./styling.md)
 - [Widgets](./widgets.md)
 - [Zarr on the map](./zarr.md)

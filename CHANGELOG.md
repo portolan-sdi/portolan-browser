@@ -26,6 +26,8 @@ Portolan Browser 0.1.0 forked from upstream 5.1.0-dev.
   a Portolan card instead, which the new `socialImage` option replaces. The page now keeps the Open Graph and X tags
   current as it navigates, and `pnpm run build:social` bakes them into a page per STAC object so the apps that do
   not run JavaScript see them too. See [social cards](docs/social-cards.md).
+- The Snapshots tab of an Iceberg table shows each tag of a snapshot as a badge next to the snapshot id. The
+  snapshot drop-down above the data table also names the tags. A table with no tags looks the same as before.
 - The map draws raster tiles the central tile server renders. It resolves a COG, a Zarr store or a
   collection's item mirror through the `by_raster_href` branch of the server's lookup document. It then
   reads the raster TileJSON of one preset and adds a MapLibre raster source for it. The browser no longer
@@ -37,6 +39,18 @@ Portolan Browser 0.1.0 forked from upstream 5.1.0-dev.
   same item mirror the mosaic is keyed by. A click opens the item the reader pointed at. The tier
   starts nine zoom levels under the mosaic's own maximum, where a scene covers enough of the screen
   to click, and the layer picker lists a row that switches it off.
+- A **Scenes** mode beside **Query** in the item table's toolbar searches a collection of imagery that
+  has an item mirror. A search takes the current viewport, a time range and the filters of the mirror,
+  such as cloud cover, platform and constellation. The answer is a list of cards. A card shows a
+  thumbnail where the table has one. A click on a card draws that scene's COG, or takes it off the map.
+  A double click on a card takes the map to the scene, and so does the card's zoom icon. A click on a
+  footprint acts on the top result under the pointer. "Add all" draws up to ten scenes. Where the tile
+  server renders the collection's mosaic and the footprints of the answer do not overlap, the mode
+  offers no per-scene layer. A result then takes the map over the pixels the mosaic draws. The search
+  reads the mirror over ranged requests, so it works on a mirror the footprint tier refuses as too
+  large. See [Scene search](docs/scene-search.md).
+- A row of the layer picker shows a "zoom to" button where the layer knows its own extent. The button
+  takes the map to the layer, and switches nothing on or off.
 
 ### Changed
 

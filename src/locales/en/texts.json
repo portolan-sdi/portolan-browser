@@ -211,7 +211,9 @@
       "pinnedMismatch": "The collection names snapshot {id}, which is not the table's current snapshot.",
       "rows": "Rows",
       "snapshot": "Snapshot",
-      "tableCurrent": "table current"
+      "tableCurrent": "table current",
+      "tagLabel": "tag {name}",
+      "tagTitle": "Iceberg tag: {name}"
     },
     "tabs": {
       "data": "Data",
@@ -307,7 +309,8 @@
       "overflow": "{count} more layer(s) not shown",
       "sceneFootprints": "Item footprints (GeoParquet)",
       "title": "Layers",
-      "unnamed": "Unnamed #{id}"
+      "unnamed": "Unnamed #{id}",
+      "zoomTo": "Zoom to {layer}"
     },
     "location": {
       "description": "Go to your location"
@@ -439,6 +442,45 @@
     "more": "Read more"
   },
   "reset": "Reset",
+  "sceneSearch": {
+    "add": "Add the scene {scene} to the map",
+    "addAll": "Add all {count}",
+    "addFailed": "This scene could not be drawn.",
+    "addTop": "Add the top {count}",
+    "addingAll": "Adding {done} of {total}",
+    "any": "Any",
+    "anyValue": "Any",
+    "button": "Scenes",
+    "columns": {
+      "constellation": "Constellation",
+      "eo:cloud_cover": "Cloud cover (%), at most",
+      "platform": "Platform"
+    },
+    "failed": "The search could not be finished.",
+    "found": "{count} scene | {count} scenes",
+    "foundCapped": "First {count} of {matched} scenes",
+    "from": "From",
+    "help": "Search this collection's items for the scenes that cover a place and a time. A click adds a scene to the map, a double click goes to it.",
+    "idle": "Set a place and a time, then search.",
+    "mosaicNote": "The mosaic on the map already draws these scenes, so a result takes the map to it rather than adding a layer.",
+    "newestFirst": "Newest first",
+    "none": "No scene matches.",
+    "oldestFirst": "Oldest first",
+    "order": "Order",
+    "prepareFailed": "The item mirror could not be read: {message}",
+    "preparing": "Reading the item mirror…",
+    "readingRowGroups": "Read {done} of {total} row groups",
+    "remove": "Take the scene {scene} off the map",
+    "results": "Scenes found",
+    "search": "Search",
+    "searching": "Searching…",
+    "stop": "Stop",
+    "thisView": "This view only",
+    "to": "To",
+    "toggle": "Search the items of this collection for scenes",
+    "unsupported": "This collection publishes no item mirror to search for scenes.",
+    "zoomTo": "Zoom to the scene {scene}"
+  },
   "search": {
     "addCollections": "Press enter to add a collection",
     "addDate": "Add date",

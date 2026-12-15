@@ -686,6 +686,27 @@ describe('summarizeSnapshots', () => {
     expect(only.files).toBe(null)
   })
 
+  it('lists the tags of each snapshot and skips branches', () => {
+    const rows = summarizeSnapshots({
+      'current-snapshot-id': 2n,
+      snapshots: [snapshot(1n, 1000, {}), snapshot(2n, 2000, {})],
+      refs: {
+        main: { 'snapshot-id': 2n, type: 'branch' },
+        audit: { 'snapshot-id': 1n, type: 'branch' },
+        'v2.0': { 'snapshot-id': 2n, type: 'tag' },
+        'v1.0': { 'snapshot-id': 1n, type: 'tag', 'max-ref-age-ms': 1 },
+        'release-2026': { 'snapshot-id': 1n, type: 'tag' },
+        gone: { 'snapshot-id': 99n, type: 'tag' },
+      },
+    })
+
+    expect(rows.map(r => [r.id, r.tags])).toEqual([['2', ['v2.0']], ['1', ['release-2026', 'v1.0']]])
+  })
+
+  it('gives each snapshot an empty tag list when the table has no refs', () => {
+    expect(summarizeSnapshots({ snapshots: [snapshot(1n, 1, {})] })[0].tags).toEqual([])
+  })
+
   it('handles a table with no snapshots and a snapshot with no timestamp', () => {
     expect(summarizeSnapshots({})).toEqual([])
     expect(summarizeSnapshots({ snapshots: [{ 'snapshot-id': 1n }] })[0]).toMatchObject({

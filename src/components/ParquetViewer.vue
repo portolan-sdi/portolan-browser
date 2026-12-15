@@ -22,21 +22,44 @@
       </span>
     </div>
     <b-collapse v-model="open">
-      <div v-if="queryColumns.length > 0" class="parquet-toolbar">
+      <div v-if="queryColumns.length > 0 || sceneSearchable" class="parquet-toolbar">
         <button
+          v-if="queryColumns.length > 0"
           type="button"
           class="btn btn-sm parquet-query-toggle"
           :class="queryOpen ? 'btn-primary' : 'btn-outline-primary'"
           :aria-expanded="queryOpen ? 'true' : 'false'"
           aria-controls="parquet-query-panel"
           :title="$t('query.toggle')"
-          @click="queryOpen = !queryOpen"
+          @click="openQuery"
         >
           <BIconSearch />
           <span class="ms-1">{{ $t('query.button') }}</span>
           <b-badge v-if="appliedConditions.length > 0" variant="light" class="ms-1 parquet-query-count">{{ appliedConditions.length }}</b-badge>
         </button>
+        <!-- Scene mode. A collection of imagery that publishes the mirror of
+             its items is searched for scenes rather than for rows: the reader
+             is after pictures of a place and a time, not a table. -->
+        <button
+          v-if="sceneSearchable"
+          type="button"
+          class="btn btn-sm parquet-scene-toggle"
+          :class="sceneOpen ? 'btn-primary' : 'btn-outline-primary'"
+          :aria-expanded="sceneOpen ? 'true' : 'false'"
+          aria-controls="parquet-scene-panel"
+          :title="$t('sceneSearch.toggle')"
+          @click="openScenes"
+        >
+          <BIconImages />
+          <span class="ms-1">{{ $t('sceneSearch.button') }}</span>
+        </button>
         <ShowOnMapToggle :modelValue="showOnMap" :showingQuery="showingQuery" :assets="assets" @update:model-value="$emit('update:showOnMap', $event)" />
+      </div>
+      <div v-if="sceneOpen && sceneSearchable" id="parquet-scene-panel" class="parquet-query">
+        <SceneSearch
+          :stac="stac" :mapApi="mapApi" :hasMosaic="hasMosaic"
+          :mapClick="sceneClick" :mapHover="sceneHover"
+        />
       </div>
       <div v-if="queryOpen && queryColumns.length > 0" id="parquet-query-panel" class="parquet-query">
         <QueryBuilder
@@ -83,6 +106,7 @@ import { BCollapse, BBadge } from 'bootstrap-vue-next';
 import BIconChevronDown from '~icons/bi/chevron-down';
 import BIconChevronRight from '~icons/bi/chevron-right';
 import BIconSearch from '~icons/bi/search';
+import BIconImages from '~icons/bi/images';
 import {
   createPartitionPlaceholder,
   findParquetAssets,
@@ -103,6 +127,7 @@ import { isLoadableIcebergAsset } from '../utils/icebergShared';
 import {
   completeConditions, filterableColumns, validateConditions,
 } from '../utils/queryBuilder';
+import { canSceneSearch } from '../utils/sceneSearch.js';
 import QueryBuilder from './QueryBuilder.vue';
 import ShowOnMapToggle from './ShowOnMapToggle.vue';
 
@@ -131,8 +156,13 @@ export default {
     BBadge,
     BIconChevronDown,
     BIconChevronRight,
+    BIconImages,
     BIconSearch,
     QueryBuilder,
+    // Loaded on demand: the scene search brings the @cngeo packages and the
+    // parquet reader they drive with it, which a page that never opens it
+    // must not pay for.
+    SceneSearch: defineAsyncComponent(() => import('./SceneSearch.vue')),
     ShowOnMapToggle,
     ParquetTable: defineAsyncComponent(() => import('./ParquetTable.vue')),
   },
@@ -151,6 +181,33 @@ export default {
     showingQuery: {
       type: Boolean,
       default: false
+    },
+    // The STAC object the assets belong to. Scene mode reads the collection
+    // itself — its item mirror and what its items carry — so it needs more
+    // than the asset list.
+    stac: {
+      type: Object,
+      default: null
+    },
+    // What the scene panel may ask of the map. Without one there is no scene
+    // mode: every one of its answers is something on the map.
+    mapApi: {
+      type: Object,
+      default: null
+    },
+    // The tile service renders a mosaic of this collection.
+    hasMosaic: {
+      type: Boolean,
+      default: false
+    },
+    // A click, and the pointer, on a scene footprint drawn by the panel.
+    sceneClick: {
+      type: Object,
+      default: null
+    },
+    sceneHover: {
+      type: Array,
+      default: () => []
     }
   },
   emits: ['zoom-to-bbox', 'highlight-bbox', 'query-change', 'query-start', 'query-failed', 'update:showOnMap'],
@@ -187,6 +244,9 @@ export default {
       appliedConditions: [],
       // The query builder above the table shows.
       queryOpen: false,
+      // Scene mode shows. The two panels are two ways of asking about the
+      // same collection, so one at a time.
+      sceneOpen: false,
       validationError: null,
       geoInfo: { geometryColumn: null, bboxMapping: null, crs: null, crsDefinition: null },
     };
@@ -233,6 +293,11 @@ export default {
     },
     queryColumns() {
       return filterableColumns(this.columnFields);
+    },
+    // Whether this collection can be searched for scenes: imagery whose items
+    // a mirror lists, with a map to show them on.
+    sceneSearchable() {
+      return Boolean(this.mapApi) && canSceneSearch(this.stac);
     },
     selectedAsset() {
       if (!this.selectedAssetKey) {return this.parquetAssets[0] || null;}
@@ -316,6 +381,16 @@ export default {
     this.loadAbort?.abort();
   },
   methods: {
+    openQuery() {
+      this.queryOpen = !this.queryOpen;
+      if (this.queryOpen) {this.sceneOpen = false;}
+    },
+
+    openScenes() {
+      this.sceneOpen = !this.sceneOpen;
+      if (this.sceneOpen) {this.queryOpen = false;}
+    },
+
     async loadData() {
       if (!this.selectedAsset) {return;}
 

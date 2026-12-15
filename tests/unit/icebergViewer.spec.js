@@ -291,6 +291,22 @@ describe('IcebergViewer', () => {
       expect(wrapper.find('.iceberg-snapshots-note').exists()).toBe(false)
     })
 
+    it('badges each tag of a snapshot and names the tags in the drop-down', async () => {
+      loadIcebergRows.mockResolvedValue(tableData())
+      loadIcebergSnapshots.mockResolvedValue({
+        snapshots: [snapshot('3', { current: true }), snapshot('2', { tags: ['q3-release', 'v1.0'] })],
+        currentSnapshotId: '3',
+      })
+      const wrapper = viewer()
+      await flushPromises()
+
+      const badges = rows(wrapper).map(r => r.findAll('.badge-stub').map(b => b.text()))
+      expect(badges).toEqual([['table current'], ['q3-release', 'v1.0']])
+      expect(rows(wrapper)[1].find('.iceberg-snapshot-tag').attributes('title')).toBe('Iceberg tag: q3-release')
+      const options = wrapper.findAll('#iceberg-snapshot-select option').map(o => o.text())
+      expect(options[1]).toMatch(/· 2 \(tag q3-release, tag v1\.0\)$/)
+    })
+
     it('flags a collection that names a snapshot other than the current one', async () => {
       loadIcebergRows.mockResolvedValue(tableData())
       loadIcebergSnapshots.mockResolvedValue({
