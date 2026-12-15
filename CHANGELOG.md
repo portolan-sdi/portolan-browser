@@ -23,6 +23,17 @@ Portolan Browser 0.1.0 forked from upstream 5.1.0-dev.
 
 - The Snapshots tab of an Iceberg table shows each tag of a snapshot as a badge next to the snapshot id. The
   snapshot drop-down above the data table also names the tags. A table with no tags looks the same as before.
+- The map draws raster tiles the central tile server renders. It resolves a COG, a Zarr store or a
+  collection's item mirror through the `by_raster_href` branch of the server's lookup document. It then
+  reads the raster TileJSON of one preset and adds a MapLibre raster source for it. The browser no longer
+  decodes an asset the server renders. A mosaic of a whole collection draws beside the collection's
+  overview rather than in place of it. A tileset held back from low zooms says which zoom its tiles start
+  at instead of leaving a blank map. An asset that names its own `{z}/{x}/{y}` picture template draws the
+  same way, without the server.
+- The item footprints of a collection draw over its server-rendered mosaic, as thin outlines from the
+  same item mirror the mosaic is keyed by. A click opens the item the reader pointed at. The tier
+  starts nine zoom levels under the mosaic's own maximum, where a scene covers enough of the screen
+  to click, and the layer picker lists a row that switches it off.
 
 ### Changed
 
@@ -33,6 +44,13 @@ Portolan Browser 0.1.0 forked from upstream 5.1.0-dev.
 
 ### Fixed
 
+- The map finds a collection's item mirror by key as well as by role, so a served mosaic of the collection
+  draws. A mirror keyed `geoparquet-items`, `items` or `quads`, or roled `stac-items`, now reaches the tile
+  server's raster index. Before, only the role `collection-mirror` did, and collections that role their
+  mirror otherwise never asked the server about their mosaic.
+- The warning under a collection of imagery no longer asks for a PMTiles asset. The map draws scene
+  footprints from the mirror of such a collection, and tiles of footprints are still footprints, so the
+  warning names opening a scene and a served mosaic instead. A collection of features is unchanged.
 - The map opens an asset of type `application/vnd.zarr+icechunk` with the Icechunk reader first.
   Before, it tried the plain Zarr reader first, and five requests failed before the Icechunk reader opened the store.
 - A GeoParquet file in an NTF (Paris) CRS, such as EPSG:27572, now lands on the map with the NTF to WGS84

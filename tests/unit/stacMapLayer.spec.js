@@ -34,7 +34,8 @@ vi.mock('pmtiles', () => {
   return { PMTiles, SharedPromiseCache, Protocol }
 })
 
-import StacMapLayer, { isGlobalBbox } from '../../src/components/maps/StacMapLayer.js'
+import StacMapLayer, { isGlobalBbox, footprintTierZoom } from '../../src/components/maps/StacMapLayer.js'
+import MapView from '../../src/components/MapView.vue'
 import { tilejsonUrl, resetLookupCache, isTileServerUnusable } from '../../src/utils/tileServer.js'
 import { VECTOR_NOTICE_TILE_SERVER } from '../../src/utils/parquetShared.js'
 
@@ -2290,7 +2291,7 @@ describe('StacMapLayer', () => {
         injectIcebergDeps(layer, () => ok({ totalRows: 205915 }))
         await layer.setAssets([icebergAsset()])
 
-        expect(lastNotice()).toEqual({ format: 'iceberg', reason: 'noTiles', count: 1000, offset: 0 })
+        expect(lastNotice()).toEqual({ format: 'iceberg', reason: 'noTiles', count: 1000, offset: 0, imagery: false })
       })
 
       it('counts a small table by its rows', async () => {
@@ -2304,7 +2305,7 @@ describe('StacMapLayer', () => {
         injectParquetDeps(layer)
         await layer.setAssets([parquetAsset()])
 
-        expect(lastNotice()).toEqual({ format: 'geoparquet', reason: 'noTiles', count: 1, offset: 0 })
+        expect(lastNotice()).toEqual({ format: 'geoparquet', reason: 'noTiles', count: 1, offset: 0, imagery: false })
       })
 
       it('names the rows of the page after the reader pages', async () => {
@@ -2314,7 +2315,7 @@ describe('StacMapLayer', () => {
 
         await layer.setIcebergView({ offset: 1000 })
 
-        expect(lastNotice()).toEqual({ format: 'iceberg', reason: 'noTiles', count: 1000, offset: 1000 })
+        expect(lastNotice()).toEqual({ format: 'iceberg', reason: 'noTiles', count: 1000, offset: 1000, imagery: false })
       })
 
       it('does not warn when tiles draw', async () => {
@@ -2322,6 +2323,79 @@ describe('StacMapLayer', () => {
         await layer.setAssets([icebergAsset(), tiles])
 
         expect(notices.filter(Boolean)).toEqual([])
+      })
+
+      // A mirror of an imagery collection is a table of scene footprints, and
+      // PMTiles of it would still be footprints. Publisher policy is against
+      // raster PMTiles, so the warning must not ask for one here.
+      it('marks a collection whose items carry imagery', async () => {
+        injectParquetDeps(layer)
+        const mirror = parquetAsset()
+        layer.setStac({
+          ...fakeStac([mirror]),
+          item_assets: {
+            visual: { type: 'image/tiff; application=geotiff; profile=cloud-optimized', roles: ['data', 'visual'] },
+          },
+        })
+
+        await layer.setAssets([mirror])
+
+        expect(lastNotice()).toEqual({
+          format: 'geoparquet', reason: 'noTiles', count: 1, offset: 0, imagery: true,
+        })
+      })
+
+      it('reads an imagery collection as its own message in MapView', () => {
+        const seen = []
+        const text = MapView.computed.noTilesText.call({
+          vectorNotice: { format: 'geoparquet', reason: 'noTiles', count: 1200, offset: 0, imagery: true },
+          $i18n: { locale: 'en' },
+          $t: (key, values) => { seen.push(values); return key },
+        })
+        expect(text).toBe('mapping.noTiles.imagery')
+        expect(seen[0]).toEqual({ count: '1,200' })
+      })
+
+      // An Iceberg mirror pages, and which rows reached the map is the whole
+      // point of that message. The imagery wording keeps the range.
+      it('names the page of an imagery collection on an Iceberg mirror', () => {
+        const seen = []
+        const text = MapView.computed.noTilesText.call({
+          vectorNotice: { format: 'iceberg', reason: 'noTiles', count: 1000, offset: 2000, imagery: true },
+          $i18n: { locale: 'en' },
+          $t: (key, values) => { seen.push(values); return key },
+        })
+        expect(text).toBe('mapping.noTiles.imageryIcebergPage')
+        expect(seen[0]).toEqual({ from: '2,001', to: '3,000' })
+      })
+
+      it('names the table of an imagery collection on a first Iceberg page', () => {
+        const seen = []
+        const text = MapView.computed.noTilesText.call({
+          vectorNotice: { format: 'iceberg', reason: 'noTiles', count: 1000, offset: 0, imagery: true },
+          $i18n: { locale: 'en' },
+          $t: (key, values) => { seen.push(values); return key },
+        })
+        expect(text).toBe('mapping.noTiles.imageryIceberg')
+        expect(seen[0]).toEqual({ count: '1,000' })
+      })
+
+      it('keeps the page of a vector collection on an Iceberg mirror', () => {
+        const text = MapView.computed.noTilesText.call({
+          vectorNotice: { format: 'iceberg', reason: 'noTiles', count: 1000, offset: 2000, imagery: false },
+          $i18n: { locale: 'en' },
+          $t: key => key,
+        })
+        expect(text).toBe('mapping.noTiles.icebergPage')
+      })
+
+      it('keeps asking a vector collection for tiles', () => {
+        const text = MapView.computed.noTilesText.call({
+          vectorNotice: { format: 'geoparquet', reason: 'noTiles', count: 12, offset: 0, imagery: false },
+          $i18n: { locale: 'en' },
+          $t: key => key,
+        })
+        expect(text).toBe('mapping.noTiles.geoparquet')
       })
 
       it('drops the warning while a query shows the table, and raises it again after', async () => {
@@ -3430,5 +3504,853 @@ describe('StacMapLayer', () => {
       expect(styled.source).toBe('stac-tile-0')
       expect(styled['source-layer']).toBe('fields')
     })
+  })
+
+  // The raster branch of the same service: `by_raster_href` resolves a COG,
+  // a Zarr store or a collection's item mirror to a rendered tileset, and the
+  // map draws its XYZ tiles instead of decoding the file itself.
+  describe('server-rendered raster tiles', () => {
+    const TILE_SERVER = 'https://tiles.test'
+    const okJson = (body) => Promise.resolve({ ok: true, json: () => Promise.resolve(body) })
+    const notOk = () => Promise.resolve({ ok: false })
+    const COG = 'https://example.com/overview.tif'
+    const MIRROR = 'https://example.com/items.parquet'
+    const cogRecord = { id: 'cat/col/overview', kind: 'cog', presets: ['natural', 'nir'] }
+    const mosaicRecord = { id: 'cat/col/mosaic', kind: 'cog-mosaic', presets: ['natural'] }
+
+    const tilesOf = (id, preset) => [`${TILE_SERVER}/raster/${id}/${preset}/{z}/{x}/{y}.png`]
+
+    const mirrorAsset = () => ({
+      href: MIRROR,
+      type: 'application/vnd.apache.parquet',
+      roles: ['collection-mirror'],
+      title: 'Items',
+      getAbsoluteUrl: () => MIRROR,
+    })
+
+    // The same mirror as a real catalog publishes it: keyed
+    // `geoparquet-items` and roled for metadata, never `collection-mirror`.
+    // Taken from planet-disasterdata's nepal-flash-flood post-event
+    // PlanetScope collection, whose served mosaic the browser missed.
+    const keyedMirrorAsset = (roles = ['metadata', 'stac-items']) => ({
+      href: MIRROR,
+      type: 'application/vnd.apache.parquet',
+      roles,
+      title: 'Items',
+      getKey: () => 'geoparquet-items',
+      getAbsoluteUrl: () => MIRROR,
+    })
+
+    // The service, as these tests need it: a lookup document carrying the
+    // raster index, and one raster TileJSON for every preset of every record.
+    function serveRasters(records, tilejson = {}) {
+      return vi.fn((url) => {
+        if (url.includes('/lookup')) {
+          return okJson({ by_href: {}, by_raster_href: records })
+        }
+        if (url.includes('/tilejson.json')) {
+          return okJson(tilejson[url] ?? notFound)
+        }
+        return notOk()
+      })
+    }
+    const notFound = null
+
+    let notices
+    let fetchMock
+    const lastNotice = () => notices[notices.length - 1]
+    const cogIds = l => l.getAssetOverlays().filter(o => o.type === 'deckgl').map(o => o.id)
+    const rasterSources = () => [...map.sources.keys()].filter(id => id.startsWith('stac-raster-'))
+
+    beforeEach(() => {
+      resetLookupCache()
+      pmtilesTestHooks.header = null
+      pmtilesTestHooks.metadata = null
+      notices = []
+      map.getZoom = () => 12
+      layer = new StacMapLayer(map, {
+        tileServerUrl: TILE_SERVER,
+        onVectorNotice: n => notices.push(n),
+      })
+    })
+
+    afterEach(() => {
+      vi.unstubAllGlobals()
+    })
+
+    function serve(records, tilejson) {
+      fetchMock = serveRasters(records, tilejson)
+      vi.stubGlobal('fetch', fetchMock)
+    }
+
+    it('draws the service tiles and leaves the COG undecoded', async () => {
+      const url = `${TILE_SERVER}/raster/cat/col/overview/natural/tilejson.json`
+      serve({ [COG]: [cogRecord] }, {
+        [url]: {
+          tiles: tilesOf('cat/col/overview', 'natural'),
+          minzoom: 0,
+          maxzoom: 16,
+          bounds: [-91, 38, -89, 39],
+          tileSize: 256,
+          'portolan:source': COG,
+        },
+      })
+      const asset = cogAsset('overview')
+      layer.setStac(fakeStac([asset]))
+
+      await layer.setAssets([asset])
+
+      expect(rasterSources()).toEqual(['stac-raster-0'])
+      expect(map.sources.get('stac-raster-0')).toEqual({
+        type: 'raster',
+        tiles: tilesOf('cat/col/overview', 'natural'),
+        tileSize: 256,
+        minzoom: 0,
+        maxzoom: 16,
+        bounds: [-91, 38, -89, 39],
+      })
+      expect(map.layers.get('stac-raster-0-raster').type).toBe('raster')
+      // The ranking: the service renders this asset, so the browser does not
+      // decode the same pixels beside it.
+      expect(cogIds(layer)).toEqual([])
+      expect(fetchMock.mock.calls.map(c => c[0])).toContain(url)
+    })
+
+    // Only a mosaic has item footprints to draw: a record for one COG renders
+    // that file, and the file is not an index of anything.
+    it('draws no footprints for a single rendered COG', async () => {
+      const url = `${TILE_SERVER}/raster/cat/col/overview/natural/tilejson.json`
+      serve({ [COG]: [cogRecord] }, {
+        [url]: { tiles: tilesOf('cat/col/overview', 'natural'), 'portolan:source': COG },
+      })
+      const read = []
+      layer._loadParquetDeps = async () => ({
+        loadMirrorFootprints: async (u) => { read.push(u); return null },
+      })
+      const asset = cogAsset('overview')
+      layer.setStac(fakeStac([asset]))
+
+      await layer.setAssets([asset])
+      await layer._footprintPending
+
+      expect(read).toEqual([])
+      expect(layer.getMosaicFootprintLayerIds()).toEqual([])
+    })
+
+    it('requests the preset the reader configured', async () => {
+      const url = `${TILE_SERVER}/raster/cat/col/overview/nir/tilejson.json`
+      serve({ [COG]: [cogRecord] }, {
+        [url]: { tiles: tilesOf('cat/col/overview', 'nir'), 'portolan:source': COG },
+      })
+      layer = new StacMapLayer(map, {
+        tileServerUrl: TILE_SERVER,
+        rasterPreset: 'nir',
+        onVectorNotice: n => notices.push(n),
+      })
+      const asset = cogAsset('overview')
+      layer.setStac(fakeStac([asset]))
+
+      await layer.setAssets([asset])
+
+      expect(map.sources.get('stac-raster-0').tiles).toEqual(tilesOf('cat/col/overview', 'nir'))
+    })
+
+    // The same disagreement the vector path refuses: the lookup and the
+    // tileset do not name the same source, so the tiles are left alone and
+    // the browser decodes the file itself. The service guarantees that
+    // `portolan:source` equals the key the record sits under, for every kind
+    // of record, so this check is strict for a mosaic too (see below).
+    it('decodes the COG when the TileJSON names another source', async () => {
+      const warn = vi.spyOn(console, 'warn').mockImplementation(() => {})
+      const url = `${TILE_SERVER}/raster/cat/col/overview/natural/tilejson.json`
+      serve({ [COG]: [cogRecord] }, {
+        [url]: {
+          tiles: tilesOf('cat/col/overview', 'natural'),
+          'portolan:source': 'https://example.com/other.tif',
+        },
+      })
+      const asset = cogAsset('overview')
+      layer.setStac(fakeStac([asset]))
+
+      await layer.setAssets([asset])
+
+      expect(rasterSources()).toEqual([])
+      expect(cogIds(layer)).toEqual(['overview'])
+      warn.mockRestore()
+    })
+
+    // These tiles stand in for a decode of the publisher's own file, and
+    // `portolan:source` is the only thing that ties them to it. A document
+    // without the field makes an unverified claim, so it is refused as a
+    // disagreeing one is. docs/options.md states the field as a requirement
+    // for a self-hosted server, and there is no option to waive it.
+    it('decodes the COG when the TileJSON names no source at all', async () => {
+      const warn = vi.spyOn(console, 'warn').mockImplementation(() => {})
+      const url = `${TILE_SERVER}/raster/cat/col/overview/natural/tilejson.json`
+      serve({ [COG]: [cogRecord] }, {
+        [url]: { tiles: tilesOf('cat/col/overview', 'natural'), minzoom: 0, maxzoom: 16 },
+      })
+      const asset = cogAsset('overview')
+      layer.setStac(fakeStac([asset]))
+
+      await layer.setAssets([asset])
+
+      expect(rasterSources()).toEqual([])
+      expect(cogIds(layer)).toEqual(['overview'])
+      warn.mockRestore()
+    })
+
+    it('decodes the COG when the raster TileJSON does not load', async () => {
+      serve({ [COG]: [cogRecord] }, {})
+      const asset = cogAsset('overview')
+      layer.setStac(fakeStac([asset]))
+
+      await layer.setAssets([asset])
+
+      expect(rasterSources()).toEqual([])
+      expect(cogIds(layer)).toEqual(['overview'])
+    })
+
+    it('reads no raster index when the service is switched off', async () => {
+      fetchMock = vi.fn(() => notOk())
+      vi.stubGlobal('fetch', fetchMock)
+      layer = new StacMapLayer(map, { tileServerUrl: null })
+      const asset = cogAsset('overview')
+      layer.setStac(fakeStac([asset]))
+
+      await layer.setAssets([asset])
+
+      expect(fetchMock).not.toHaveBeenCalled()
+      expect(cogIds(layer)).toEqual(['overview'])
+    })
+
+    // A mosaic of the whole collection is keyed by the item mirror it was
+    // built from. It draws, it outranks a capped read of that mirror, and it
+    // leaves the collection's own overview COG alone: that is the low-zoom
+    // tier of the same ladder, not a second copy of the mosaic.
+    describe('a mosaic keyed by the item mirror', () => {
+      const url = `${TILE_SERVER}/raster/cat/col/mosaic/natural/tilejson.json`
+
+      beforeEach(() => {
+        serve({ [MIRROR]: [mosaicRecord] }, {
+          [url]: {
+            tiles: tilesOf('cat/col/mosaic', 'natural'),
+            minzoom: 8,
+            maxzoom: 17,
+            'portolan:source': MIRROR,
+          },
+        })
+      })
+
+      it('draws the mosaic in place of a read of the mirror', async () => {
+        const mirror = mirrorAsset()
+        layer.setStac(fakeStac([mirror]))
+
+        await layer.setAssets([mirror])
+
+        expect(map.sources.get('stac-raster-0').tiles).toEqual(tilesOf('cat/col/mosaic', 'natural'))
+        expect(layer._renderedKind).toBe('tiles')
+        // The mirror is never downloaded: the tiles already show its items.
+        expect(fetchMock.mock.calls.map(c => c[0])).not.toContain(MIRROR)
+      })
+
+      it('keeps the collection overview on the map beside it', async () => {
+        const overview = cogAsset('overview')
+        const mirror = mirrorAsset()
+        layer.setStac(fakeStac([overview, mirror]))
+
+        await layer.setAssets([overview, mirror])
+
+        expect(rasterSources()).toEqual(['stac-raster-0'])
+        expect(cogIds(layer)).toEqual(['overview'])
+      })
+
+      // The spec's role is a MUST and real catalogs break it. The service
+      // resolves the mirror by role first and by key second for that reason,
+      // so the browser asks about the same href rather than about nothing.
+      it('is found by its key when the roles do not name it', async () => {
+        const mirror = keyedMirrorAsset()
+        layer.setStac(fakeStac([mirror]))
+
+        await layer.setAssets([mirror])
+
+        const read = fetchMock.mock.calls.map(c => c[0])
+        expect(read.some(u => u.includes('/lookup'))).toBe(true)
+        expect(map.sources.get('stac-raster-0')).toMatchObject({
+          type: 'raster',
+          tiles: tilesOf('cat/col/mosaic', 'natural'),
+          minzoom: 8,
+          maxzoom: 17,
+        })
+        expect(layer._renderedKind).toBe('tiles')
+      })
+
+      it('is found by an items role when the key is the publisher\'s own', async () => {
+        const mirror = { ...keyedMirrorAsset(['stac-items']), getKey: () => 'scenes' }
+        layer.setStac(fakeStac([mirror]))
+
+        await layer.setAssets([mirror])
+
+        expect(map.sources.get('stac-raster-0').tiles).toEqual(tilesOf('cat/col/mosaic', 'natural'))
+      })
+
+      // The budget is for tables that may be mirrors. A thumbnail or a style
+      // is neither, and asking the service about one spends a read.
+      it('leaves a table that is neither keyed nor roled as a mirror alone', async () => {
+        const table = { ...keyedMirrorAsset(['data']), getKey: () => 'buildings' }
+        layer.setStac(fakeStac([table]))
+
+        await layer.setAssets([table])
+
+        expect(fetchMock.mock.calls.map(c => c[0]).some(u => u.includes('/lookup'))).toBe(false)
+        expect(rasterSources()).toEqual([])
+      })
+
+      // A collection that lists a band per asset must not spend the whole
+      // lookup budget before it reaches the mirror: the mosaic covers every
+      // item, so losing it costs the collection its tiles. The mirror is
+      // probed first, whatever the declaration order, and the cap still
+      // bounds the batch.
+      it('is probed ahead of a long list of band assets', async () => {
+        const bands = Array.from({ length: 9 }, (_, i) => cogAsset(`band${i}`))
+        const mirror = mirrorAsset()
+        layer.setStac(fakeStac([...bands, mirror]))
+
+        await layer.setAssets([...bands, mirror])
+
+        expect(map.sources.get('stac-raster-0').tiles).toEqual(tilesOf('cat/col/mosaic', 'natural'))
+        const lookups = fetchMock.mock.calls.map(c => c[0]).filter(u => u.includes('/lookup'))
+        expect(lookups.length).toBeLessThanOrEqual(8)
+      })
+
+      // The footprint tier: the same mirror the mosaic is keyed by, drawn as
+      // outlines over the imagery so a reader can see the scene boundaries and
+      // open one. It arrives after the draw, so each test awaits the read.
+      describe('the footprint tier', () => {
+        const FOOTPRINTS = {
+          type: 'FeatureCollection',
+          features: [{
+            type: 'Feature',
+            geometry: { type: 'Polygon', coordinates: [[[0, 0], [1, 0], [1, 1], [0, 0]]] },
+            properties: { _itemId: 'scene-a', _itemUrl: 'https://example.com/items/a/a.json' },
+          }],
+        }
+
+        const injectMirror = (data = FOOTPRINTS) => {
+          const read = []
+          layer._loadParquetDeps = async () => ({
+            loadMirrorFootprints: async (url) => { read.push(url); return data },
+          })
+          return read
+        }
+
+        it('draws the footprints of the mosaiced collection', async () => {
+          const read = injectMirror()
+          const mirror = mirrorAsset()
+          layer.setStac(fakeStac([mirror]))
+
+          await layer.setAssets([mirror])
+          await layer._footprintPending
+
+          expect(read).toEqual([MIRROR])
+          expect(map.sources.get('stac-mosaic-footprints-0')).toEqual({ type: 'geojson', data: FOOTPRINTS })
+          expect(layer.getMosaicFootprintLayerIds()).toEqual([
+            'stac-mosaic-footprints-0-fill',
+            'stac-mosaic-footprints-0-line',
+          ])
+          // Thin, and barely filled: the imagery underneath is the point.
+          expect(map.layers.get('stac-mosaic-footprints-0-line').paint['line-width']).toBe(1)
+          expect(map.layers.get('stac-mosaic-footprints-0-fill').paint['fill-opacity']).toBeLessThan(0.1)
+        })
+
+        // The outlines are for picking a scene out of imagery, so they start
+        // where the scenes are worth picking out. See footprintTierZoom.
+        it('holds the footprints back to the imagery zooms', async () => {
+          injectMirror()
+          const mirror = mirrorAsset()
+          layer.setStac(fakeStac([mirror]))
+
+          await layer.setAssets([mirror])
+          await layer._footprintPending
+
+          // This mosaic reports minzoom 8 and maxzoom 17.
+          expect(map.layers.get('stac-mosaic-footprints-0-line').minzoom).toBe(8)
+          expect(map.layers.get('stac-mosaic-footprints-0-fill').minzoom).toBe(8)
+        })
+
+        // A collection may ship more than one table that the widened rule
+        // matches. The service reads one of them as the mirror, so a second
+        // request would ask about a mosaic nobody keys on it.
+        it('spends one lookup slot on a collection with two mirror-shaped tables', () => {
+          const quads = {
+            href: 'https://example.com/quads.parquet',
+            type: 'application/vnd.apache.parquet',
+            getKey: () => 'quads',
+            getAbsoluteUrl: () => 'https://example.com/quads.parquet',
+          }
+          const mirror = keyedMirrorAsset()
+
+          const hrefs = layer._rasterLookupCandidates([quads, mirror], fakeStac([quads, mirror]))
+
+          expect(hrefs).toEqual([MIRROR])
+        })
+
+        it('prefers the table the publisher roled as the mirror', () => {
+          const keyed = keyedMirrorAsset()
+          const roled = {
+            ...mirrorAsset(),
+            href: 'https://example.com/roled.parquet',
+            getAbsoluteUrl: () => 'https://example.com/roled.parquet',
+          }
+
+          const hrefs = layer._rasterLookupCandidates([keyed, roled], fakeStac([keyed, roled]))
+
+          expect(hrefs).toEqual(['https://example.com/roled.parquet'])
+        })
+
+        it('tells the host once the tier is on the map, so it can bind a click', async () => {
+          const bound = []
+          layer = new StacMapLayer(map, {
+            tileServerUrl: TILE_SERVER,
+            onMosaicFootprints: () => bound.push(true),
+          })
+          injectMirror()
+          const mirror = mirrorAsset()
+          layer.setStac(fakeStac([mirror]))
+
+          await layer.setAssets([mirror])
+          await layer._footprintPending
+
+          expect(bound).toEqual([true])
+        })
+
+        it('reads one mirror once, however often the collection is drawn', async () => {
+          const read = injectMirror()
+          const mirror = mirrorAsset()
+          layer.setStac(fakeStac([mirror]))
+
+          await layer.setAssets([mirror])
+          await layer._footprintPending
+          await layer.readdAfterStyleChange()
+          await layer._footprintPending
+
+          expect(read).toEqual([MIRROR])
+          expect(layer.getMosaicFootprintLayerIds()).toHaveLength(2)
+        })
+
+        it('draws nothing when the mirror has no footprint to show', async () => {
+          injectMirror({ type: 'FeatureCollection', features: [] })
+          const mirror = mirrorAsset()
+          layer.setStac(fakeStac([mirror]))
+
+          await layer.setAssets([mirror])
+          await layer._footprintPending
+
+          expect(layer.getMosaicFootprintLayerIds()).toEqual([])
+          expect(map.sources.has('stac-mosaic-footprints-0')).toBe(false)
+        })
+
+        it('keeps the imagery when the mirror cannot be read', async () => {
+          const warn = vi.spyOn(console, 'warn').mockImplementation(() => {})
+          layer._loadParquetDeps = async () => ({
+            loadMirrorFootprints: async () => { throw new Error('network') },
+          })
+          const mirror = mirrorAsset()
+          layer.setStac(fakeStac([mirror]))
+
+          await layer.setAssets([mirror])
+          await layer._footprintPending
+
+          expect(layer.getMosaicFootprintLayerIds()).toEqual([])
+          expect(map.sources.get('stac-raster-0').tiles).toEqual(tilesOf('cat/col/mosaic', 'natural'))
+          warn.mockRestore()
+        })
+
+        // applyGlStyle clears the overlay layers without the teardown that
+        // follows a new draw, so the ids have to go with them there too.
+        it('forgets its layers when a style clears them', async () => {
+          injectMirror()
+          const mirror = mirrorAsset()
+          layer.setStac(fakeStac([mirror]))
+          await layer.setAssets([mirror])
+          await layer._footprintPending
+
+          layer._clearOverlayLayers()
+
+          expect(layer.getMosaicFootprintLayerIds()).toEqual([])
+          expect(layer._mosaicFootprintLayerIds).toEqual([])
+        })
+
+        it('holds two layer ids however many times the style changes', async () => {
+          injectMirror()
+          const mirror = mirrorAsset()
+          layer.setStac(fakeStac([mirror]))
+          await layer.setAssets([mirror])
+          await layer._footprintPending
+          await layer.readdAfterStyleChange()
+          await layer._footprintPending
+          await layer.readdAfterStyleChange()
+          await layer._footprintPending
+
+          expect(layer._mosaicFootprintLayerIds).toHaveLength(2)
+        })
+
+        // A mirror the reader cannot draw refuses the same way every time, and
+        // reaching that answer costs a metadata read.
+        it('reads a refusing mirror once', async () => {
+          const read = injectMirror(null)
+          const mirror = mirrorAsset()
+          layer.setStac(fakeStac([mirror]))
+
+          await layer.setAssets([mirror])
+          await layer._footprintPending
+          await layer.readdAfterStyleChange()
+          await layer._footprintPending
+
+          expect(read).toEqual([MIRROR])
+          expect(layer.getMosaicFootprintLayerIds()).toEqual([])
+        })
+
+        it('drops its layers with the rest of the overlay', async () => {
+          injectMirror()
+          const mirror = mirrorAsset()
+          layer.setStac(fakeStac([mirror]))
+          await layer.setAssets([mirror])
+          await layer._footprintPending
+
+          layer._removeOverlayLayers()
+
+          expect(layer.getMosaicFootprintLayerIds()).toEqual([])
+          expect(map.layers.has('stac-mosaic-footprints-0-line')).toBe(false)
+        })
+      })
+
+      // The service keys a mosaic by the item-mirror URL and reports that same
+      // URL as `portolan:source` (tiles.portolan-sdi.org#47). A mosaic that
+      // reports another source is a disagreement between the lookup and the
+      // tileset, so it is refused like any other kind.
+      it('draws nothing when the TileJSON names another source', async () => {
+        const warn = vi.spyOn(console, 'warn').mockImplementation(() => {})
+        serve({ [MIRROR]: [mosaicRecord] }, {
+          [url]: {
+            tiles: tilesOf('cat/col/mosaic', 'natural'),
+            'portolan:source': 'https://example.com/other-items.parquet',
+          },
+        })
+        const mirror = mirrorAsset()
+        layer.setStac(fakeStac([mirror]))
+
+        await layer.setAssets([mirror])
+
+        expect(rasterSources()).toEqual([])
+        warn.mockRestore()
+      })
+    })
+
+    // The pickers read `_serverRasters`, and nothing refreshes them when a
+    // probe resolves later, because nothing has to: setAssets awaits every
+    // probe of the draw before _addCogAssets builds the list, and the layer
+    // control rebuilds its own list from getAssetOverlays each time the user
+    // opens it. This pins the ordering that makes the refresh unnecessary.
+    it('builds the layer picker only after the probe settles', async () => {
+      let release
+      let reached
+      const lookupStarted = new Promise(resolve => { reached = resolve })
+      const gate = new Promise(resolve => { release = resolve })
+      const url = `${TILE_SERVER}/raster/cat/col/overview/natural/tilejson.json`
+      fetchMock = vi.fn((u) => {
+        if (u.includes('/lookup')) {
+          reached()
+          return gate.then(() => ({
+            ok: true,
+            json: () => Promise.resolve({ by_raster_href: { [COG]: [cogRecord] } }),
+          }))
+        }
+        if (u.includes('/tilejson.json')) {
+          return okJson({ tiles: tilesOf('cat/col/overview', 'natural'), 'portolan:source': COG })
+        }
+        return notOk()
+      })
+      vi.stubGlobal('fetch', fetchMock)
+      const asset = cogAsset('overview')
+      layer.setStac(fakeStac([asset]))
+
+      const draw = layer.setAssets([asset])
+      await lookupStarted
+      // Mid-draw the picker lists nothing, so it cannot list a stale entry:
+      // the teardown cleared the list before the probe started.
+      expect(cogIds(layer)).toEqual([])
+      release()
+      await draw
+
+      // The settled draw lists the tiles, and no decode of the same file.
+      expect(cogIds(layer)).toEqual([])
+      expect(rasterSources()).toEqual(['stac-raster-0'])
+      expect(layer.getAssetOverlays().map(o => o.type)).toEqual(['maplibre'])
+    })
+
+    // A navigation hands the layer the next STAC object before `setStac`
+    // catches up. The probe must read the assets of that object, not the ones
+    // the layer still holds, or it spends the budget on hrefs this draw never
+    // shows.
+    it('probes the assets of the stac it is handed, not the previous one', async () => {
+      const url = `${TILE_SERVER}/raster/cat/col/mosaic/natural/tilejson.json`
+      serve({ [MIRROR]: [mosaicRecord] }, {
+        [url]: { tiles: tilesOf('cat/col/mosaic', 'natural'), 'portolan:source': MIRROR },
+      })
+      layer.setStac(fakeStac([cogAsset('previous-item')]))
+      const next = fakeStac([mirrorAsset()])
+
+      await layer.autoLoadVisualAssets(next)
+
+      expect([...layer._serverRasterProbes.keys()]).toEqual([MIRROR])
+      expect(map.sources.get('stac-raster-0').tiles).toEqual(tilesOf('cat/col/mosaic', 'natural'))
+    })
+
+    // A tileset the service holds back from low zooms draws nothing there,
+    // and a blank map under a switched-on layer reads as a bug.
+    describe('the zoom hold', () => {
+      const url = `${TILE_SERVER}/raster/cat/col/mosaic/natural/tilejson.json`
+
+      async function drawMosaic(zoom) {
+        map.getZoom = () => zoom
+        serve({ [MIRROR]: [mosaicRecord] }, {
+          [url]: {
+            tiles: tilesOf('cat/col/mosaic', 'natural'),
+            minzoom: 8,
+            maxzoom: 17,
+            'portolan:source': MIRROR,
+          },
+        })
+        const mirror = mirrorAsset()
+        layer.setStac(fakeStac([mirror]))
+        await layer.setAssets([mirror])
+      }
+
+      it('reports the zoom the tiles start at', async () => {
+        await drawMosaic(4)
+
+        expect(lastNotice()).toEqual({
+          format: 'raster',
+          reason: 'raster-zoom-in',
+          minZoom: 8,
+        })
+      })
+
+      it('says nothing where the tiles already draw', async () => {
+        await drawMosaic(12)
+
+        expect(failureNotices(notices).filter(Boolean)).toEqual([])
+      })
+
+      it('takes the notice down once the user zooms in', async () => {
+        await drawMosaic(4)
+        expect(lastNotice().reason).toBe('raster-zoom-in')
+
+        map.getZoom = () => 9
+        map.fire('zoomend', {})
+
+        expect(lastNotice()).toBeNull()
+      })
+
+      it('registers one zoom listener and drops it on remove', async () => {
+        await drawMosaic(4)
+        expect(map.listeners.get('zoomend')).toHaveLength(1)
+
+        await layer.readdAfterStyleChange()
+        expect(map.listeners.get('zoomend')).toHaveLength(1)
+
+        layer.remove()
+        expect(map.listeners.get('zoomend')).toHaveLength(0)
+      })
+    })
+
+    // A publisher's own raster endpoint. It needs no lookup at all, and it
+    // wins over the service exactly as a publisher's vector endpoint does.
+    it('draws a raster tile template the asset declares', async () => {
+      fetchMock = vi.fn(() => notOk())
+      vi.stubGlobal('fetch', fetchMock)
+      const asset = {
+        href: 'https://tiles.example.com/naip/{z}/{x}/{y}.png',
+        type: 'image/png',
+        title: 'NAIP',
+        minzoom: 2,
+        maxzoom: 18,
+      }
+      layer.setStac(fakeStac([asset]))
+
+      await layer.setAssets([asset])
+
+      expect(map.sources.get('stac-raster-0')).toEqual({
+        type: 'raster',
+        tiles: ['https://tiles.example.com/naip/{z}/{x}/{y}.png'],
+        tileSize: 256,
+        minzoom: 2,
+        maxzoom: 18,
+      })
+      expect(fetchMock).not.toHaveBeenCalled()
+    })
+  })
+})
+
+// Where the footprint tier starts, from a mosaic's own TileJSON. The seamless
+// ladder puts its own three levels under the zoom the item pixels take over,
+// which is six under the items' native zoom; the service derives a mosaic's
+// maxzoom from that same resolution.
+describe('footprintTierZoom', () => {
+  it('starts nine levels under the mosaic maximum', () => {
+    expect(footprintTierZoom({ minzoom: 0, maxzoom: 18 })).toBe(9)
+    expect(footprintTierZoom({ minzoom: 4, maxzoom: 20 })).toBe(11)
+  })
+
+  it('never starts below the zoom the imagery itself starts at', () => {
+    expect(footprintTierZoom({ minzoom: 10, maxzoom: 15 })).toBe(10)
+    expect(footprintTierZoom({ minzoom: 8, maxzoom: 17 })).toBe(8)
+  })
+
+  it('reads a document with no zoom range as a MapLibre source would', () => {
+    expect(footprintTierZoom({})).toBe(13)
+    expect(footprintTierZoom(null)).toBe(13)
+  })
+})
+
+// Clicking a footprint opens the scene. The URL comes from the mirror row, and
+// the store turns it into a route the way it does for every other link of the
+// catalog.
+describe('MapView footprint navigation', () => {
+  const ITEM = 'https://example.com/items/a/a.json'
+
+  const context = (extra = {}) => {
+    const pushed = []
+    const cursor = { style: {} }
+    const handlers = { click: [], mouseenter: [], mouseleave: [] }
+    const map = {
+      on: (type, a, b) => {
+        const fn = typeof a === 'function' ? a : b
+        const layer = typeof a === 'function' ? null : a
+        handlers[type]?.push({ layer, fn })
+      },
+      getCanvas: () => cursor,
+      queryRenderedFeatures: () => extra.features ?? [],
+    }
+    const vm = {
+      map,
+      stacLayer: { getMosaicFootprintLayerIds: () => extra.ids ?? ['fp-fill', 'fp-line'] },
+      _footprintCursorLayers: new Set(),
+      _footprintClickBound: false,
+      $store: { getters: { toBrowserPath: url => `/external/${url.replace(/^https?:\/\//, '')}` } },
+      $router: { push: path => pushed.push(path) },
+    }
+    vm.openStacItem = MapView.methods.openStacItem.bind(vm)
+    vm.setup = () => MapView.methods._setupFootprintInteraction.call(vm)
+    return { vm, pushed, handlers, cursor }
+  }
+
+  it('pushes the route of the item under the pointer', () => {
+    const { vm, pushed, handlers } = context({
+      features: [{ properties: { _itemId: 'a', _itemUrl: ITEM } }],
+    })
+    vm.setup()
+
+    handlers.click[0].fn({ point: { x: 1, y: 2 } })
+
+    expect(pushed).toEqual(['/external/example.com/items/a/a.json'])
+  })
+
+  it('stays on the page for a footprint whose row names no item page', () => {
+    const { vm, pushed, handlers } = context({ features: [{ properties: { _itemId: 'a', _itemUrl: null } }] })
+    vm.setup()
+
+    handlers.click[0].fn({ point: { x: 1, y: 2 } })
+
+    expect(pushed).toEqual([])
+  })
+
+  it('stays on the page for a click on no footprint', () => {
+    const { vm, pushed, handlers } = context({ features: [] })
+    vm.setup()
+
+    handlers.click[0].fn({ point: { x: 1, y: 2 } })
+
+    expect(pushed).toEqual([])
+  })
+
+  // The repo's own affordance for a clickable footprint, as the children
+  // layers have it.
+  it('points the cursor at a footprint', () => {
+    const { vm, handlers, cursor } = context({})
+    vm.setup()
+
+    expect(handlers.mouseenter.map(h => h.layer)).toEqual(['fp-fill', 'fp-line'])
+    handlers.mouseenter[0].fn()
+    expect(cursor.style.cursor).toBe('pointer')
+    handlers.mouseleave[0].fn()
+    expect(cursor.style.cursor).toBe('')
+  })
+
+  // The tier is rebuilt on every draw, and a handler per draw would navigate
+  // once per draw.
+  it('binds one click handler however often the tier appears', () => {
+    const { vm, handlers } = context({})
+    vm.setup()
+    vm.setup()
+    vm.setup()
+
+    expect(handlers.click).toHaveLength(1)
+    expect(handlers.mouseenter).toHaveLength(2)
+  })
+
+  // showStacLayer removes the map and builds another for every collection the
+  // component is given. The handlers of the old map went with it.
+  it('binds the tier again on the map of the next collection', () => {
+    const { vm, handlers } = context({})
+    vm.setup()
+    expect(handlers.click).toHaveLength(1)
+
+    MapView.methods._resetFootprintInteraction.call(vm)
+    vm.setup()
+
+    expect(handlers.click).toHaveLength(2)
+    expect(handlers.mouseenter).toHaveLength(4)
+  })
+
+  it('starts each map of a run with nothing bound', async () => {
+    const maps = []
+    const vm = {
+      stacLayer: null,
+      map: null,
+      stac: null,
+      $refs: { map: {} },
+      availableStyles: [], activeStyleIndex: 0, activeLegend: [],
+      styleApplied: false, vectorNotice: null,
+      _showingStacLayer: false,
+      refreshLegend: () => {},
+      _addExpandControl: () => {},
+      createMap(_el) {
+        const map = { on: () => {}, remove: () => {} };
+        maps.push(map)
+        this.map = map
+      },
+    }
+    vm._resetFootprintInteraction = MapView.methods._resetFootprintInteraction.bind(vm)
+    vm.createMap = vm.createMap.bind(vm)
+    vm._resetFootprintInteraction()
+
+    await MapView.methods.showStacLayer.call(vm)
+    vm._footprintCursorLayers.add('stac-mosaic-footprints-0-fill')
+    vm._footprintClickBound = true
+    await MapView.methods.showStacLayer.call(vm)
+
+    expect(maps).toHaveLength(2)
+    expect(vm._footprintClickBound).toBe(false)
+    expect(vm._footprintCursorLayers.size).toBe(0)
+  })
+
+  it('binds nothing before a mirror has been read', () => {
+    const { vm, handlers } = context({ ids: [] })
+    vm.setup()
+
+    expect(handlers.click).toHaveLength(0)
+    expect(handlers.mouseenter).toHaveLength(0)
   })
 })

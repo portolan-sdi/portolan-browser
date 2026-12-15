@@ -819,6 +819,83 @@ export const MAX_MIRROR_BYTES = 10 * 1024 * 1024;
 
 const MIRROR_ROW_COUNT_COLUMN = 'table:row_count';
 
+// Most footprints one read of a mirror puts on the map. The same number the
+// seamless ladder's own footprint tier uses (@cngeo/stac seamless.js,
+// DEFAULT_FOOTPRINT_LIMIT), so one collection draws the same count in either
+// host.
+export const MAX_FOOTPRINTS = 2000;
+
+const ITEM_ID_COLUMN = 'id';
+const ITEM_LINKS_COLUMN = 'links';
+
+// The item's own page, as the mirror row names it. STAC-GeoParquet keeps the
+// item's links, and `self` is the one a reader can open. A relative href
+// resolves against the mirror, which is where the row was read from.
+//
+// Only http(s) comes back. The hrefs are publisher metadata, and this one ends
+// up in a router push, so a `javascript:` or `data:` link is refused here
+// rather than at the click.
+function selfLinkHref(links, baseUrl) {
+  if (!Array.isArray(links)) {return null;}
+  const self = links.find(link => typeof link?.rel === 'string' && link.rel.toLowerCase() === 'self');
+  if (typeof self?.href !== 'string' || self.href === '') {return null;}
+  try {
+    const url = new URL(self.href, baseUrl);
+    return url.protocol === 'http:' || url.protocol === 'https:' ? url.href : null;
+  } catch {
+    return null;
+  }
+}
+
+/**
+ * The item footprints of a collection's STAC-GeoParquet mirror: one feature
+ * per item, carrying the item's id and the URL of its own page.
+ *
+ * This reads the mirror as an index of a collection rather than as a table of
+ * data. It takes the geometry, the id and the links, never the item
+ * properties, and it stops at `limit` rows — a footprint tier is a way to
+ * reach the items, so the columns a style would want are beside the point.
+ *
+ * Returns null where the mirror cannot answer: no geometry column, a file over
+ * MAX_MIRROR_BYTES, or a CRS the map cannot draw. A footprint tier is an
+ * addition to what is already on the map, so saying nothing is the right
+ * failure.
+ */
+export async function loadMirrorFootprints(url, { signal, limit = MAX_FOOTPRINTS } = {}) {
+  const { file, metadata, totalRows, geometryColumn, crs, columnNames } =
+    await loadParquetMetadata(url, { signal });
+  if (!geometryColumn || file.byteLength > MAX_MIRROR_BYTES) {return null;}
+  // No reprojection here, unlike the data path. A STAC-GeoParquet mirror is
+  // lon/lat by specification, and a tier that silently reprojects one that is
+  // not would put footprints where no item is.
+  if (!MAP_RENDERABLE_CRS.includes(crs)) {return null;}
+
+  const wanted = [ITEM_ID_COLUMN, ITEM_LINKS_COLUMN].filter(name => columnNames.includes(name));
+  const rows = await parquetReadObjects({
+    file,
+    metadata,
+    compressors,
+    columns: [geometryColumn, ...wanted],
+    rowStart: 0,
+    rowEnd: Math.min(totalRows, limit),
+  });
+
+  const features = [];
+  for (const row of rows) {
+    const geometry = row[geometryColumn];
+    // Raw WKB means the file carries no GeoParquet metadata. The data path
+    // throws on that; here the tier simply has nothing to draw.
+    if (!geometry || geometry instanceof Uint8Array || geometry instanceof ArrayBuffer) {continue;}
+    const id = typeof row[ITEM_ID_COLUMN] === 'string' ? row[ITEM_ID_COLUMN] : null;
+    features.push({
+      type: 'Feature',
+      geometry,
+      properties: { _itemId: id, _itemUrl: selfLinkHref(row[ITEM_LINKS_COLUMN], url) },
+    });
+  }
+  return { type: 'FeatureCollection', features };
+}
+
 /**
  * Total the row counts the collection's STAC-GeoParquet item mirror declares.
  *
