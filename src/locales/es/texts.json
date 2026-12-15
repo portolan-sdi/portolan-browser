@@ -211,7 +211,9 @@
       "pinnedMismatch": "La colección indica la instantánea {id}, que no es la instantánea actual de la tabla.",
       "rows": "Filas",
       "snapshot": "Instantánea",
-      "tableCurrent": "actual de la tabla"
+      "tableCurrent": "actual de la tabla",
+      "tagLabel": "etiqueta {name}",
+      "tagTitle": "Etiqueta de Iceberg: {name}"
     },
     "tabs": {
       "data": "Datos",

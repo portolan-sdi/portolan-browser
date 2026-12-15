@@ -211,7 +211,9 @@
       "pinnedMismatch": "The collection names snapshot {id}, which is not the table's current snapshot.",
       "rows": "Rows",
       "snapshot": "Snapshot",
-      "tableCurrent": "table current"
+      "tableCurrent": "table current",
+      "tagLabel": "tag {name}",
+      "tagTitle": "Iceberg tag: {name}"
     },
     "tabs": {
       "data": "Data",

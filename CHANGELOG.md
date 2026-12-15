@@ -21,6 +21,8 @@ Portolan Browser 0.1.0 forked from upstream 5.1.0-dev.
 
 ### Added
 
+- The Snapshots tab of an Iceberg table shows each tag of a snapshot as a badge next to the snapshot id. The
+  snapshot drop-down above the data table also names the tags. A table with no tags looks the same as before.
 - The map draws raster tiles the central tile server renders. It resolves a COG, a Zarr store or a
   collection's item mirror through the `by_raster_href` branch of the server's lookup document. It then
   reads the raster TileJSON of one preset and adds a MapLibre raster source for it. The browser no longer

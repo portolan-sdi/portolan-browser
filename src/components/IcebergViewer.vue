@@ -137,6 +137,13 @@
                       <code>{{ snapshot.id }}</code>
                       <b-badge v-if="snapshot.current" variant="success" class="ms-1">{{ $t('iceberg.snapshots.tableCurrent') }}</b-badge>
                       <b-badge v-if="snapshot.id === pinnedSnapshotId" variant="info" class="ms-1">{{ $t('iceberg.snapshots.collection') }}</b-badge>
+                      <b-badge
+                        v-for="tag in snapshot.tags" :key="tag"
+                        variant="secondary" class="ms-1 iceberg-snapshot-tag"
+                        :title="$t('iceberg.snapshots.tagTitle', { name: tag })"
+                      >
+                        {{ tag }}
+                      </b-badge>
                     </td>
                     <td>{{ snapshot.operation }}</td>
                     <td class="text-end">{{ formatCount(snapshot.rows) }}</td>
@@ -546,13 +553,14 @@ export default {
         ? this.$t('iceberg.snapshots.copyMetadataExact')
         : this.$t('iceberg.snapshots.copyMetadataCurrent', { id: snapshot.id });
     },
-    // One option of the drop-down: when it was committed, its id, and which
-    // snapshot it is for the table and for the collection.
+    // One option of the drop-down: when it was committed, its id, which
+    // snapshot it is for the table and for the collection, and its tags.
     snapshotLabel(snapshot) {
-      const tags = [];
-      if (snapshot.current) {tags.push(this.$t('iceberg.snapshots.tableCurrent'));}
-      if (snapshot.id === this.pinnedSnapshotId) {tags.push(this.$t('iceberg.snapshots.collection'));}
-      const suffix = tags.length > 0 ? ` (${tags.join(', ')})` : '';
+      const notes = [];
+      if (snapshot.current) {notes.push(this.$t('iceberg.snapshots.tableCurrent'));}
+      if (snapshot.id === this.pinnedSnapshotId) {notes.push(this.$t('iceberg.snapshots.collection'));}
+      for (const tag of snapshot.tags ?? []) {notes.push(this.$t('iceberg.snapshots.tagLabel', { name: tag }));}
+      const suffix = notes.length > 0 ? ` (${notes.join(', ')})` : '';
       return `${this.formatCommitted(snapshot.timestamp)} · ${snapshot.id}${suffix}`;
     },
     // A page is one query with an OFFSET, so any page loads without the pages
@@ -750,6 +758,14 @@ export default {
 
   .iceberg-committed {
     white-space: nowrap;
+  }
+
+  // A tag name is free text. Keep a long one from widening the table.
+  .iceberg-snapshot-tag {
+    max-width: 16rem;
+    overflow: hidden;
+    text-overflow: ellipsis;
+    vertical-align: middle;
   }
 }
 </style>
