@@ -18,6 +18,7 @@ vi.mock('pmtiles', () => {
 
 import StacMapLayer from '../../src/components/maps/StacMapLayer.js'
 import MapView from '../../src/components/MapView.vue'
+import Catalog from '../../src/views/Catalog.vue'
 
 // A map that accepts a deck overlay control, so the scene layers reconcile
 // without WebGL. Sources and layers behave as MapLibre's do: adding an id
@@ -175,6 +176,49 @@ describe('scene layers on the map', () => {
     expect(layer.getSceneLayerIds()).toEqual([])
   })
 
+  // A basemap switch or a new collection bumps the overlay epoch, and the
+  // sync in flight stops before it opens anything. The scene is still listed,
+  // and the sync that superseded this one draws it, so a missing props entry
+  // is not a failure of the scene.
+  it('does not report a failure when another draw supersedes the sync', async () => {
+    let gate = null
+    const deps = fakeDeckDeps()
+    layer._loadDeckDeps = () => new Promise((resolve) => {
+      gate = () => resolve(deps())
+    })
+
+    const added = layer.addSceneLayer(scene('a'))
+    await Promise.resolve()
+    // The epoch moves while the deck modules are still loading.
+    layer._overlayEpoch += 1
+    layer._loadDeckDeps = deps
+    gate()
+
+    await expect(added).resolves.toBeUndefined()
+    expect(layer.getSceneLayerIds()).toEqual(['a'])
+  })
+
+  it('opens the scene on the second try after a superseded sync', async () => {
+    const deps = fakeDeckDeps()
+    let first = true
+    layer._loadDeckDeps = async () => {
+      const loaded = await deps()
+      // Only the first run is overtaken, which is the run addSceneLayer waits
+      // on. The retry it makes is the newest, and it opens the COG.
+      if (first) {
+        first = false
+        layer._cogSyncSeq += 1
+      }
+      return loaded
+    }
+
+    await layer.addSceneLayer(scene('a'))
+
+    expect(layer.getSceneLayerIds()).toEqual(['a'])
+    expect(deps.opens).toContain('https://example.com/a.tif')
+    expect(map.controls[0].props.layers).toHaveLength(1)
+  })
+
   it('draws the scenes over the collection\'s own rasters', async () => {
     const assets = [cogAsset('overview')]
     layer.setStac(fakeStac(assets))
@@ -285,23 +329,27 @@ describe('MapView scene interaction', () => {
   // The panel never touches a map: it asks MapView, and MapView asks the
   // layer. These exercise that seam, and the click rule the item-footprint
   // tier and the scene answer share.
-  const context = (sceneFeatures = []) => {
+  const context = (sceneFeatures = [], { drawn = sceneFeatures.length > 0 } = {}) => {
     const emitted = []
     const cursor = { style: {} }
     const handlers = { click: [], mousemove: [], mouseout: [] }
+    // `under` is what the pointer is over; `drawn` is whether the answer is on
+    // the map at all. They move apart when a reader moves off a footprint on
+    // to open map, and again when no answer is drawn.
+    const state = { under: sceneFeatures, drawn }
     const map = {
       on: (type, a, b) => {
         const fn = typeof a === 'function' ? a : b
         handlers[type]?.push(fn)
       },
       getCanvas: () => cursor,
-      queryRenderedFeatures: () => sceneFeatures.map(id => ({ properties: { id } })),
+      queryRenderedFeatures: () => state.under.map(id => ({ properties: { id } })),
       getBounds: () => ({ getWest: () => 1, getSouth: () => 2, getEast: () => 3, getNorth: () => 4 }),
     }
     const vm = {
       map,
       stacLayer: {
-        getSceneFootprintLayerIds: () => (sceneFeatures.length > 0 ? ['scene-fill'] : []),
+        getSceneFootprintLayerIds: () => (state.drawn ? ['scene-fill'] : []),
         setSceneFootprints: vi.fn(),
         setMosaicFootprintsVisible: vi.fn(),
         addSceneLayer: vi.fn(async () => {}),
@@ -318,7 +366,7 @@ describe('MapView scene interaction', () => {
     ]) {
       vm[name] = MapView.methods[name].bind(vm)
     }
-    return { vm, emitted, handlers, cursor }
+    return { vm, emitted, handlers, cursor, state }
   }
 
   it('reports the scenes under a click, by id', () => {
@@ -343,6 +391,32 @@ describe('MapView scene interaction', () => {
     expect(emitted).toContainEqual(['scene-hover', ['a']])
   })
 
+  it('gives the cursor back when the pointer moves off a footprint', () => {
+    // The answer's outlines hide the item-footprint tier, so the tier's own
+    // mouseleave never fires and nothing else clears the pointer.
+    const { vm, handlers, cursor, state } = context(['a'])
+    vm._setupSceneInteraction()
+    handlers.mousemove[0]({ point: { x: 1, y: 1 } })
+    expect(cursor.style.cursor).toBe('pointer')
+
+    state.under = []
+    handlers.mousemove[0]({ point: { x: 9, y: 9 } })
+
+    expect(cursor.style.cursor).toBe('')
+  })
+
+  it('leaves the cursor alone where no answer is drawn', () => {
+    // The item-footprint tier sets the cursor over its own outlines. This
+    // handler runs on the same move and must not undo it.
+    const { vm, handlers, cursor } = context(['a'], { drawn: false })
+    vm._setupSceneInteraction()
+    cursor.style.cursor = 'pointer'
+
+    handlers.mousemove[0]({ point: { x: 1, y: 1 } })
+
+    expect(cursor.style.cursor).toBe('pointer')
+  })
+
   it('binds one set of handlers however often it is called', () => {
     const { vm, handlers } = context(['a'])
     vm._setupSceneInteraction()
@@ -361,5 +435,79 @@ describe('MapView scene interaction', () => {
   it('hands the view over as the box a search takes', () => {
     const { vm } = context()
     expect(vm.getBoundsArray()).toEqual([1, 2, 3, 4])
+  })
+})
+
+// What the collection page hands the panel as its map. Every call goes through
+// `$refs.mapView`, which a page without a map does not have.
+describe('clearing the scene-search footprints', () => {
+  // MapLibre refuses a source while a layer still draws from it, and the
+  // footprint layers are deliberately out of `layerIds`, so the layer picker
+  // does not list them. A page that navigates away removes everything at once,
+  // which is where that refusal showed up.
+  let map, layer
+
+  beforeEach(() => {
+    map = createMap()
+    layer = new StacMapLayer(map)
+    layer._loadDeckDeps = fakeDeckDeps()
+  })
+
+  it('takes the layers off before the source, when the whole map goes', () => {
+    layer.setSceneFootprints(footprints(['a']))
+    expect(map.getSource('stac-scene-results')).toBeTruthy()
+
+    expect(() => layer.remove()).not.toThrow()
+
+    expect(map.getSource('stac-scene-results')).toBeUndefined()
+    expect(map.getLayer('stac-scene-results-fill')).toBeUndefined()
+    expect(map.getLayer('stac-scene-results-line')).toBeUndefined()
+  })
+
+  it('clears them on its own without a complaint from the style', () => {
+    layer.setSceneFootprints(footprints(['a', 'b']))
+    expect(() => layer.setSceneFootprints(null)).not.toThrow()
+    expect(map.getSource('stac-scene-results')).toBeUndefined()
+    expect(layer.getSceneFootprintLayerIds()).toEqual([])
+  })
+})
+
+describe('the map the collection page hands the panel', () => {
+  const apiWithout = () => Catalog.computed.sceneMapApi.call({ $refs: {} })
+
+  it('reports that it cannot draw a scene where the page has no map', async () => {
+    await expect(apiWithout().addScene({ id: 'a' })).rejects.toThrow(/no map/)
+  })
+
+  it('answers the other calls without a map, as a page with none', () => {
+    const api = apiWithout()
+    expect(api.getBounds()).toBe(null)
+    expect(api.hasScene('a')).toBe(false)
+    expect(api.removeScene('a')).toBe(false)
+    expect(() => api.setFootprints(null)).not.toThrow()
+    expect(() => api.clearScenes()).not.toThrow()
+    expect(() => api.zoomToBbox([0, 0, 1, 1])).not.toThrow()
+  })
+
+  it('passes every call to the map the page does have', async () => {
+    const mapView = {
+      getBoundsArray: () => [0, 1, 2, 3],
+      setSceneFootprints: vi.fn(),
+      addSceneLayer: vi.fn(async () => {}),
+      removeSceneLayer: vi.fn(() => true),
+      hasSceneLayer: vi.fn(() => true),
+      clearSceneLayers: vi.fn(),
+      zoomToBbox: vi.fn(),
+    }
+    const api = Catalog.computed.sceneMapApi.call({ $refs: { mapView } })
+
+    await api.addScene({ id: 'a' })
+    api.zoomToBbox([0, 0, 1, 1])
+
+    expect(api.getBounds()).toEqual([0, 1, 2, 3])
+    expect(mapView.addSceneLayer).toHaveBeenCalledWith({ id: 'a' })
+    expect(mapView.zoomToBbox).toHaveBeenCalledWith([0, 0, 1, 1], 'EPSG:4326')
+    expect(api.hasScene('a')).toBe(true)
+    expect(api.removeScene('a')).toBe(true)
   })
 })

@@ -167,6 +167,12 @@ const SCENE_RESULT_SOURCE = 'stac-scene-results';
 // the type off the asset it is given.
 const SCENE_ASSET_TYPE = 'image/tiff; application=geotiff; profile=cloud-optimized';
 
+// What `_syncCogLayers` answers when another draw superseded it. The run then
+// stops before it opens anything, so its caller cannot read the outcome of an
+// open from the props cache. A caller that waits on one descriptor — only
+// `addSceneLayer` does — asks again instead of reporting a failure.
+const SYNC_SUPERSEDED = 'superseded';
+
 // A scene's id in the raster list. Prefixed so a scene and a collection asset
 // of the same name cannot collide in the layer picker or the props cache.
 function sceneDescriptorId(sceneId) {
@@ -2057,12 +2063,27 @@ export default class StacMapLayer {
       legend: [],
       visible: true,
     });
-    await this._syncCogLayers();
     // The open happens inside the sync, which swallows a failure so one bad
     // COG cannot take the others off the map. The panel needs the answer for
     // this one scene, so its cache entry is read back here.
-    const pending = this._cogLayerCache.get(sceneDescriptorId(id));
+    //
+    // A sync that another draw superseded — a basemap switch, a new
+    // collection, the picker switching a layer — returns before it opens
+    // anything, and leaves no cache entry. That is not a failure of this
+    // scene, so ask once more. The second run is the newest, which is what
+    // makes one retry enough.
+    let synced = await this._syncCogLayers();
+    let pending = this._cogLayerCache.get(sceneDescriptorId(id));
+    if (!pending && synced === SYNC_SUPERSEDED) {
+      synced = await this._syncCogLayers();
+      pending = this._cogLayerCache.get(sceneDescriptorId(id));
+    }
     if (!pending) {
+      // A second superseded run leaves the scene listed: it is in the raster
+      // list, the sync that superseded this one draws it, and the panel's own
+      // `hasScene` reports it. Dropping it here would take a drawn layer out
+      // of the picker.
+      if (synced === SYNC_SUPERSEDED) {return;}
       this._dropSceneDescriptor(id);
       throw new Error(`The scene "${id}" could not be drawn`);
     }
@@ -2515,7 +2536,7 @@ export default class StacMapLayer {
 
     try {
       const { MapboxOverlay, COGLayer, DecoderPool, GeoTIFF } = await this._loadDeckDeps();
-      if (stale()) {return;}
+      if (stale()) {return SYNC_SUPERSEDED;}
 
       // Drop cached props no longer listed (e.g. evicted by the cap).
       const liveIds = new Set(this._rasterDescriptors().map(d => d.id));
@@ -2573,7 +2594,7 @@ export default class StacMapLayer {
           return null;
         }
       }));
-      if (stale()) {return;}
+      if (stale()) {return SYNC_SUPERSEDED;}
       this._cogSyncFailed = failed;
       if (zarrNotice) {
         // The refusal takes the one notice slot. The held-back list is dropped
@@ -3134,9 +3155,23 @@ export default class StacMapLayer {
 
   _removeSourceById(id) {
     if (this.map.getSource(id)) {
+      this._removeLayersOf(id);
       this.map.removeSource(id);
     }
     this.sourceIds = this.sourceIds.filter(sid => sid !== id);
+  }
+
+  // Every layer of the style that draws from one source. MapLibre refuses to
+  // remove a source a layer still uses, and this instance does not track each
+  // layer it adds: a footprint layer is deliberately out of `layerIds`, so the
+  // layer picker does not list it. The style itself is the record that holds
+  // either way.
+  _removeLayersOf(sourceId) {
+    for (const layer of this.map.getStyle()?.layers ?? []) {
+      if (layer.source !== sourceId) {continue;}
+      if (this.map.getLayer(layer.id)) {this.map.removeLayer(layer.id);}
+      this.layerIds = this.layerIds.filter(lid => lid !== layer.id);
+    }
   }
 
   _clearLayers() {
@@ -3147,6 +3182,9 @@ export default class StacMapLayer {
     }
     for (const id of [...this.sourceIds]) {
       if (this.map.getSource(id)) {
+        // A layer of this source that `layerIds` does not hold is still on the
+        // map, and MapLibre refuses the source while it is.
+        this._removeLayersOf(id);
         this.map.removeSource(id);
       }
     }

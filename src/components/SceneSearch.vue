@@ -263,6 +263,15 @@ export default {
     mapHover(ids) {
       this.hover(topSceneId(this.scenes, ids));
     },
+    // A collection page whose id changes is rebuilt around a `:key`, which
+    // takes this panel with it. A page that keeps its id and changes its
+    // document is not, and the search would then answer for the collection
+    // that has gone. Build the search again for the collection on screen.
+    stac(next, previous) {
+      if (next === previous) {return;}
+      this.reset();
+      this.prepare();
+    },
   },
   created() {
     this.model = null;
@@ -284,6 +293,8 @@ export default {
     // one add is in flight.
     this.addQueue = Promise.resolve();
     this.addingSceneId = null;
+    // Which prepare() owns the panel. See prepare().
+    this.prepareSeq = 0;
   },
   async mounted() {
     await this.prepare();
@@ -309,9 +320,14 @@ export default {
         this.loadError = this.$t('sceneSearch.unsupported');
         return;
       }
+      // One prepare at a time wins. A reader who navigates to another
+      // collection, or who retries twice, starts a second one while the first
+      // is still reading the mirror, and the first must not land on top of it.
+      const seq = ++this.prepareSeq;
+      const current = () => this.alive && seq === this.prepareSeq;
       try {
         const deps = this.deps ?? await loadSceneSearchDeps();
-        if (!this.alive) {return;}
+        if (!current()) {return;}
         this.deps = markRaw(deps);
         const mirror = sceneSearchMirror(this.stac);
         const document = withMirrorRole(collectionDocument(this.stac), mirror?.getKey?.() ?? mirror?.key);
@@ -335,11 +351,11 @@ export default {
           : null;
         const window = this.seedTime(profile);
         await this.model.warm(window);
-        if (!this.alive) {return;}
+        if (!current()) {return;}
         this.filters = this.model.state.profile?.filters ?? [];
         this.ready = true;
       } catch (err) {
-        if (!this.alive) {return;}
+        if (!current()) {return;}
         console.error('SceneSearch: failed to prepare the search', err);
         this.loadError = err?.code === 'LAYER_UNSUPPORTED'
           ? this.$t('sceneSearch.unsupported')
@@ -350,6 +366,48 @@ export default {
     retry() {
       this.ready = false;
       this.prepare();
+    },
+
+    // Give up everything the last collection left here: the search, the state
+    // model, the scenes on the map, the answer and the form. The loaded
+    // packages stay, because they are the same packages for every collection.
+    reset() {
+      clearTimeout(this.clickTimer);
+      this.addAllCancelled = true;
+      this.model?.destroy?.();
+      this.search?.close?.();
+      this.model = null;
+      this.search = null;
+      this.manager = null;
+      this.layerIds = new Map();
+      this.addQueue = Promise.resolve();
+      this.addingSceneId = null;
+      this.mapApi?.setFootprints?.(null);
+      this.mapApi?.clearScenes?.();
+      Object.assign(this, {
+        ready: false,
+        status: 'idle',
+        scenes: [],
+        matched: 0,
+        truncated: false,
+        partial: false,
+        progress: null,
+        added: new Set(),
+        adding: new Set(),
+        addError: null,
+        hovered: null,
+        addingAll: null,
+        loadError: null,
+        canAddLayers: true,
+        filters: [],
+        filterValues: {},
+        start: '',
+        end: '',
+      });
+      this.declaredOverlap = null;
+      // The next prepare() runs its own adds, so it must not read this one's
+      // cancellation.
+      this.addAllCancelled = false;
     },
 
     // The dates the form opens with. A deep archive gets a window rather than

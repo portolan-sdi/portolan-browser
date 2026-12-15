@@ -6,15 +6,17 @@ import { mount } from '@vue/test-utils'
 // model, the footprint GeoJSON and the area are the real @cngeo/maplibre
 // code, because the interaction pattern under test is the one that runs over
 // them.
-const hooks = vi.hoisted(() => ({ scenes: [], searches: [], specs: [], failAdd: new Set() }))
+const hooks = vi.hoisted(() => ({ scenes: [], searches: [], specs: [], failAdd: new Set(), built: [], closed: [] }))
 
 vi.mock('../../src/utils/sceneSearch.js', async (importOriginal) => {
   const actual = await importOriginal()
   const maplibre = await import('@cngeo/maplibre')
   class FakeSearch {
-    constructor() {
+    constructor(profile) {
+      hooks.built.push(profile?.id ?? null)
+      this.collection = profile?.id ?? null
       this.profile = {
-        id: 'c',
+        id: profile?.id ?? 'c',
         temporal: ['2026-08-01T00:00:00Z', '2026-08-31T00:00:00Z'],
         dataset: { source: { kind: 'parquet' } },
         filters: [{ column: 'eo:cloud_cover', label: 'Cloud cover (%)', kind: 'max', type: 'double' }],
@@ -27,11 +29,11 @@ vi.mock('../../src/utils/sceneSearch.js', async (importOriginal) => {
     }
     sort(scenes) { return scenes }
     cancel() {}
-    close() {}
+    close() { hooks.closed.push(this.collection) }
     async layerSpecFor(scene) {
       const spec = {
         spec: 'cng-layer/1.0',
-        id: `c:${scene.id}`,
+        id: `${this.collection ?? 'c'}:${scene.id}`,
         title: scene.id,
         kind: 'cog',
         source: { url: `https://example.com/${scene.id}.tif` },
@@ -44,7 +46,7 @@ vi.mock('../../src/utils/sceneSearch.js', async (importOriginal) => {
   return {
     ...actual,
     loadSceneSearchDeps: async () => ({
-      imageryProfile: () => ({ id: 'c' }),
+      imageryProfile: document => ({ id: document?.id ?? 'c' }),
       ImagerySearch: FakeSearch,
       mosaicProfile: () => ({ declared: false, overlap: true }),
       createImagerySearchModel: maplibre.createImagerySearchModel,
@@ -94,21 +96,23 @@ function makeMapApi() {
   }
 }
 
-const stac = {
+const stacFor = id => ({
   type: 'Collection',
-  id: 'c',
+  id,
   item_assets: { visual: { type: 'image/tiff; application=geotiff; profile=cloud-optimized' } },
   getAssets: () => [{
     key: 'geoparquet-items',
     roles: ['stac-items'],
     type: 'application/vnd.apache.parquet',
-    href: 'https://example.com/items.parquet',
+    href: `https://example.com/${id}/items.parquet`,
     getKey: () => 'geoparquet-items',
     hasRole: role => role === 'stac-items',
   }],
-  toJSON: () => ({ type: 'Collection', id: 'c', assets: { 'geoparquet-items': { href: './items.parquet', roles: ['stac-items'] } } }),
-  getAbsoluteUrl: () => 'https://example.com/collection.json',
-}
+  toJSON: () => ({ type: 'Collection', id, assets: { 'geoparquet-items': { href: './items.parquet', roles: ['stac-items'] } } }),
+  getAbsoluteUrl: () => `https://example.com/${id}/collection.json`,
+})
+
+const stac = stacFor('c')
 
 async function factory({ hasMosaic = false } = {}) {
   const map = makeMapApi()
@@ -150,6 +154,8 @@ describe('SceneSearch', () => {
     hooks.searches = []
     hooks.specs = []
     hooks.failAdd = new Set()
+    hooks.built = []
+    hooks.closed = []
     vi.useFakeTimers({ shouldAdvanceTime: true })
   })
 
@@ -334,6 +340,62 @@ describe('SceneSearch', () => {
 
     expect(cards(wrapper)[0].find('.scene-error').exists()).toBe(true)
     expect(addIcon(cards(wrapper)[0]).attributes('aria-pressed')).toBe('false')
+  })
+
+  // A collection page whose id changes is rebuilt around Catalog's own `:key`,
+  // which unmounts this panel. A page that keeps its id and replaces its
+  // document is not rebuilt, and the panel then has to follow the prop.
+  it('builds the search again when the collection changes under it', async () => {
+    const { wrapper, map } = await factory()
+    await wrapper.vm.runSearch()
+    await flush(wrapper)
+    await cards(wrapper)[0].trigger('click', { detail: 1 })
+    vi.advanceTimersByTime(300)
+    await flush(wrapper)
+    expect(hooks.built).toEqual(['c'])
+    expect([...map.added.keys()]).toEqual(['c:a'])
+
+    hooks.scenes = [scene('z')]
+    await wrapper.setProps({ stac: stacFor('other') })
+    await flush(wrapper)
+
+    expect(hooks.built).toEqual(['c', 'other'])
+    expect(hooks.closed).toEqual(['c'])
+    expect(wrapper.vm.ready).toBe(true)
+    // The first collection's answer, its scenes and its footprints are gone.
+    expect(cards(wrapper)).toHaveLength(0)
+    expect([...map.added.keys()]).toEqual([])
+    expect(map.calls.cleared).toBe(1)
+    expect(map.calls.footprints.at(-1)).toBe(null)
+
+    // And a search now answers for the collection on screen.
+    await wrapper.vm.runSearch()
+    await flush(wrapper)
+    expect(cards(wrapper)).toHaveLength(1)
+    await cards(wrapper)[0].trigger('click', { detail: 1 })
+    vi.advanceTimersByTime(300)
+    await flush(wrapper)
+    expect([...map.added.keys()]).toEqual(['other:z'])
+  })
+
+  it('ignores a prepare for a collection that has gone', async () => {
+    // The first collection's warm is still in flight when the prop changes.
+    // Its answer must not land on the panel the second collection owns.
+    const { wrapper } = await factory()
+    wrapper.vm.ready = false
+    const first = wrapper.vm.prepare()
+    await wrapper.setProps({ stac: stacFor('second') })
+    await flush(wrapper)
+    await first
+
+    expect(hooks.built.at(-1)).toBe('second')
+    expect(wrapper.vm.ready).toBe(true)
+    await wrapper.vm.runSearch()
+    await flush(wrapper)
+    await cards(wrapper)[0].trigger('click', { detail: 1 })
+    vi.advanceTimersByTime(300)
+    await flush(wrapper)
+    expect(wrapper.vm.added.has('a')).toBe(true)
   })
 
   it('takes its scenes and its footprints off the map when it closes', async () => {

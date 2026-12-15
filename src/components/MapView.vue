@@ -657,8 +657,14 @@ export default {
       this._sceneInteractionBound = true;
       this.map.on('mousemove', (e) => {
         const ids = this._sceneFeaturesAt(e.point);
-        if (ids.length > 0) {this.map.getCanvas().style.cursor = 'pointer';}
         this.$emit('scene-hover', ids);
+        // The answer's own outlines hide the footprint tier, whose
+        // `mouseleave` would otherwise clear the cursor, so this handler has
+        // to clear it as well as set it. Only while the answer is on the map:
+        // where it is not, the tier owns the cursor and clearing it here would
+        // undo the tier's own `mouseenter`.
+        if ((this.stacLayer?.getSceneFootprintLayerIds?.() ?? []).length === 0) {return;}
+        this.map.getCanvas().style.cursor = ids.length > 0 ? 'pointer' : '';
       });
       this.map.on('mouseout', () => { this.$emit('scene-hover', []); });
       this.map.on('click', (e) => {

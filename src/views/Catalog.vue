@@ -183,7 +183,13 @@ export default defineComponent({
       return {
         getBounds: () => this.$refs.mapView?.getBoundsArray?.() ?? null,
         setFootprints: geojson => this.$refs.mapView?.setSceneFootprints?.(geojson),
-        addScene: scene => this.$refs.mapView.addSceneLayer(scene),
+        // The panel reports a scene it could not draw, so an absent map is an
+        // error here rather than a silent no-op, unlike its siblings.
+        addScene: (scene) => {
+          const add = this.$refs.mapView?.addSceneLayer;
+          if (!add) {return Promise.reject(new Error('The page has no map to draw a scene on'));}
+          return add.call(this.$refs.mapView, scene);
+        },
         removeScene: id => Boolean(this.$refs.mapView?.removeSceneLayer?.(id)),
         hasScene: id => Boolean(this.$refs.mapView?.hasSceneLayer?.(id)),
         clearScenes: () => this.$refs.mapView?.clearSceneLayers?.(),
