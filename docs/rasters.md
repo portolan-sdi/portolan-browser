@@ -50,14 +50,13 @@ map says so, and names opening a scene as the way to its pixels.
 Where the mosaic does draw, the item footprints draw over it as thin outlines. They come from the
 same mirror the mosaic is keyed by, so the outlines and the pixels agree about which items the
 collection has. A click opens the item the reader pointed at, from the `self` link of its own row.
-The layer picker carries a row for the tier, so a reader who wants the imagery alone can switch
-the outlines off.
+The layer picker lists a row for the tier. A reader who wants the imagery alone switches the
+outlines off there.
 
 The tier starts nine zoom levels under the mosaic's `maxzoom`, and never under its `minzoom`. The
-service derives that maximum from the items' ground resolution, so nine levels under it is where
-a scene is a few hundred pixels across: large enough to see and to click. The seamless ladder in
-`@cngeo/stac` puts its own footprint tier at the same place, three levels under the zoom where
-item pixels take over.
+service derives that maximum from the items' ground resolution. Nine levels under it, a scene
+covers enough of the screen to see and to click. The tier ladder in `@cngeo/stac` puts its own
+footprints at the same place, three levels under the zoom where item pixels take over.
 
 A tileset whose TileJSON holds it back from low zooms draws nothing there. The map says which zoom
 its tiles start at rather than leaving a blank. Another tier can draw at that zoom instead: an
