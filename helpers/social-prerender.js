@@ -104,6 +104,33 @@ export function checkPrerenderable(config, env, siteUrl) {
 }
 
 /**
+ * The page with its HTML comments cut out. It scans for each opening marker
+ * and drops through the next closing one, or to the end when none follows, so
+ * no pass can join the text around a cut into a new comment marker.
+ *
+ * @param {string} html
+ * @returns {string}
+ */
+function withoutComments(html) {
+  const parts = [];
+  let pos = 0;
+  for (;;) {
+    const open = html.indexOf('<!--', pos);
+    if (open === -1) {
+      parts.push(html.slice(pos));
+      break;
+    }
+    parts.push(html.slice(pos, open));
+    const close = html.indexOf('-->', open + 4);
+    if (close === -1) {
+      break;
+    }
+    pos = close + 3;
+  }
+  return parts.join('');
+}
+
+/**
  * Whether the built page loads its assets from the page's own folder, which
  * would break in the nested folders the prerender writes.
  *
@@ -112,7 +139,7 @@ export function checkPrerenderable(config, env, siteUrl) {
  */
 export function hasRelativeAssets(html) {
   // The runtime-config block of a normal build is a comment that holds a <base>.
-  const live = html.replaceAll(/<!--[\s\S]*?-->/g, '');
+  const live = withoutComments(html);
   return /(?:src|href)=["']\.\/assets\//.test(live) || /<base\b/i.test(live);
 }
 

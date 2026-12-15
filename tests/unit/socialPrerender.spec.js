@@ -62,6 +62,16 @@ describe('hasRelativeAssets', () => {
     expect(hasRelativeAssets(TEMPLATE)).toBe(false);
     expect(hasRelativeAssets('<!--RC\n<base href="/x/">\nRC-->' + TEMPLATE)).toBe(false);
   });
+
+  it('does not let a cut join its surroundings into a comment', () => {
+    expect(hasRelativeAssets('<!<!-- x -->-- <base href="/x/"> -->')).toBe(true);
+    expect(hasRelativeAssets('<!-- a --><base href="/x/"><!-- b -->')).toBe(true);
+  });
+
+  it('treats an unterminated comment as running to the end', () => {
+    expect(hasRelativeAssets(TEMPLATE + '<!-- <base href="/x/">')).toBe(false);
+    expect(hasRelativeAssets('<base href="/x/"><!-- open')).toBe(true);
+  });
 });
 
 describe('routeFile', () => {
