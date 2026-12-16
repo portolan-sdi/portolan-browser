@@ -138,7 +138,7 @@
     "sass": "1.100.0",
     "unplugin-icons": "23.0.1",
     "unplugin-vue-components": "31.1.0",
-    "vite": "7.3.7",
+    "vite": "7.3.8",
     "vite-plugin-ejs": "1.7.0",
     "vite-plugin-node-polyfills": "0.28.0",
     "vitest": "4.1.12"
