@@ -15,16 +15,16 @@ describe('portolanStyles', () => {
       expect(extractLegend({ layers: [] })).toEqual([])
     })
 
-    it('returns empty array when no fill layer', () => {
+    it('returns empty array when the layer declares no colour', () => {
       const style = {
         layers: [{ type: 'line', paint: {} }]
       }
       expect(extractLegend(style)).toEqual([])
     })
 
-    it('returns empty array for string fill-color', () => {
+    it('returns empty array for a symbol layer', () => {
       const style = {
-        layers: [{ type: 'fill', paint: { 'fill-color': '#ff0000' } }]
+        layers: [{ type: 'symbol', paint: { 'text-color': '#ff0000' } }]
       }
       expect(extractLegend(style)).toEqual([])
     })
@@ -174,6 +174,215 @@ describe('portolanStyles', () => {
       const legend = extractLegend(style)
       expect(legend[0].label).toBe('1')
       expect(legend[1].label).toBe('2')
+    })
+
+    // A collection whose geometry is lines, such as a road or cycle network,
+    // is drawn by a line layer alone. The legend must describe that layer.
+    // A line that only outlines a fill is a different case. See below.
+    describe('line layers', () => {
+      it('reads a line layer that draws the features itself', () => {
+        const style = {
+          layers: [{
+            id: 'roads', type: 'line', source: 'data', 'source-layer': 'roads',
+            paint: {
+              'line-color': ['match', ['get', 'klasse'], 'hoofd', '#f00', 'lokaal', '#00f', '#999'],
+            },
+          }],
+        }
+        expect(extractLegend(style)).toEqual([
+          { color: '#f00', label: 'hoofd', shape: 'line' },
+          { color: '#00f', label: 'lokaal', shape: 'line' },
+        ])
+      })
+
+      // The fill colours by a ramp the legend cannot describe, so nothing is
+      // left to show. The outline must not step in: it repeats the features
+      // the fill already draws, and its colours mean the same thing.
+      it('skips a line layer that outlines a fill of the same features', () => {
+        const style = {
+          layers: [
+            {
+              id: 'areas', type: 'fill', source: 'data', 'source-layer': 'gem',
+              paint: { 'fill-color': ['interpolate', ['linear'], ['get', 'v'], 0, '#000', 1, '#fff'] },
+            },
+            {
+              id: 'areas-outline', type: 'line', source: 'data', 'source-layer': 'gem',
+              paint: { 'line-color': ['match', ['get', 'k'], 'a', '#a00', '#999'] },
+            },
+          ],
+        }
+        expect(extractLegend(style)).toEqual([])
+      })
+
+      it('skips a line layer that outlines a circle of the same features', () => {
+        const style = {
+          layers: [
+            {
+              id: 'points', type: 'circle', source: 'data', 'source-layer': 'haltes',
+              paint: { 'circle-color': ['interpolate', ['linear'], ['get', 'v'], 0, '#000', 1, '#fff'] },
+            },
+            {
+              id: 'points-stroke', type: 'line', source: 'data', 'source-layer': 'haltes',
+              paint: { 'line-color': ['match', ['get', 'k'], 'a', '#a00', '#999'] },
+            },
+          ],
+        }
+        expect(extractLegend(style)).toEqual([])
+      })
+
+      it('reads a line layer that draws different features from the fill', () => {
+        const style = {
+          layers: [
+            {
+              id: 'areas', type: 'fill', source: 'data', 'source-layer': 'gem',
+              paint: { 'fill-color': ['interpolate', ['linear'], ['get', 'v'], 0, '#000', 1, '#fff'] },
+            },
+            {
+              id: 'roads', type: 'line', source: 'data', 'source-layer': 'wegen',
+              paint: { 'line-color': ['match', ['get', 'k'], 'a', '#a00', '#999'] },
+            },
+          ],
+        }
+        expect(extractLegend(style)).toEqual([{ color: '#a00', label: 'a', shape: 'line' }])
+      })
+
+      // A fill with no colour of its own describes nothing. Such a fill is
+      // often there only to make the polygons clickable. The outline is then
+      // the only layer that colours the features, so it carries the legend.
+      it('reads a line layer whose fill carries no colour', () => {
+        const style = {
+          name: 'Grens',
+          layers: [
+            { id: 'hit', type: 'fill', source: 'd', 'source-layer': 'g', paint: { 'fill-opacity': 0 } },
+            { id: 'edge', type: 'line', source: 'd', 'source-layer': 'g', paint: { 'line-color': '#0974E6' } },
+          ],
+        }
+        expect(extractLegend(style)).toEqual([{ color: '#0974E6', label: 'Grens', shape: 'line' }])
+      })
+    })
+
+    // Most catalog styles paint one constant colour. The swatch still names
+    // which colour on the map belongs to this collection.
+    describe('constant colours', () => {
+      it('gives one swatch for a constant fill colour, labelled with the style name', () => {
+        const style = {
+          name: 'Fietspadbreedte',
+          layers: [{ id: 'f', type: 'fill', paint: { 'fill-color': '#ff0000' } }],
+        }
+        expect(extractLegend(style)).toEqual([{ color: '#ff0000', label: 'Fietspadbreedte' }])
+      })
+
+      it('gives one swatch for a constant line colour', () => {
+        const style = {
+          name: 'Doorfietsroutes',
+          layers: [{ id: 'd-line', type: 'line', paint: { 'line-color': '#0974E6' } }],
+        }
+        expect(extractLegend(style)).toEqual([
+          { color: '#0974E6', label: 'Doorfietsroutes', shape: 'line' },
+        ])
+      })
+
+      it('falls back to the layer id when the style has no name', () => {
+        const style = {
+          layers: [{ id: 'roads-line', type: 'line', paint: { 'line-color': '#0974E6' } }],
+        }
+        expect(extractLegend(style)).toEqual([
+          { color: '#0974E6', label: 'roads-line', shape: 'line' },
+        ])
+      })
+
+      // A constant base fill under a ramp must not take the legend. The ramp
+      // is the thing that needs naming.
+      it('prefers a data-driven ramp over a constant colour on an earlier layer', () => {
+        const style = {
+          name: 'S',
+          layers: [
+            { id: 'base', type: 'fill', source: 'd', 'source-layer': 'a', paint: { 'fill-color': '#eee' } },
+            {
+              id: 'ramp', type: 'fill', source: 'd', 'source-layer': 'b',
+              paint: { 'fill-color': ['step', ['get', 'v'], '#c0', 10, '#c1'] },
+            },
+          ],
+        }
+        expect(extractLegend(style)).toHaveLength(2)
+        expect(extractLegend(style)[0]).toEqual({ color: '#c0', label: '< 10' })
+      })
+
+      // A tiled style wraps its paint in a zoom step. The constant inside the
+      // branch is the colour the map draws, so the swatch must resolve it.
+      it('resolves a constant wrapped in a zoom step', () => {
+        const style = {
+          name: 'Routes',
+          layers: [{
+            id: 'r', type: 'line',
+            paint: { 'line-color': ['step', ['zoom'], '#0974E6', 10, '#006633'] },
+          }],
+        }
+        expect(extractLegend(style, 0)).toEqual([{ color: '#0974E6', label: 'Routes', shape: 'line' }])
+        expect(extractLegend(style, 12)).toEqual([{ color: '#006633', label: 'Routes', shape: 'line' }])
+      })
+
+      // At zoom 5 the map draws the ramp, which no swatch list can describe.
+      // A constant from the layer that starts at zoom 8 would claim a colour
+      // the reader cannot see anywhere on the map.
+      it('does not take a constant from a layer the map does not draw', () => {
+        const style = {
+          name: 'S',
+          layers: [
+            {
+              id: 'a', type: 'fill', minzoom: 0, maxzoom: 8,
+              paint: { 'fill-color': ['interpolate', ['linear'], ['get', 'v'], 0, '#000', 1, '#fff'] },
+            },
+            { id: 'b', type: 'fill', minzoom: 8, paint: { 'fill-color': '#ff0000' } },
+          ],
+        }
+        expect(extractLegend(style, 5)).toEqual([])
+        expect(extractLegend(style, 9)).toEqual([{ color: '#ff0000', label: 'S' }])
+      })
+
+      // The ramp pass gives a legend rather than nothing where zoom ranges
+      // leave a gap. The constant pass follows it.
+      it('falls back to an undrawn constant when the style draws no layer', () => {
+        const style = {
+          name: 'S',
+          layers: [{ id: 'b', type: 'fill', minzoom: 8, paint: { 'fill-color': '#ff0000' } }],
+        }
+        expect(extractLegend(style, 2)).toEqual([{ color: '#ff0000', label: 'S' }])
+      })
+
+      // A style name comes from catalog JSON, so it is not always a string.
+      it('ignores a style name that is not a string', () => {
+        const style = {
+          name: { en: 'Routes' },
+          layers: [{ id: 'roads-line', type: 'line', paint: { 'line-color': '#0974E6' } }],
+        }
+        expect(extractLegend(style)).toEqual([
+          { color: '#0974E6', label: 'roads-line', shape: 'line' },
+        ])
+      })
+
+      it('ignores a blank style name', () => {
+        const style = {
+          name: '   ',
+          layers: [{ id: 'roads-line', type: 'line', paint: { 'line-color': '#0974E6' } }],
+        }
+        expect(extractLegend(style)).toEqual([
+          { color: '#0974E6', label: 'roads-line', shape: 'line' },
+        ])
+      })
+
+      // The common real style: a constant fill with its own outline. The fill
+      // carries the legend, and its swatch stays a box.
+      it('gives a constant fill the legend over its own outline', () => {
+        const style = {
+          name: 'Gemeenten',
+          layers: [
+            { id: 'f', type: 'fill', source: 'd', 'source-layer': 'g', paint: { 'fill-color': '#ffcc00' } },
+            { id: 'o', type: 'line', source: 'd', 'source-layer': 'g', paint: { 'line-color': '#999999' } },
+          ],
+        }
+        expect(extractLegend(style)).toEqual([{ color: '#ffcc00', label: 'Gemeenten' }])
+      })
     })
   })
 

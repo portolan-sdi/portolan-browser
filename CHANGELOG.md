@@ -60,6 +60,10 @@ Portolan Browser 0.1.0 forked from upstream 5.1.0-dev.
   metadata move to a rail on the right, and each link is one line with an icon for its relation type. A button
   on the rail collapses it, and the browser remembers the choice. Below 1100 px the page is one column: the
   links are above the child catalogs and the metadata is below them. Collection and item pages do not change.
+- The map legend describes a line layer. A collection of lines, such as a road network or a cycle network,
+  names the classes its style colours. The legend still leaves out a line layer that only outlines a fill,
+  because the fill describes the same features. A line swatch draws as a bar. An area swatch stays a box.
+  A style that paints one constant colour gets one swatch. The name of the style labels it.
 
 ### Fixed
 
