@@ -38,4 +38,18 @@ describe('StylePicker', () => {
     expect(wrapper.find('select').exists()).toBe(false)
     expect(wrapper.findAll('.legend-items li')).toHaveLength(1)
   })
+
+  // A line draws as a stroke on the map. A box swatch describes it wrongly,
+  // and a thin pale stroke is the case a box hides most.
+  it('draws a line entry as a stroke', () => {
+    const wrapper = factory({
+      legend: [{ color: '#0974E6', label: 'route', shape: 'line' }],
+    })
+    expect(wrapper.find('.legend-swatch').classes()).toContain('legend-swatch-line')
+  })
+
+  it('draws an entry with no shape as a box', () => {
+    const wrapper = factory({ legend: [{ color: '#0f0', label: 'park' }] })
+    expect(wrapper.find('.legend-swatch').classes()).not.toContain('legend-swatch-line')
+  })
 })

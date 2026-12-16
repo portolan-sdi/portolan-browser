@@ -308,9 +308,74 @@ export function extractStyleFields(glStyle) {
   return [...fields].sort();
 }
 
-// The paint property each layer type colours its features with. Only these
-// carry a legend: a line or symbol layer describes the same features again.
-const LEGEND_COLOR_PROPERTIES = { fill: 'fill-color', circle: 'circle-color' };
+// The paint property each layer type colours its features with. A symbol layer
+// is left out: its colour paints a label, not a class of features.
+const LEGEND_COLOR_PROPERTIES = {
+  fill: 'fill-color',
+  circle: 'circle-color',
+  line: 'line-color',
+};
+
+// The layer types that draw a feature as an area. A line layer over the same
+// features is then the outline of that area.
+const AREA_TYPES = new Set(['fill', 'circle']);
+
+function layerColor(layer) {
+  return layer?.paint?.[LEGEND_COLOR_PROPERTIES[layer?.type]];
+}
+
+// The features a layer draws, as the source and the layer inside it. Two
+// layers with the same key draw the same features.
+function featureKey(layer) {
+  return `${layer?.source ?? ''}\u0000${layer?.['source-layer'] ?? ''}`;
+}
+
+/**
+ * True when a fill or circle layer draws the same features as `layer`.
+ *
+ * A line layer is one of two things. It is the feature itself, as in a road
+ * network or a cycle network, and then it is the only layer that can carry the
+ * legend. Or it is the outline of a fill, and then the fill already describes
+ * these features. A second legend for the outline repeats the first, and its
+ * colours often say something else, such as one grey for every border.
+ *
+ * The area layer must hold a colour of its own. A fill with only an opacity is
+ * there to catch a click, and it describes nothing, so its outline keeps the
+ * legend.
+ *
+ * The test reads a source layer as one set of features. A source layer that
+ * mixes polygons and lines breaks that, and the fill then takes the legend.
+ * A Portolan style draws one collection, so this does not arise.
+ */
+function outlinesAnArea(layer, layers) {
+  const key = featureKey(layer);
+  return layers.some(other => AREA_TYPES.has(other?.type)
+    && layerColor(other) !== undefined
+    && featureKey(other) === key);
+}
+
+function isLegendCandidate(layer, layers) {
+  if (!LEGEND_COLOR_PROPERTIES[layer?.type]) {return false;}
+  if (layer.type === 'line' && outlinesAnArea(layer, layers)) {return false;}
+  return true;
+}
+
+// The style names its own swatch, because a layer id is written for the
+// renderer. Catalog JSON supplies both, so neither is a string by right.
+function constantLabel(glStyle, layer) {
+  const name = glStyle?.name;
+  if (typeof name === 'string' && name.trim()) {return name;}
+  const id = layer?.id;
+  return typeof id === 'string' && id.trim() ? id : null;
+}
+
+// An entry with no `shape` draws as an area swatch. Both legend producers
+// default to that, so only a line states its shape. A stroke is the one mark
+// a box swatch describes wrongly.
+function withShape(items, layer) {
+  if (layer?.type !== 'line') {return items;}
+  return items.map(item => ({ ...item, shape: 'line' }));
+}
 
 // MapLibre's own defaults when a layer declares no zoom range.
 const MIN_ZOOM = 0;
@@ -398,15 +463,36 @@ export function extractLegend(glStyle, zoom = MIN_ZOOM) {
   const layers = glStyle?.layers;
   if (!Array.isArray(layers)) {return [];}
 
-  const candidates = layers.filter(layer => LEGEND_COLOR_PROPERTIES[layer?.type]);
+  const candidates = layers.filter(layer => isLegendCandidate(layer, layers));
+  const drawn = candidates.filter(layer => layerDrawnAt(layer, zoom));
   // The layers drawn at this zoom come first. The rest still follow, so a
   // style whose zoom ranges leave a gap gets a legend rather than nothing.
-  const ordered = candidates.filter(layer => layerDrawnAt(layer, zoom)).concat(candidates);
+  const ordered = drawn.concat(candidates);
 
+  // A ramp names the classes it colours, so it is the legend wherever a style
+  // holds one. The constant pass below runs only when no ramp resolves.
   for (const layer of ordered) {
-    const paint = layer.paint?.[LEGEND_COLOR_PROPERTIES[layer.type]];
-    const items = legendFromColor(resolveZoomBranch(paint, zoom));
-    if (items.length > 0) {return items;}
+    const items = legendFromColor(resolveZoomBranch(layerColor(layer), zoom));
+    if (items.length > 0) {return withShape(items, layer);}
+  }
+
+  // Most catalog styles paint one constant colour. One swatch then says which
+  // colour on the map is this collection, which a stack of layers needs.
+  //
+  // A constant states a colour and names nothing, so it must come from a layer
+  // the map draws. A swatch off a layer that starts at another zoom would name
+  // a colour that is nowhere on the screen, which is worse than no legend.
+  // Where the style draws no layer at all, every candidate is read again, as
+  // the ramp pass does.
+  //
+  // The first drawn constant wins. A style that gives each class its own layer
+  // and a constant colour therefore shows only the first of those colours.
+  // A style of that shape needs a `match` expression to legend in full.
+  for (const layer of (drawn.length > 0 ? drawn : candidates)) {
+    const color = resolveZoomBranch(layerColor(layer), zoom);
+    const label = constantLabel(glStyle, layer);
+    if (typeof color !== 'string' || !label) {continue;}
+    return withShape([{ color, label }], layer);
   }
   return [];
 }
