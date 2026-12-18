@@ -1,86 +1,79 @@
 <template>
   <nav class="share">
-    <b-button-group>
-      <StacActions v-if="data" :data="data" variant="outline-primary" size="sm" bare />
-      <b-dropdown
-        v-if="canManage" size="sm" variant="outline-primary" tabindex="0"
-      >
-        <template #button-content>
-          <b-icon-gear-fill /><span class="button-label">{{ $t('source.manage') }}</span>
-        </template>
-        <b-dropdown-item v-if="canAddCollections" :to="browserPaths.addCollection">
-          <b-icon-folder-plus /> {{ $t('manage.addCollection') }}
-        </b-dropdown-item>
-        <b-dropdown-item v-if="canAddItems" :to="browserPaths.addItem">
-          <b-icon-file-plus /> {{ $t('manage.addItem') }}
-        </b-dropdown-item>
-        <b-dropdown-item
-          v-if="externalCreateLink" :href="externalCreateLink.getAbsoluteUrl()"
-          target="_blank" rel="noopener noreferrer"
-        >
-          <b-icon-file-plus /> {{ externalCreateLink.title || $t('manage.create') }}
-        </b-dropdown-item>
-        <b-dropdown-item v-if="canEdit" :to="browserPaths.edit">
-          <b-icon-pencil /> {{ $t('manage.edit') }}
-        </b-dropdown-item>
-        <b-dropdown-item
-          v-if="externalEditLink" :href="externalEditLink.getAbsoluteUrl()"
-          target="_blank" rel="noopener noreferrer"
-        >
-          <b-icon-pencil /> {{ externalEditLink.title || $t('manage.edit') }}
-        </b-dropdown-item>
-        <b-dropdown-item v-if="canDelete" @click="confirmDelete = true">
-          <b-icon-trash /> {{ $t('manage.delete') }}
-        </b-dropdown-item>
-      </b-dropdown>
-      <b-button
-        v-if="url" size="sm" variant="outline-primary" id="popover-link-btn"
-        :title="$t('source.detailsAboutSource')" tag="a" tabindex="0"
-      >
-        <b-icon-info-lg /><span class="button-label">{{ $t('source.label') }}</span>
-      </b-button>
-      <b-button
-        size="sm" variant="outline-primary" id="popover-share-btn"
-        :title="$t('source.share.withOthers')" tag="a" tabindex="0"
-      >
-        <b-icon-share /><span class="button-label">{{ $t('source.share.title') }}</span>
-      </b-button>
-    </b-button-group>
-
-    <b-popover
-      v-if="url" id="popover-link" class="popover-large" target="popover-link-btn"
-      placement="bottom" :title="$t('source.title')" teleport-to="#stac-browser" strategy="fixed"
-      click focus :boundary-padding="10"
-      v-model="popoverLinkVisible"
+    <StacActions v-if="data" :data="data" variant="icon" bare />
+    <b-dropdown
+      v-if="canManage" variant="link" no-caret toggle-class="icon-btn"
+      placement="bottom-end"
+      :title="$t('source.manage')"
     >
-      <template #default>
-        <template v-if="data">
-          <b-row v-if="stacId" class="stac-id">
-            <b-col cols="4">{{ $t('source.id') }}</b-col>
-            <b-col>
-              <code>{{ stacId }}</code>
-              <CopyButton :copyText="stacId" size="sm" variant="primary" class="ms-2" />
-            </b-col>
-          </b-row>
-          <b-row v-if="stacVersion" class="stac-version">
-            <b-col cols="4">{{ $t('source.stacVersion') }}</b-col>
-            <b-col>{{ stacVersion }}</b-col>
-          </b-row>
-          <b-row v-if="!allowSelectCatalog" class="stac-external">
-            <b-col cols="4">{{ $t('source.externalData') }}</b-col>
-            <b-col>{{ $t(`checkbox.${isExternalContext}`) }}</b-col>
-          </b-row>
-          <b-row class="stac-valid">
-            <b-col cols="4">{{ $t('source.valid') }}</b-col>
-            <b-col>
-              <Validation v-if="popoverLinkVisible !== null" :data="data" />
-            </b-col>
-          </b-row>
-          <hr>
-        </template>
-        <Url id="url" :url="url" :label="$t('source.locatedAt')" />
+      <template #button-content>
+        <b-icon-gear /><span class="button-label">{{ $t('source.manage') }}</span>
       </template>
-    </b-popover>
+      <b-dropdown-item v-if="canAddCollections" :to="browserPaths.addCollection">
+        <b-icon-folder-plus /> {{ $t('manage.addCollection') }}
+      </b-dropdown-item>
+      <b-dropdown-item v-if="canAddItems" :to="browserPaths.addItem">
+        <b-icon-file-plus /> {{ $t('manage.addItem') }}
+      </b-dropdown-item>
+      <b-dropdown-item
+        v-if="externalCreateLink" :href="externalCreateLink.getAbsoluteUrl()"
+        target="_blank" rel="noopener noreferrer"
+      >
+        <b-icon-file-plus /> {{ externalCreateLink.title || $t('manage.create') }}
+      </b-dropdown-item>
+      <b-dropdown-item v-if="canEdit" :to="browserPaths.edit">
+        <b-icon-pencil /> {{ $t('manage.edit') }}
+      </b-dropdown-item>
+      <b-dropdown-item
+        v-if="externalEditLink" :href="externalEditLink.getAbsoluteUrl()"
+        target="_blank" rel="noopener noreferrer"
+      >
+        <b-icon-pencil /> {{ externalEditLink.title || $t('manage.edit') }}
+      </b-dropdown-item>
+      <b-dropdown-item v-if="canDelete" @click="confirmDelete = true">
+        <b-icon-trash /> {{ $t('manage.delete') }}
+      </b-dropdown-item>
+    </b-dropdown>
+    <b-button
+      variant="icon" id="popover-share-btn"
+      :title="$t('source.share.withOthers')" tag="a" tabindex="0"
+    >
+      <b-icon-box-arrow-up /><span class="button-label">{{ $t('source.share.title') }}</span>
+    </b-button>
+
+    <!-- The source details open from the More menu. The id is kept from the
+         popover this modal replaces, so hooks and tests that look for it still work. -->
+    <b-modal
+      v-if="url" id="popover-link" :model-value="sourceOpen" :title="$t('source.title')"
+      no-footer size="lg" teleport-to="#stac-browser"
+      @update:model-value="$emit('update:sourceOpen', $event)"
+    >
+      <template v-if="data">
+        <b-row v-if="stacId" class="stac-id">
+          <b-col cols="4">{{ $t('source.id') }}</b-col>
+          <b-col>
+            <code>{{ stacId }}</code>
+            <CopyButton :copyText="stacId" size="sm" variant="primary" class="ms-2" />
+          </b-col>
+        </b-row>
+        <b-row v-if="stacVersion" class="stac-version">
+          <b-col cols="4">{{ $t('source.stacVersion') }}</b-col>
+          <b-col>{{ stacVersion }}</b-col>
+        </b-row>
+        <b-row v-if="!allowSelectCatalog" class="stac-external">
+          <b-col cols="4">{{ $t('source.externalData') }}</b-col>
+          <b-col>{{ $t(`checkbox.${isExternalContext}`) }}</b-col>
+        </b-row>
+        <b-row class="stac-valid">
+          <b-col cols="4">{{ $t('source.valid') }}</b-col>
+          <b-col>
+            <Validation v-if="sourceOpen" :data="data" />
+          </b-col>
+        </b-row>
+        <hr>
+      </template>
+      <Url id="url" :url="url" :label="$t('source.locatedAt')" />
+    </b-modal>
     <b-popover
       id="popover-share" class="popover-large" target="popover-share-btn"
       placement="bottom" :title="$t('source.share.title')" teleport-to="#stac-browser" strategy="fixed"
@@ -120,6 +113,7 @@ export default {
     Url,
     CopyButton,
     SocialSharing,
+    BModal: defineAsyncComponent(() => import('bootstrap-vue-next').then(m => m.BModal)),
     BPopover: defineAsyncComponent(() => import('bootstrap-vue-next').then(m => m.BPopover)),
     ConfirmModal: defineAsyncComponent(() => import('./ConfirmModal.vue')),
     StacActions: defineAsyncComponent(() => import('./StacActions.vue')),
@@ -129,11 +123,16 @@ export default {
     title: {
       type: String,
       required: true
+    },
+    // Whether the source details are open. The More menu in the bar opens them.
+    sourceOpen: {
+      type: Boolean,
+      default: false
     }
   },
+  emits: ['update:sourceOpen'],
   data() {
     return {
-      popoverLinkVisible: null, // null = not yet opened, true = open, false = closed
       deleting: false,
       confirmDelete: false
     };
@@ -195,7 +194,8 @@ export default {
 <style lang="scss" scoped>
 .share {
   display: flex;
-  gap: 0.25rem;
+  align-items: center;
+  gap: 2px;
 }
 </style>
 

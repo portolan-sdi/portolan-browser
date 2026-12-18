@@ -14,6 +14,7 @@ import { STAC } from 'stac-js';
 import auth from './auth.js';
 import favorites from './favorites.js';
 import manager from './manager.js';
+import registry from './registry.js';
 import { addQueryIfNotExists, hasAuthority, isAuthenticationError, Loading, stacRequest, stacRequestOptions } from './utils';
 import { getBest } from 'stac-js/src/locales';
 import { TYPES } from "../components/ApiCapabilitiesMixin";
@@ -200,6 +201,7 @@ function getStore(config, router) {
       auth: auth(router),
       favorites,
       manager: manager(config),
+      registry,
       search,
     },
     state: Object.assign({}, config, localDefaults(), catalogDefaults(), {
