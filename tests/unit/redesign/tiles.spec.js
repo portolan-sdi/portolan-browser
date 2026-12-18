@@ -33,23 +33,46 @@ describe('tileDensity', () => {
 })
 
 describe('findInheritedThumbnail', () => {
-  it('asks for the first children of a catalog before it can look further', () => {
+  it('asks for the first child of a catalog before it can look further', () => {
     const root = catalog('a', ['./x/collection.json', './y/collection.json'])
     root.setAbsoluteUrl(`${BASE}/a/catalog.json`)
     const result = findInheritedThumbnail(root, () => null)
     expect(result.thumbnail).toBeNull()
-    expect(result.pending).toEqual([`${BASE}/a/x/collection.json`, `${BASE}/a/y/collection.json`])
+    expect(result.pending).toEqual([`${BASE}/a/x/collection.json`])
   })
 
-  it('takes the thumbnail of the first loaded child that has one', () => {
+  it('takes the thumbnail of the first child', () => {
     const root = catalog('a', ['./x/collection.json', './y/collection.json'])
     root.setAbsoluteUrl(`${BASE}/a/catalog.json`)
-    const db = {
+    const db = { [`${BASE}/a/x/collection.json`]: collection('x', `${BASE}/a/x/collection.json`, true) }
+    const result = findInheritedThumbnail(root, url => db[url] || null)
+    expect(result.thumbnail.src).toBe(`${BASE}/a/x/thumb.png`)
+  })
+
+  it('does not look at the second child of a level', () => {
+    const root = catalog('a', ['./x/collection.json', './y/collection.json'])
+    root.setAbsoluteUrl(`${BASE}/a/catalog.json`)
+    const getStac = vi.fn(url => ({
       [`${BASE}/a/x/collection.json`]: collection('x', `${BASE}/a/x/collection.json`, false),
       [`${BASE}/a/y/collection.json`]: collection('y', `${BASE}/a/y/collection.json`, true)
-    }
-    const result = findInheritedThumbnail(root, url => db[url] || null)
-    expect(result.thumbnail.src).toBe(`${BASE}/a/y/thumb.png`)
+    })[url] || null)
+    expect(findInheritedThumbnail(root, getStac)).toEqual({ thumbnail: null, pending: [] })
+    expect(getStac.mock.calls.map(call => call[0])).toEqual([`${BASE}/a/x/collection.json`])
+  })
+
+  it('stops after three levels', () => {
+    const urls = ['b', 'b/c', 'b/c/d', 'b/c/d/e'].map(path => `${BASE}/a/${path}/catalog.json`)
+    const root = catalog('a', ['./b/catalog.json'])
+    root.setAbsoluteUrl(`${BASE}/a/catalog.json`)
+    const db = {}
+    urls.forEach((url, i) => {
+      db[url] = i < 3 ? catalog(`n${i}`, [i < 2 ? `./${['c', 'd'][i]}/catalog.json` : './e/catalog.json'], url) : collection('e', url, true)
+      db[url].setAbsoluteUrl?.(url)
+    })
+    const getStac = vi.fn(url => db[url] || null)
+    // The thumbnail is four levels down, one level past the limit.
+    expect(findInheritedThumbnail(root, getStac)).toEqual({ thumbnail: null, pending: [] })
+    expect(getStac).toHaveBeenCalledTimes(3)
   })
 
   it('looks one level further down when no child has a thumbnail', () => {

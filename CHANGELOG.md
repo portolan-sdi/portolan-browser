@@ -73,8 +73,8 @@ Portolan Browser 0.1.0 forked from upstream 5.1.0-dev.
     base map and layer switches. The 3D button sits with the zoom buttons. A second card shows the feature under
     the pointer.
   - A catalog page puts its panel, with a Favorite button, beside a grid of its children, 24 to a page. A tile
-    shows the child's thumbnail. A child without one shows the first thumbnail of its own children. The
-    tiles get bigger as the children get fewer.
+    shows the child's thumbnail. A child without one follows its first child down, at most 3 levels, and
+    shows the first thumbnail it finds. The tiles get bigger as the children get fewer.
   - An item page takes the same layout as a collection page.
   - Below 900 px the panel goes above the map.
 - The map legend describes a line layer. A collection of lines, such as a road network or a cycle network,

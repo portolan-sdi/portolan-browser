@@ -24,9 +24,10 @@ import { formatCount } from '../../utils/format';
 import { firstSentence } from './CatalogRow.vue';
 
 // A child without a thumbnail of its own shows the first thumbnail found this
-// many levels down, among the first children of each level.
+// many levels down. The search follows the first child of each level only, so
+// one tile loads no more than INHERIT_DEPTH documents.
 export const INHERIT_DEPTH = 3;
-export const INHERIT_WIDTH = 3;
+export const INHERIT_WIDTH = 1;
 
 // The thumbnail of a STAC object, in the shape AuthImage takes.
 function thumbnailOf(stac, crossorigin) {
