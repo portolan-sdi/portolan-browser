@@ -216,18 +216,39 @@ async function openTable(url, signal) {
   return { tableUrl, resolver, metadata };
 }
 
-// Rows in a snapshot, from the snapshot summary. The snapshot is `snapshotId`
-// when the caller reads one, and the table's current snapshot otherwise. Null
-// when the writer left the summary out. A table with deletes may hold fewer rows
-// than this says, so treat it as the table's size and not as an exact count.
+// One count from a snapshot summary, or null when the writer left it out.
+function summaryCount(summary, key) {
+  const value = Number(summary?.[key]);
+  return summary?.[key] != null && Number.isFinite(value) ? value : null;
+}
+
+// The live row count of a snapshot summary: `total-records` minus
+// `total-position-deletes`. A merge-on-read writer hides rows with position
+// deletes and leaves them in `total-records`. An equality delete hides rows by
+// value, and the summary cannot say how many, so `rows` is then `total-records`
+// and `exact` is false. `rows` is null and `exact` false when the writer left
+// `total-records` out.
+function liveRows(summary) {
+  const total = summaryCount(summary, 'total-records');
+  if (total === null) {return { rows: null, exact: false };}
+  if ((summaryCount(summary, 'total-equality-deletes') ?? 0) !== 0) {return { rows: total, exact: false };}
+  // A writer can report more position deletes than records. Clamp, so no
+  // reader shows a negative row count.
+  const positionDeletes = summaryCount(summary, 'total-position-deletes') ?? 0;
+  return { rows: Math.max(0, total - positionDeletes), exact: true };
+}
+
+// Live rows in a snapshot, from the snapshot summary. The snapshot is
+// `snapshotId` when the caller reads one, and the table's current snapshot
+// otherwise. Null when the summary cannot give an exact count (see liveRows).
 function totalRecords(metadata, snapshotId) {
   // icebird parses a snapshot id as a number when it fits in 53 bits and as a
   // BigInt when it does not, and `===` finds no match between the two. Compare
   // the ids as text.
   const wanted = String(snapshotId ?? metadata['current-snapshot-id']);
   const snapshot = metadata.snapshots?.find(s => String(s['snapshot-id']) === wanted);
-  const total = Number(snapshot?.summary?.['total-records']);
-  return Number.isFinite(total) ? total : null;
+  const { rows, exact } = liveRows(snapshot?.summary);
+  return exact ? rows : null;
 }
 
 /**
@@ -496,12 +517,6 @@ export async function loadIcebergRows(url, {
   };
 }
 
-// One count from a snapshot summary, or null when the writer left it out.
-function summaryCount(summary, key) {
-  const value = Number(summary?.[key]);
-  return summary?.[key] != null && Number.isFinite(value) ? value : null;
-}
-
 /**
  * Find a metadata file for each snapshot, for a tool such as DuckDB that reads
  * the table from a metadata file. Returns a map from the snapshot id to
@@ -603,17 +618,12 @@ export function summarizeSnapshots(metadata, url = null) {
   const tags = snapshotTags(metadata);
   const snapshots = (metadata.snapshots ?? []).map((snapshot) => {
     const { summary } = snapshot;
-    const total = summaryCount(summary, 'total-records');
-    const positionDeletes = summaryCount(summary, 'total-position-deletes') ?? 0;
-    const equalityDeletes = summaryCount(summary, 'total-equality-deletes') ?? 0;
     const committed = Number(snapshot['timestamp-ms']);
     return {
       id: String(snapshot['snapshot-id']),
       timestamp: Number.isFinite(committed) ? new Date(committed) : null,
       operation: summary?.operation ?? null,
-      // A writer can report more position deletes than records. Clamp, so the
-      // snapshots table never prints a negative row count.
-      rows: total !== null && equalityDeletes === 0 ? Math.max(0, total - positionDeletes) : total,
+      rows: liveRows(summary).rows,
       files: summaryCount(summary, 'total-data-files'),
       current: currentId !== null && String(snapshot['snapshot-id']) === currentId,
       // The columns of the table at this snapshot, for the query builder.
