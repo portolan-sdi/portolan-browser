@@ -1,56 +1,70 @@
 <template>
   <div :class="{cc: true, [cssStacType]: true, empty: !hasCatalogs && !hasItems}" :key="data.id">
-    <section v-if="isCollection" class="hero-map">
-      <MapView
-        ref="mapView" :stac="data" :showQueries="showQueryOnMap" @query-shown="mapShowsQuery = $event"
-        v-bind="mapData"
-        @changed="dataChanged"
-        @empty="handleEmptyMap" popover
-        hideFootprint
-        @mosaic="hasMosaic = $event"
-        @scene-hover="sceneHover = $event"
-        @scene-click="onSceneFootprintClick"
-      />
-    </section>
-    <b-row>
-      <b-col class="meta">
-        <WidgetHook id="view-catalog-meta-start" />
-        <section class="intro">
-          <h2>{{ $t('description') }}</h2>
-          <DeprecationNotice v-if="showDeprecation" :data="data" />
-          <AnonymizedNotice v-if="data['anon:warning']" :warning="data['anon:warning']" />
-          <ReadMore v-if="data.description" :lines="10" :text="$t('read.more')" :text-less="$t('read.less')">
-            <Description :description="data.description" />
-          </ReadMore>
-          <Keywords v-if="Array.isArray(data.keywords) && data.keywords.length > 0" :keywords="data.keywords" class="mb-3" />
-          <CollectionLink v-if="collectionLink" :link="collectionLink" />
-          <section v-if="isCollection" class="metadata mb-4">
-            <b-row v-if="licenses">
-              <b-col md="4" class="label">{{ $t('catalog.license') }}</b-col>
-              <b-col md="8" class="value"><span v-html="licenses" /></b-col>
-            </b-row>
-            <b-row v-if="temporalExtents">
-              <b-col md="4" class="label">{{ $t('catalog.temporalExtent') }}</b-col>
-              <b-col md="8" class="value"><span v-html="temporalExtents" /></b-col>
-            </b-row>
-          </section>
-          <LinkList v-if="linkPosition === 'left'" :title="$t('additionalResources')" :links="additionalLinks" />
-        </section>
-        <section v-if="hasThumbnails" class="mb-4 thumbnail-section">
-          <div class="thumbnail-header" @click="thumbnailOpen = !thumbnailOpen">
-            <h3 class="mb-0">{{ $t('thumbnails') }}</h3>
-            <BIconChevronDown v-if="!thumbnailOpen" />
-            <BIconChevronUp v-else />
-          </div>
-          <b-collapse v-model="thumbnailOpen">
-            <Thumbnails :thumbnails="thumbnails" class="mt-2" />
-          </b-collapse>
-        </section>
-        <Assets v-if="hasAssets" :assets="assets" :shown="selectedReferences" @show-asset="showAsset" />
-        <Assets v-if="hasItemAssets && !hasItems" :assets="itemAssets" :definition="true" />
-        <div class="data-previews">
+    <SplitLayout v-if="isCollection" :panelLabel="$t('panel.label')" :stageLabel="$t('panel.mapLabel')">
+      <template #panel>
+        <EntityPanel
+          :data="data" :assets="assets" :shown="selectedReferences"
+          :additionalLinks="additionalLinks"
+          :hasItems="hasItems" :hasFileExtras="hasThumbnails || (hasItemAssets && !hasItems)" :collectionLink="collectionLink"
+          :childrenLabel="hasCatalogs ? childrenLabel : null" :initialTab="showFilters && hasItems ? 'items' : 'overview'"
+          @show-asset="showAsset"
+        >
+          <template #start>
+            <WidgetHook id="view-catalog-meta-start" />
+          </template>
+          <template #files-end>
+            <section v-if="hasThumbnails" class="file-thumbnails">
+              <h2>{{ $t('thumbnails') }}</h2>
+              <Thumbnails :thumbnails="thumbnails" />
+            </section>
+            <Assets v-if="hasItemAssets && !hasItems" :assets="itemAssets" :definition="true" />
+          </template>
+          <template #children>
+            <div class="catalogs-container">
+              <WidgetHook id="view-catalog-catalogs-start" />
+              <Catalogs
+                rows :apiSearch="hasApiCollections" :catalogs="catalogs" :hasMore="hasMore"
+                showControls
+                @load-more="loadMoreCollections" @search="searchCollections"
+                :loading="Boolean(loadingCollections) || loadingNextCollectionsPage" :loadingMore="loadingCollections === 'more' || loadingNextCollectionsPage"
+              />
+              <WidgetHook id="view-catalog-catalogs-end" />
+            </div>
+          </template>
+          <template #items>
+            <WidgetHook id="view-catalog-items-start" />
+            <Items
+              :stac="data" :items="items" :api="hasApiItems" allowFilter
+              enforceView="list"
+              showControls :showFilters="showFilters" :apiFilters="filters"
+              :pagination="itemPages" :loading="apiItemsLoading"
+              :count="apiItemsNumberMatched"
+              @paginate="paginateItems" @filter-items="filterItems"
+              @filters-shown="filtersShown"
+            />
+            <Assets v-if="hasItemAssets" :assets="itemAssets" :definition="true" />
+            <WidgetHook id="view-catalog-items-end" />
+          </template>
+          <template #end>
+            <WidgetHook id="view-catalog-meta-end" />
+          </template>
+        </EntityPanel>
+      </template>
+      <template #stage>
+        <MapView
+          ref="mapView" :stac="data" :showQueries="showQueryOnMap" @query-shown="mapShowsQuery = $event"
+          v-bind="mapData"
+          @changed="dataChanged"
+          popover hideFootprint externalStyleControl hoverCard
+          @mosaic="hasMosaic = $event"
+          @scene-hover="sceneHover = $event"
+          @scene-click="onSceneFootprintClick"
+        />
+      </template>
+      <template #drawer>
+        <div v-if="hasAssets" class="data-previews">
           <ParquetViewer
-            v-if="hasAssets" v-model:showOnMap="showQueryOnMap" :showingQuery="mapShowsQuery" :assets="assets"
+            v-model:showOnMap="showQueryOnMap" :showingQuery="mapShowsQuery" :assets="assets"
             :stac="data" :mapApi="sceneMapApi" :hasMosaic="hasMosaic"
             :sceneClick="sceneClick" :sceneHover="sceneHover"
             @zoom-to-bbox="zoomToBbox"
@@ -59,68 +73,105 @@
             @query-failed="restoreMapAfterQuery"
           />
           <IcebergViewer
-            v-if="hasAssets" v-model:showOnMap="showQueryOnMap" :showingQuery="mapShowsQuery" :assets="assets"
+            v-model:showOnMap="showQueryOnMap" :showingQuery="mapShowsQuery" :assets="assets"
             @zoom-to-bbox="zoomToBbox"
             @highlight-bbox="highlightBbox" @page-change="setIcebergView" @query-start="clearMapForQuery" @query-failed="restoreMapAfterQuery"
           />
         </div>
-        <Providers v-if="providers && isCollection" :providers="providers" />
-        <MetadataGroups v-if="isCollection" class="mb-4" :type="data.type" :data="data" :ignoreFields="ignoredMetadataFields" />
-        <LinkList v-if="linkPosition === 'right'" :title="$t('additionalResources')" :links="additionalLinks" />
-        <WidgetHook id="view-catalog-meta-end" />
-      </b-col>
-      <CatalogRail v-if="!isCollection">
-        <CompactLinkList v-if="linkPosition === 'rail'" :title="$t('additionalResources')" :links="additionalLinks" />
-        <Providers v-if="providers" :providers="providers" />
-        <MetadataGroups class="mb-4" :type="data.type" :data="data" :ignoreFields="ignoredMetadataFields" />
-      </CatalogRail>
-      <b-col class="catalogs-container" v-if="hasCatalogs">
-        <WidgetHook id="view-catalog-catalogs-start" />
-        <Catalogs
-          :apiSearch="hasApiCollections" :catalogs="catalogs" :hasMore="hasMore"
-          showControls
-          @load-more="loadMoreCollections" @search="searchCollections"
-          :loading="Boolean(loadingCollections) || loadingNextCollectionsPage" :loadingMore="loadingCollections === 'more' || loadingNextCollectionsPage"
-        />
-        <WidgetHook id="view-catalog-catalogs-end" />
-      </b-col>
-      <b-col class="items-container" v-if="hasItems || hasItemAssets">
-        <WidgetHook id="view-catalog-items-start" />
-        <Items
-          :stac="data" :items="items" :api="hasApiItems" allowFilter
-          showControls :showFilters="showFilters" :apiFilters="filters"
-          :pagination="itemPages" :loading="apiItemsLoading"
-          :count="apiItemsNumberMatched"
-          @paginate="paginateItems" @filter-items="filterItems"
-          @filters-shown="filtersShown"
-        />
-        <Assets v-if="hasItemAssets" :assets="itemAssets" :definition="true" />
-        <WidgetHook id="view-catalog-items-end" />
-      </b-col>
-    </b-row>
+      </template>
+    </SplitLayout>
+
+    <SplitLayout v-else wide :panelLabel="$t('panel.label')" :stageLabel="$t('panel.childrenLabel')">
+      <template #panel>
+        <div class="catalog-panel">
+          <WidgetHook id="view-catalog-meta-start" />
+          <div class="head">
+            <span v-if="logo" class="logo-tile">
+              <AuthImage :src="logo.getAbsoluteUrl()" :alt="logo.title || ''" />
+            </span>
+            <h1 :title="title">{{ title }}</h1>
+            <div v-if="catalogByLine" class="by-line">{{ catalogByLine }}</div>
+          </div>
+          <DeprecationNotice v-if="showDeprecation" :data="data" />
+          <AnonymizedNotice v-if="data['anon:warning']" :warning="data['anon:warning']" />
+          <ReadMore v-if="data.description" :lines="6" :text="$t('read.more')" :text-less="$t('read.less')" class="intro">
+            <Description :description="data.description" />
+          </ReadMore>
+          <Keywords v-if="Array.isArray(data.keywords) && data.keywords.length > 0" :keywords="data.keywords" />
+          <CollectionLink v-if="collectionLink" :link="collectionLink" />
+          <div class="panel-actions">
+            <FavoriteToggle :source="data" labelled />
+            <ResourceLinks :stac="data" />
+          </div>
+
+          <Disclosure :title="$t('panel.moreDetails')" class="details">
+            <Assets v-if="hasAssets" :assets="assets" :shown="selectedReferences" @show-asset="showAsset" />
+            <Providers v-if="providers" :providers="providers" />
+            <MetadataGroups :type="data.type" :data="data" :ignoreFields="ignoredMetadataFields" />
+            <LinkList v-if="additionalLinks.length > 0" :title="$t('additionalResources')" :links="additionalLinks" />
+          </Disclosure>
+          <WidgetHook id="view-catalog-meta-end" />
+        </div>
+      </template>
+      <template #stage>
+        <div class="child-stage">
+          <SegmentedControl
+            v-if="hasCatalogs && (hasItems || hasItemAssets)" v-model="childTab" small
+            class="child-switch" :label="$t('panel.sections')" :options="childOptions"
+          />
+          <div v-if="hasCatalogs" v-show="childTab === 'catalogs'" id="catalog-children" class="catalogs-container">
+            <WidgetHook id="view-catalog-catalogs-start" />
+            <Catalogs
+              tiles
+              :apiSearch="hasApiCollections" :catalogs="catalogs" :hasMore="hasMore"
+              showControls
+              @load-more="loadMoreCollections" @search="searchCollections"
+              :loading="Boolean(loadingCollections) || loadingNextCollectionsPage" :loadingMore="loadingCollections === 'more' || loadingNextCollectionsPage"
+            />
+            <WidgetHook id="view-catalog-catalogs-end" />
+          </div>
+          <div v-if="hasItems || hasItemAssets" v-show="!hasCatalogs || childTab === 'items'" id="catalog-items" class="items-container">
+            <WidgetHook id="view-catalog-items-start" />
+            <Items
+              :stac="data" :items="items" :api="hasApiItems" allowFilter
+              showControls :showFilters="showFilters" :apiFilters="filters"
+              :pagination="itemPages" :loading="apiItemsLoading"
+              :count="apiItemsNumberMatched"
+              @paginate="paginateItems" @filter-items="filterItems"
+              @filters-shown="filtersShown"
+            />
+            <Assets v-if="hasItemAssets" :assets="itemAssets" :definition="true" />
+            <WidgetHook id="view-catalog-items-end" />
+          </div>
+        </div>
+      </template>
+    </SplitLayout>
   </div>
 </template>
 
 <script>
 import { defineComponent, defineAsyncComponent } from 'vue';
 import { mapState, mapGetters } from 'vuex';
-import CatalogRail from '../components/CatalogRail.vue';
+import AuthImage from '../components/AuthImage.vue';
 import Catalogs from '../components/Catalogs.vue';
+import Disclosure from '../components/layout/Disclosure.vue';
+import EntityPanel from '../components/panel/EntityPanel.vue';
+import ResourceLinks from '../components/panel/ResourceLinks.vue';
+import FavoriteToggle from '../components/layout/FavoriteToggle.vue';
+import SegmentedControl from '../components/layout/SegmentedControl.vue';
+import SplitLayout from '../components/layout/SplitLayout.vue';
 import Description from '../components/Description.vue';
 import Items from '../components/Items.vue';
 import ReadMore from "../components/ReadMore.vue";
 import ShowAssetLinkMixin from '../components/ShowAssetLinkMixin';
-import StacFieldsMixin from '../components/StacFieldsMixin';
-import { formatLicense, formatTemporalExtents } from '@radiantearth/stac-fields/formatters';
-import BIconChevronDown from '~icons/bi/chevron-down';
-import BIconChevronUp from '~icons/bi/chevron-up';
 import Utils from '../utils';
 import { hasText, isObject, size } from 'stac-js/src/utils.js';
 import { addSchemaToDocument, createCatalogSchema } from '../schema-org';
 import { ItemCollection } from 'stac-js';
 import DeprecationMixin from '../components/DeprecationMixin.js';
-import { BCollapse } from 'bootstrap-vue-next';
 import { getIgnoredFields } from '../ignored-metadata.js';
+import { getDisplayTitle } from '../models/stac';
+import { byLineParts, byLineText, formatDay } from '../utils/providers';
 import { fetchQueryablesForLink, fetchSortablesForLink } from '../store/utils';
 
 export default defineComponent({
@@ -128,15 +179,13 @@ export default defineComponent({
   components: {
     AnonymizedNotice: defineAsyncComponent(() => import('../components/AnonymizedNotice.vue')),
     Assets: defineAsyncComponent(() => import('../components/Assets.vue')),
-    BCollapse,
-    BIconChevronDown,
-    BIconChevronUp,
-    CatalogRail,
+    AuthImage,
     Catalogs,
     CollectionLink: defineAsyncComponent(() => import('../components/CollectionLink.vue')),
-    CompactLinkList: defineAsyncComponent(() => import('../components/CompactLinkList.vue')),
     DeprecationNotice: defineAsyncComponent(() => import('../components/DeprecationNotice.vue')),
     Description,
+    Disclosure,
+    EntityPanel,
     Items,
     Keywords: defineAsyncComponent(() => import('../components/Keywords.vue')),
     LinkList: defineAsyncComponent(() => import('../components/LinkList.vue')),
@@ -144,13 +193,16 @@ export default defineComponent({
     MetadataGroups: defineAsyncComponent(() => import('../components/MetadataGroups.vue')),
     Providers: defineAsyncComponent(() => import('../components/Providers.vue')),
     ReadMore,
+    FavoriteToggle,
+    ResourceLinks,
+    SegmentedControl,
+    SplitLayout,
     Thumbnails: defineAsyncComponent(() => import('../components/Thumbnails.vue')),
     IcebergViewer: defineAsyncComponent(() => import('../components/IcebergViewer.vue')),
     ParquetViewer: defineAsyncComponent(() => import('../components/ParquetViewer.vue'))
   },
   mixins: [
     ShowAssetLinkMixin,
-    StacFieldsMixin({ formatLicense, formatTemporalExtents }),
     DeprecationMixin
   ],
   data() {
@@ -159,7 +211,8 @@ export default defineComponent({
       showQueryOnMap: false,
       // The map draws a query result now, in place of the tiles.
       mapShowsQuery: false,
-      thumbnailOpen: false,
+      // Collections or items, on a catalog that has both.
+      childTab: 'catalogs',
       // The tile service renders a mosaic of this collection, which the map
       // reports once it has resolved one.
       hasMosaic: false,
@@ -196,8 +249,34 @@ export default defineComponent({
         zoomToBbox: bbox => this.$refs.mapView?.zoomToBbox?.(bbox, 'EPSG:4326'),
       };
     },
-    ...mapState(['data', 'apiCatalogPriority', 'apiItemsLink', 'apiItemsPagination', 'apiItemsNumberMatched', 'nextCollectionsLink', 'stateQueryParameters']),
-    ...mapGetters(['catalogs', 'collectionLink', 'isApiChildrenLoading', 'isCollection', 'items', 'getApiItemsLoading', 'parentLink', 'rootLink']),
+    ...mapState(['data', 'apiCatalogPriority', 'apiItemsLink', 'apiItemsPagination', 'apiItemsNumberMatched', 'nextCollectionsLink', 'stateQueryParameters', 'uiLanguage']),
+    ...mapGetters(['catalogs', 'collectionLink', 'getStac', 'isApiChildrenLoading', 'isCollection', 'items', 'getApiItemsLoading', 'parentLink', 'root', 'rootLink']),
+    ...mapGetters('registry', ['entryForUrl']),
+    title() {
+      return getDisplayTitle(this.data);
+    },
+    logo() {
+      return Utils.getIcon(this.data) || null;
+    },
+    catalogByLine() {
+      const isRoot = this.root && this.root.getAbsoluteUrl?.() === this.data.getAbsoluteUrl?.();
+      const entry = isRoot ? this.entryForUrl(this.data.getAbsoluteUrl()) : null;
+      const parts = byLineParts(this.providers, entry);
+      return byLineText(this.$t, parts, formatDay(this.data.getMetadata?.('updated'), this.uiLanguage));
+    },
+    childrenLabel() {
+      // Children that have not loaded yet count as collections when every
+      // child that has loaded is one.
+      const loaded = this.catalogs.map(c => this.getStac(c)).filter(Boolean);
+      const collections = loaded.length > 0 && loaded.every(c => c.isCollection);
+      return this.$t(collections ? 'panel.tabs.collections' : 'panel.tabs.catalogs');
+    },
+    childOptions() {
+      return [
+        { value: 'catalogs', label: this.childrenLabel, controls: 'catalog-children' },
+        { value: 'items', label: this.$t('panel.tabs.items'), controls: 'catalog-items' }
+      ];
+    },
     ignoredMetadataFields() {
       return getIgnoredFields(this.data, 'CatalogLike');
     },
@@ -210,21 +289,6 @@ export default defineComponent({
     showFilters() {
       return Boolean(this.stateQueryParameters.itemFilterOpen);
     },
-    linkPosition() {
-      if (this.additionalLinks.length === 0) {
-        return null;
-      }
-      // A catalog page shows the links in the side rail.
-      if (!this.isCollection) {
-        return "rail";
-      }
-      if (this.isCollection || !this.hasThumbnails) {
-        return "right";
-      }
-      else {
-        return "left";
-      }
-    },
     apiItemsLoading() {
       return this.getApiItemsLoading(this.data);
     },
@@ -235,12 +299,6 @@ export default defineComponent({
       // Pages may also be loading through other components, e.g. the tree
       return this.isApiChildrenLoading(this.data);
     },
-    licenses() {
-      if (this.data.license) {
-        return this.formatLicense(this.data.license, null, null, this.data);
-      }
-      return null;
-    },
     providers() {
       let providers = [];
       if (Array.isArray(this.data.providers) && this.data.providers.length > 0) {
@@ -250,17 +308,6 @@ export default defineComponent({
         providers = this.data.summaries.providers;
       }
       return providers.length > 0 ? providers : null;
-    },
-    temporalExtents() {
-      if (this.isCollection && this.data.extent.temporal.interval.length > 0) {
-        let extents = this.data.extent.temporal.interval;
-        if (extents.length > 1) {
-          // Remove union temporal extent in favor of more concrete extents
-          extents = extents.slice(1);
-        }
-        return this.formatTemporalExtents(extents);
-      }
-      return null;
     },
     hasItemAssets() {
       return this.itemAssets.length > 0;
@@ -352,7 +399,27 @@ export default defineComponent({
       }
     }
   },
+  created() {
+    this.tab = this.tabIds.map;
+    // The by-line of a root catalog reads its producer from the registry.
+    if (!this.isCollection && this.$router.hasRoute('select')) {
+      this.$store.dispatch('registry/load');
+    }
+  },
   methods: {
+    // The map is the whole stage, and the thumbnails sit in the Files tab.
+    // Showing a thumbnail scrolls to them. Any other asset goes on the map.
+    showAsset(asset) {
+      if (this.isThumbnail(asset)) {
+        const el = this.$el?.querySelector?.('.file-thumbnails');
+        if (el) {
+          el.scrollIntoView({ block: 'nearest' });
+        }
+        return;
+      }
+      this.tab = this.tabIds.map;
+      this.selectedAssets = [asset];
+    },
     filtersShown(show) {
       this.$store.commit('updateState', {type: 'itemFilterOpen', value: show ? 1 : null});
     },
@@ -460,124 +527,109 @@ export default defineComponent({
 </script>
 
 <style lang="scss">
-@import 'bootstrap/scss/mixins';
-@import "../theme/variables.scss";
-@import "../theme/mixins.scss";
-
 #stac-browser .cc {
-  .hero-map {
-    margin: -155px (-$block-gap) $block-gap;
+  .panel-actions {
+    display: flex;
+    flex-wrap: wrap;
+    align-items: center;
+    gap: 6px;
 
-    .map {
-      height: 555px;
-    }
-
-    .maplibregl-ctrl-top-right {
-      top: 150px;
-    }
-
-    // The notice sits at the top left of the map, which the site header
-    // covers in the hero layout. Push it down by the same offset, or the
-    // reason a layer does not draw never reaches the screen.
-    .map-textcontrol {
-      top: 160px;
+    > .favorite-toggle {
+      height: 32px;
     }
   }
 
-  .meta {
-    min-width: 100%;
-    margin-bottom: var(--sb-block-gap);
+  // The children of a catalog fill the stage, and scroll inside it.
+  .child-stage {
+    position: absolute;
+    inset: 0;
+    overflow-y: auto;
+    padding: 24px 28px 32px;
+    display: flex;
+    flex-direction: column;
+    gap: 16px;
+    background: var(--bs-body-bg);
+
+    > .child-switch {
+      align-self: flex-start;
+    }
+
+    @media (max-width: 900px) {
+      position: static;
+      padding: 16px;
+    }
   }
-  &.collection .meta {
-    min-width: 33%;
-    margin-bottom: 0;
-  }
 
-  @include media-breakpoint-up(lg) {
-    &.collection.empty .meta {
-      column-count: 2;
+  // Stacked, the stage of a catalog page grows with its tiles.
+  @media (max-width: 900px) {
+    .split-layout > .stage:has(.child-stage) {
+      height: auto;
+      min-height: 0;
 
-      > section {
-        break-inside: avoid;
-      }
-
-      // A data preview stays in the second column. Multi-column layout balances
-      // its columns by height, so expanding an asset used to push the preview
-      // from under the assets into the other column. A grid pins it. Only a
-      // collection with a preview takes this layout. The others keep the two
-      // balanced columns, because a grid would leave their second column empty.
-      &:has(> .data-previews > section) {
-        column-count: auto;
-        display: grid;
-        grid-template-columns: repeat(2, minmax(0, 1fr));
-        column-gap: 1rem;
-        row-gap: 0;
-        align-items: start;
-
-        > * {
-          grid-column: 1;
-        }
-
-        // Spans more rows than the column holds, so the preview sits beside
-        // all of them. Empty rows are zero tall, and row-gap is 0 to keep them so.
-        > .data-previews {
-          grid-column: 2;
-          grid-row: 1 / span 20;
-        }
+      > .stage-main {
+        overflow: visible;
       }
     }
   }
 
-  @include media-breakpoint-up(xl) {
-    &.catalog .meta {
+  .file-thumbnails h2 {
+    margin: 0 0 6px;
+    font-size: 0.75rem;
+    font-weight: 500;
+    color: var(--pb-ink-3);
+  }
+
+  .data-previews:empty {
+    display: none;
+  }
+
+  .catalog-panel {
+    display: flex;
+    flex-direction: column;
+    gap: 20px;
+    padding: 0 12px;
+
+    > .head {
       display: flex;
-      flex-direction: row;
-      flex-wrap: wrap;
-      gap: 30px;
+      flex-direction: column;
+      gap: 6px;
 
-      > section {
-        flex-basis: 0;
-        flex-grow: 1;
-        max-width: 100%;
-        min-width: 40%;
+      h1 {
+        margin: 0;
+        text-wrap: balance;
       }
     }
-  }
 
-  @include media-breakpoint-down(lg) {
-    > .row {
-      > .meta,
-      > .items-container,
-      > .catalogs-container {
-        min-width: 100%;
-      }
+    .logo-tile {
+      width: 110px;
+      height: 66px;
+      margin-bottom: 14px;
+      display: grid;
+      place-items: center;
+      padding: 8px;
+      background: #fff;
+      border-radius: 10px;
+      box-shadow: inset 0 0 0 1px var(--pb-line-2);
 
-      > .meta {
-        order: 1;
-        margin-bottom: var(--sb-block-gap);
-      }
-      > .items-container {
-        order: 2;
-      }
-      > .catalogs-container {
-        order: 3;
+      img {
+        width: auto;
+        height: auto;
+        max-width: 94px;
+        max-height: 50px;
+        object-fit: contain;
       }
     }
-  }
 
-  .thumbnail-section {
-    .thumbnail-header {
-      @include section-header;
+    .by-line {
+      font-size: 0.8125rem;
+      color: var(--pb-ink-2);
     }
-  }
 
-  .metadata .card-columns {
-    column-count: 1;
-
-    &:not(.count-1) {
-      @include media-breakpoint-up(xxxl) {
-        column-count: 2;
-      }
+    .details .catalogs,
+    .details .assets,
+    .details .providers,
+    .details .metadata {
+      margin-bottom: 0 !important;
     }
   }
 }

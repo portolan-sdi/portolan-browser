@@ -1,42 +1,29 @@
 <template>
-  <section v-if="parquetAssets.length > 0" class="parquet-viewer mb-4">
-    <div class="parquet-header" @click="open = !open">
-      <span class="parquet-header-left">
-        <BIconChevronDown v-if="open" />
-        <BIconChevronRight v-else />
-        <span class="parquet-title">{{ previewTitle }}</span>
-        <b-badge variant="primary" class="parquet-file-badge">{{ selectedAssetTitle }}</b-badge>
-      </span>
-      <span class="parquet-header-right">
-        <select
-          v-if="parquetAssets.length > 1"
-          v-model="selectedAssetKey"
-          class="form-select form-select-sm parquet-asset-select"
-          @click.stop
-        >
-          <option v-for="asset in parquetAssets" :key="asset.getKey()" :value="asset.getKey()">
-            {{ asset.title || asset.getKey() }}
-          </option>
-        </select>
-        <span v-if="rowInfo" class="parquet-meta-info">{{ rowInfo }}</span>
-      </span>
-    </div>
-    <b-collapse v-model="open">
-      <div v-if="queryColumns.length > 0 || sceneSearchable" class="parquet-toolbar">
-        <button
-          v-if="queryColumns.length > 0"
-          type="button"
-          class="btn btn-sm parquet-query-toggle"
-          :class="queryOpen ? 'btn-primary' : 'btn-outline-primary'"
-          :aria-expanded="queryOpen ? 'true' : 'false'"
-          aria-controls="parquet-query-panel"
-          :title="$t('query.toggle')"
-          @click="openQuery"
-        >
-          <BIconSearch />
-          <span class="ms-1">{{ $t('query.button') }}</span>
-          <b-badge v-if="appliedConditions.length > 0" variant="light" class="ms-1 parquet-query-count">{{ appliedConditions.length }}</b-badge>
-        </button>
+  <section v-if="parquetAssets.length > 0" class="parquet-viewer table-drawer" :class="{ shut: !open }">
+    <div class="parquet-header drawer-bar">
+      <button
+        type="button" class="icon-btn drawer-fold" :aria-expanded="open ? 'true' : 'false'"
+        aria-controls="parquet-drawer-body" :title="open ? $t('parquet.hideTable') : $t('parquet.showTable')"
+        @click="open = !open"
+      >
+        <BIconChevronDown class="chev" :class="{ shut: !open }" aria-hidden="true" />
+      </button>
+      <span class="parquet-title">{{ previewTitle }}</span>
+      <span v-if="rowInfo" class="parquet-meta-info">{{ rowInfo }}</span>
+      <select
+        v-if="parquetAssets.length > 1"
+        :value="selectedAsset?.getKey()"
+        class="form-select form-select-sm parquet-asset-select"
+        :aria-label="$t('parquet.chooseFile')"
+        @change="selectedAssetKey = $event.target.value"
+      >
+        <option v-for="asset in parquetAssets" :key="asset.getKey()" :value="asset.getKey()">
+          {{ asset.title || asset.getKey() }}
+        </option>
+      </select>
+      <span class="grow" />
+      <div v-if="queryColumns.length > 0 || sceneSearchable || assets.length > 0" class="parquet-toolbar">
+        <ShowOnMapToggle :modelValue="showOnMap" :showingQuery="showingQuery" :assets="assets" @update:model-value="$emit('update:showOnMap', $event)" />
         <!-- Scene mode. A collection of imagery that publishes the mirror of
              its items is searched for scenes rather than for rows: the reader
              is after pictures of a place and a time, not a table. -->
@@ -53,8 +40,23 @@
           <BIconImages />
           <span class="ms-1">{{ $t('sceneSearch.button') }}</span>
         </button>
-        <ShowOnMapToggle :modelValue="showOnMap" :showingQuery="showingQuery" :assets="assets" @update:model-value="$emit('update:showOnMap', $event)" />
+        <button
+          v-if="queryColumns.length > 0"
+          type="button"
+          class="btn btn-sm parquet-query-toggle"
+          :class="queryOpen ? 'btn-primary' : 'btn-outline-primary'"
+          :aria-expanded="queryOpen ? 'true' : 'false'"
+          aria-controls="parquet-query-panel"
+          :title="$t('query.toggle')"
+          @click="openQuery"
+        >
+          <BIconSearch />
+          <span class="ms-1">{{ $t('query.button') }}</span>
+          <span v-if="appliedConditions.length > 0" class="ms-1 parquet-query-count">{{ appliedConditions.length }}</span>
+        </button>
       </div>
+    </div>
+    <b-collapse id="parquet-drawer-body" v-model="open" class="drawer-body">
       <div v-if="sceneOpen && sceneSearchable" id="parquet-scene-panel" class="parquet-query">
         <SceneSearch
           :stac="stac" :mapApi="mapApi" :hasMosaic="hasMosaic"
@@ -102,9 +104,8 @@
 
 <script>
 import { defineAsyncComponent } from 'vue';
-import { BCollapse, BBadge } from 'bootstrap-vue-next';
+import { BCollapse } from 'bootstrap-vue-next';
 import BIconChevronDown from '~icons/bi/chevron-down';
-import BIconChevronRight from '~icons/bi/chevron-right';
 import BIconSearch from '~icons/bi/search';
 import BIconImages from '~icons/bi/images';
 import {
@@ -153,9 +154,7 @@ export default {
   name: 'ParquetViewer',
   components: {
     BCollapse,
-    BBadge,
     BIconChevronDown,
-    BIconChevronRight,
     BIconImages,
     BIconSearch,
     QueryBuilder,
@@ -660,88 +659,36 @@ export default {
 </script>
 
 <style lang="scss">
-@import "../theme/variables.scss";
-@import "../theme/mixins.scss";
-
-.parquet-viewer {
-  border-radius: $border-radius;
-}
-
-.parquet-header {
-  @include section-header(".parquet-title");
-  gap: 0.5rem;
-}
-
-.parquet-header-left {
-  display: flex;
-  align-items: center;
-  gap: 0.5rem;
-
-  svg {
-    color: $secondary;
-    flex-shrink: 0;
-  }
-}
-
-.parquet-file-badge {
-  font-size: 0.75rem;
-  font-weight: 500;
-}
-
-.parquet-header-right {
-  display: flex;
-  align-items: center;
-  gap: 0.5rem;
-}
-
+// The drawer bar and body are styled in theme/custom.scss, shared with the
+// Iceberg viewer.
 .parquet-asset-select {
   max-width: 180px;
-  font-size: 0.8rem;
-}
-
-.parquet-meta-info {
-  font-size: 0.8rem;
-  color: $secondary;
-  white-space: nowrap;
 }
 
 .parquet-loading {
   display: flex;
   align-items: center;
   padding: 1rem;
-  color: $secondary;
-  font-size: 0.9rem;
+  color: var(--pb-ink-2);
+  font-size: 0.8125rem;
 }
 
 .parquet-error {
-  font-size: 0.9rem;
-}
-
-.parquet-toolbar {
-  display: flex;
-  align-items: center;
-  gap: 0.5rem;
-  padding: 0.5rem 0.75rem;
-
-  .parquet-query-toggle {
-    display: inline-flex;
-    align-items: center;
-    white-space: nowrap;
-  }
+  font-size: 0.8125rem;
 }
 
 .parquet-query {
-  margin: 0 0.75rem 0.5rem;
-  padding: 0.75rem;
-  border: 1px solid rgba(0, 0, 0, 0.1);
-  border-radius: $border-radius;
+  margin: 0 12px 8px;
+  padding: 12px;
+  background: var(--pb-raised);
+  border: 1px solid var(--pb-line-2);
+  border-radius: 11px;
 }
 
 .parquet-partition-note {
   margin: 0;
   padding: 0.5rem 0.75rem;
-  font-size: 0.8rem;
-  color: $secondary;
+  font-size: 0.8125rem;
+  color: var(--pb-ink-2);
 }
-
 </style>

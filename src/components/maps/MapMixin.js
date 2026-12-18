@@ -41,11 +41,22 @@ export default {
     async createMap(element, stac, onfocusOnly = false) {
       this.basemaps = configureBasemap(stac);
 
+      // The map opens on the extent of the STAC object, so it does not show
+      // the world for the moment before the layer fits the view. An extent of
+      // 300 degrees of longitude or more keeps the world view, as isGlobalBbox
+      // in StacMapLayer.js decides, and fit() moves it in later.
+      let bbox = typeof stac?.getBoundingBox === 'function' ? stac.getBoundingBox() : null;
+      if (Array.isArray(bbox) && bbox.length === 6) {
+        bbox = [bbox[0], bbox[1], bbox[3], bbox[4]];
+      }
+      const start = Array.isArray(bbox) && bbox.length === 4 && bbox.every(Number.isFinite) && Math.abs(bbox[2] - bbox[0]) < 300
+        ? { bounds: [[bbox[0], bbox[1]], [bbox[2], bbox[3]]], fitBoundsOptions: { padding: { top: 50, bottom: 50, left: 50, right: 60 }, maxZoom: 16 } }
+        : { center: [0, 0], zoom: 1 };
+
       this.map = markRaw(new maplibregl.Map({
         container: element,
         style: { version: 8, sources: {}, layers: [] },
-        center: [0, 0],
-        zoom: 1,
+        ...start,
         attributionControl: false,
         interactive: !onfocusOnly,
         maxTileCacheSize: 300,

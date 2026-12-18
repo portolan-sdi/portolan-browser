@@ -2,16 +2,33 @@
   <div class="map-container" :class="{ expanded: isExpanded }">
     <div ref="map" class="map" :id="mapId" tabindex="0" role="region" :aria-label="$t('map')">
       <LayerControl
+        v-if="!externalStyleControl"
         :map="map" :basemaps="basemaps" :activeBasemapIndex="activeBasemapIndex" :stacLayer="stacLayer"
         @switch-basemap="switchBasemap" @zoom-to-layer="zoomToLayer"
       />
-      <TerrainControl :is3D="is3D" @toggle="toggle3D" />
       <StylePicker
+        v-if="!externalStyleControl"
         :styles="availableStyles"
         :activeIndex="activeStyleIndex"
         :legend="activeLegend"
         @change="applyStyleAtIndex"
       />
+      <!-- With the style chosen beside the map, one card holds the style
+           picker, the legend, and the base map and layers. -->
+      <MapLegend
+        v-if="externalStyleControl && map"
+        :title="activeStyleTitle" :legend="activeLegend"
+        :styles="availableStyles" :activeIndex="activeStyleIndex" @select-style="applyStyleAtIndex"
+      >
+        <template #layers>
+          <LayerControl
+            embedded
+            :map="map" :basemaps="basemaps" :activeBasemapIndex="activeBasemapIndex" :stacLayer="stacLayer"
+            @switch-basemap="switchBasemap" @zoom-to-layer="zoomToLayer"
+          />
+        </template>
+      </MapLegend>
+      <MapHoverCard v-if="hoverCard" :map="map" :stacLayer="stacLayer" />
       <TextControl v-if="empty" :text="$t('mapping.nodata')" />
       <TextControl v-else-if="!hasBasemap" :text="$t('mapping.nobasemap')" />
       <TextControl v-else-if="vectorNoticeText" :text="vectorNoticeText" />
@@ -39,7 +56,6 @@ import { defineAsyncComponent, markRaw } from 'vue';
 import MapMixin from './maps/MapMixin.js';
 import LayerControl from './maps/LayerControl.vue';
 import TextControl from './maps/TextControl.vue';
-import TerrainControl from './maps/TerrainControl.vue';
 import StylePicker from './maps/StylePicker.vue';
 import StacMapLayer from './maps/StacMapLayer.js';
 import { resolveStyles, loadStyleJson, extractLegend, extractStyleFields } from '../utils/portolanStyles.js';
@@ -71,8 +87,9 @@ export default {
     Catalogs: defineAsyncComponent(() => import('../components/Catalogs.vue')),
     Items: defineAsyncComponent(() => import('../components/Items.vue')),
     LayerControl,
+    MapHoverCard: defineAsyncComponent(() => import('./maps/MapHoverCard.vue')),
+    MapLegend: defineAsyncComponent(() => import('./maps/MapLegend.vue')),
     TextControl,
-    TerrainControl,
     StylePicker,
   },
   mixins: [
@@ -109,6 +126,17 @@ export default {
     showQueries: {
       type: Boolean,
       default: true
+    },
+    // The style picker, the legend, and the base map and layers go in one card
+    // on the map, in place of the style picker and the layer button.
+    externalStyleControl: {
+      type: Boolean,
+      default: false
+    },
+    // Show a small card with the attributes of the feature under the pointer.
+    hoverCard: {
+      type: Boolean,
+      default: false
     }
   },
   emits: ['empty', 'changed', 'query-shown', 'mosaic', 'scene-hover', 'scene-click'],
@@ -129,6 +157,9 @@ export default {
     };
   },
   computed: {
+    activeStyleTitle() {
+      return this.availableStyles[this.activeStyleIndex]?.title || '';
+    },
     container() {
       if (this.isFullScreen) {
         return '#' + this.mapId;
@@ -267,6 +298,9 @@ export default {
     },
   },
   watch: {
+    is3D() {
+      this._updateTerrainButton();
+    },
     async showQueries(show) {
       if (!this.stacLayer) {return;}
       await this.stacLayer.setShowQueries?.(show);
@@ -742,6 +776,23 @@ export default {
         onAdd() {
           const container = document.createElement('div');
           container.className = 'maplibregl-ctrl maplibregl-ctrl-group';
+          // 3D, fit and expand sit with zoom, so the map has one group of view
+          // controls and nothing at its top left.
+          const terrainBtn = document.createElement('button');
+          terrainBtn.type = 'button';
+          terrainBtn.className = 'map-terrain-button';
+          terrainBtn.addEventListener('click', () => vm.toggle3D());
+          container.appendChild(terrainBtn);
+          vm._terrainBtn = terrainBtn;
+          vm._updateTerrainButton();
+          const fitBtn = document.createElement('button');
+          fitBtn.type = 'button';
+          fitBtn.className = 'map-fit-button';
+          fitBtn.title = vm.$t('mapping.fit');
+          fitBtn.setAttribute('aria-label', vm.$t('mapping.fit'));
+          fitBtn.innerHTML = '<svg viewBox="0 0 14 14" width="14" height="14" fill="none" stroke="currentColor" stroke-width="1.4" stroke-linecap="round" stroke-linejoin="round" aria-hidden="true"><path d="M2 5V2h3M12 5V2H9M2 9v3h3M12 9v3H9"/></svg>';
+          fitBtn.addEventListener('click', () => vm.fit());
+          container.appendChild(fitBtn);
           const btn = document.createElement('button');
           btn.type = 'button';
           btn.title = 'Expand map';
@@ -756,6 +807,17 @@ export default {
         onRemove() {}
       };
       this.map.addControl(ctrl, 'top-right');
+    },
+
+    // The 3D button names what a click does: 3D in 2D, and 2D in 3D.
+    _updateTerrainButton() {
+      const btn = this._terrainBtn;
+      if (!btn) {return;}
+      const label = this.is3D ? this.$t('mapping.terrain.disable') : this.$t('mapping.terrain.enable');
+      btn.textContent = this.is3D ? '2D' : '3D';
+      btn.title = label;
+      btn.setAttribute('aria-label', label);
+      btn.setAttribute('aria-pressed', this.is3D ? 'true' : 'false');
     },
 
     toggleExpand(btn) {

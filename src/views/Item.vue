@@ -1,111 +1,89 @@
 <template>
   <div class="item" :key="data.id">
-    <section class="hero-map">
-      <b-card no-body class="maps-preview">
-        <!-- eslint-disable-next-line vue/no-unused-refs -- read by ShowAssetLinkMixin.showAsset() -->
-        <b-tabs v-model="tab" ref="tabs" card pills vertical end>
-          <b-tab :title="$t('map')" :id="tabIds.map" no-body>
-            <MapView
-              ref="mapView" :stac="data" :showQueries="showQueryOnMap" @query-shown="mapShowsQuery = $event"
-              :assets="selectedAssets"
-              @changed="dataChanged" @empty="handleEmptyMap"
-            />
-          </b-tab>
-          <b-tab v-if="hasThumbnails" :id="tabIds.thumbnails" :title="$t('thumbnails')" no-body>
-            <Thumbnails :thumbnails="thumbnails" />
-          </b-tab>
-        </b-tabs>
-      </b-card>
-    </section>
-    <b-row>
-      <b-col class="left">
-        <WidgetHook id="view-item-primary-start" />
-        <Assets v-if="hasAssets" :assets="assets" :shown="selectedReferences" @show-asset="showAsset" autoExpand />
-        <ParquetViewer
-          v-if="hasAssets" v-model:showOnMap="showQueryOnMap" :showingQuery="mapShowsQuery" :assets="assets"
-          @zoom-to-bbox="zoomToBbox"
-          @highlight-bbox="highlightBbox"
-          @query-change="setParquetQuery" @query-start="clearMapForQuery"
-          @query-failed="restoreMapAfterQuery"
+    <SplitLayout :panelLabel="$t('panel.label')" :stageLabel="$t('panel.mapLabel')">
+      <template #panel>
+        <EntityPanel
+          :data="data" :assets="assets" :shown="selectedReferences" :hasFileExtras="hasThumbnails"
+          :additionalLinks="additionalLinks" :collectionLink="collectionLink"
+          @show-asset="showAsset"
+        >
+          <template #overview-start>
+            <WidgetHook id="view-item-secondary-start" />
+          </template>
+          <template #overview-end>
+            <WidgetHook id="view-item-secondary-end" />
+          </template>
+          <template #files-start>
+            <WidgetHook id="view-item-primary-start" />
+          </template>
+          <template #files-end>
+            <section v-if="hasThumbnails" class="file-thumbnails">
+              <h2>{{ $t('thumbnails') }}</h2>
+              <Thumbnails :thumbnails="thumbnails" />
+            </section>
+            <WidgetHook id="view-item-primary-end" />
+          </template>
+        </EntityPanel>
+      </template>
+      <template #stage>
+        <MapView
+          ref="mapView" :stac="data" :showQueries="showQueryOnMap" @query-shown="mapShowsQuery = $event"
+          :assets="selectedAssets" externalStyleControl hoverCard
+          @changed="dataChanged"
         />
-        <IcebergViewer
-          v-if="hasAssets" v-model:showOnMap="showQueryOnMap" :showingQuery="mapShowsQuery" :assets="assets"
-          @zoom-to-bbox="zoomToBbox"
-          @highlight-bbox="highlightBbox" @page-change="setIcebergView" @query-start="clearMapForQuery" @query-failed="restoreMapAfterQuery"
-        />
-        <LinkList v-if="additionalLinks.length > 0" :title="$t('additionalResources')" :links="additionalLinks" />
-        <WidgetHook id="view-item-primary-end" />
-      </b-col>
-      <b-col class="right">
-        <WidgetHook id="view-item-secondary-start" />
-        <section class="intro">
-          <h2 v-if="data.properties.description">{{ $t('description') }}</h2>
-          <DeprecationNotice v-if="showDeprecation" :data="data" />
-          <AnonymizedNotice v-if="data.properties['anon:warning']" :warning="data.properties['anon:warning']" />
-          <ReadMore v-if="data.properties.description" :lines="10" :text="$t('read.more')" :text-less="$t('read.less')">
-            <Description :description="data.properties.description" />
-          </ReadMore>
-          <Keywords v-if="Array.isArray(data.properties.keywords) && data.properties.keywords.length > 0" :keywords="data.properties.keywords" class="mb-3" />
-        </section>
-        <CollectionLink v-if="collectionLink" :link="collectionLink" />
-        <Providers v-if="data.properties.providers" :providers="data.properties.providers" />
-        <MetadataGroups :data="data" type="Item" :ignoreFields="ignoredMetadataFields" />
-        <WidgetHook id="view-item-secondary-end" />
-      </b-col>
-    </b-row>
+      </template>
+      <template #drawer>
+        <div v-if="hasAssets" class="data-previews">
+          <ParquetViewer
+            v-model:showOnMap="showQueryOnMap" :showingQuery="mapShowsQuery" :assets="assets"
+            @zoom-to-bbox="zoomToBbox"
+            @highlight-bbox="highlightBbox"
+            @query-change="setParquetQuery" @query-start="clearMapForQuery"
+            @query-failed="restoreMapAfterQuery"
+          />
+          <IcebergViewer
+            v-model:showOnMap="showQueryOnMap" :showingQuery="mapShowsQuery" :assets="assets"
+            @zoom-to-bbox="zoomToBbox"
+            @highlight-bbox="highlightBbox" @page-change="setIcebergView" @query-start="clearMapForQuery" @query-failed="restoreMapAfterQuery"
+          />
+        </div>
+      </template>
+    </SplitLayout>
   </div>
 </template>
 
 <script>
 import { defineComponent, defineAsyncComponent } from 'vue';
 import { mapState, mapGetters } from 'vuex';
-import { BTab, BTabs, BCard } from 'bootstrap-vue-next';
-import Description from '../components/Description.vue';
-import ReadMore from "../components/ReadMore.vue";
+import EntityPanel from '../components/panel/EntityPanel.vue';
+import SplitLayout from '../components/layout/SplitLayout.vue';
 import ShowAssetLinkMixin from '../components/ShowAssetLinkMixin';
-import DeprecationMixin from '../components/DeprecationMixin';
 import { addSchemaToDocument, createItemSchema } from '../schema-org';
-import { getIgnoredFields } from '../ignored-metadata.js';
 
 export default defineComponent({
   name: "Item",
   components: {
-    BTab,
-    BTabs,
-    BCard,
-    AnonymizedNotice: defineAsyncComponent(() => import('../components/AnonymizedNotice.vue')),
-    Assets: defineAsyncComponent(() => import('../components/Assets.vue')),
-    CollectionLink: defineAsyncComponent(() => import('../components/CollectionLink.vue')),
-    Description,
-    DeprecationNotice: defineAsyncComponent(() => import('../components/DeprecationNotice.vue')),
-    Keywords: defineAsyncComponent(() => import('../components/Keywords.vue')),
-    LinkList: defineAsyncComponent(() => import('../components/LinkList.vue')),
+    EntityPanel,
     MapView: defineAsyncComponent(() => import('../components/MapView.vue')),
-    MetadataGroups: defineAsyncComponent(() => import('../components/MetadataGroups.vue')),
-    Providers: defineAsyncComponent(() => import('../components/Providers.vue')),
-    ReadMore,
+    SplitLayout,
     Thumbnails: defineAsyncComponent(() => import('../components/Thumbnails.vue')),
     IcebergViewer: defineAsyncComponent(() => import('../components/IcebergViewer.vue')),
     ParquetViewer: defineAsyncComponent(() => import('../components/ParquetViewer.vue'))
   },
   mixins: [
-    ShowAssetLinkMixin,
-    DeprecationMixin
+    ShowAssetLinkMixin
   ],
   data() {
     return {
       // The "Show on map" box of the data previews, which both previews share.
       showQueryOnMap: false,
       // The map draws a query result now, in place of the tiles.
-      mapShowsQuery: false,
+      mapShowsQuery: false
     };
   },
   computed: {
     ...mapState(['data']),
-    ...mapGetters(['collectionLink', 'parentLink']),
-    ignoredMetadataFields() {
-      return getIgnoredFields(this.data);
-    }
+    ...mapGetters(['collectionLink', 'parentLink'])
   },
   watch: {
     data: {
@@ -120,7 +98,23 @@ export default defineComponent({
       }
     }
   },
+  created() {
+    this.tab = this.tabIds.map;
+  },
   methods: {
+    // The map is the whole stage, and the thumbnails sit in the Files tab.
+    // Showing a thumbnail scrolls to them. Any other asset goes on the map.
+    showAsset(asset) {
+      if (this.isThumbnail(asset)) {
+        const el = this.$el?.querySelector?.('.file-thumbnails');
+        if (el) {
+          el.scrollIntoView({ block: 'nearest' });
+        }
+        return;
+      }
+      this.tab = this.tabIds.map;
+      this.selectedAssets = [asset];
+    },
     zoomToBbox({ bbox, crs, crsDefinition }) {
       if (this.$refs.mapView?.zoomToBbox) {
         this.$refs.mapView.zoomToBbox(bbox, crs, crsDefinition);
@@ -152,53 +146,10 @@ export default defineComponent({
 </script>
 
 <style lang="scss">
-@import 'bootstrap/scss/mixins';
-@import "../theme/variables.scss";
-
-#stac-browser .item {
-  .hero-map {
-    margin: -155px (-$block-gap) $block-gap;
-
-    .map {
-      height: 555px;
-    }
-
-    .maplibregl-ctrl-top-right {
-      top: 150px;
-    }
-
-    // The notice sits at the top left of the map, which the site header
-    // covers in the hero layout. Push it down by the same offset, or the
-    // reason a layer does not draw never reaches the screen.
-    .map-textcontrol {
-      top: 160px;
-    }
-
-    // The hero map is pulled up underneath the site header (z-index 10),
-    // which would otherwise cover the map/thumbnails tab pills and block
-    // clicks on them. Push the pills below the header, mirroring the
-    // offset applied to the MapLibre controls above.
-    .tabs .card-header {
-      padding-top: 150px;
-    }
-  }
-
-  .left, .right {
-    max-width: 50%;
-    @include media-breakpoint-down(md) {
-      max-width: 100%;
-      min-width: 100%;
-    }
-  }
-
-  .metadata .card-columns {
-    column-count: 1;
-
-    &:not(.count-1) {
-      @include media-breakpoint-up(xxxl) {
-        column-count: 2;
-      }
-    }
-  }
+#stac-browser .item .file-thumbnails h2 {
+  margin: 0 0 6px;
+  font-size: 0.75rem;
+  font-weight: 500;
+  color: var(--pb-ink-3);
 }
 </style>
