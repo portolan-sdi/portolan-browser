@@ -2953,7 +2953,7 @@ export default class StacMapLayer {
     this._zarrZoomNoticeShown = true;
   }
 
-  fit(padding = { top: 160, bottom: 50, left: 50, right: 50 }) {
+  fit(padding = { top: 50, bottom: 50, left: 50, right: 60 }) {
     if (!this.stac || !this.map) {return;}
     const bbox = this.stac.getBoundingBox();
     if (!bbox || bbox.length < 4) {return;}
@@ -2962,7 +2962,7 @@ export default class StacMapLayer {
 
   // Move the map to show the bbox [west, south, east, north]. With `overview`,
   // a bbox that spans the world starts 2 zoom levels in.
-  _fitBbox(bbox, padding = { top: 160, bottom: 50, left: 50, right: 50 }, { overview = true } = {}) {
+  _fitBbox(bbox, padding = { top: 50, bottom: 50, left: 50, right: 60 }, { overview = true } = {}) {
     if (!this.map || typeof this.map.fitBounds !== 'function') {return;}
     const bounds = [[bbox[0], bbox[1]], [bbox[2], bbox[3]]];
 
@@ -3001,6 +3001,15 @@ export default class StacMapLayer {
     return [STAC_FILL_LAYER, STAC_LINE_LAYER].filter(id =>
       this.layerIds.includes(id)
     );
+  }
+
+  // The layers that draw the data itself, from a style or the default
+  // layers: what a pointer over the map can point at. Footprints and
+  // children are left out.
+  getDataLayerIds() {
+    const skip = new Set([...this.getFootprintLayerIds(), ...this.getChildrenLayerIds()]);
+    return [...new Set([...this._glStyleLayerIds, ...this._overlayLayerIds])]
+      .filter(id => !skip.has(id) && this.map?.getLayer?.(id));
   }
 
   getAllOverlayLayerIds() {

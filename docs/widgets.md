@@ -178,10 +178,13 @@ Each hook has an ID like `view-catalog-meta-start` that you use as the key in
 
 ### StacBrowser.vue
 
-- `footer-start`
 - `root-before-content`
 - `root-end`
 - `root-start`
+
+### components/layout/MoreMenu.vue
+
+- `footer-start`
 
 ### views/ApiSearch.vue
 

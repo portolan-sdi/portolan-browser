@@ -18,7 +18,7 @@
 import { test, expect } from './fixtures.js';
 import API from '../fixtures/instances/api.js';
 import { getSearchState } from '../helpers/store.js';
-import { waitForBrowserReady } from './helpers.js';
+import { openBrowseTree, openPanelTab, openSearch, waitForBrowserReady } from './helpers.js';
 
 const addFreeTextTerm = async (page, term) => {
   const freeTextGroup = page.locator('.filter-freetext').first();
@@ -45,7 +45,7 @@ const addItemIdTerm = async (page, term) => {
 const goToSearch = async (page, browserPath) => {
   await page.goto(browserPath);
   await waitForBrowserReady(page);
-  await page.getByRole('button', { name: /^search$/i }).click();
+  await openSearch(page);
   await waitForBrowserReady(page);
 };
 
@@ -60,6 +60,8 @@ const navigateIntoCollection = async (page, title) => {
   await expect(link).toBeVisible();
   await link.click();
   await waitForBrowserReady(page);
+  // The item list and its filters are in the Items tab of the panel.
+  await openPanelTab(page, 'Items');
 };
 
 // Add a CQL filter row for the "Identifier" queryable in the visible filter form
@@ -278,7 +280,7 @@ test.describe('Search filter carry-over workflows', () => {
     });
 
     await test.step('Browse into a collection', async () => {
-      await page.getByRole('button', { name: /^browse$/i }).click();
+      await openBrowseTree(page);
       await waitForBrowserReady(page);
       await navigateIntoCollection(page, 'Alpha Collection');
     });
@@ -315,7 +317,7 @@ test.describe('Search filter carry-over workflows', () => {
     });
 
     await test.step('Navigate to another collection — the own search is preserved', async () => {
-      await page.getByRole('button', { name: /^browse$/i }).click();
+      await openBrowseTree(page);
       await waitForBrowserReady(page);
       await navigateIntoCollection(page, 'Beta Collection');
 
@@ -387,7 +389,7 @@ test.describe('Search filter carry-over workflows', () => {
 
     await test.step('Navigate into a collection — nothing is carried over', async () => {
       // The results pane is empty after the reset, navigate via the catalog
-      await page.getByRole('button', { name: /^browse$/i }).click();
+      await openBrowseTree(page);
       await waitForBrowserReady(page);
       await navigateIntoCollection(page, 'Alpha Collection');
       await expect(page.getByRole('button', { name: /show filters/i })).toBeVisible();

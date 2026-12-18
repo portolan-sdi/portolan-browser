@@ -488,21 +488,83 @@ export async function waitForSearchPost(page) {
 }
 
 /**
-* Click the Source toolbar button and wait for the panel to appear.
+* Open the More menu of the bar and return the menu locator.
+*
+* @param {import('@playwright/test').Page} page
+* @returns {Promise<import('@playwright/test').Locator>} menu – Locator for the open menu
+*/
+export async function openMoreMenu(page) {
+  await page.getByRole('button', { name: 'More', exact: true }).click();
+  const menu = page.locator('.more-menu-list');
+  await expect(menu).toBeVisible();
+  return menu;
+}
+
+/**
+* Open "View source and validation" from the More menu and wait for the panel.
 * Returns the panel locator so callers can run further assertions on it.
-* 
+*
 * @param {import('@playwright/test').Page} page
 * @returns {import('@playwright/test').Locator} sourcePanel – Locator for the source panel element
 */
 export async function openSourcePanel(page) {
-  const sourceButton = page.getByRole('button', { name: /source/i });
-  await expect(sourceButton).toBeVisible();
-  await sourceButton.click();
-  
-  // The source panel/popover should appear after the click.
+  const menu = await openMoreMenu(page);
+  await menu.getByRole('menuitem', { name: /source/i }).click();
+
+  // The source panel is a modal that keeps the id of the popover it replaced.
   const sourcePanel = page.locator('#popover-link');
   await expect(sourcePanel).toBeVisible();
   return sourcePanel;
+}
+
+/**
+* Open the browse tree from the More menu and return the sidebar locator.
+*
+* @param {import('@playwright/test').Page} page
+* @returns {Promise<import('@playwright/test').Locator>} sidebar
+*/
+// The Search page is an entry of the More menu. Returns the menu entry, which
+// is a link to the search page.
+export async function searchMenuItem(page) {
+  const menu = await openMoreMenu(page);
+  return menu.getByRole('menuitem', { name: 'Search', exact: true });
+}
+
+export async function openSearch(page) {
+  await (await searchMenuItem(page)).click();
+  await expect(page.locator('.more-menu-list')).toBeHidden();
+}
+
+// The children of a collection are in a tab labelled "Collections" or
+// "Catalogs", by what the children are.
+export async function openChildrenTab(page) {
+  const tab = page.locator('.panel-tabs .seg-children');
+  await tab.click();
+  await expect(tab).toHaveAttribute('aria-selected', 'true');
+  return tab;
+}
+
+export async function openBrowseTree(page) {
+  const menu = await openMoreMenu(page);
+  await menu.getByRole('menuitem', { name: 'Browse' }).click();
+  const sidebar = page.locator('#sidebar');
+  await expect(sidebar).toBeVisible();
+  return sidebar;
+}
+
+/**
+* Select a tab of the side panel of a collection or an item page, such as
+* Overview, Columns, Files or Items.
+*
+* @param {import('@playwright/test').Page} page
+* @param {string} name – The label of the tab, without its count
+* @returns {Promise<import('@playwright/test').Locator>} tab
+*/
+export async function openPanelTab(page, name) {
+  const tab = page.locator('.panel-tabs').getByRole('tab', { name: new RegExp(`^${name}`) });
+  await tab.click();
+  await expect(tab).toHaveAttribute('aria-selected', 'true');
+  return tab;
 }
 
 // ─── Example Code Modal Helpers ──────────────────────────────────────────────

@@ -36,7 +36,20 @@
       "portolan_registry:feature_count": 1000,
       "portolan_registry:asset_count": 10,
       "portolan_registry:counts_partial": false,
-      "portolan_registry:stac_valid": true
+      "portolan_registry:stac_valid": true,
+      "portolan_registry:kind": "official",
+      "portolan_registry:producers": [
+        {
+          "name": "Alpha Space Agency",
+          "url": "https://alpha.example/"
+        }
+      ],
+      "portolan_registry:host": {
+        "name": "Source Cooperative",
+        "url": "https://source.coop/"
+      },
+      "portolan_registry:total_size_bytes": 84938497,
+      "portolan_registry:updated": "2026-08-10T12:00:00Z"
     },
     {
       "rel": "child",
@@ -76,7 +89,30 @@
       "portolan_registry:feature_count": 3000,
       "portolan_registry:asset_count": 12,
       "portolan_registry:counts_partial": false,
-      "portolan_registry:stac_valid": true
+      "portolan_registry:stac_valid": true,
+      "portolan_registry:kind": "mirror",
+      "portolan_registry:producers": [
+        {
+          "name": "Climate Office"
+        },
+        {
+          "name": "Weather Service"
+        },
+        {
+          "name": "Ocean Lab"
+        }
+      ],
+      "portolan_registry:processors": [
+        {
+          "name": "Radiant Earth",
+          "url": "https://radiant.earth/"
+        }
+      ],
+      "portolan_registry:host": {
+        "name": "Portolan Mirrors"
+      },
+      "portolan_registry:total_size_bytes": 4997791821756,
+      "portolan_registry:updated": "2026-07-01T00:00:00Z"
     },
     {
       "rel": "child",
@@ -116,7 +152,17 @@
       "portolan_registry:feature_count": 5000,
       "portolan_registry:asset_count": 14,
       "portolan_registry:counts_partial": false,
-      "portolan_registry:stac_valid": true
+      "portolan_registry:stac_valid": true,
+      "portolan_registry:kind": "mirror",
+      "portolan_registry:producers": [
+        {
+          "name": "EuroSat Consortium"
+        }
+      ],
+      "portolan_registry:host": {
+        "name": "Source Cooperative"
+      },
+      "portolan_registry:total_size_bytes": 127348100
     },
     {
       "rel": "child",

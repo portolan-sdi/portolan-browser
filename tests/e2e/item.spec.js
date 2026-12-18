@@ -5,7 +5,7 @@
  * Verifies metadata rendering, geometry display, asset listing, and breadcrumb navigation.
  */
 import { test, expect } from './fixtures.js';
-import { mockImage, waitForBrowserReady } from './helpers.js';
+import { mockImage, waitForBrowserReady, openPanelTab } from './helpers.js';
 import StaticCatalog from '../fixtures/instances/static.js';
 import API from '../fixtures/instances/api.js';
 
@@ -40,6 +40,8 @@ test.describe('Item view - Metadata', () => {
     const collectionTitle = await page.getByRole('heading', { name: new RegExp(collection.getMetadata().title, 'i') });
     await expect(collectionTitle).toBeVisible();
     
+    // The items of a collection are in the Items tab of its panel.
+    await openPanelTab(page, 'Items');
     await page.getByRole('link', { name: new RegExp(item.getMetadata().title, 'i') }).click();
     await waitForBrowserReady(page);
     
@@ -58,11 +60,14 @@ test.describe('Item view - Metadata', () => {
     // check heading shows item id
     await expect(page.getByRole('heading', { name: new RegExp(item.data.id, 'i') })).toBeVisible();
     
+    // The item properties are under "More details" in the Overview tab.
+    await page.getByText('More details').click();
     await expect(page.getByText(/cloud cover/i)).toBeVisible();
     await expect(page.getByText(/constellation/i)).toBeVisible();
     await expect(page.getByText(/time of data begins/i)).toBeVisible();
     
-    //expand and view metadata
+    // The files are in the Files tab. Expand the metadata file.
+    await openPanelTab(page, 'Files');
     await page.getByRole('button', { name: /metadata/i }).click();
     await expect(page.getByRole('button', { name: /download/i })).toBeVisible();
     
@@ -85,11 +90,14 @@ test.describe('Item view - Metadata', () => {
     // check heading shows item id
     await expect(page.getByRole('heading', { name: new RegExp(item.data.id, 'i') })).toBeVisible();
     
+    // The item properties are under "More details" in the Overview tab.
+    await page.getByText('More details').click();
     await expect(page.getByText(/cloud cover/i)).toBeVisible();
     await expect(page.getByText(/constellation/i)).toBeVisible();
     await expect(page.getByText(/time of data begins/i)).toBeVisible();
     
-    //expand and view metadata
+    // The files are in the Files tab. Expand the metadata file.
+    await openPanelTab(page, 'Files');
     await page.getByRole('button', { name: /metadata/i }).click();
     await expect(page.getByRole('button', { name: /download/i })).toBeVisible();
     
@@ -108,16 +116,19 @@ test.describe('Item view - Metadata', () => {
     await page.goto(item.getBrowserPath());
     await waitForBrowserReady(page);
     
-    await expect(page.locator('.maps-preview')).toBeVisible();
-    const thumbTab = page.getByRole('tab', { name: /thumbnails/i });
-    await thumbTab.click();
-    await expect(page.getByRole('tabpanel', { name: /thumbnails/i })).toBeVisible();
-    const mapTab = page.getByRole('tab', { name: /map/i });
-    await mapTab.click();
+    // The stage always holds the map. The thumbnails are in the Files tab.
+    const stage = page.locator('.split-layout > .stage');
+    await expect(stage.locator('.map')).toBeVisible();
+    await expect(stage.getByRole('tab')).toHaveCount(0);
+    await openPanelTab(page, 'Files');
+    const thumbnails = page.locator('#panel-files section.file-thumbnails');
+    await expect(thumbnails.getByRole('heading', { name: 'Thumbnails' })).toBeVisible();
+    await expect(thumbnails.locator('img.thumbnail').first()).toBeVisible();
+    await expect(stage.locator('.map')).toBeVisible();
     // MapLibre navigation controls and the custom expand button (icon-only)
-    const zoomIn = page.locator('.maps-preview .maplibregl-ctrl-zoom-in');
-    const zoomOut = page.locator('.maps-preview .maplibregl-ctrl-zoom-out');
-    const expand = page.locator('.maps-preview button[title="Expand map"]');
+    const zoomIn = stage.locator('.maplibregl-ctrl-zoom-in');
+    const zoomOut = stage.locator('.maplibregl-ctrl-zoom-out');
+    const expand = stage.locator('button[title="Expand map"]');
     await expect(zoomIn).toBeEnabled();
     await expect(zoomOut).toHaveCount(1);
     await expect(expand).toBeEnabled();
@@ -131,7 +142,8 @@ test.describe('Item view - Metadata', () => {
     await waitForBrowserReady(page);
     
     // The item has "via" and "describedby" links which appear under
-    // "Additional Resources" (or similar heading) on the item view.
+    // "Additional Resources" in "More details" on the item view.
+    await page.getByText('More details').click();
     await expect(page.getByRole('heading', { name: /additional resources/i })).toBeVisible();
   });
 });
@@ -161,7 +173,8 @@ test.describe('Item view - Assets', () => {
     await page.goto(item.getBrowserPath());
     await waitForBrowserReady(page);
     
-    await expect(page.locator('.assets')).toBeVisible();
+    await openPanelTab(page, 'Files');
+    await expect(page.locator('#panel-files .assets')).toBeVisible();
   });
   
   test('Catalog - renders asset with title and href', async ({ page, worker }) => {    
@@ -173,6 +186,7 @@ test.describe('Item view - Assets', () => {
     // target the data-asset for this test
     const asset = item.data.assets.data;
     
+    await openPanelTab(page, 'Files');
     const assetBtn = page.getByRole('button', { name: new RegExp(asset.title, 'i') }).first();
     
     await expect(assetBtn).toBeVisible();
@@ -192,7 +206,8 @@ test.describe('Item view - Assets', () => {
     await page.goto(item.getBrowserPath());
     await waitForBrowserReady(page);
     
-    await expect(page.locator('.assets')).toBeVisible();
+    await openPanelTab(page, 'Files');
+    await expect(page.locator('#panel-files .assets')).toBeVisible();
   });
   
   test('API - renders asset with title and href', async ({ page, worker }) => {    
@@ -205,6 +220,7 @@ test.describe('Item view - Assets', () => {
     const assetKey = Object.keys(item.data.assets)[1];
     const asset = item.data.assets[assetKey];
     
+    await openPanelTab(page, 'Files');
     const assetBtn = page.getByRole('button', { name: new RegExp(asset.title, 'i') }).first();
     
     await expect(assetBtn).toBeVisible();
@@ -258,13 +274,13 @@ test.describe('Item view - Alternate thumbnails', () => {
     await page.goto(item.getBrowserPath());
     await waitForBrowserReady(page);
 
-    // Open the thumbnails tab.
-    const thumbTab = page.getByRole('tab', { name: /thumbnails/i });
-    await thumbTab.click();
-    await expect(page.getByRole('tabpanel', { name: /thumbnails/i })).toBeVisible();
+    // The thumbnails are in the Files tab.
+    await openPanelTab(page, 'Files');
+    const thumbnails = page.locator('#panel-files section.file-thumbnails');
+    await expect(thumbnails).toBeVisible();
 
     // The rendered thumbnail must use the HTTPS alternate URL, not the S3 href.
-    const img = page.locator('img.thumbnail');
+    const img = thumbnails.locator('img.thumbnail');
     await expect(img).toBeVisible();
     await expect(img).toHaveAttribute('src', THUMB_URL);
 
@@ -287,6 +303,7 @@ test.describe('Item view - Asset actions', () => {
 
     await page.goto(item.getBrowserPath());
     await waitForBrowserReady(page);
+    await openPanelTab(page, 'Files');
 
     const expandAsset = async (title) => {
       const asset = page.locator('.asset', { hasText: title });
@@ -341,22 +358,20 @@ test.describe('Item view - Geometry', () => {
     await page.goto(item.getBrowserPath());
     await waitForBrowserReady(page);
     
-    await expect(page.locator('.maps-preview')).toBeVisible();
-    
-    const thumbTab = page.getByRole('tab', { name: /thumbnails/i });
-    await thumbTab.click();
-    await waitForBrowserReady(page);
-    
-    await expect(page.getByRole('tabpanel', { name: /thumbnails/i })).toBeVisible();
-    
-    const mapTab = page.getByRole('tab', { name: /map/i });
-    await mapTab.click();
-    await waitForBrowserReady(page);
+    // The stage always holds the map. The thumbnails are in the Files tab.
+    const stage = page.locator('.split-layout > .stage');
+    await expect(stage.locator('.map')).toBeVisible();
+    await expect(stage.getByRole('tab')).toHaveCount(0);
+    await openPanelTab(page, 'Files');
+    const thumbnails = page.locator('#panel-files section.file-thumbnails');
+    await expect(thumbnails.getByRole('heading', { name: 'Thumbnails' })).toBeVisible();
+    await expect(thumbnails.locator('img.thumbnail').first()).toBeVisible();
+    await expect(stage.locator('.map')).toBeVisible();
 
     // MapLibre navigation controls and the custom expand button (icon-only)
-    const zoomIn = page.locator('.maps-preview .maplibregl-ctrl-zoom-in');
-    const zoomOut = page.locator('.maps-preview .maplibregl-ctrl-zoom-out');
-    const expand = page.locator('.maps-preview button[title="Expand map"]');
+    const zoomIn = stage.locator('.maplibregl-ctrl-zoom-in');
+    const zoomOut = stage.locator('.maplibregl-ctrl-zoom-out');
+    const expand = stage.locator('button[title="Expand map"]');
     await expect(zoomIn).toBeEnabled();
     await expect(zoomOut).toHaveCount(1);
     await expect(expand).toBeEnabled();
@@ -380,22 +395,20 @@ test.describe('Item view - Geometry', () => {
     await page.goto(item.getBrowserPath());
     await waitForBrowserReady(page);
     
-    await expect(page.locator('.maps-preview')).toBeVisible();
-    
-    const thumbTab = page.getByRole('tab', { name: /thumbnails/i });
-    await thumbTab.click();
-    await waitForBrowserReady(page);
-    
-    await expect(page.getByRole('tabpanel', { name: /thumbnails/i })).toBeVisible();
-    
-    const mapTab = page.getByRole('tab', { name: /map/i });
-    await mapTab.click();
-    await waitForBrowserReady(page);
+    // The stage always holds the map. The thumbnails are in the Files tab.
+    const stage = page.locator('.split-layout > .stage');
+    await expect(stage.locator('.map')).toBeVisible();
+    await expect(stage.getByRole('tab')).toHaveCount(0);
+    await openPanelTab(page, 'Files');
+    const thumbnails = page.locator('#panel-files section.file-thumbnails');
+    await expect(thumbnails.getByRole('heading', { name: 'Thumbnails' })).toBeVisible();
+    await expect(thumbnails.locator('img.thumbnail').first()).toBeVisible();
+    await expect(stage.locator('.map')).toBeVisible();
 
     // MapLibre navigation controls and the custom expand button (icon-only)
-    const zoomIn = page.locator('.maps-preview .maplibregl-ctrl-zoom-in');
-    const zoomOut = page.locator('.maps-preview .maplibregl-ctrl-zoom-out');
-    const expand = page.locator('.maps-preview button[title="Expand map"]');
+    const zoomIn = stage.locator('.maplibregl-ctrl-zoom-in');
+    const zoomOut = stage.locator('.maplibregl-ctrl-zoom-out');
+    const expand = stage.locator('button[title="Expand map"]');
     await expect(zoomIn).toBeEnabled();
     await expect(zoomOut).toHaveCount(1);
     await expect(expand).toBeEnabled();

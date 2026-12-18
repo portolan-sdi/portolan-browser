@@ -55,23 +55,41 @@
     "unsupportedLong": "Lo sentimos, el método de autenticación {method} no es soportado por STAC Browser.",
     "user": "Usuario"
   },
+  "bar": {
+    "breadcrumb": "Ruta de navegación",
+    "home": "Inicio de Portolan",
+    "jump": {
+      "catalog": "Catálogo del registro",
+      "inCatalog": "En {catalog}",
+      "label": "Ir a una colección o un catálogo",
+      "noMatch": "Nada coincide con \"{query}\".",
+      "placeholder": "Ir a",
+      "searchApi": "Buscar \"{query}\" en esta API"
+    },
+    "menu": {
+      "aboutService": "Acerca de este {type}",
+      "language": "Idioma",
+      "source": "Ver la fuente y la validación"
+    },
+    "more": "Más",
+    "morePlaces": "Mostrar los niveles ocultos",
+    "registry": "Registro"
+  },
   "browse": "Explorar",
   "builtOn": "basado en",
   "cancel": "Cancelar",
   "catalog": {
-    "details": {
-      "hide": "Ocultar enlaces y detalles",
-      "label": "Enlaces y detalles",
-      "show": "Mostrar enlaces y detalles"
-    },
     "license": "Licencia",
     "temporalExtent": "Extensión temporal"
   },
   "catalogs": {
     "filterByTitle": "Filtrar catálogos por título",
     "filterByTitleAndMore": "Filtrar catálogo por título, descripción o palabras clave",
+    "filterRows": "Filtrar",
     "loadMore": "Cargar más...",
-    "noMatches": "Ningún catálogo concuerda con los criterios de búsqueda."
+    "noMatches": "Ningún catálogo concuerda con los criterios de búsqueda.",
+    "rowsCatalogs": "{count} catálogo | {count} catálogos",
+    "rowsCollections": "{count} colección | {count} colecciones"
   },
   "checkbox": {
     "false": "no",
@@ -140,7 +158,7 @@
   },
   "favorites": {
     "add": "Añadir a favoritos",
-    "empty": "Todavía no se ha añadido ningún favorito. Para añadir favoritos, use el botón de 'Favorito' en la página de un catálogo, colección, o artículo.",
+    "empty": "Todavía no se ha añadido ningún favorito. Para añadir uno, abra un catálogo, una colección o un artículo y seleccione la estrella de la barra.",
     "export": "Exportar",
     "exportDescription": "Exportar los favoritos a un archivo, por ejemplo, para importarlos en otro navegador.",
     "exportFormats": {
@@ -156,6 +174,7 @@
     "label": "Favorito",
     "localOnly": "Los favoritos se almacenan sólo localmente en este navegador web. No se sincronizan entre dispositivos o navegadores.",
     "remove": "Eliminar de favoritos",
+    "saved": "En favoritos",
     "title": "Favoritos"
   },
   "featureExperimental": "¡Esta funcionalidad es experimental y puede producir resultados inesperados!",
@@ -186,7 +205,7 @@
     "label": "Arriba"
   },
   "iceberg": {
-    "dataPreview": "Vista previa de datos Iceberg",
+    "dataPreview": "Tabla Iceberg",
     "loadFailed": "No se pudieron cargar los datos Iceberg: {message}",
     "loadingRows": "Cargando filas...",
     "pager": {
@@ -222,12 +241,32 @@
   },
   "in": "en {catalog}",
   "index": {
+    "all": "Todos",
+    "byLine": {
+      "andMore": "{producer} y {count} más | {producer} y {count} más",
+      "hosted": "{producer}, alojado en {host}",
+      "official": "Catálogo oficial de {producer}"
+    },
+    "columns": {
+      "catalog": "Catálogo",
+      "collections": "Colecciones",
+      "features": "Entidades",
+      "size": "Tamaño"
+    },
+    "countsPartialTitle": "por ahora: el registro aún no ha contado todas las colecciones",
+    "filterLabel": "Mostrar catálogos",
+    "noFavorites": "Ningún catálogo registrado está aún en tus favoritos. Abre un catálogo y selecciona la estrella en la barra para añadirlo.",
     "portolanRegistry": "Registro de Portolan",
+    "pressEnterToLoad": "Pulsa Intro para cargar esta dirección.",
     "registryCollections": "{count} colección | {count} colecciones",
     "registryCountsPartial": "{counts} hasta ahora",
     "registryFeatures": "{count} entidad | {count} entidades",
     "registryLoading": "Cargando el registro de Portolan…",
+    "registrySource": "Del {registry}",
     "registryUnavailable": "No se pudo cargar el registro de Portolan. Puede introducir la URL de un catálogo arriba.",
+    "registryUnavailableField": "No se pudo cargar el registro de Portolan. Aún puedes pegar la dirección de un catálogo arriba y pulsar Intro.",
+    "registryUpdated": "Del {registry}, actualizado el {date}",
+    "searchOrPaste": "Busca catálogos o pega la dirección de un catalog.json",
     "selectFromRegistry": "... o seleccione un catálogo del {registry}:",
     "searchRegistry": "Buscar en el registro por nombre o URL",
     "searchRegistryNoMatch": "Ningún catálogo registrado coincide con \"{query}\".",
@@ -236,6 +275,7 @@
     "load": "Cargar",
     "selectStacIndex": "... o selecciona uno de {stacIndex}:",
     "specifyCatalog": "Por favor especifique un catálogo o una API STAC...",
+    "title": "Buscar en el registro de Portolan",
     "urlInvalid": "La URL no es válida.",
     "urlMissingHost": "La URL no tiene host.",
     "urlMissingProtocol": "La URL no tiene protocolo."
@@ -312,6 +352,11 @@
       "unnamed": "Sin nombre #{id}",
       "zoomTo": "Ir a {layer}"
     },
+    "legend": {
+      "card": "Estilo del mapa, leyenda y capas",
+      "hide": "Ocultar la leyenda",
+      "show": "Mostrar la leyenda"
+    },
     "location": {
       "description": "Ve a tu ubicación"
     },
@@ -331,6 +376,10 @@
     "styles": {
       "legend": "Leyenda",
       "select": "Seleccionar estilo del mapa"
+    },
+    "terrain": {
+      "enable": "Mostrar el relieve en 3D",
+      "disable": "Mostrar el mapa en 2D"
     },
     "vectorFallback": {
       "loadError": "No se pudieron cargar los datos GeoParquet para mostrarlos.",
@@ -383,18 +432,87 @@
     "next": "Siguiente ›",
     "previous": "‹ Anterior"
   },
+  "panel": {
+    "byLine": {
+      "updated": "{who}, actualizado el {date}",
+      "updatedOnly": "Actualizado el {date}"
+    },
+    "childrenLabel": "Contenido del catálogo",
+    "columns": {
+      "filter": "Filtrar columnas",
+      "noMatch": "Ninguna columna coincide con \"{query}\"."
+    },
+    "facts": {
+      "crs": "Sistema de coordenadas",
+      "datetime": "Fecha y hora",
+      "features": "Entidades",
+      "geometry": "Geometría",
+      "source": "Fuente",
+      "version": "Versión actual"
+    },
+    "files": {
+      "groups": {
+        "archive": "Versiones anteriores",
+        "data": "Datos",
+        "docs": "Documentación",
+        "other": "Otros",
+        "styles": "Estilos",
+        "tiles": "Teselas de mapa"
+      },
+      "none": "Esta entrada no tiene archivos.",
+      "onMap": "en el mapa"
+    },
+    "label": "Detalles",
+    "links": {
+      "agents": "Guía para agentes",
+      "download": "Descargar",
+      "issues": "Incidencias",
+      "readme": "README",
+      "vcs": "Repositorio"
+    },
+    "mapLabel": "Mapa",
+    "mapStyle": "Estilo del mapa",
+    "moreDetails": "Más detalles",
+    "providers": {
+      "hosted": "alojado en {names}",
+      "processed": "procesado por {names}",
+      "produced": "producido por {names}"
+    },
+    "resizeTable": "Cambiar la altura de la tabla. Arrastre o use las flechas.",
+    "sections": "Secciones",
+    "tabs": {
+      "catalogs": "Catálogos",
+      "collections": "Colecciones",
+      "columns": "Columnas",
+      "files": "Archivos",
+      "items": "Ítems",
+      "overview": "Resumen"
+    },
+    "tile": {
+      "features": "{count} entidad | {count} entidades"
+    },
+    "use": {
+      "duckdb": "DuckDB",
+      "formats": "Formas de leer los datos",
+      "python": "Python",
+      "url": "URL"
+    },
+    "useThisData": "Usar estos datos"
+  },
   "parquet": {
     "allColumns": "Todas las columnas",
-    "dataPreview": "Vista previa de datos",
+    "chooseFile": "Elegir el archivo que se muestra",
+    "dataPreview": "Tabla",
     "filterPlaceholder": "Filtrar filas...",
     "globUnresolved": "No se puede mostrar la vista previa: el href es un patrón sobre muchos archivos y los metadatos de los elementos de la colección no nombran un archivo para él.",
+    "hideTable": "Ocultar la tabla",
     "loadFailed": "No se pudieron cargar los datos parquet: {message}",
     "loadedRowCount": "{loaded} / {total} fila | {loaded} / {total} filas",
     "loadingMetadata": "Cargando metadatos...",
     "loadingRows": "Cargando fila ({count})... | Cargando filas ({count})...",
     "networkError": "No se puede mostrar la vista previa: el acceso entre orígenes no está permitido o hay un error de red.",
     "pageRows": "Fila {from}–{to} de {total} | Filas {from}–{to} de {total}",
-    "parquetDataPreview": "Vista previa de datos Parquet",
+    "parquetDataPreview": "Tabla Parquet",
     "partitionedData": "Datos particionados | Datos particionados ({count} archivo) | Datos particionados ({count} archivos)",
     "partitionPreview": "Vista previa de la única partición: {name}. | Vista previa de la primera de {count} particiones: {name}.",
     "partitionLoadedRowCount": "{loaded} de {total} fila en esta partición | {loaded} de {total} filas en esta partición",
@@ -402,6 +520,7 @@
     "retry": "Reintentar",
     "rowCount": "{count} fila | {count} filas",
     "showingOf": "Mostrando la primera {loaded} de {total} fila | Mostrando las primeras {loaded} de {total} filas",
+    "showTable": "Mostrar la tabla",
     "zoomToFeature": "Acercar a la entidad"
   },
   "poweredBy": "Ofrecido por {link}",
@@ -714,5 +833,12 @@
     "toggle": "Muestra u oculta el generador de consultas",
     "true": "verdadero",
     "value": "Valor"
+  },
+  "pager": {
+    "label": "Páginas",
+    "next": "Página siguiente",
+    "page": "Página {page}",
+    "previous": "Página anterior",
+    "range": "{from}–{to} de {total}"
   }
 }

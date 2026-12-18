@@ -1,107 +1,21 @@
 <template>
   <Loading v-if="!browserReady" fill />
-  <b-container v-else id="stac-browser">
+  <b-container v-else id="stac-browser" fluid>
     <WidgetHook id="root-start" />
     <Authentication v-if="showLogin" />
     <ErrorAlert v-if="globalError" dismissible class="global-error" v-bind="globalError" @close="hideError" />
     <Sidebar v-if="sidebar !== null" v-model="sidebar" />
-    <!-- Header -->
-    <header ref="header" :class="{ scrolled, 'hide-site-header': hideSite }">
-      <b-row class="site">
-        <b-col md="12">
-          <nav class="actions navigation">
-            <b-button-group v-if="canSearch || !isServerSelector || showFavoritesFromVueX">
-              <b-button v-if="!isServerSelector" variant="header" :title="$t('browse')" @click="sidebar = !sidebar">
-                <b-icon-list />
-              </b-button>
-              <b-button v-if="canSearch" variant="header" :to="searchBrowserLink" :title="$t('search.title')" :pressed="isSearchPage">
-                <b-icon-search /><span class="button-label">{{ $t('search.title') }}</span>
-              </b-button>
-              <b-button v-if="showFavoritesFromVueX" variant="header" to="/favorites" :title="$t('favorites.title')" :pressed="isFavoritesPage">
-                <b-icon-star /><span class="button-label">{{ $t('favorites.title') }}</span>
-              </b-button>
-              <b-button v-if="root" variant="header" id="popover-root-btn" tabindex="0">
-                <b-icon-database /><span class="button-label">{{ serviceType }}</span>
-              </b-button>
-            </b-button-group>
-          </nav>
-          <div class="title">
-            <StacLink v-if="root" :data="root">
-              <HeaderTitle ref="headerTitle" />
-            </StacLink>
-            <HeaderTitle v-else ref="headerTitle" />
-          </div>
-          <nav class="actions user">
-            <b-button-group>
-              <b-button v-if="canAuthenticate" variant="header" @click="logInOut" :title="authTitle">
-                <component :is="authIcon" /><span class="button-label">{{ authLabel }}</span>
-              </b-button>
-              <LanguageChooser
-                v-if="supportedLocalesFromVueX.length > 1"
-                :data="data" :currentLocale="localeFromVueX" :locales="supportedLocalesFromVueX"
-                @set-locale="locale => switchLocale({locale, userSelected: true})"
-              />
-              <b-button
-                v-if="!enforcedColorModeFromVueX || enforcedColorModeFromVueX === 'auto'"
-                variant="header"
-                @click="toggleColorMode"
-              >
-                <b-icon-sun v-if="colorMode === 'light'" :title="$t('switchToDarkMode')" />
-                <b-icon-moon-stars v-else :title="$t('switchToLightMode')" />
-              </b-button>
-            </b-button-group>
-          </nav>
-        </b-col>
-      </b-row>
-      <b-row class="page" v-if="!loading">
-        <b-col md="12">
-          <div class="title">
-            <AuthImage v-if="icon && !isRoot" :src="icon.getAbsoluteUrl()" :alt="icon.title" :title="icon.title" class="icon" />
-            <h1 :title="title">{{ title }}</h1>
-          </div>
-          <nav class="actions navigation">
-            <b-button-group>
-              <b-button v-if="backLink" :to="backLink" :title="backTitle" variant="outline-primary" size="sm">
-                <b-icon-arrow-left /><span class="button-label">{{ $t('goBack.label') }}</span>
-              </b-button>
-              <b-button v-if="collectionLink" :to="toBrowserPath(collectionLink)" :title="collectionLinkTitle" variant="outline-primary" size="sm">
-                <b-icon-folder-symlink /><span class="button-label">{{ $t('goToCollection.label') }}</span>
-              </b-button>
-              <b-button v-if="parentLink" :to="toBrowserPath(parentLink)" :title="parentLinkTitle" variant="outline-primary" size="sm">
-                <b-icon-arrow-90deg-up /><span class="button-label">{{ $t('goToParent.label') }}</span>
-              </b-button>
-            </b-button-group>
-          </nav>
-          <StacSource v-if="!isFavoritesPage" class="actions" :title="title" />
-        </b-col>
-      </b-row>
-    </header>
+    <AppBar
+      ref="appBar" :scrolled="scrolled" :colorMode="colorMode"
+      :backLink="refererLink" :backTitle="$t('goBack.refererDescription')"
+      @browse="sidebar = !sidebar" @log-in-out="logInOut" @toggle-color-mode="toggleColorMode"
+    />
     <!-- Content -->
     <WidgetHook id="root-before-content" />
+    <div v-if="showPageTitle" class="page-head">
+      <h1 :title="title">{{ title }}</h1>
+    </div>
     <router-view />
-    <!-- Footer -->
-    <footer>
-      <WidgetHook id="footer-start" />
-      <ul v-if="Array.isArray(footerLinksFromVueX) && footerLinksFromVueX.length > 0" class="footer-links text-body-secondary">
-        <li v-for="link in footerLinksFromVueX" :key="link.url">
-          <a :href="link.url" target="_blank" rel="noopener noreferrer">{{ $te(`footerLinks.${link.label}`) ? $t(`footerLinks.${link.label}`) : link.label }}</a>
-        </li>
-      </ul>
-      <i18n-t tag="small" keypath="poweredBy" class="poweredby text-body-secondary" scope="global">
-        <template #link>
-          <a href="https://github.com/portolan-sdi/portolan-browser" target="_blank" rel="noopener noreferrer">Portolan Browser</a> {{ browserVersion }},
-          {{ $t('builtOn', 'built on') }}
-          <a href="https://github.com/radiantearth/stac-browser" target="_blank" rel="noopener noreferrer">STAC Browser</a>
-        </template>
-      </i18n-t>
-    </footer>
-    <b-popover
-      v-if="root" id="popover-root" class="popover-large" target="popover-root-btn"
-      placement="bottom" :title="serviceType" teleport-to="#stac-browser"
-      click focus :boundary-padding="10" strategy="fixed"
-    >
-      <RootStats />
-    </b-popover>
     <WidgetHook id="root-end" />
   </b-container>
 </template>
@@ -113,14 +27,9 @@ import { mapMutations, mapActions, mapGetters, mapState } from 'vuex';
 import { useColorMode } from 'bootstrap-vue-next';
 import CONFIG from './merged-config';
 
-// Import icons needed for dynamic component usage
-import BIconLock from '~icons/bi/lock';
-import BIconUnlock from '~icons/bi/unlock';
-
+import AppBar from './components/layout/AppBar.vue';
 import ErrorAlert from './components/ErrorAlert.vue';
-import HeaderTitle from './components/HeaderTitle.vue';
 import Loading from './components/Loading.vue';
-import StacLink from './components/StacLink.vue';
 
 import { STAC } from 'stac-js';
 import { hasText, isObject, size, URI } from 'stac-js/src/utils.js';
@@ -153,19 +62,11 @@ for(let key in CONFIG) {
 export default defineComponent({
   name: 'StacBrowser',
   components: {
-    AuthImage: defineAsyncComponent(() => import('./components/AuthImage.vue')),
+    AppBar,
     Authentication,
-    BIconLock,
-    BIconUnlock,
-    BPopover: defineAsyncComponent(() => import('bootstrap-vue-next').then(m => m.BPopover)),
     ErrorAlert,
-    HeaderTitle,
-    LanguageChooser: defineAsyncComponent(() => import('./components/LanguageChooser.vue')),
     Loading,
-    RootStats: defineAsyncComponent(() => import('./components/RootStats.vue')),
-    Sidebar: defineAsyncComponent(() => import('./components/Sidebar.vue')),
-    StacLink,
-    StacSource: defineAsyncComponent(() => import('./components/StacSource.vue'))
+    Sidebar: defineAsyncComponent(() => import('./components/Sidebar.vue'))
   },
   props: {
     ...Props
@@ -178,7 +79,6 @@ export default defineComponent({
       onDataLoaded: null,
       isNavigatingLocale: false,
       scrolled: false,
-      hideSite: false,
       scrollListener: null
     };
   },
@@ -186,8 +86,6 @@ export default defineComponent({
     ...mapState(['allowSelectCatalog', 'browserReady', 'data', 'dataLanguage', 'downloads', 'globalError', 'loading', 'stateQueryParameters', 'url']),
     ...mapState({
       allowExternalAccessFromVueX: 'allowExternalAccess',
-      showFavoritesFromVueX: 'showFavorites',
-      footerLinksFromVueX: 'footerLinks',
       localeFromVueX: 'locale',
       fallbackLocaleFromVueX: 'fallbackLocale',
       detectLocaleFromBrowserFromVueX: 'detectLocaleFromBrowser',
@@ -196,56 +94,12 @@ export default defineComponent({
       enforcedColorModeFromVueX: 'enforcedColorMode',
       colorModeFromVueX: 'colorMode'
     }),
-    ...mapGetters(['canSearch', 'collectionLink', 'fromBrowserPath', 'getConformanceClasses', 'isExternalUrl', 'isRoot', 'parentLink', 'root', 'searchBrowserLink', 'supportsConformance', 'title', 'toBrowserPath']),
-    ...mapGetters('auth', { authMethod: 'method' }),
-    ...mapGetters('auth', ['canAuthenticate', 'isLoggedIn', 'showLogin']),
-    browserVersion() {
-      if (typeof STAC_BROWSER_VERSION !== 'undefined') {
-        return STAC_BROWSER_VERSION;
-      }
-      else {
-        return "";
-      }
-    },
-    isSearchPage() {
-      return this.$route.name === 'search';
-    },
-    isFavoritesPage() {
-      return this.$route.name === 'favorites';
-    },
-    isServerSelector() {
-      return this.$route.name === 'select';
-    },
-    authIcon() {
-      return this.isLoggedIn ? BIconUnlock : BIconLock;
-    },
-    authTitle() {
-      return this.authMethod.getButtonTitle();
-    },
-    authLabel() {
-      return this.isLoggedIn ? this.authMethod.getLogoutLabel() : this.authMethod.getLoginLabel();
-    },
-    isApi() {
-      // todo: This gives false results for a statically hosted OGC API - Records, which may include conformance classes
-      return this.getConformanceClasses().length > 0;
-    },
-    serviceType() {
-      return this.isApi ? this.$t('index.api') : this.$t('index.catalog');
-    },
-    back() {
-      return this.$route.name === 'validation' || Boolean(this.$route.name?.startsWith('management'));
-    },
-    backLink() {
-      if (this.back) {
-        return this.selfBrowserLink;
-      }
-      return this.refererLink;
-    },
-    backTitle() {
-      if (this.back) {
-        return this.$t('goBack.description', {type: this.type});
-      }
-      return this.$t('goBack.refererDescription');
+    ...mapGetters(['fromBrowserPath', 'isExternalUrl', 'root', 'supportsConformance', 'title', 'toBrowserPath']),
+    ...mapGetters('auth', ['isLoggedIn', 'showLogin']),
+    // Pages that are not a STAC entity (search, favorites, validation) show
+    // their name as the page heading. Entity pages show it in their panel.
+    showPageTitle() {
+      return !this.loading && Boolean(this.title) && !['select', 'browse'].includes(this.$route.name);
     },
     // Set by the router guard in created() when navigating to external content
     refererLink() {
@@ -262,45 +116,6 @@ export default defineComponent({
       }
       return referer;
     },
-    selfBrowserLink() {
-      return this.toBrowserPath(this.url);
-    },
-    type() {
-      if (this.data instanceof STAC) {
-        if (this.data.isItem) {
-          return this.$t('stacItem', 1);
-        }
-        else if (this.data.isCollection) {
-          return this.$t(`stacCollection`, 1);
-        }
-        else if (this.data.isCatalog) {
-          return this.$t(`stacCatalog`, 1);
-        }
-        else if (hasText(this.data.type)) {
-          return this.data.type;
-        }
-      }
-      return null;
-    },
-    collectionLinkTitle() {
-      if (this.collectionLink && hasText(this.collectionLink.title)) {
-        return this.$t('goToCollection.descriptionWithTitle', this.collectionLink);
-      }
-      else {
-        return this.$t('goToCollection.description');
-      }
-    },
-    parentLinkTitle() {
-      if (this.parentLink && hasText(this.parentLink.title)) {
-        return this.$t('goToParent.descriptionWithTitle', this.parentLink);
-      }
-      else {
-        return this.$t('goToParent.description');
-      }
-    },
-    icon() {
-      return Utils.getIcon(this.data);
-    }
   },
   watch: {
     ...Watchers,
@@ -486,9 +301,7 @@ export default defineComponent({
       this.$store.commit(resetOp);
       this.parseQuery(to);
 
-      if (this.$refs.headerTitle) {
-        this.$refs.headerTitle.updateUrl();
-      }
+      this.$refs.appBar?.updateUrl();
     });
 
     const authConfig = Auth.restoreLastMethod();
@@ -514,33 +327,11 @@ export default defineComponent({
       }
     });
 
-    // Add scroll listener to show header shadow only when scrolled (and header is sticky)
-    let lastScrollY = window.scrollY;
+    // Show the bar's shadow only when the page is scrolled.
     this.scrollListener = () => {
-      const header = this.$refs.header;
-      const isSticky = header && window.getComputedStyle(header).position === 'sticky';
-      const scrolled = Boolean(isSticky) && window.scrollY > 0;
+      const scrolled = window.scrollY > 0;
       if (scrolled !== this.scrolled) {
         this.scrolled = scrolled;
-      }
-
-      // Hide the site row when scrolling down, bring it back when scrolling up.
-      // Only takes effect visually on small screens, see page.scss.
-      const y = Math.max(window.scrollY, 0); // clamp for overscroll bounce
-      const delta = y - lastScrollY;
-      lastScrollY = y;
-      const site = isSticky ? header.querySelector('.site') : null;
-      if (!site) {
-        this.hideSite = false;
-        return;
-      }
-      if (delta > 0 && y > site.offsetHeight && !this.hideSite) {
-        // Measure on each hide so the offset follows the current row height
-        header.style.setProperty('--sb-site-height', `${site.offsetHeight}px`);
-        this.hideSite = true;
-      }
-      else if (delta < 0 && this.hideSite) {
-        this.hideSite = false;
       }
     };
   },

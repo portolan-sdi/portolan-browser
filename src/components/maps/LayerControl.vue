@@ -1,16 +1,14 @@
 <template>
-  <div v-if="showControl" class="map-layercontrol">
-    <button :id="buttonId" class="maplibregl-ctrl maplibregl-ctrl-group layer-btn">
+  <div v-if="showControl" :class="embedded ? 'layer-embedded' : 'map-layercontrol'">
+    <button v-if="!embedded" :id="buttonId" class="maplibregl-ctrl maplibregl-ctrl-group layer-btn">
       <b-icon-layers-fill />
     </button>
-    <b-popover
-      v-if="buttonId" click placement="top" @show="update"
-      :target="buttonId" teleport-to="#stac-browser" :boundary-padding="10"
-    >
+    <!-- Embedded, the same list renders in place, inside the map card. -->
+    <component :is="embedded ? 'div' : 'BPopover'" v-if="embedded || buttonId" v-bind="containerProps" @show="update">
       <div class="layercontrol">
         <section v-if="basemaps && basemaps.length > 1">
           <h5>{{ $t('mapping.layers.base') }}</h5>
-          <b-form-radio-group v-model="selectedIndex">
+          <b-form-radio-group v-model="selectedIndex" :stacked="embedded">
             <b-form-radio v-for="(bm, i) in basemaps" :key="i" :value="i">
               {{ bm.title }}
             </b-form-radio>
@@ -55,7 +53,7 @@
           </ul>
         </section>
       </div>
-    </b-popover>
+    </component>
   </div>
 </template>
 
@@ -86,6 +84,11 @@ export default {
       type: Object,
       default: null,
     },
+    // Render the list in place, without the button and the popover.
+    embedded: {
+      type: Boolean,
+      default: false,
+    },
   },
   emits: ['switch-basemap', 'zoom-to-layer'],
   data() {
@@ -100,8 +103,19 @@ export default {
     showControl() {
       return (this.basemaps && this.basemaps.length > 1) || this.stacLayer;
     },
+    containerProps() {
+      if (this.embedded) {
+        return {};
+      }
+      return { click: true, placement: 'top', target: this.buttonId, teleportTo: '#stac-browser', boundaryPadding: 10 };
+    },
   },
   watch: {
+    stacLayer() {
+      if (this.embedded) {
+        this.update();
+      }
+    },
     map(map) {
       if (map) {
         this.buttonId = 'layer-ctrl-' + Date.now();
@@ -115,6 +129,11 @@ export default {
         this.$emit('switch-basemap', newVal);
       }
     },
+  },
+  mounted() {
+    if (this.embedded) {
+      this.update();
+    }
   },
   methods: {
     update() {
@@ -203,6 +222,32 @@ export default {
   background: white;
   border: none;
   padding: 0;
+}
+
+// Inside the map card the list takes the card's width and padding.
+.layer-embedded .layercontrol {
+  max-width: none;
+  max-height: none;
+  margin: 0;
+  padding: 0;
+  font-size: 0.8125rem;
+
+  section + section {
+    margin-top: 10px;
+  }
+
+  h5 {
+    margin: 0 0 4px;
+    font-size: 0.6875rem;
+    font-weight: 600;
+    letter-spacing: 0.02em;
+    text-transform: uppercase;
+    color: var(--pb-ink-3);
+  }
+
+  ul li {
+    padding-left: 0;
+  }
 }
 
 .layercontrol {

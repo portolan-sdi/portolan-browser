@@ -1,12 +1,17 @@
 <template>
-  <section class="catalogs mb-4">
-    <header>
+  <section class="catalogs" :class="{ 'mb-4': !compact, 'catalog-rows': compact, 'catalog-tiles': tiles }">
+    <header v-if="compact" class="rows-head">
+      <h2 class="title">{{ rowsTitle }}</h2>
+      <SortButtons v-if="allowSorting" v-model="sort.direction" />
+      <SearchBox v-if="showRowFilter" v-model="searchTerm" class="row-filter" :placeholder="$t('catalogs.filterRows')" />
+    </header>
+    <header v-else>
       <h2 class="title me-2">{{ displayTitle }}</h2>
       <b-badge v-if="!hideCount && catalogCount !== null" pill variant="secondary" class="me-4">{{ catalogCount }}</b-badge>
       <ViewButtons v-if="!enforceView" class="me-2" v-model="view" />
       <SortButtons v-if="allowSorting" v-model="sort.direction" />
     </header>
-    <section v-if="showControls && ((isComplete && catalogs.length > 1) || canSearchFreeText)" class="catalog-filter mb-2">
+    <section v-if="showFilterSection" class="catalog-filter mb-2">
       <template v-if="canSearchFreeText">
         <multiselect
           multiple taggable @tag="addSearchTerm"
@@ -20,7 +25,7 @@
         </b-button>
       </template>
       <template v-else>
-        <SearchBox v-model="searchTerm" :placeholder="filterPlaceholder" />
+        <SearchBox v-if="!compact" v-model="searchTerm" :placeholder="filterPlaceholder" />
         <multiselect
           v-if="isComplete && allKeywords.length > 0"
           v-model="selectedKeywords"
@@ -38,7 +43,23 @@
     <b-alert v-if="hasSearchCritera && catalogView.length === 0" variant="warning" class="mt-2" show>{{ $t('catalogs.noMatches') }}</b-alert>
     <section class="list">
       <Loading v-if="loading && !loadingMore" fill top />
-      <div :class="view === 'list' ? 'card-list' : 'card-grid'">
+      <div v-if="rows && !tiles" class="row-list">
+        <CatalogRow
+          v-for="catalog in pagedRows" :key="hrefOf(catalog)" :catalog="catalog"
+          :showThumbs="!allCatalogsAreCatalogs"
+        />
+        <Pager v-if="pageRows" v-model:page="rowPage" :pageSize="rowPageSize" :total="catalogView.length" class="row-pager" />
+      </div>
+      <template v-else-if="tiles">
+        <div class="tile-grid" :class="`density-${tileDensity}`">
+          <ChildTile
+            v-for="catalog in pagedRows" :key="hrefOf(catalog)" :catalog="catalog"
+            :fullSummary="tileDensity === 'one'"
+          />
+        </div>
+        <Pager v-if="pageRows" v-model:page="rowPage" :pageSize="rowPageSize" :total="catalogView.length" class="row-pager" />
+      </template>
+      <div v-else :class="view === 'list' ? 'card-list' : 'card-grid'">
         <Catalog v-for="catalog in catalogView" :catalog="catalog" :viewMode="view" :key="catalog.href">
           <template v-if="$slots.footer" #footer="slot">
             <slot name="footer" v-bind="slot" />
@@ -47,7 +68,7 @@
       </div>
     </section>
     <Pagination v-if="showPagination" class="mb-3" :pagination="pagination" @paginate="paginate" />
-    <b-button v-else-if="hasMore" @click="loadMore" variant="primary" v-visible.300="loadMore">
+    <b-button v-else-if="hasMore" @click="loadMore" :variant="compact ? 'outline-primary' : 'primary'" :size="compact ? 'sm' : undefined" class="load-more" v-visible.300="loadMore">
       <b-spinner v-if="loading && loadingMore" small />
       {{ $t('catalogs.loadMore') }}
     </b-button>
@@ -59,6 +80,9 @@ import { mapGetters, mapState } from 'vuex';
 import { defineComponent, defineAsyncComponent } from 'vue';
 
 import Catalog from './Catalog.vue';
+import CatalogRow from './panel/CatalogRow.vue';
+import ChildTile from './panel/ChildTile.vue';
+import Pager from './layout/Pager.vue';
 import Loading from './Loading.vue';
 import { STAC } from 'stac-js';
 import ViewButtons from './ViewButtons.vue';
@@ -68,12 +92,37 @@ import { sortStac } from '../models/stac';
 import { TYPES } from './ApiCapabilitiesMixin.js';
 import { hasText, URI } from 'stac-js/src/utils.js';
 
+// The rows of a catalog page show this many children on one page.
+export const ROW_PAGE_SIZE = 20;
+// The tiles of a catalog page show this many children on one page.
+export const TILE_PAGE_SIZE = 24;
+
+// One child gets a wide tile, a few get big tiles, and many get small ones.
+export function tileDensity(count) {
+  if (count <= 1) {
+    return 'one';
+  }
+  if (count === 2) {
+    return 'two';
+  }
+  if (count <= 4) {
+    return 'few';
+  }
+  if (count <= 12) {
+    return 'some';
+  }
+  return 'many';
+}
+
 export default defineComponent({
   name: "Catalogs",
   components: {
     Catalog,
+    CatalogRow,
+    ChildTile,
     Loading,
     Multiselect: defineAsyncComponent(() => import('vue-multiselect')),
+    Pager,
     Pagination: defineAsyncComponent(() => import('./Pagination.vue')),
     SearchBox: defineAsyncComponent(() => import('./SearchBox.vue')),
     SortButtons: defineAsyncComponent(() => import('./SortButtons.vue')),
@@ -129,6 +178,17 @@ export default defineComponent({
       type: Number,
       default: null,
       validator: value => value === null || value >= 0
+    },
+    // Compact rows for the panel of a catalog page, in place of cards.
+    rows: {
+      type: Boolean,
+      default: false
+    },
+    // A grid of tiles that fills the stage of a catalog page. The tiles grow
+    // as the children get fewer.
+    tiles: {
+      type: Boolean,
+      default: false
     }
   },
   emits: ['loadMore', 'paginate', 'search'],
@@ -138,6 +198,8 @@ export default defineComponent({
       sort: Utils.parseApiSortParameter(), // get empty sort object
       selectedKeywords: [],
       selectedSearchTerms: [],
+      rowPage: 1,
+      rowPageSize: this.tiles ? TILE_PAGE_SIZE : ROW_PAGE_SIZE
     };
   },
   computed: {
@@ -176,6 +238,56 @@ export default defineComponent({
       let key = (this.collectionsOnly || this.allCatalogs.every(catalog => catalog.isCollection)) ? 'stacCollection' : 'stacCatalog';
       return this.$t(key, this.allCatalogs.length );
     },
+    // The filter field beside the title of the rows. It filters by title
+    // before the children load, and by more once they have.
+    showRowFilter() {
+      return this.compact && this.showControls && !this.canSearchFreeText && !this.hasMore && !this.showPagination && this.catalogs.length > 1;
+    },
+    showFilterSection() {
+      if (!this.showControls) {
+        return false;
+      }
+      if (this.canSearchFreeText) {
+        return true;
+      }
+      if (this.compact) {
+        return this.isComplete && this.allKeywords.length > 0;
+      }
+      return this.isComplete && this.catalogs.length > 1;
+    },
+    // "10 collections", or "4/10 collections" while a filter is on. A list of
+    // links that has not loaded yet counts as collections when every child
+    // that has loaded is one.
+    rowsTitle() {
+      const total = this.count ?? this.allCatalogs.length;
+      const loaded = this.allCatalogs.filter(catalog => catalog instanceof STAC);
+      const collections = this.collectionsOnly || (loaded.length > 0 && loaded.every(catalog => catalog.isCollection));
+      const key = collections ? 'catalogs.rowsCollections' : 'catalogs.rowsCatalogs';
+      const shown = this.catalogs.length !== this.catalogView.length ? `${this.catalogView.length}/${total}` : String(total);
+      return this.$t(key, { count: shown }, total);
+    },
+    // A static catalog sends all its children at once, so the rows page in
+    // the browser. An API pages them on the server, with its own controls.
+    pageRows() {
+      return this.compact && !this.hasMore && !this.showPagination && this.catalogView.length > this.rowPageSize;
+    },
+    compact() {
+      return this.rows || this.tiles;
+    },
+    // The size class of the tiles, from the number of children on the page.
+    tileDensity() {
+      return tileDensity(this.pagedRows.length);
+    },
+    pagedRows() {
+      if (!this.pageRows) {
+        return this.catalogView;
+      }
+      const start = (this.rowPage - 1) * this.rowPageSize;
+      return this.catalogView.slice(start, start + this.rowPageSize);
+    },
+    allCatalogsAreCatalogs() {
+      return this.allCatalogs.length > 0 && this.allCatalogs.every(catalog => catalog instanceof STAC && !catalog.isCollection);
+    },
     isComplete() {
       if (this.hasMore || this.showPagination) {
         return false;
@@ -205,7 +317,7 @@ export default defineComponent({
       if (this.hasMore) {
         return this.catalogs;
       }
-      if (!this.isComplete) {
+      if (!this.isComplete && !(this.showRowFilter && this.searchTerm)) {
         return this.allCatalogs;
       }
       // Filter
@@ -254,6 +366,16 @@ export default defineComponent({
     }
   },
   watch: {
+    // A new filter or sort starts again on the first page.
+    searchTerm() {
+      this.rowPage = 1;
+    },
+    selectedKeywords() {
+      this.rowPage = 1;
+    },
+    'sort.direction'() {
+      this.rowPage = 1;
+    },
     selectedSearchTerms: {
       handler(searchTerms) {
         this.$emit('search', searchTerms);
@@ -265,6 +387,11 @@ export default defineComponent({
     this.sort = Utils.parseApiSortParameter(this.defaultCollectionSort);
   },
   methods: {
+    // A sorted list holds loaded STAC objects, which have no `href`, and a
+    // link can be relative. Compare the absolute URLs.
+    hrefOf(catalog) {
+      return catalog.getAbsoluteUrl?.() || catalog.href || null;
+    },
     addSearchTerm(term) {
       if (!hasText(term)) {
         return;
@@ -290,6 +417,142 @@ export default defineComponent({
 </script>
 
 <style lang="scss" scoped>
+.catalog-rows {
+  display: flex;
+  flex-direction: column;
+  gap: 8px;
+  margin: 0 -12px;
+
+  .rows-head {
+    display: flex;
+    align-items: center;
+    gap: 12px;
+    padding: 0 12px 10px;
+    border-bottom: 1px solid var(--pb-line);
+
+    h2 {
+      flex: 1;
+      margin: 0;
+      font-size: 0.8125rem;
+      font-weight: 600;
+    }
+
+    .row-filter {
+      width: 170px;
+      flex: none;
+    }
+
+    // Icons only: the labels stay for screen readers.
+    :deep(.button-label) {
+      position: absolute;
+      width: 1px;
+      height: 1px;
+      overflow: hidden;
+      clip: rect(0 0 0 0);
+      white-space: nowrap;
+    }
+  }
+
+  .catalog-filter {
+    margin: 0;
+    padding: 0 12px 8px;
+    border-bottom: 1px solid var(--pb-line);
+    gap: 8px;
+
+    > * {
+      min-width: 0;
+      flex-basis: 100%;
+    }
+  }
+
+  .row-list {
+    display: flex;
+    flex-direction: column;
+    gap: 1px;
+  }
+
+  .row-pager {
+    padding: 10px 12px 0;
+  }
+}
+
+// The tiles fill the stage. The fewer the children, the bigger the tiles.
+.catalog-tiles {
+  margin: 0;
+  gap: 16px;
+
+  .rows-head {
+    padding: 0 8px 12px;
+
+    h2 {
+      font-size: 0.9375rem;
+    }
+  }
+
+  .tile-grid {
+    display: grid;
+    gap: 12px 10px;
+    grid-template-columns: repeat(auto-fill, minmax(180px, 1fr));
+
+    &.density-one {
+      grid-template-columns: minmax(0, 640px);
+
+      :deep(.tile-title) {
+        font-size: 1.125rem;
+      }
+
+      :deep(.tile-summary) {
+        -webkit-line-clamp: 8;
+        font-size: 0.875rem;
+      }
+    }
+
+    &.density-two {
+      grid-template-columns: repeat(2, minmax(0, 1fr));
+      max-width: 1040px;
+
+      :deep(.tile-title) {
+        font-size: 1.0625rem;
+      }
+
+      :deep(.tile-summary) {
+        -webkit-line-clamp: 3;
+      }
+    }
+
+    &.density-few {
+      grid-template-columns: repeat(auto-fit, minmax(240px, 1fr));
+      max-width: 1180px;
+
+      :deep(.tile-summary) {
+        -webkit-line-clamp: 3;
+      }
+    }
+
+    &.density-some {
+      grid-template-columns: repeat(auto-fill, minmax(210px, 1fr));
+    }
+
+    @media (max-width: 600px) {
+      &.density-two,
+      &.density-few,
+      &.density-some,
+      &.density-many {
+        grid-template-columns: repeat(auto-fill, minmax(150px, 1fr));
+      }
+    }
+  }
+
+  .row-pager {
+    padding: 4px 8px 0;
+  }
+
+  .load-more {
+    align-self: flex-start;
+    margin: 4px 12px 0;
+  }
+}
+
 .catalog-filter {
   display: flex;
   flex-wrap: wrap;

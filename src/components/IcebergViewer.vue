@@ -1,27 +1,28 @@
 <template>
-  <section v-if="icebergAssets.length > 0" class="iceberg-viewer mb-4">
-    <div class="iceberg-header" @click="open = !open">
-      <span class="iceberg-header-left">
-        <BIconChevronDown v-if="open" />
-        <BIconChevronRight v-else />
-        <span class="iceberg-title">{{ previewTitle }}</span>
-        <b-badge variant="primary" class="iceberg-badge">{{ selectedAssetTitle }}</b-badge>
-      </span>
-      <span class="iceberg-header-right">
-        <select
-          v-if="icebergAssets.length > 1"
-          v-model="selectedAssetKey"
-          class="form-select form-select-sm iceberg-asset-select"
-          @click.stop
-        >
-          <option v-for="asset in icebergAssets" :key="asset.getKey()" :value="asset.getKey()">
-            {{ asset.title || asset.getKey() }}
-          </option>
-        </select>
-        <span v-if="rowInfo" class="iceberg-meta-info">{{ rowInfo }}</span>
-      </span>
+  <section v-if="icebergAssets.length > 0" class="iceberg-viewer table-drawer" :class="{ shut: !open }">
+    <div class="iceberg-header drawer-bar">
+      <button
+        type="button" class="icon-btn drawer-fold" :aria-expanded="open ? 'true' : 'false'"
+        aria-controls="iceberg-drawer-body" :title="open ? $t('parquet.hideTable') : $t('parquet.showTable')"
+        @click="open = !open"
+      >
+        <BIconChevronDown class="chev" :class="{ shut: !open }" aria-hidden="true" />
+      </button>
+      <span class="iceberg-title">{{ previewTitle }}</span>
+      <span v-if="rowInfo" class="iceberg-meta-info">{{ rowInfo }}</span>
+      <select
+        v-if="icebergAssets.length > 1"
+        :value="selectedAsset?.getKey()"
+        class="form-select form-select-sm iceberg-asset-select"
+        :aria-label="$t('parquet.chooseFile')"
+        @change="selectedAssetKey = $event.target.value"
+      >
+        <option v-for="asset in icebergAssets" :key="asset.getKey()" :value="asset.getKey()">
+          {{ asset.title || asset.getKey() }}
+        </option>
+      </select>
     </div>
-    <b-collapse v-model="open">
+    <b-collapse id="iceberg-drawer-body" v-model="open" class="drawer-body">
       <b-tabs v-model="activeTab" small class="iceberg-tabs">
         <b-tab :id="TAB_DATA" :title="$t('iceberg.tabs.data')">
           <div class="iceberg-toolbar">
@@ -181,7 +182,6 @@
 import { defineAsyncComponent } from 'vue';
 import { BCollapse, BBadge, BTabs, BTab } from 'bootstrap-vue-next';
 import BIconChevronDown from '~icons/bi/chevron-down';
-import BIconChevronRight from '~icons/bi/chevron-right';
 import BIconSearch from '~icons/bi/search';
 import { loadIcebergRows, loadIcebergSnapshots } from '../utils/iceberg';
 import {
@@ -211,7 +211,6 @@ export default {
     BTabs,
     BTab,
     BIconChevronDown,
-    BIconChevronRight,
     BIconSearch,
     QueryBuilder,
     ShowOnMapToggle,
@@ -634,37 +633,6 @@ export default {
 <style lang="scss">
 @import "../theme/variables.scss";
 @import "../theme/mixins.scss";
-
-.iceberg-viewer {
-  border-radius: $border-radius;
-}
-
-.iceberg-header {
-  @include section-header(".iceberg-title");
-  gap: 0.5rem;
-}
-
-.iceberg-header-left {
-  display: flex;
-  align-items: center;
-  gap: 0.5rem;
-
-  svg {
-    color: $secondary;
-    flex-shrink: 0;
-  }
-}
-
-.iceberg-badge {
-  font-size: 0.75rem;
-  font-weight: 500;
-}
-
-.iceberg-header-right {
-  display: flex;
-  align-items: center;
-  gap: 0.5rem;
-}
 
 .iceberg-asset-select {
   max-width: 180px;

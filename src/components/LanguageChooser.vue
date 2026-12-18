@@ -1,5 +1,15 @@
 <template>
-  <b-dropdown variant="header" right :title="$t('source.language.switch')">
+  <template v-if="inline">
+    <b-dropdown-item v-for="l of languages" :key="l.code" class="lang-item" @click="setLocale(l.code)">
+      <b-icon-check :class="{hide: currentLocale !== l.code}" />
+      <span class="title">
+        <span :lang="l.code">{{ l.native }}</span>
+        <template v-if="l.global && l.global !== l.native"> / <span lang="en">{{ l.global }}</span></template>
+      </span>
+      <b-icon-exclamation-triangle v-if="supportsLanguageExt && (!l.ui || !l.data)" :title="l.ui ? $t('source.language.onlyUI') : $t('source.language.onlyData')" class="ms-2" />
+    </b-dropdown-item>
+  </template>
+  <b-dropdown v-else variant="header" right :title="$t('source.language.switch')">
     <template #button-content>
       <b-icon-flag /><span class="button-label">{{ $t('source.language.label', {currentLanguage}) }}</span>
     </template>
@@ -42,6 +52,11 @@ export default {
     currentLocale: {
       type: String,
       required: true
+    },
+    // Renders only the items, for a menu owned by the caller.
+    inline: {
+      type: Boolean,
+      default: false
     }
   },
   emits: ['setLocale'],
@@ -135,7 +150,8 @@ export default {
 </script>
 
 <style lang="scss" scoped>
-.lang-item > .dropdown-item {
+.lang-item > .dropdown-item,
+:deep(.lang-item > .dropdown-item) {
   display: flex;
   svg.hide {
     opacity: 0;

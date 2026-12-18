@@ -6,7 +6,7 @@
  * - Conformance classes of the catalog are not applied to external content
  */
 import { test, expect } from './fixtures.js';
-import { configureBrowser, openSourcePanel, route, waitForBrowserReady } from './helpers.js';
+import { configureBrowser, openChildrenTab, openPanelTab, openSourcePanel, route, searchMenuItem, waitForBrowserReady } from './helpers.js';
 import StaticCatalog from '../fixtures/instances/static.js';
 import API from '../fixtures/instances/api.js';
 
@@ -43,7 +43,8 @@ async function createServers(worker, instances) {
   await instances.apiB.createServer(worker, { reset: false });
 }
 
-const backButton = page => page.getByRole('button', { name: /^back$/i });
+// The Back link sits at the start of the bar.
+const backButton = page => page.locator('header.app-bar').getByRole('link', { name: /^back$/i });
 
 test.describe('Referer handling and Back button', () => {
   test('attaches the referer when navigating to external content and returns via the Back button', async ({ page, worker }) => {
@@ -56,6 +57,7 @@ test.describe('Referer handling and Back button', () => {
     await waitForBrowserReady(page);
     await expect(page.getByRole('heading', { name: /My Product/ })).toBeVisible();
 
+    await openChildrenTab(page);
     await page.getByRole('link', { name: /External Collection A/ }).click();
     await expect(page).toHaveURL(url => route(url).pathname === EXTERNAL_A_PATH && route(url).searchParams.get('.referer') === `${PRODUCT_PATH}?example=1`);
     await expect(page.getByRole('heading', { name: /External Collection A/ })).toBeVisible();
@@ -73,9 +75,11 @@ test.describe('Referer handling and Back button', () => {
 
     await page.goto(`/#${PRODUCT_PATH}`);
     await waitForBrowserReady(page);
+    await openChildrenTab(page);
     await page.getByRole('link', { name: /External Collection A/ }).click();
     await expect(page).toHaveURL(url => route(url).pathname === EXTERNAL_A_PATH);
 
+    await openChildrenTab(page);
     await page.getByRole('link', { name: /External Collection B/ }).click();
     await expect(page).toHaveURL(url => route(url).pathname === EXTERNAL_B_PATH && route(url).searchParams.get('.referer') === PRODUCT_PATH);
 
@@ -149,6 +153,8 @@ const addFreeTextTerm = async (page, term) => {
 
 // Helper: open the item filter panel on a collection page
 const openItemFilterPanel = async (page) => {
+  // The item list and its filters are in the Items tab of the panel.
+  await openPanelTab(page, 'Items');
   const toggle = page.locator('[aria-controls="itemFilter"]');
   await expect(toggle).toBeVisible();
   if ((await toggle.getAttribute('aria-expanded')) !== 'true') {
@@ -168,6 +174,9 @@ test.describe('External content indicators and conformance scoping', () => {
     await waitForBrowserReady(page);
     let panel = await openSourcePanel(page);
     await expect(panel.locator('.stac-external')).toContainText('no');
+    // Close the dialog before the next page, as a user would.
+    await panel.getByRole('button', { name: 'Close' }).click();
+    await expect(panel).toBeHidden();
 
     await page.goto(`/#${EXTERNAL_A_PATH}`);
     await waitForBrowserReady(page);
@@ -196,7 +205,7 @@ test.describe('External content indicators and conformance scoping', () => {
     await test.step('Search for collections with a free-text term', async () => {
       await page.goto('/#/');
       await waitForBrowserReady(page);
-      await page.getByRole('button', { name: /^search$/i }).click();
+      await (await searchMenuItem(page)).click();
       await page.getByRole('tab', { name: /search for collections/i }).click();
       await addFreeTextTerm(page, 'Collection');
       await page.getByRole('button', { name: /submit/i }).click();
@@ -211,7 +220,7 @@ test.describe('External content indicators and conformance scoping', () => {
     });
 
     await test.step('Return to the search results', async () => {
-      await page.getByRole('button', { name: /^search$/i }).click();
+      await (await searchMenuItem(page)).click();
       await page.getByRole('tab', { name: /search for collections/i }).click();
       await waitForBrowserReady(page);
     });
@@ -249,6 +258,7 @@ test.describe('External content indicators and conformance scoping', () => {
     // Within the catalog, the item filters offer sorting
     await page.goto('/#/collections/main-collection');
     await waitForBrowserReady(page);
+    await openPanelTab(page, 'Items');
     await page.locator('[aria-controls="itemFilter"]').click();
     await expect(page.locator('#itemFilter .sort')).toBeVisible();
 
@@ -256,6 +266,7 @@ test.describe('External content indicators and conformance scoping', () => {
     // the external API may not support the corresponding query parameters
     await page.goto(`/#${EXTERNAL_A_PATH}`);
     await waitForBrowserReady(page);
+    await openPanelTab(page, 'Items');
     await page.locator('[aria-controls="itemFilter"]').click();
     await expect(page.locator('#itemFilter')).toBeVisible();
     await expect(page.locator('#itemFilter .sort')).toBeHidden();
@@ -277,7 +288,7 @@ test.describe('External content indicators and conformance scoping', () => {
     await page.goto('/#/external/external-a.example/api/');
     await waitForBrowserReady(page);
     await expect(page.getByRole('heading', { name: /External API A/ })).toBeVisible();
-    await expect(page.getByRole('button', { name: /^search$/i })).toHaveAttribute('href', '#/search');
+    await expect(await searchMenuItem(page)).toHaveAttribute('href', '#/search');
   });
 
   test('does not apply the search capabilities of the selected catalog to external APIs', async ({ page, worker }) => {
@@ -300,13 +311,15 @@ test.describe('External content indicators and conformance scoping', () => {
       await waitForBrowserReady(page);
       await page.getByRole('link', { name: /Main Collection/ }).first().click();
       await waitForBrowserReady(page);
+      await openChildrenTab(page);
       await page.getByRole('link', { name: /External API A/ }).first().click();
       await waitForBrowserReady(page);
       await expect(page.getByRole('heading', { name: /External API A/ })).toBeVisible();
     });
 
     await test.step('The search button leads to the search of the selected catalog', async () => {
-      await expect(page.getByRole('button', { name: /^search$/i })).toHaveAttribute('href', main.root.getSearchPath().slice(1));
+      await expect(await searchMenuItem(page)).toHaveAttribute('href', main.root.getSearchPath().slice(1));
+      await page.keyboard.press('Escape');
     });
 
     await test.step('The search page does not offer a search for the external API', async () => {
@@ -335,6 +348,7 @@ test.describe('External content indicators and conformance scoping', () => {
 
     await page.goto('/#/collections/main-collection');
     await waitForBrowserReady(page);
+    await openChildrenTab(page);
     await page.getByRole('link', { name: /External API A/ }).first().click();
     await waitForBrowserReady(page);
     await expect(page.getByRole('heading', { name: /External API A/ })).toBeVisible();
@@ -342,6 +356,7 @@ test.describe('External content indicators and conformance scoping', () => {
     await backButton(page).click();
     await waitForBrowserReady(page);
     await expect(page.getByRole('heading', { name: /Main Collection/ })).toBeVisible();
+    await openPanelTab(page, 'Items');
     await page.locator('[aria-controls="itemFilter"]').click();
     await expect(page.locator('#itemFilter .sort')).toBeVisible();
   });

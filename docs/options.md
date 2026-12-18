@@ -139,7 +139,7 @@ The registry publishes its list as a STAC Catalog whose child links are the regi
 
 The default points at the registry on GitHub, so the start page fetches it at runtime. A deployment that must not reach the public internet should host a copy of the export and point `registryUrl` at that, or set it to `null` to offer no catalogs and only accept a URL typed in by the user.
 
-Entries are summarized by the collection and feature counts from the registry's nightly crawl, since the registry stores no prose about a catalog.
+The start page lists the entries in a table that sorts by name, collections, features and size. A by-line under each name gives the producer and the host, or "Official catalog from" for an official catalog. These values come from the registry's nightly crawl, since the registry stores no prose about a catalog. The Jump field in the bar and the by-line of a root catalog page read the same export.
 
 ### catalogTitle
 
@@ -147,7 +147,7 @@ The default title shown if no title can be read from the root STAC catalog.
 
 ### catalogTitleAfterImage
 
-A title to use in the header after the `catalogImage`.
+A title to use in the bar after the `catalogImage`. The bar shows the title on the start page, and on every page when no catalog is open. Elsewhere the breadcrumb names the page, and the title stays in the bar for screen readers only.
 This can be useful in the following cases:
 
 - The image already contains the name and we do not want to show it twice
@@ -169,7 +169,7 @@ Set it to `null` to show no fallback image. See [social cards](social-cards.md).
 
 ### footerLinks
 
-Array of links to display in the footer above the "Powered by STAC Browser" text. Each link requires a `label` and `url`.
+Array of links to display in the About section of the More menu (the "…" button at the right of the bar), above the "Powered by STAC Browser" text. Each link requires a `label` and `url`.
 
 Example:
 
@@ -773,11 +773,14 @@ This config option allows to enforce a specific color mode, either `light` (defa
 
 The default view mode for lists of catalogs, collections and items. Either `"list"` or `"cards"` (default).
 
+The panel of a catalog page always lists its children as compact rows, and the panel lists items as a list. The option applies to the other lists, such as search results and favorites.
+
 ### `showFavorites`
 
 Enables the favorites functionality if set to `true` (default).
 Users can mark any STAC entity as a favorite and revisit it
-on a separate page, which is available through a button in the header.
+on a separate page, which is available through the More menu in the bar.
+The star button in the bar adds or removes the open page.
 The favorites are only stored locally in the web browser of the user,
 they are not synchronized across devices or browsers.
 Users can export the favorites to a file and import them elsewhere.

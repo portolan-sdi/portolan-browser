@@ -24,7 +24,7 @@ function hasRole(asset, role) {
 // collection-level asset carrying the `style` role … A client or agent
 // discovers a collection's styles by filtering assets on that role, so no
 // separate manifest is needed and this specification defines none."
-function isStyleAsset(asset) {
+export function isStyleAsset(asset) {
   // isMediaType handles a non-string type, media-type parameters and case;
   // the third argument allows an absent type.
   return hasRole(asset, 'style') && isMediaType(asset?.type ?? undefined, STYLE_MEDIA_TYPES, true);
