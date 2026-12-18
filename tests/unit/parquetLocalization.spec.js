@@ -110,7 +110,7 @@ describe('Spanish GeoParquet localization', () => {
     loadParquetMetadata.mockReturnValueOnce(metadata.promise)
     loadParquetRows.mockReturnValueOnce(rows.promise)
     const wrapper = viewer([asset])
-    expect(wrapper.text()).toContain('Vista previa de datos')
+    expect(wrapper.text()).toContain('Tabla')
     expect(wrapper.text()).toContain('Cargando metadatos...')
     metadata.resolve({ totalRows: 25000, columnNames: ['id'], file: {}, metadata: {} })
     await flushPromises()

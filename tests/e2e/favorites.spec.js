@@ -6,7 +6,7 @@
  * persistence in local storage, and the export/import round-trip.
  */
 import { test, expect } from './fixtures.js';
-import { configureBrowser, waitForBrowserReady } from './helpers.js';
+import { configureBrowser, openMoreMenu, waitForBrowserReady } from './helpers.js';
 import StaticCatalog from '../fixtures/instances/static.js';
 import { Buffer } from 'node:buffer';
 import fs from 'node:fs';
@@ -24,8 +24,8 @@ function createStaticCatalog() {
 // The favorite toggle action in the header of a catalog, collection or item.
 // Labelled "Favorite"; the add/remove state is in its title attribute.
 const favoriteToggle = page => page.locator('header').getByRole('button', { name: 'Favorite', exact: true });
-// The Favorites page button in the header (exact, so it doesn't match the toggle)
-const favoritesNav = page => page.locator('header').getByRole('button', { name: 'Favorites', exact: true });
+// The Favorites page entry of the More menu. Opens the menu first.
+const favoritesNav = async page => (await openMoreMenu(page)).getByRole('menuitem', { name: 'Favorites', exact: true });
 
 // Exports the favorites in the given format and returns the download
 async function exportAs(page, format) {
@@ -41,7 +41,7 @@ async function favoriteAndOpenFavorites(page, collection) {
   await waitForBrowserReady(page);
   await favoriteToggle(page).click();
   await expect(favoriteToggle(page)).toHaveAttribute('title', 'Remove from favorites');
-  await favoritesNav(page).click();
+  await (await favoritesNav(page)).click();
 }
 
 test.describe('Favorites', () => {
@@ -65,7 +65,7 @@ test.describe('Favorites', () => {
     await expect(favoriteToggle(page)).toHaveAttribute('title', 'Remove from favorites');
 
     // Open the Favorites page from the header
-    await favoritesNav(page).click();
+    await (await favoritesNav(page)).click();
     await expect(page.getByText(/favorites are stored only locally/i)).toBeVisible();
     await expect(page.getByRole('link', { name: 'Example Collection' })).toBeVisible();
     await expect(page.getByRole('link', { name: 'Example Item' })).toBeVisible();
@@ -96,7 +96,7 @@ test.describe('Favorites', () => {
     await toggle.click();
     await expect(toggle).toHaveAttribute('title', 'Add to favorites');
 
-    await favoritesNav(page).click();
+    await (await favoritesNav(page)).click();
     await expect(page.getByText(/no favorites have been added yet/i)).toBeVisible();
   });
 
@@ -266,7 +266,7 @@ test.describe('Favorites', () => {
     await expect(favoriteToggle(page)).toHaveAttribute('title', 'Remove from favorites');
 
     // Shown in alphabetical order, not in the order they were added
-    await favoritesNav(page).click();
+    await (await favoritesNav(page)).click();
     const titles = page.locator('.catalogs .card-title');
     await expect(titles).toHaveText(['Another Collection', 'Example Collection']);
   });
@@ -301,7 +301,7 @@ test.describe('Favorites', () => {
     await page.goto(catalog.root.getBrowserPath());
     await waitForBrowserReady(page);
     await expect(favoriteToggle(page)).toHaveCount(0);
-    await expect(favoritesNav(page)).toHaveCount(0);
+    await expect(await favoritesNav(page)).toHaveCount(0);
 
     // The route is not registered, so the Favorites page can't be opened directly
     await page.goto('/#/favorites');
@@ -314,7 +314,7 @@ test.describe('Favorites', () => {
 
     await page.goto(catalog.root.getBrowserPath());
     await waitForBrowserReady(page);
-    await favoritesNav(page).click();
+    await (await favoritesNav(page)).click();
     await page.locator('input[type="file"]').setInputFiles({
       name: 'invalid.json',
       mimeType: 'application/json',

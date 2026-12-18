@@ -8,7 +8,7 @@
  */
 import { test, expect } from './fixtures.js';
 import API from '../fixtures/instances/api.js';
-import { waitForBrowserReady } from './helpers.js';
+import { openBrowseTree, openPanelTab, openSearch, waitForBrowserReady } from './helpers.js';
 
 const FREE_TEXT_CONFORMANCE = 'https://api.stacspec.org/v1.0.0/collection-search#free-text';
 const SORT_CONFORMANCE = 'https://api.stacspec.org/v1.0.0/collection-search#sort';
@@ -38,7 +38,7 @@ const selectSortField = async (page, field) => {
 const goToCollectionSearchTab = async (page, browserPath) => {
   await page.goto(browserPath);
   await waitForBrowserReady(page);
-  await page.getByRole('button', { name: /^search$/i }).click();
+  await openSearch(page);
   await waitForBrowserReady(page);
   await page.getByRole('tab', { name: /search for collections/i }).click();
   await waitForBrowserReady(page);
@@ -48,6 +48,8 @@ const goToCollectionSearchTab = async (page, browserPath) => {
 // The panel opens automatically when filters were carried over, so only click
 // the toggle while it is still closed.
 const openItemFilterPanel = async (page) => {
+  // The item list and its filters are in the Items tab of the panel.
+  await openPanelTab(page, 'Items');
   // Key off the toggle's real expanded state (kept in aria-expanded by the
   // collapse) rather than a visibility snapshot, which races the async chunk
   // load and can skip the click or toggle an already-open panel.
@@ -347,8 +349,7 @@ test.describe('Dropped filter banner — collection search to collection navigat
 
     await test.step('Navigate to a second collection via the catalog', async () => {
       // Navigate in-app (a page.goto would reload and reset the store)
-      await page.getByRole('button', { name: /^browse$/i }).click();
-      await waitForBrowserReady(page);
+      await openBrowseTree(page);
       // The browse button opens the async-loaded sidebar tree
       const secondLink = page.getByText('Landsat 8', { exact: false }).first();
       await expect(secondLink).toBeVisible();

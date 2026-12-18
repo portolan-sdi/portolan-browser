@@ -11,10 +11,12 @@
  * The `apiCatalogPriority` option is covered in api-catalog-priority.spec.js.
  */
 import { test, expect } from './fixtures.js';
-import { configureBrowser, waitForBrowserReady } from './helpers.js';
+import { configureBrowser, waitForBrowserReady, openPanelTab } from './helpers.js';
 import API from '../fixtures/instances/api.js';
 
-const CARD = '.catalogs .card-grid > *';
+// A catalog page lists its children as tiles beside the panel. A collection
+// lists its child collections as rows in its Collections tab.
+const CARD = '.catalogs :is(.row-list, .tile-grid) > .catalog-card';
 
 /**
  * Record all GET requests whose URL matches `pattern`.
@@ -189,6 +191,7 @@ test.describe('Endpoint precedence in the load action', () => {
     await page.goto(collection.getBrowserPath());
     await waitForBrowserReady(page);
 
+    await openPanelTab(page, 'Items');
     await expect(page.getByRole('link', { name: /item-1/ })).toBeVisible();
     expect(itemRequests.length).toBeGreaterThanOrEqual(1);
   });

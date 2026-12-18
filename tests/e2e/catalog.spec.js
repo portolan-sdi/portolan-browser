@@ -5,7 +5,7 @@
  * navigating into collections/items, source view, and share functionality.
  */
 import { test, expect } from './fixtures.js';
-import { clearClipboard, mockStacResource, readClipboard, waitForBrowserReady } from './helpers.js';
+import { clearClipboard, mockStacResource, readClipboard, waitForBrowserReady, openBrowseTree, openMoreMenu, openSourcePanel } from './helpers.js';
 import StaticCatalog from '../fixtures/instances/static.js';
 import API from '../fixtures/instances/api.js';
 
@@ -48,7 +48,8 @@ test.describe('Catalog Metadata', () => {
     
     await expect(page.getByRole('heading', { name: /Example API/i })).toBeVisible();
     await expect(page.getByText(/An example STAC API with some/i)).toBeVisible();
-    await expect(page.getByRole('link', { name: /STAC Specification/i })).toBeVisible();
+    // The describedby link of the API shows as the README link of the panel.
+    await expect(page.getByRole('link', { name: 'README' })).toHaveAttribute('href', /stacspec\.org/);
   });
 });
 
@@ -72,13 +73,11 @@ test.describe('Catalog - toolBar', () => {
     await page.goto(catalog.root.getBrowserPath());
     await waitForBrowserReady(page);
     
-    const sourceButton = page.getByRole('button', { name: /source/i });
-    await expect(sourceButton).toBeVisible();
-    await sourceButton.click();
+    const sourcePanel = await openSourcePanel(page);
     
-    // Confirm the source popover shows the STAC version label and value
-    await expect(page.getByText(/STAC Version/i)).toBeVisible();
-    await expect(page.getByText(/1\.1\.0/)).toBeVisible();
+    // Confirm the source panel shows the STAC version label and value
+    await expect(sourcePanel.getByText(/STAC Version/i)).toBeVisible();
+    await expect(sourcePanel.getByText(/1\.1\.0/)).toBeVisible();
   });
   
   test('Catalog - source view closes on outside click', async ({ page, worker }) => {
@@ -89,14 +88,12 @@ test.describe('Catalog - toolBar', () => {
     await page.goto(catalog.root.getBrowserPath());
     await waitForBrowserReady(page);
     
-    const sourceButton = page.getByRole('button', { name: /source/i });
-    await expect(sourceButton).toBeVisible();
-    await sourceButton.click();
+    const sourcePanel = await openSourcePanel(page);
     
-    await expect(page.getByText(/STAC Version/i)).toBeVisible();
-    // Click outside the popover to close it
-    await page.locator('body').click({ position: { x: 0, y: 0 } });
-    await expect(page.getByText(/STAC Version/i)).not.toBeVisible();
+    await expect(sourcePanel.getByText(/STAC Version/i)).toBeVisible();
+    // Click outside the dialog to close it
+    await page.mouse.click(5, 400);
+    await expect(sourcePanel).not.toBeVisible();
   });
   
   test('Catalog - share button is visible', async ({ page, worker }) => {
@@ -125,7 +122,7 @@ test.describe('Catalog - toolBar', () => {
     await shareButton.click();
     
     // The share popover contains a copy button; click it to copy the current page URL
-    const copyButton = page.getByRole('button', { name: /copy/i });
+    const copyButton = page.locator('#popover-share').getByRole('button', { name: /copy/i });
     await expect(copyButton).toBeVisible();
     await clearClipboard(page);
     await copyButton.click();
@@ -144,13 +141,11 @@ test.describe('Catalog - toolBar', () => {
     await page.goto(api.root.getBrowserPath());
     await waitForBrowserReady(page);
     
-    const sourceButton = page.getByRole('button', { name: /source/i });
-    await expect(sourceButton).toBeVisible();
-    await sourceButton.click();
+    const sourcePanel = await openSourcePanel(page);
     
-    // Confirm the source popover shows the STAC version label and value
-    await expect(page.getByText(/STAC Version/i)).toBeVisible();
-    await expect(page.getByText(/1\.1\.0/)).toBeVisible();
+    // Confirm the source panel shows the STAC version label and value
+    await expect(sourcePanel.getByText(/STAC Version/i)).toBeVisible();
+    await expect(sourcePanel.getByText(/1\.1\.0/)).toBeVisible();
   });
   
   test('API - share button is visible', async ({ page, worker }) => {
@@ -179,7 +174,7 @@ test.describe('Catalog - toolBar', () => {
     await shareButton.click();
     
     // The share popover contains a copy button; click it to copy the current page URL
-    const copyButton = page.getByRole('button', { name: /copy/i });
+    const copyButton = page.locator('#popover-share').getByRole('button', { name: /copy/i });
     await expect(copyButton).toBeVisible();
     await clearClipboard(page);
     await copyButton.click();
@@ -227,7 +222,7 @@ test.describe('Catalog - Children', () => {
     await page.goto(catalog.root.getBrowserPath());
     await waitForBrowserReady(page);
     
-    await expect(page.locator('.catalogs .card-grid > *')).toHaveCount(2);
+    await expect(page.locator('.catalogs :is(.row-list, .tile-grid) > .catalog-card')).toHaveCount(2);
     await expect(page.getByRole('link', { name: new RegExp(collection1.getMetadata().title) })).toBeVisible();
     await expect(page.getByRole('link', { name: new RegExp(collection2.getMetadata().title) })).toBeVisible();
   });
@@ -244,7 +239,7 @@ test.describe('Catalog - Children', () => {
     // Verify we're on the catalog page, not the homepage
     await expect(page.getByRole('heading', { name: /Empty Catalog/i })).toBeVisible();
 
-    await expect(page.locator('.catalogs .card-grid > *')).toHaveCount(0);
+    await expect(page.locator('.catalogs :is(.row-list, .tile-grid) > .catalog-card')).toHaveCount(0);
   });
   
   test('Catalog - navigates into a child collection on click', async ({ page, worker }) => {
@@ -258,7 +253,7 @@ test.describe('Catalog - Children', () => {
     await page.goto(catalog.root.getBrowserPath());
     await waitForBrowserReady(page);
     
-    await expect(page.locator('.catalogs .card-grid > *')).toHaveCount(1);
+    await expect(page.locator('.catalogs :is(.row-list, .tile-grid) > .catalog-card')).toHaveCount(1);
     
     await page.getByRole('link', { name: new RegExp(collection.getMetadata().title) }).click();
     await waitForBrowserReady(page);
@@ -343,7 +338,7 @@ test.describe('Catalog - Children', () => {
     await page.goto(api.root.getBrowserPath());
     await waitForBrowserReady(page);
     
-    await expect(page.locator('.catalogs .card-grid > *')).toHaveCount(2);
+    await expect(page.locator('.catalogs :is(.row-list, .tile-grid) > .catalog-card')).toHaveCount(2);
     await expect(page.getByRole('link', { name: new RegExp(collection1.getMetadata().title) })).toBeVisible();
     await expect(page.getByRole('link', { name: new RegExp(collection2.getMetadata().title) })).toBeVisible();
   });
@@ -359,7 +354,7 @@ test.describe('Catalog - Children', () => {
     // Verify we're on the API page, not the homepage
     await expect(page.getByRole('heading', { name: /Example API/i })).toBeVisible();
 
-    await expect(page.locator('.catalogs .card-grid > *')).toHaveCount(0);
+    await expect(page.locator('.catalogs :is(.row-list, .tile-grid) > .catalog-card')).toHaveCount(0);
   });
   
   test('API - collection list is restored when returning to the page', async ({ page, worker }) => {
@@ -375,7 +370,8 @@ test.describe('Catalog - Children', () => {
 
     // Visit the search page and return to the catalog page (in-app navigation,
     // not full page loads), the collections should be restored from the cache
-    await page.getByRole('navigation').getByRole('button', { name: /search/i }).click();
+    const menu = await openMoreMenu(page);
+    await menu.getByRole('menuitem', { name: 'Search' }).click();
     await expect(page).toHaveURL(/\/search/);
     await page.goBack();
     await waitForBrowserReady(page);
@@ -396,11 +392,8 @@ test.describe('Catalog - Children', () => {
     await page.goto(collection1.getBrowserPath());
     await waitForBrowserReady(page);
 
-    await page.getByRole('button', { name: /browse/i }).click();
-
-    // The sidebar is an async component that is loaded on demand by the click above
-    const sidebar = page.locator('#sidebar');
-    await expect(sidebar).toBeVisible();
+    // The sidebar is an async component that is loaded on demand
+    const sidebar = await openBrowseTree(page);
     await expect(sidebar.getByText(collection1.getMetadata().title)).toBeVisible();
     // The next page of collections loads automatically once the tree is shown
     await expect(sidebar.getByText(collection2.getMetadata().title)).toBeVisible();
@@ -417,7 +410,7 @@ test.describe('Catalog - Children', () => {
     await page.goto(api.root.getBrowserPath());
     await waitForBrowserReady(page);
     
-    await expect(page.locator('.catalogs .card-grid > *')).toHaveCount(1);
+    await expect(page.locator('.catalogs :is(.row-list, .tile-grid) > .catalog-card')).toHaveCount(1);
     
     await page.getByRole('link', { name: new RegExp(collection.getMetadata().title) }).click();
     await waitForBrowserReady(page);

@@ -7,7 +7,7 @@
  */
 import { test, expect } from './fixtures.js';
 import API from '../fixtures/instances/api.js';
-import { waitForBrowserReady, waitForSearchPost, waitForMapReady, waitForBboxInputsPopulated, drawBboxOnMap } from './helpers.js';
+import { drawBboxOnMap, openPanelTab, openSearch, waitForBboxInputsPopulated, waitForBrowserReady, waitForMapReady, waitForSearchPost } from './helpers.js';
 
 const enableSpatialExtentInputs = async (page) => {
   const enableSpatialCheckbox = page.getByRole('checkbox', { name: /filter by spatial extent/i });
@@ -710,6 +710,9 @@ test.describe('STAC Browser Search page', () => {
     await expect(page.getByRole('heading', { name: /Test Collection 1/i })).toBeVisible();
 
     await test.step('Apply a limit filter in the collection', async () => {
+      // The item list and its filters are in the Items tab of the panel.
+      await openPanelTab(page, 'Items');
+      await expect(page.getByRole('button', { name: /show filters|hide filters/i })).toBeVisible();
       const filterToggle = page.getByRole('button', { name: /show filters/i });
       if (await filterToggle.isVisible()) {
         await filterToggle.click();
@@ -785,6 +788,9 @@ test.describe('STAC Browser Search page', () => {
     await collectionLink.click();
     await waitForBrowserReady(page);
     await test.step('Apply a filter to the collection items', async () => {
+      // The item list and its filters are in the Items tab of the panel.
+      await openPanelTab(page, 'Items');
+      await expect(page.getByRole('button', { name: /show filters|hide filters/i })).toBeVisible();
       const filterToggle = page.getByRole('button', { name: /show filters/i });
       if (await filterToggle.isVisible()) {
         await filterToggle.click();
@@ -856,7 +862,7 @@ test.describe('STAC Browser Search page', () => {
     await waitForBrowserReady(page);
 
     await test.step('Navigate to the Search page', async () => {
-      await page.getByRole('button', { name: /^search$/i }).click();
+      await openSearch(page);
       await waitForBrowserReady(page);
     });
 

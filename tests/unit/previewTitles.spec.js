@@ -62,19 +62,19 @@ afterEach(() => vi.clearAllMocks())
 
 describe('data preview titles', () => {
   it('keeps the plain title for a Parquet preview on its own', async () => {
-    expect(await parquetTitle([parquet])).toBe('Data Preview')
+    expect(await parquetTitle([parquet])).toBe('Table')
   })
 
   it('keeps the plain title for an Iceberg preview on its own', async () => {
-    expect(await icebergTitle([iceberg])).toBe('Data Preview')
+    expect(await icebergTitle([iceberg])).toBe('Table')
   })
 
   it('names the format of the Parquet preview when an Iceberg preview is beside it', async () => {
-    expect(await parquetTitle([parquet, iceberg])).toBe('Parquet data preview')
+    expect(await parquetTitle([parquet, iceberg])).toBe('Parquet table')
   })
 
   it('names the format of the Iceberg preview when a Parquet preview is beside it', async () => {
-    expect(await icebergTitle([parquet, iceberg])).toBe('Iceberg data preview')
+    expect(await icebergTitle([parquet, iceberg])).toBe('Iceberg table')
   })
 
   it('tells the two previews of one collection apart', async () => {
@@ -84,18 +84,18 @@ describe('data preview titles', () => {
   })
 
   it('keeps the plain Parquet title when the Iceberg table has no preview of its own', async () => {
-    expect(await parquetTitle([parquet, unreachableIceberg])).toBe('Data Preview')
+    expect(await parquetTitle([parquet, unreachableIceberg])).toBe('Table')
   })
 
   it('counts a Parquet asset that names many files as a Parquet preview', async () => {
     const glob = { ...parquet, href: 'https://example.com/zone=*/part.parquet' }
 
-    expect(await icebergTitle([glob, iceberg])).toBe('Iceberg data preview')
+    expect(await icebergTitle([glob, iceberg])).toBe('Iceberg table')
   })
 
   it('reads in Spanish too', async () => {
-    expect(await parquetTitle([parquet, iceberg], 'es')).toBe('Vista previa de datos Parquet')
-    expect(await icebergTitle([parquet, iceberg], 'es')).toBe('Vista previa de datos Iceberg')
-    expect(await parquetTitle([parquet], 'es')).toBe('Vista previa de datos')
+    expect(await parquetTitle([parquet, iceberg], 'es')).toBe('Tabla Parquet')
+    expect(await icebergTitle([parquet, iceberg], 'es')).toBe('Tabla Iceberg')
+    expect(await parquetTitle([parquet], 'es')).toBe('Tabla')
   })
 })

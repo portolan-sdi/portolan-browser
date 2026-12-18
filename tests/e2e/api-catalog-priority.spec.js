@@ -5,10 +5,11 @@
  * in the browse tree. Items are never affected by the option (#990).
  */
 import { test, expect } from './fixtures.js';
-import { configureBrowser, waitForBrowserReady } from './helpers.js';
+import { configureBrowser, waitForBrowserReady, openBrowseTree, openPanelTab } from './helpers.js';
 import API from '../fixtures/instances/api.js';
 
-const CARD = '.catalogs .card-grid > *';
+// A catalog page lists its children as rows in the side panel.
+const CARD = '.catalogs :is(.row-list, .tile-grid) > .catalog-card';
 
 test.describe('apiCatalogPriority', () => {
   function createApi() {
@@ -61,9 +62,7 @@ test.describe('apiCatalogPriority', () => {
     await page.goto(api.root.getBrowserPath());
     await waitForBrowserReady(page);
 
-    await page.getByRole('button', { name: /browse/i }).click();
-    const sidebar = page.locator('#sidebar');
-    await expect(sidebar).toBeVisible();
+    const sidebar = await openBrowseTree(page);
     await expect(sidebar.getByText('Static Catalog')).toBeVisible();
     await expect(sidebar.getByText('API Collection')).toBeVisible();
   });
@@ -76,9 +75,7 @@ test.describe('apiCatalogPriority', () => {
     await page.goto(api.root.getBrowserPath());
     await waitForBrowserReady(page);
 
-    await page.getByRole('button', { name: /browse/i }).click();
-    const sidebar = page.locator('#sidebar');
-    await expect(sidebar).toBeVisible();
+    const sidebar = await openBrowseTree(page);
     await expect(sidebar.getByText('API Collection')).toBeVisible();
     await expect(sidebar.getByText('Static Catalog')).not.toBeVisible();
   });
@@ -91,9 +88,7 @@ test.describe('apiCatalogPriority', () => {
     await page.goto(api.root.getBrowserPath());
     await waitForBrowserReady(page);
 
-    await page.getByRole('button', { name: /browse/i }).click();
-    const sidebar = page.locator('#sidebar');
-    await expect(sidebar).toBeVisible();
+    const sidebar = await openBrowseTree(page);
     await expect(sidebar.getByText('Static Catalog')).toBeVisible();
     await expect(sidebar.getByText('API Collection')).not.toBeVisible();
   });
@@ -110,9 +105,7 @@ test.describe('apiCatalogPriority', () => {
     await page.goto(collection.getBrowserPath());
     await waitForBrowserReady(page);
 
-    await page.getByRole('button', { name: /browse/i }).click();
-    const sidebar = page.locator('#sidebar');
-    await expect(sidebar).toBeVisible();
+    const sidebar = await openBrowseTree(page);
 
     // Clicking the active node toggles it open
     await sidebar.getByRole('button', { name: 'Items Collection' }).click();
@@ -131,9 +124,7 @@ test.describe('apiCatalogPriority', () => {
     await page.goto(collection.getBrowserPath());
     await waitForBrowserReady(page);
 
-    await page.getByRole('button', { name: /browse/i }).click();
-    const sidebar = page.locator('#sidebar');
-    await expect(sidebar).toBeVisible();
+    const sidebar = await openBrowseTree(page);
 
     // Clicking the active node toggles it open
     await sidebar.getByRole('button', { name: 'Linked Items' }).click();
@@ -152,6 +143,7 @@ test.describe('apiCatalogPriority', () => {
       await page.goto(collection.getBrowserPath());
       await waitForBrowserReady(page);
 
+      await openPanelTab(page, 'Items');
       await expect(page.getByRole('link', { name: /item-1/ })).toBeVisible();
     });
   }
@@ -167,9 +159,7 @@ test.describe('apiCatalogPriority', () => {
     await page.goto(collection.getBrowserPath());
     await waitForBrowserReady(page);
 
-    await page.getByRole('button', { name: /browse/i }).click();
-    const sidebar = page.locator('#sidebar');
-    await expect(sidebar).toBeVisible();
+    const sidebar = await openBrowseTree(page);
 
     // Clicking the active node toggles it open
     await sidebar.getByRole('button', { name: 'Dedup Collection' }).click();

@@ -8,6 +8,7 @@ import {
   copyCodeFromModal,
   copyDependenciesFromModal,
   copyFilenameFromModal,
+  openPanelTab,
 } from './helpers.js';
 
 test.describe('STAC Browser code example modal', () => {
@@ -344,6 +345,8 @@ test.describe('STAC Browser code example modal', () => {
     await page.goto(collection.getBrowserPath());
     
     await expect(page.getByRole('heading', { name: /test collection 1/i }), 'collection page should load').toBeVisible();
+    // The item list and its filters are in the Items tab of the panel.
+    await openPanelTab(page, 'Items');
     
     const toggleFilterButton = page.getByRole('button', { name: /show filter|hide filter/i });
     await expect(toggleFilterButton, 'item filter toggle should be visible').toBeVisible();
