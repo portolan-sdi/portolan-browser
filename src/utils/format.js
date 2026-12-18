@@ -1,0 +1,42 @@
+// Small number formatters for counts and sizes in the interface.
+
+const UNITS = ['B', 'KB', 'MB', 'GB', 'TB', 'PB'];
+
+/**
+ * Formats a size in bytes with decimal units and one decimal place, for
+ * example "1.4 GB". Returns an empty string for a value that is not a
+ * non-negative number.
+ *
+ * @param {number} bytes
+ * @param {string} [locale]
+ * @returns {string}
+ */
+export function formatBytes(bytes, locale) {
+  if (typeof bytes !== 'number' || !Number.isFinite(bytes) || bytes < 0) {
+    return '';
+  }
+  let value = bytes;
+  let unit = 0;
+  while (value >= 1000 && unit < UNITS.length - 1) {
+    value /= 1000;
+    unit++;
+  }
+  const digits = unit === 0 || value >= 100 ? 0 : 1;
+  const number = new Intl.NumberFormat(locale || undefined, { maximumFractionDigits: digits, minimumFractionDigits: digits }).format(value);
+  return `${number} ${UNITS[unit]}`;
+}
+
+/**
+ * Formats an integer count with the grouping of the locale. Returns an empty
+ * string for anything that is not a finite number.
+ *
+ * @param {number} value
+ * @param {string} [locale]
+ * @returns {string}
+ */
+export function formatCount(value, locale) {
+  if (typeof value !== 'number' || !Number.isFinite(value)) {
+    return '';
+  }
+  return value.toLocaleString(locale || undefined);
+}
