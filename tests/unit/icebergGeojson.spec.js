@@ -154,6 +154,16 @@ describe('loadGeoJsonFromIceberg', () => {
     expect(result.reprojectedFrom).toBe(null)
   })
 
+  it('gives the map the live row count of a snapshot with position deletes', async () => {
+    icebird.icebergMetadata.mockResolvedValue(metadata(
+      [{ id: 1, name: 'object_geometry', type: 'geometry' }],
+      { snapshots: [{ 'snapshot-id': 7n, summary: { 'total-records': '1002', 'total-position-deletes': '501' } }] },
+    ))
+    rowsAre([{ object_geometry: point(1, 2) }])
+
+    expect((await loadGeoJsonFromIceberg(URL)).totalRows).toBe(501)
+  })
+
   it('addresses the table by its root and metadata file name', async () => {
     rowsAre([])
     await loadGeoJsonFromIceberg(URL)
@@ -518,6 +528,57 @@ describe('loadIcebergRows', () => {
     rowsAre([{ id: 1n, name: 'a', object_geometry: null }])
 
     expect((await loadIcebergRows(URL)).totalKnown).toBe(true)
+  })
+
+  // The `v1.1.0` snapshot of the `housing` table in the portolan-cli test
+  // catalog: a delete and an append, so half of `total-records` is deleted.
+  const housingV110 = { 'total-records': '1002', 'total-position-deletes': '501' }
+
+  it('subtracts position deletes from the table size', async () => {
+    icebird.icebergMetadata.mockResolvedValue(metadata(
+      [{ id: 1, name: 'id', type: 'long' }],
+      { snapshots: [{ 'snapshot-id': 7n, summary: housingV110 }] },
+    ))
+    rowsAre([{ id: 1n }])
+    const result = await loadIcebergRows(URL)
+
+    expect(result.totalRows).toBe(501)
+    expect(result.totalKnown).toBe(true)
+  })
+
+  it('offers no page past the live rows of a snapshot with position deletes', async () => {
+    icebird.icebergMetadata.mockResolvedValue(metadata(
+      [{ id: 1, name: 'id', type: 'long' }],
+      { snapshots: [{ 'snapshot-id': 7n, summary: housingV110 }] },
+    ))
+    rowsAre(Array.from({ length: 501 }, (_, i) => ({ id: BigInt(i) })))
+    const { offset, loadedRows, totalRows } = await loadIcebergRows(URL)
+
+    expect(offset + loadedRows < totalRows).toBe(false)
+  })
+
+  it('says the total is unknown when an equality delete hides an unknown number of rows', async () => {
+    icebird.icebergMetadata.mockResolvedValue(metadata(
+      [{ id: 1, name: 'id', type: 'long' }],
+      { snapshots: [{ 'snapshot-id': 7n, summary: { ...housingV110, 'total-equality-deletes': '3' } }] },
+    ))
+    rowsAre([{ id: 1n }, { id: 2n }])
+    const result = await loadIcebergRows(URL)
+
+    expect(result.totalKnown).toBe(false)
+    expect(result.totalRows).toBe(2)
+  })
+
+  it('never reports a negative table size', async () => {
+    icebird.icebergMetadata.mockResolvedValue(metadata(
+      [{ id: 1, name: 'id', type: 'long' }],
+      { snapshots: [{ 'snapshot-id': 7n, summary: { 'total-records': '5', 'total-position-deletes': '9' } }] },
+    ))
+    rowsAre([])
+    const result = await loadIcebergRows(URL)
+
+    expect(result.totalRows).toBe(0)
+    expect(result.totalKnown).toBe(true)
   })
 
   describe('paging', () => {
