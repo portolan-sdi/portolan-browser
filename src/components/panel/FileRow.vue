@@ -34,7 +34,7 @@ import { isObject, size } from 'stac-js/src/utils.js';
 import BIconChevronDown from '~icons/bi/chevron-down';
 import StacFieldsMixin from '../StacFieldsMixin';
 import SegmentedControl from '../layout/SegmentedControl.vue';
-import { formatBytes } from '../../utils/format';
+import { formatBytes, htmlToText } from '../../utils/format';
 
 const MAIN = '__main__';
 
@@ -80,7 +80,7 @@ export default {
         return null;
       }
       const html = this.formatMediaType(this.asset.type, null, { shorten: true });
-      return String(html).replace(/<[^>]*>/g, '').replace(/&nbsp;/g, ' ').trim();
+      return htmlToText(html);
     },
     size() {
       const bytes = this.asset['file:size'] ?? this.asset.getMetadata?.('file:size');

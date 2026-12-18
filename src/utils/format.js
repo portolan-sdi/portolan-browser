@@ -40,3 +40,16 @@ export function formatCount(value, locale) {
   }
   return value.toLocaleString(locale || undefined);
 }
+
+/**
+ * Returns the text of an HTML string, for a formatter that returns markup.
+ * DOMParser reads the string as an inert document, so no script runs and no
+ * element reaches the page. textContent decodes the entities.
+ */
+export function htmlToText(html) {
+  if (html === null || html === undefined) {
+    return '';
+  }
+  const doc = new DOMParser().parseFromString(String(html), 'text/html');
+  return (doc.body.textContent || '').replace(/\u00a0/g, ' ').trim();
+}

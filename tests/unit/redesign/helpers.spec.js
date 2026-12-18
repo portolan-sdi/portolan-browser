@@ -1,6 +1,6 @@
 import { describe, it, expect } from 'vitest'
 import { buildCrumbs, collapse } from '../../../src/utils/breadcrumb.js'
-import { formatBytes, formatCount } from '../../../src/utils/format.js'
+import { formatBytes, formatCount, htmlToText } from '../../../src/utils/format.js'
 import { summarizeFeature } from '../../../src/utils/hoverFeature.js'
 import { pickResourceLinks, sourceLink } from '../../../src/utils/resourceLinks.js'
 import { byLineParts, byLineText, formatDay, providerRoles } from '../../../src/utils/providers.js'
@@ -203,5 +203,27 @@ describe('firstSentence', () => {
   it('keeps a text without an end mark whole', () => {
     expect(firstSentence('No full stop here')).toBe('No full stop here')
     expect(firstSentence('')).toBe('')
+  })
+})
+
+describe('htmlToText', () => {
+  it('returns the text of the formatter markup', () => {
+    expect(htmlToText('<abbr title="GeoParquet">GeoParquet</abbr>&nbsp;file')).toBe('GeoParquet file')
+  })
+
+  it('decodes entities', () => {
+    expect(htmlToText('Tom &amp; Jerry &lt;b&gt;')).toBe('Tom & Jerry <b>')
+  })
+
+  it('drops nested and split tags, and runs no script', () => {
+    globalThis.__htmlToTextRan = false
+    const text = htmlToText('<scr<script>ipt>globalThis.__htmlToTextRan = true</script>ok<img src=x onerror="globalThis.__htmlToTextRan = true">')
+    expect(text).not.toContain('<script')
+    expect(text).toContain('ok')
+    expect(globalThis.__htmlToTextRan).toBe(false)
+  })
+
+  it('returns an empty string for null', () => {
+    expect(htmlToText(null)).toBe('')
   })
 })
