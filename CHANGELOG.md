@@ -56,10 +56,27 @@ Portolan Browser 0.1.0 forked from upstream 5.1.0-dev.
 
 ### Changed
 
-- A catalog page shows its child catalogs directly below the description. The links, the providers and the
-  metadata move to a rail on the right, and each link is one line with an icon for its relation type. A button
-  on the rail collapses it, and the browser remembers the choice. Below 1100 px the page is one column: the
-  links are above the child catalogs and the metadata is below them. Collection and item pages do not change.
+- The browser has a new layout and theme. The type is Inter and IBM Plex Mono, and the accent is the Portolan
+  blue `#4163cc`. See [styling](docs/styling.md) for the design tokens.
+  - One 52 px frosted bar holds the breadcrumb, a Jump field ("/" focuses it), the favorite star, Share and a
+    More menu. The start page opens with the large title "Search the Portolan registry". When it scrolls away,
+    the bar shows "Portolan registry".
+    The More menu holds the source and validation, the service details, the browse tree, search, favorites,
+    the language, sign-in, and the footer links. The header rows and the footer are gone.
+  - The start page lists the registry as a table that sorts by name, collections, features and size, 25
+    catalogs to a page. One field filters the list or, with a pasted address, opens a catalog. A star on each
+    row adds the catalog to the favorites.
+  - A collection page puts a panel beside a full-height map. The panel has the tabs Overview, Columns, Files and
+    Items. The Overview gives the facts and "Use this data" with the URL, a DuckDB query and Python. The Files tab groups the assets as data, map tiles, documentation, styles and earlier versions.
+    The table sits in a drawer under the map. Drag the line above it, or use the arrow keys, to change its
+    height. The browser keeps the height. One card on the map holds the style picker, the legend, and the
+    base map and layer switches. The 3D button sits with the zoom buttons. A second card shows the feature under
+    the pointer.
+  - A catalog page puts its panel, with a Favorite button, beside a grid of its children, 24 to a page. A tile
+    shows the child's thumbnail. A child without one shows the first thumbnail of its own children. The
+    tiles get bigger as the children get fewer.
+  - An item page takes the same layout as a collection page.
+  - Below 900 px the panel goes above the map.
 - The map legend describes a line layer. A collection of lines, such as a road network or a cycle network,
   names the classes its style colours. The legend still leaves out a line layer that only outlines a fill,
   because the fill describes the same features. A line swatch draws as a bar. An area swatch stays a box.
