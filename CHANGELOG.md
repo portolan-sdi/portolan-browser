@@ -37,7 +37,15 @@ imagery collection, and gives a shared link a preview card.
   languages, the interface locale, and the fallback locale. The same list is sent as `Accept-Language`.
   A chosen language that exists only for the data keeps the interface in the fallback locale, survives a
   catalog switch, and is restored from storage on the next visit.
-
+- Parquet reads go through a bounded transport. The browser holds range requests to 16 at a time,
+  joins adjacent ranges into one request, and rejects a host that answers a ranged request with the
+  whole file. It refuses a metadata footer over 16 MB before it downloads it. A query charges the
+  columns it tests against a byte budget, and a notice names the sizes when the budget stops it.
+  The new `maxTableRows` and `maxMapFeatures` options set the table and map row caps. See
+  [options](docs/options.md).
+- The data preview reads GeoParquet rows in batches through a cursor, and a count of the matching
+  rows says how exact it is. Both carry the infinite table scrolling and the viewport reads of a
+  later release.
 - The map zooms to fit the rows of a GeoParquet or Iceberg query when it draws them. A page of the same query
   and a basemap switch do not move the map. A rerun of the query zooms again, and a failed rerun keeps the camera.
 - Groundwork for link preview cards in chat and social apps. The page keeps Open Graph and X tags current as it
