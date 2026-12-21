@@ -79,6 +79,7 @@
                 :geometryColumn="tableData.geometryColumn"
                 :sort="query.sort"
                 :totalExact="matchExact"
+                :rowsStale="rowsStale"
                 :budgetNote="rowCapNote"
                 :counting="counting"
                 :fetching="fetching"
@@ -433,6 +434,27 @@ export default {
     canDrawArea() {
       return Boolean(this.mapApi && this.geometryColumn);
     },
+    // The rows on screen answer the read before this one. Every read of a
+    // table replaces all of its rows, so while one runs the rows below are the
+    // last read's. See ParquetTable.countText.
+    rowsStale() {
+      return Boolean(this.loading && this.tableData);
+    },
+    // Whether a map-view chip is still owed to this table. A geometry column
+    // is known, there is a map to read a view from, and the reader has no
+    // chips of their own.
+    //
+    // Two tables arrive here. One declares no geometry column, so the default
+    // query could not name one and the first read did. The other declares one,
+    // but the map was still building itself when the default query asked it
+    // where it was looking. Both are owed the chip they could not have.
+    canAdoptExtent() {
+      return !this.triedReadExtent
+        && Boolean(this.mapApi)
+        && Boolean(this.geometryColumn)
+        && Boolean(this.tableData)
+        && this.query.conditions.length === 0;
+    },
     // The geometry column the collection names. This is the only statement of
     // one the preview has before its first read, because the snapshot schemas
     // load beside the rows rather than before them. See `adoptReadExtent` for
@@ -625,7 +647,10 @@ export default {
       // A failed scroll put its message in the chip bar. This read replaces the
       // rows it failed to extend, so the message goes with them.
       this.validationError = null;
-      this.tableData = null;
+      // The rows of the last read stay on screen under the spinner. The
+      // map-view chip re-reads the table on every camera move, and a reader
+      // who loses their place on every pan cannot read a table at all. The
+      // footer stops counting them against this read. See `rowsStale`.
       this.lastPage = 0;
       // The filter and snapshot this load runs. A later run may change them before it ends.
       const where = this.where;
@@ -693,19 +718,26 @@ export default {
     // read names the column it drew the boxes from, which is that statement
     // arriving late. Put it in the chip bar and read again, as a declared
     // column does before the first read. Returns whether a read started.
-    //
-    // Once per table: an empty chip bar later is the reader clearing it, and
-    // their empty bar is theirs to keep.
     adoptReadExtent() {
-      if (this.triedReadExtent) {return false;}
+      if (!this.canAdoptExtent) {return false;}
+      // The map may still be building itself, and then it knows no view to
+      // take. The latch stays open for the page to try again with the first
+      // view the map settles on. See `canAdoptExtent` and `adoptExtent`.
+      const bbox = this.mapApi?.getBounds?.();
+      return bbox ? this.adoptExtent(bbox) : false;
+    },
+
+    // Put this view in a map-view chip of its own and read the table again.
+    //
+    // Once per table: the latch closes here and not before, so a read that
+    // lands before the map has a view leaves the chance open. An empty chip
+    // bar after that is the reader clearing it, and their bar is theirs.
+    adoptExtent(bbox) {
+      if (!this.canAdoptExtent || !bbox) {return false;}
       this.triedReadExtent = true;
-      if (this.declaredGeometryColumn || this.query.conditions.length > 0) {return false;}
-      const column = this.tableData?.geometryColumn;
-      const bbox = column ? this.mapApi?.getBounds?.() : null;
-      if (!bbox) {return false;}
       // Not through `applyConditions`: this is the preview's own doing, so it
       // must not switch "Show on map" on for the reader.
-      this.query = { ...this.query, conditions: [createExtentCondition(column, bbox)] };
+      this.query = { ...this.query, conditions: [createExtentCondition(this.geometryColumn, bbox)] };
       this.where = conditionsToSql(this.query.conditions);
       this.appliedList = completeConditions(this.query.conditions);
       this.loadData();

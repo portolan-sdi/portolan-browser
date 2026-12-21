@@ -431,6 +431,56 @@ describe('ParquetViewer query and the map', () => {
       expect(wrapper.find('.parquet-row-count').text()).toBe('Showing 1 of 7 rows')
     })
 
+    // The sort between the read and the table is another await. A read the
+    // reader has moved on from can be inside it when the next read starts, and
+    // it used to write its rows and its totals anyway: the footer showed the
+    // old query's 100 rows as the new query's total, seconds after the new
+    // count had already answered.
+    it('drops a first batch that answers after a newer read started', async () => {
+      const wrapper = await liveViewer()
+      const current = wrapper.vm.tableData
+
+      // The batch of a read that is inside the sort when the next read starts.
+      // Driven at this level because the window is the sort itself: a whole
+      // query through the mocks would land on one side of it or the other.
+      const landing = wrapper.vm.takeFirstBatch(
+        { columns: ['id'], rows: [[1], [2], [3]], totalRows: 100, loadedRows: 3 },
+        new AbortController(),
+        [],
+      )
+      wrapper.vm.loadId += 1
+      await landing
+      await flushPromises()
+
+      expect(wrapper.vm.tableData).toBe(current)
+      expect(wrapper.find('.parquet-row-count').text()).toBe('Showing 1 of 2 rows')
+    })
+
+    // The table keeps the last result on screen while the next read runs, so
+    // for a moment the rows and the count belong to different queries. The
+    // footer counted the old rows against the new total and contradicted
+    // itself: "Showing 200 of 57+ rows", and a stale "100+" where the count
+    // had not answered yet. While the two disagree it counts the rows alone.
+    it('counts the rows alone while they answer the query before this one', async () => {
+      const slow = deferred()
+      const wrapper = await liveViewer()
+      expect(wrapper.find('.parquet-row-count').text()).toBe('Showing 1 of 2 rows')
+
+      loadParquetRows.mockReturnValueOnce(slow.promise)
+      countMatchingRows.mockResolvedValueOnce({ count: 5, exact: true })
+      await runQuery(wrapper)
+      await flushPromises()
+
+      expect(wrapper.vm.rowsStale).toBe(true)
+      expect(wrapper.find('.parquet-row-count').text()).toBe('1 row')
+
+      slow.resolve({ columns: ['id'], rows: [[2]], totalRows: 2, loadedRows: 1 })
+      await flushPromises()
+
+      expect(wrapper.vm.rowsStale).toBe(false)
+      expect(wrapper.find('.parquet-row-count').text()).toBe('Showing 1 of 5 rows')
+    })
+
     // Filter B's rows beside filter A's count is the one thing the footer must
     // never show, so the count goes as the new read starts.
     it('forgets the count of the query the reader has left behind', async () => {
