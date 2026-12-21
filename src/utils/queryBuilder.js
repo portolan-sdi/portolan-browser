@@ -191,6 +191,36 @@ export function closedRing(ring) {
 }
 
 /**
+ * The ring of a rectangle the reader drew, from the box the drawing tool hands
+ * back as `[west, south, east, north]`. The corners run counter-clockwise from
+ * the south-west, and `closedRing` closes it. Null when the box is not a box.
+ *
+ * A rectangle is a polygon here and not a box of its own, so one kind of chip
+ * covers every area a reader can draw. A box that the reader typed is a
+ * different thing: it filters one column against four numbers they chose, and
+ * it keeps the `geometry` operators that let them say how.
+ */
+export function ringFromBbox(bbox) {
+  const box = parseBbox(bbox);
+  if (!box) {return null;}
+  const [west, south, east, north] = box;
+  return closedRing([[west, south], [east, south], [east, north], [west, north]]);
+}
+
+/**
+ * The box around a ring, as `[west, south, east, north]`. The drawing tool
+ * shows the area a chip holds through this, so clicking a drawn-area chip
+ * re-opens the rectangle the reader drew. Null when the ring is not a ring.
+ */
+export function bboxFromRing(ring) {
+  const points = closedRing(ring);
+  if (!points) {return null;}
+  const xs = points.map(([x]) => x);
+  const ys = points.map(([, y]) => y);
+  return [Math.min(...xs), Math.min(...ys), Math.max(...xs), Math.max(...ys)];
+}
+
+/**
  * A ring as a WKT polygon, such as `POLYGON ((0 0, 1 0, 1 1, 0 0))`. The
  * engine reads it through ST_GEOMFROMTEXT. There is nothing to escape: every
  * coordinate is a finite number by the time `closedRing` has passed it, so the
@@ -425,6 +455,29 @@ function sqlCondition(condition) {
  */
 export function conditionsToSql(conditions) {
   return completeConditions(conditions).map(sqlCondition).join(' AND ');
+}
+
+/**
+ * The box a spatial condition covers, as `[west, south, east, north]`, or null
+ * when the condition is not spatial or carries no shape yet.
+ *
+ * Every spatial condition this builds asks the engine for rows whose geometry
+ * meets the shape, so a row that matches lies inside the shape's box. That is
+ * what makes the box usable for row-group pruning: a group whose covering
+ * statistics miss it holds no matching row. `geoContains` is no exception — a
+ * geometry that contains the box intersects it too.
+ */
+export function conditionBbox(condition) {
+  switch (conditionType(condition)) {
+    case CONDITION_EXTENT:
+      return parseBbox(condition.bbox);
+    case CONDITION_AREA:
+      return bboxFromRing(condition.ring);
+    default:
+      return conditionValueKind(condition) === 'geometry' && needsValue(condition.op)
+        ? parseBbox(condition.value)
+        : null;
+  }
 }
 
 // The columns the conditions read.

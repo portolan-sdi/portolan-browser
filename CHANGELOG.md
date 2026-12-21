@@ -30,6 +30,25 @@ Portolan Browser 0.1.0 forked from upstream 5.1.0-dev.
   languages, the interface locale, and the fallback locale. The same list is sent as `Accept-Language`.
   A chosen language that exists only for the data keeps the interface in the fallback locale, survives a
   catalog switch, and is restored from storage on the next visit.
+- The map draws the rows a data preview holds, and grows with them as the reader scrolls. Showing them is
+  the reader's choice: the map keeps the collection's tiles until they set "Show on map", and the first
+  filter they apply themselves sets it for them, once. A collection that publishes no tiles draws the rows
+  of the preview's own first query, so the view of a large GeoParquet file is on the map with no click at all.
+- "Zoom to results" beside the box moves the map to show every row the query found.
+- The "Map view" chip follows the map. Moving the map puts the new view in the chip and reads the file again,
+  once the movement settles. The new `extentSyncMode` option turns that into a "Search this area" button over
+  the map. Moves the browser makes itself, such as a zoom to a result, never re-run the query. See
+  [options](docs/options.md).
+- A reader can draw the area a query filters by: "Draw an area" puts the map into a drawing mode where a drag
+  draws a rectangle and Escape leaves it. The rectangle becomes a chip of its own, and clicking that chip
+  draws it again. A drawn area stands in for the map view while it is there, and removing it brings the map
+  view back.
+- Pointing at a row of a data preview marks its shape on the map, and pointing at a shape marks its row.
+  A GeoParquet query reads the mark from the row's position in the file, so a filtered result still links
+  each row to the shape it describes.
+- A GeoParquet read prunes row groups by the box the query filters on, so the map view of a large file
+  reads only the groups the view can touch.
+
 - Parquet reads go through a bounded transport. The browser holds range requests to 16 at a time,
   joins adjacent ranges into one request, and rejects a host that answers a ranged request with the
   whole file. It refuses a metadata footer over 16 MB before it downloads it. A query charges the

@@ -56,27 +56,45 @@
           v-bind="mapData"
           @changed="dataChanged"
           popover hideFootprint externalStyleControl hoverCard
+          :areaSearchPending="areaSearchPending" :areaSearchBusy="areaSearchBusy"
           @mosaic="hasMosaic = $event"
           @scene-hover="sceneHover = $event"
           @scene-click="onSceneFootprintClick"
+          @camera-move="onCameraMove" @camera-idle="onCameraIdle" @search-area="searchThisArea"
+          @area-drawn="onAreaDrawn" @draw-cancel="cancelDraw"
+          @feature-hover="onFeatureHover"
         />
       </template>
       <template #drawer>
         <div v-if="hasAssets" class="data-previews">
           <ParquetViewer
+            ref="parquetViewer"
             v-model:showOnMap="showQueryOnMap" :showingQuery="mapShowsQuery" :assets="assets"
             :stac="data" :mapApi="sceneMapApi" :hasMosaic="hasMosaic"
             :sceneClick="sceneClick" :sceneHover="sceneHover"
+            :drawing="drawing && drawingSource === 'parquet'" :hoveredFeature="hoveredFeature"
             @zoom-to-bbox="zoomToBbox"
             @highlight-bbox="highlightBbox"
             @query-change="setParquetQuery" @query-start="clearMapForQuery"
             @query-failed="restoreMapAfterQuery"
+            @rows-change="onRowsChange('parquet', $event)"
+            @extent-state="onExtentState('parquet', $event)"
+            @draw-area="startDraw('parquet', $event)"
+            @zoom-to-results="zoomToResults"
+            @highlight-feature="onHighlightFeature"
           />
           <IcebergViewer
+            ref="icebergViewer"
             v-model:showOnMap="showQueryOnMap" :showingQuery="mapShowsQuery" :assets="assets"
             :mapApi="sceneMapApi"
+            :drawing="drawing && drawingSource === 'iceberg'" :hoveredFeature="hoveredFeature"
             @zoom-to-bbox="zoomToBbox"
             @highlight-bbox="highlightBbox" @page-change="setIcebergView" @query-start="clearMapForQuery" @query-failed="restoreMapAfterQuery"
+            @rows-change="onRowsChange('iceberg', $event)"
+            @extent-state="onExtentState('iceberg', $event)"
+            @draw-area="startDraw('iceberg', $event)"
+            @zoom-to-results="zoomToResults"
+            @highlight-feature="onHighlightFeature"
           />
         </div>
       </template>
@@ -165,6 +183,7 @@ import Description from '../components/Description.vue';
 import Items from '../components/Items.vue';
 import ReadMore from "../components/ReadMore.vue";
 import ShowAssetLinkMixin from '../components/ShowAssetLinkMixin';
+import QueryMapMixin from './QueryMapMixin';
 import Utils from '../utils';
 import { hasText, isObject, size } from 'stac-js/src/utils.js';
 import { addSchemaToDocument, createCatalogSchema } from '../schema-org';
@@ -205,14 +224,11 @@ export default defineComponent({
   },
   mixins: [
     ShowAssetLinkMixin,
-    DeprecationMixin
+    DeprecationMixin,
+    QueryMapMixin
   ],
   data() {
     return {
-      // The "Show on map" box of the data previews, which both previews share.
-      showQueryOnMap: false,
-      // The map draws a query result now, in place of the tiles.
-      mapShowsQuery: false,
       // The tile service renders a mosaic of this collection, which the map
       // reports once it has resolved one.
       hasMosaic: false,
@@ -419,6 +435,14 @@ export default defineComponent({
     clearTimeout(this.parquetQueryTimer);
   },
   methods: {
+    // The data previews, which QueryMapMixin drives. They are this page's own
+    // template refs, so naming them is the page's job.
+    previewFor(format) {
+      return format === 'iceberg' ? this.$refs.icebergViewer : this.$refs.parquetViewer;
+    },
+    previewRefs() {
+      return [this.$refs.parquetViewer, this.$refs.icebergViewer].filter(Boolean);
+    },
     // The map is the whole stage, and the thumbnails sit in the Files tab.
     // Showing a thumbnail scrolls to them. Any other asset goes on the map.
     showAsset(asset) {

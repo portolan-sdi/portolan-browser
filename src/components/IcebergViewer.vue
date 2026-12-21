@@ -38,6 +38,15 @@
               </option>
             </select>
             <ShowOnMapToggle :modelValue="showOnMap" :showingQuery="showingQuery" :assets="assets" @update:model-value="$emit('update:showOnMap', $event)" />
+            <button
+              v-if="showingQuery"
+              type="button"
+              class="btn btn-sm btn-outline-primary iceberg-zoom-results"
+              :title="$t('query.zoomToResultsHelp')"
+              @click="$emit('zoom-to-results')"
+            >
+              {{ $t('query.zoomToResults') }}
+            </button>
           </div>
           <p v-if="droppedNote" class="iceberg-dropped-note text-muted" role="status" aria-live="polite">{{ droppedNote }}</p>
           <p v-if="sridNote" class="iceberg-dropped-note text-muted">{{ sridNote }}</p>
@@ -47,8 +56,9 @@
               :columns="queryColumns"
               :disabled="loading"
               :canDrawArea="canDrawArea"
+              :drawing="drawing"
               :error="queryError || validationError"
-              @draw-area="$emit('draw-area')"
+              @draw-area="$emit('draw-area', $event)"
             />
           </div>
           <div v-if="loading" class="iceberg-loading">
@@ -76,8 +86,10 @@
               :hasMore="hasMore"
               :queryKey="queryKey"
               :storageKey="columnStorageKey"
+              :hoveredIndex="hoveredRow"
               @zoom-to-feature="onZoomToFeature"
               @select-row="onSelectRow"
+              @hover-row="onHoverRow"
               @sort="setSort"
               @fetch-more="fetchMore"
             />
@@ -168,6 +180,7 @@ import {
   completeConditions, conditionsToSql, createExtentCondition, createQueryState, filterableColumns,
   orderByToSql, queryToSql, sridGeometryColumns, validateConditions,
 } from '../utils/queryBuilder';
+import QueryChipsMixin from './QueryChipsMixin';
 import ConditionChips from './ConditionChips.vue';
 import QuerySql from './QuerySql.vue';
 import ShowOnMapToggle from './ShowOnMapToggle.vue';
@@ -195,6 +208,7 @@ export default {
     CopyButton,
     ParquetTable: defineAsyncComponent(() => import('./ParquetTable.vue')),
   },
+  mixins: [QueryChipsMixin],
   props: {
     assets: {
       type: Array,
@@ -216,11 +230,24 @@ export default {
     mapApi: {
       type: Object,
       default: null
+    },
+    // The map is in its drawing mode for this preview.
+    drawing: {
+      type: Boolean,
+      default: false
+    },
+    // The shape the pointer is over on the map, by the feature id the loader
+    // gave the row — its position in the result. Null for none.
+    hoveredFeature: {
+      type: [Number, String],
+      default: null
     }
   },
   emits: [
     'zoom-to-bbox', 'highlight-bbox', 'page-change', 'query-start', 'query-failed',
-    'rows-change', 'update:showOnMap', 'draw-area',
+    'rows-change', 'update:showOnMap', 'draw-area', 'highlight-feature',
+    // Also declared by QueryChipsMixin, which eslint does not read from here.
+    'zoom-to-results',
   ],
   data() {
     return {
@@ -346,9 +373,17 @@ export default {
         return this.query.conditions;
       },
       set(conditions) {
-        this.query = { ...this.query, conditions };
-        this.runQuery();
+        this.applyConditions(conditions);
       }
+    },
+    // The column a drawn area and the map view filter. See QueryChipsMixin.
+    geometryColumnForQuery() {
+      return this.declaredGeometryColumn;
+    },
+    // The row the pointer is over on the map. A page of an Iceberg table keeps
+    // the order it was read in, so the feature id is the row's own position.
+    hoveredRow() {
+      return this.rowForFeature(this.hoveredFeature);
     },
     // The reader can draw an area to filter by: there is a map to draw on and
     // a geometry column the collection names.
@@ -478,6 +513,14 @@ export default {
           this.loadData();
           this.loadSnapshots();
         }
+      }
+    },
+    // The reader set the "Show on map" box over rows that are already loaded.
+    // Say what they are, so the map draws these rows and not the page it last
+    // heard about.
+    showOnMap(value) {
+      if (value && this.tableData && this.selectedAsset) {
+        this.emitRowsChange(icebergMetadataUrl(this.selectedAsset), this.where, this.snapshotId);
       }
     }
   },
@@ -756,6 +799,9 @@ export default {
         totalRows: this.displayRows,
         totalExact: this.matchExact,
         done: !this.hasMore,
+        // The map moved and these are the rows for where it is now, so drawing
+        // them must not move it again.
+        viewOnly: this.viewOnlyChange,
         geometryColumn: data.geometryColumn,
         crs: data.crs,
         crsDefinition: data.crsDefinition ?? null,
@@ -806,6 +852,10 @@ export default {
       if (bbox) {
         this.$emit('highlight-bbox', { bbox, crs: this.tableData.crs, crsDefinition: this.tableData.crsDefinition ?? null });
       }
+    },
+    // The pointer is over a row. The map marks its shape.
+    onHoverRow(index) {
+      this.$emit('highlight-feature', index === null ? null : this.featureIdForRow(index));
     },
     onZoomToFeature({ origIndex }) {
       const bbox = this.bboxFor(origIndex);

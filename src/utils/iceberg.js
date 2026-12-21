@@ -388,7 +388,10 @@ export async function loadGeoJsonFromIceberg(url, {
           delivered.add(name);
         }
       }
-      features.push({ type: 'Feature', geometry: shape, properties });
+      // The row's position in the table under this filter and order, which is
+      // how the preview knows a row too. MapLibre needs a feature id for
+      // `setFeatureState`, so this is also what links a row to its shape.
+      features.push({ type: 'Feature', id: offset + rowsRead - 1, geometry: shape, properties });
     }
     if (rowsRead >= maxRows) {break;}
   }

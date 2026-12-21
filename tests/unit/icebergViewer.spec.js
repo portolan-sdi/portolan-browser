@@ -992,6 +992,8 @@ describe('IcebergViewer', () => {
         totalRows: 205915,
         totalExact: true,
         done: false,
+        // The reader has not panned the map, so these rows may zoom it.
+        viewOnly: false,
         geometryColumn: 'geom',
         crs: 'EPSG:4326',
         crsDefinition: null,

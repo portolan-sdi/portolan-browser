@@ -19,7 +19,7 @@
             :disabled="disabled || isExtent(condition)"
             :title="chipTitle(condition)"
             :aria-expanded="editing === condition.id ? 'true' : 'false'"
-            @click="openEditor(condition.id)"
+            @click="onChipClick(condition)"
           >
             {{ chipLabel(condition) }}
           </button>
@@ -116,7 +116,7 @@
             class="chip-field chip-draw-area"
             @click="drawArea"
           >
-            {{ $t('query.chips.drawArea') }}
+            {{ drawing ? $t('query.chips.cancelDraw') : $t('query.chips.drawArea') }}
           </button>
         </div>
       </li>
@@ -177,6 +177,12 @@ export default {
       type: Boolean,
       default: false
     },
+    // The map is in its drawing mode now, waiting for the reader to drag out a
+    // rectangle. The field list then offers to leave the mode instead.
+    drawing: {
+      type: Boolean,
+      default: false
+    },
     error: {
       type: String,
       default: null
@@ -203,6 +209,12 @@ export default {
       const text = this.search.trim().toLowerCase();
       if (!text) {return this.columns;}
       return this.columns.filter(column => column.name.toLowerCase().includes(text));
+    },
+    // A drawn area stands in for the map view. The two filter the same column
+    // by the same kind of shape, so one at a time: the viewer switches the
+    // extent chip off while an area is drawn, and back on when the area goes.
+    hasArea() {
+      return this.modelValue.some(condition => conditionType(condition) === CONDITION_AREA);
     }
   },
   mounted() {
@@ -231,6 +243,9 @@ export default {
     isExtent(condition) {
       return conditionType(condition) === CONDITION_EXTENT;
     },
+    isArea(condition) {
+      return conditionType(condition) === CONDITION_AREA;
+    },
     operatorsFor(condition) {
       return OPERATORS_BY_KIND[conditionValueKind(condition)] ?? [];
     },
@@ -255,7 +270,10 @@ export default {
       return `${condition.column} ${op} ${this.draftFor(condition)}`.trim();
     },
     chipTitle(condition) {
-      if (this.isExtent(condition)) {return this.$t('query.chips.mapViewHelp');}
+      if (this.isExtent(condition)) {
+        return this.hasArea ? this.$t('query.chips.mapViewReplaced') : this.$t('query.chips.mapViewHelp');
+      }
+      if (this.isArea(condition)) {return this.$t('query.chips.drawnAreaHelp');}
       return this.$t('query.chips.edit', { label: this.chipLabel(condition) });
     },
     toggleTitle(condition) {
@@ -317,11 +335,25 @@ export default {
       this.editing = condition.id;
       this.focusChip = condition.id;
     },
-    // The map wiring belongs to the map, which a later phase gives this bar.
-    // Here the item only says that the reader asked.
+    // A click on a chip. An attribute filter opens its editor. A drawn area has
+    // no editor of its own — its value is a ring — so it goes back to the map,
+    // which is where it was made. The map view is not editable at all.
+    onChipClick(condition) {
+      if (this.isExtent(condition)) {return;}
+      if (this.isArea(condition)) {
+        this.adding = false;
+        this.closeEditor();
+        this.$emit('draw-area', condition.id);
+        return;
+      }
+      this.openEditor(condition.id);
+    },
+    // The reader asked to draw an area, or to stop drawing one. The map owns
+    // the drawing; this says that they asked, and for which chip. A null id
+    // means a new area.
     drawArea() {
       this.adding = false;
-      this.$emit('draw-area');
+      this.$emit('draw-area', null);
     },
     setOperator(condition, op) {
       const operators = this.operatorsFor(condition);

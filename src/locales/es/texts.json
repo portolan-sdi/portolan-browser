@@ -787,20 +787,26 @@
     "bboxPlaceholder": "oeste, sur, este, norte (lon/lat)",
     "chips": {
       "addFilter": "Añadir filtro",
+      "cancelDraw": "Dejar de dibujar",
       "clearAll": "Borrar todo",
       "disable": "Dejar de usar el filtro {label}",
       "done": "Listo",
       "drawArea": "Dibujar un área",
       "drawnArea": "Área dibujada",
+      "drawnAreaHelp": "Vuelve a dibujar esta área en el mapa.",
       "edit": "Editar el filtro {label}",
       "enable": "Usar el filtro {label}",
       "mapView": "Vista del mapa",
       "mapViewHelp": "Limita la consulta a las filas que se ven en el mapa.",
+      "mapViewReplaced": "Un área dibujada filtra la consulta en lugar de la vista del mapa. Quita el área para volver a usar la vista del mapa.",
       "noFields": "Ningún campo coincide con «{text}».",
       "remove": "Quitar el filtro {label}",
       "searchFields": "Buscar campos"
     },
     "datePlaceholder": "2024-01-31",
+    "draw": {
+      "hint": "Arrastra un rectángulo en el mapa. Pulsa Escape para parar."
+    },
     "errors": {
       "invalidArea": "La condición {row} necesita un área de al menos tres puntos.",
       "invalidBbox": "La condición {row} necesita un cuadro de cuatro números: oeste, sur, este, norte.",
@@ -833,6 +839,7 @@
       "within": "está dentro del cuadro"
     },
     "running": "Ejecutando la consulta...",
+    "searchThisArea": "Buscar en esta área",
     "showOnMap": "Mostrar en el mapa",
     "showingPmtiles": "(Mostrando actualmente PMTiles)",
     "showingQuery": "(Mostrando consulta)",
@@ -845,7 +852,9 @@
     "sridColumn": "El navegador no puede filtrar la columna de geometría {columns}, porque declara {crs}. | El navegador no puede filtrar las columnas de geometría {columns}, porque declaran {crs}.",
     "textPlaceholder": "texto",
     "true": "verdadero",
-    "value": "Valor"
+    "value": "Valor",
+    "zoomToResults": "Ajustar a los resultados",
+    "zoomToResultsHelp": "Mueve el mapa para mostrar todas las filas que encontró la consulta."
   },
   "pager": {
     "label": "Páginas",

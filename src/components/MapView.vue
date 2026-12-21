@@ -31,6 +31,29 @@
         </template>
       </MapLegend>
       <MapHoverCard v-if="hoverCard" :map="map" :stacLayer="stacLayer" />
+      <!-- The reader is drawing an area to filter by. The map says how, and
+           the hint is also where Escape is named: nothing else on the page
+           would tell them that there is a way out of the mode. -->
+      <div v-if="drawing" class="map-draw-hint" role="status">{{ $t('query.draw.hint') }}</div>
+      <!-- The manual extent mode: the map has moved and the rows below still
+           answer for where it was, so the reader asks for the new area. In the
+           automatic mode this never shows; the query re-runs by itself. -->
+      <button
+        v-if="areaSearchPending"
+        type="button"
+        class="btn btn-sm btn-primary map-search-area"
+        :disabled="areaSearchBusy"
+        @click="$emit('search-area')"
+      >
+        <span v-if="areaSearchBusy" class="spinner-border spinner-border-sm me-1" aria-hidden="true" />
+        {{ $t('query.searchThisArea') }}
+      </button>
+      <!-- The rows of a query are on their way to the map. The table has them
+           already, so without this the map looks stuck rather than busy. -->
+      <div v-if="queryDrawing" class="map-query-spinner" role="status">
+        <span class="spinner-border spinner-border-sm text-primary" aria-hidden="true" />
+        <span class="visually-hidden">{{ $t('loading') }}</span>
+      </div>
       <TextControl v-if="empty" :text="$t('mapping.nodata')" />
       <TextControl v-else-if="!hasBasemap" :text="$t('mapping.nobasemap')" />
       <TextControl v-else-if="vectorNoticeText" :text="vectorNoticeText" />
@@ -60,6 +83,7 @@ import LayerControl from './maps/LayerControl.vue';
 import TextControl from './maps/TextControl.vue';
 import StylePicker from './maps/StylePicker.vue';
 import StacMapLayer from './maps/StacMapLayer.js';
+import BboxDrawInteraction from './maps/BboxDrawInteraction.js';
 import { resolveStyles, loadStyleJson, extractLegend, extractStyleFields } from '../utils/portolanStyles.js';
 import {
   VECTOR_NOTICE_CRS_NONE, VECTOR_NOTICE_CRS_SRID,
@@ -78,6 +102,11 @@ import proj4 from 'proj4';
 // ever active. Past this many, say so — a collection with a thematic style per
 // attribute can quietly multiply what the GeoParquet reader downloads.
 const MAX_STYLE_FIELDS = 32;
+
+// How often the pointer over a query result may report the row under it. A
+// mousemove fires per pixel, and the answer travels through a reactive prop to
+// a table of a thousand rows.
+const FEATURE_HOVER_MS = 80;
 
 let mapId = 0;
 
@@ -139,12 +168,30 @@ export default {
     hoverCard: {
       type: Boolean,
       default: false
+    },
+    // The map has moved and the rows of a data preview still answer for where
+    // it was. Only ever set in the manual extent mode; see docs/options.md.
+    areaSearchPending: {
+      type: Boolean,
+      default: false
+    },
+    // The read for the new area is in flight.
+    areaSearchBusy: {
+      type: Boolean,
+      default: false
     }
   },
-  emits: ['empty', 'changed', 'query-shown', 'mosaic', 'scene-hover', 'scene-click'],
+  emits: [
+    'empty', 'changed', 'query-shown', 'mosaic', 'scene-hover', 'scene-click',
+    'camera-move', 'camera-idle', 'area-drawn', 'draw-cancel', 'feature-hover', 'search-area',
+  ],
   data() {
     return {
       selection: null,
+      // The reader is drawing an area to filter a data preview by.
+      drawing: false,
+      // The map is reading the rows of a query the preview already shows.
+      queryDrawing: false,
       stacLayer: null,
       empty: false,
       isExpanded: false,
@@ -339,12 +386,18 @@ export default {
   created() {
     this.stacLayer = null;
     this._showingStacLayer = false;
+    // The drawing interaction, while one is on. Not reactive: it holds a
+    // MapLibre map and DOM listeners.
+    this._draw = null;
+    this._hoveredFeature = null;
+    this._lastFeatureHover = 0;
     this._resetFootprintInteraction();
   },
   async mounted() {
     await this.showStacLayer();
   },
   beforeUnmount() {
+    this.stopAreaDraw();
     if (this.stacLayer) {
       this.stacLayer.remove();
       this.stacLayer = null;
@@ -360,6 +413,9 @@ export default {
       this._showingStacLayer = true;
 
       try {
+        // The map this draws on is about to be replaced, and a drawing mode
+        // holds listeners on its canvas.
+        this.stopAreaDraw();
         this.availableStyles = [];
         this.activeStyleIndex = 0;
         this.activeLegend = [];
@@ -390,6 +446,12 @@ export default {
         // removes the map before it builds another, which takes the handler
         // with it, and beforeUnmount does the same.
         this.map.on('zoomend', this.refreshLegend);
+        // The extent chip of a data preview follows the map. `moveend` and not
+        // `idle`: idle also fires when tiles finish loading, which is not the
+        // reader moving the map. Bound per map, like the legend above.
+        this.map.on('moveend', this.onMapSettled);
+        this.map.on('mousemove', this.onQueryPointerMove);
+        this.map.on('mouseout', () => this.emitFeatureHover(null));
 
         if (this.stac) {
           await this.addStacLayer();
@@ -418,6 +480,12 @@ export default {
         },
         onLayersChanged: () => {
           this.layerRevision++;
+        },
+        // The layer is about to move the camera itself, to fit a query result
+        // for example. The extent chip follows the camera, so it has to know
+        // which moves were not the reader's.
+        onCameraMove: () => {
+          this.$emit('camera-move');
         },
       }));
       // Captured once: an asset load takes a while, and the component can be
@@ -1054,6 +1122,99 @@ export default {
       this.refreshAfterQuery();
     },
 
+    // The rows a data preview holds changed: a new query, or a scroll that
+    // appended a batch. The layer decides whether they go on the map; see
+    // setQueryRows, which is where the "Show on map" opt-in lives.
+    async setQueryRows(format, payload) {
+      if (!this.stacLayer?.setQueryRows) {return;}
+      this.queryDrawing = true;
+      try {
+        await this.stacLayer.setQueryRows(format, payload);
+      } finally {
+        this.queryDrawing = false;
+      }
+      this.refreshAfterQuery();
+    },
+
+    // "Zoom to results" in a data preview. Returns whether the map moved.
+    zoomToQueryResult() {
+      return Boolean(this.stacLayer?.zoomToQueryResult?.());
+    },
+
+    // The reader moved the map and it has come to rest.
+    onMapSettled() {
+      this.$emit('camera-idle');
+    },
+
+    // --- Drawing an area to filter by -------------------------------------
+
+    /**
+     * Put the map into the drawing mode of a data preview. `bbox` shows the
+     * rectangle a chip already holds, so editing one starts from what it is
+     * rather than from nothing. The drawn rectangle comes back as `area-drawn`
+     * and Escape as `draw-cancel`; either way the mode ends here.
+     */
+    startAreaDraw(bbox = null) {
+      if (!this.map) {return;}
+      this.stopAreaDraw();
+      this.drawing = true;
+      this._draw = new BboxDrawInteraction(this.map, (extent) => {
+        this.stopAreaDraw();
+        this.$emit('area-drawn', extent);
+      }, {
+        requireShift: false,
+        onCancel: () => {
+          this.stopAreaDraw();
+          this.$emit('draw-cancel');
+        },
+      });
+      if (bbox) {this._draw.setExtent(bbox);}
+    },
+
+    stopAreaDraw() {
+      this.drawing = false;
+      if (!this._draw) {return;}
+      const draw = this._draw;
+      this._draw = null;
+      try {
+        draw.destroy();
+      } catch (e) {
+        console.warn('Failed to end the drawing mode', e);
+      }
+    },
+
+    // --- Linking the rows of a preview to the shapes on the map ------------
+
+    // Mark the shape of one row, by the feature id the loaders give a row.
+    setQueryFeatureHover(id) {
+      this.stacLayer?.setQueryFeatureHover?.(id ?? null);
+    },
+
+    // The pointer moved over the map. While a query draws, say which of its
+    // rows is under the pointer, so the table can mark it. Throttled: a
+    // mousemove fires per pixel, and each one would otherwise ripple a
+    // reactive prop down to the table.
+    onQueryPointerMove(e) {
+      const layerIds = this.stacLayer?.queryLayerIds?.() ?? [];
+      if (layerIds.length === 0) {
+        this.emitFeatureHover(null);
+        return;
+      }
+      const now = Date.now();
+      if (now - (this._lastFeatureHover ?? 0) < FEATURE_HOVER_MS) {return;}
+      this._lastFeatureHover = now;
+      const features = this.map.queryRenderedFeatures(e.point, { layers: layerIds });
+      const id = features.find(feature => feature.id !== undefined)?.id ?? null;
+      this.emitFeatureHover(id);
+    },
+
+    emitFeatureHover(id) {
+      if (id === this._hoveredFeature) {return;}
+      this._hoveredFeature = id;
+      this.setQueryFeatureHover(id);
+      this.$emit('feature-hover', id);
+    },
+
     // A query can swap tiles for a table, so the layer list and the empty
     // state may have changed.
     refreshAfterQuery() {
@@ -1084,6 +1245,41 @@ export default {
 
   .map-popover {
     max-width: 400px;
+  }
+
+  .map-draw-hint {
+    position: absolute;
+    z-index: 3;
+    top: 10px;
+    left: 50%;
+    transform: translateX(-50%);
+    max-width: 80%;
+    padding: 4px 10px;
+    color: #fff;
+    font-size: 0.8125rem;
+    text-align: center;
+    background: rgba(0, 0, 0, 0.72);
+    border-radius: 999px;
+  }
+
+  .map-search-area {
+    position: absolute;
+    z-index: 3;
+    top: 10px;
+    left: 50%;
+    transform: translateX(-50%);
+    box-shadow: 0 1px 4px rgba(0, 0, 0, 0.3);
+  }
+
+  .map-query-spinner {
+    position: absolute;
+    z-index: 3;
+    bottom: 10px;
+    left: 10px;
+    display: flex;
+    padding: 4px;
+    background: rgba(255, 255, 255, 0.85);
+    border-radius: 50%;
   }
 
   .popover-target {

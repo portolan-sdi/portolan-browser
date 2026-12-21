@@ -90,6 +90,7 @@ The override order for the configuration is:
   - [maxDisplayPixels](#maxdisplaypixels)
   - [maxTableRows](#maxtablerows)
   - [maxMapFeatures](#maxmapfeatures)
+  - [extentSyncMode](#extentsyncmode)
   - [crs](#crs)
   - [getMapSourceOptions](#getmapsourceoptions)
   - [getStacLayerOptions](#getstaclayeroptions)
@@ -696,6 +697,23 @@ The maximum number of features the map draws from a GeoParquet file that has no 
 Above this count the map shows a notice instead of the features, because the download and the decode both happen on the main thread. The browser also refuses a file over 50 MB, whatever its row count.
 
 Must be a positive whole number. Any other value falls back to the default.
+
+### extentSyncMode
+
+How the "Map view" filter of a data preview follows the map (`"auto"` by default).
+
+A data preview opens with a "Map view" chip that limits its query to the rows in the view.
+This option says what happens to that chip when the reader moves the map.
+
+- `"auto"`: the query re-runs once the map comes to rest.
+  The preview waits for the movement to settle, so a drag costs one read and not one per frame.
+- `"manual"`: a "Search this area" button appears over the map, and the query re-runs when the reader presses it.
+
+Pick `"manual"` for a catalog of large files, where each read is expensive enough that the reader should choose when to pay for it.
+Any value other than `"manual"` is read as `"auto"`.
+
+Moves the browser makes itself never re-run the query, in either mode.
+Zooming to the rows a query found is one of those, and in `"auto"` it would otherwise ask for the rows again.
 
 ### crs
 

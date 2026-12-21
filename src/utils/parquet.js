@@ -1065,9 +1065,15 @@ export async function loadGeoJsonFromParquet(url, { signal, fields = [], conditi
   // groups). Reading one row past the cap detects the over-cap case.
   // A query that matches more rows than the map holds draws the first
   // MAX_MAP_FEATURES of them, the same rows the table shows.
+  // The file position of each row, so a feature can carry the identity of the
+  // row it came from and the table can highlight that row (and the other way
+  // round). An unfiltered read takes the file's first rows, where the position
+  // is the position in the list.
+  let rowIndexes = null;
   let rows;
   if (matched) {
     ({ rows } = matched);
+    rowIndexes = matched.indexes ?? null;
   } else if (queried) {
     // The read of the matching rows has a byte cap of its own, because the
     // whole-file cap above does not apply to a query.
@@ -1079,6 +1085,7 @@ export async function loadGeoJsonFromParquet(url, { signal, fields = [], conditi
       return { exceeded: true, reason: VECTOR_NOTICE_TOO_BIG, byteLength: result.overBytes };
     }
     ({ rows } = result);
+    rowIndexes = result.indexes ?? null;
   } else {
     rows = await parquetReadObjects({
       file,
@@ -1106,7 +1113,8 @@ export async function loadGeoJsonFromParquet(url, { signal, fields = [], conditi
   const delivered = new Set();
   let droppedFeatures = 0;
   let lastYield = Date.now();
-  for (const row of rows) {
+  for (let r = 0; r < rows.length; r++) {
+    const row = rows[r];
     // Belt-and-braces: never build more than maxFeatures features, whatever
     // the reader delivered.
     if (features.length >= maxFeatures) {break;}
@@ -1145,7 +1153,10 @@ export async function loadGeoJsonFromParquet(url, { signal, fields = [], conditi
         delivered.add(name);
       }
     }
-    features.push({ type: 'Feature', geometry, properties });
+    // The row's own position in the file, which is what the table knows a row
+    // by (`rowIndexes`). MapLibre needs a feature id for `setFeatureState`, so
+    // this is also what makes hovering a row highlight its shape.
+    features.push({ type: 'Feature', id: rowIndexes ? rowIndexes[r] : r, geometry, properties });
   }
 
   // A column read but usable on no feature (all null, all NaN, a struct) is as
