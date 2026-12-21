@@ -76,7 +76,7 @@
     "@radiantearth/stac-migrate": "~2.1.1",
     "@turf/mask": "^7.2.0",
     "@vuepic/vue-datepicker": "^14.0.0",
-    "@vueuse/core": "^14.2.1",
+    "@vueuse/core": "^15.0.0",
     "ajv-i18n": "^4.2.0",
     "axios": "^1.2.0",
     "bootstrap": "^5.3.8",
