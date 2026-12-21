@@ -787,20 +787,26 @@
     "bboxPlaceholder": "west, south, east, north (lon/lat)",
     "chips": {
       "addFilter": "Add filter",
+      "cancelDraw": "Stop drawing",
       "clearAll": "Clear all",
       "disable": "Stop using the filter {label}",
       "done": "Done",
       "drawArea": "Draw an area",
       "drawnArea": "Drawn area",
+      "drawnAreaHelp": "Draw this area again on the map.",
       "edit": "Edit the filter {label}",
       "enable": "Use the filter {label}",
       "mapView": "Map view",
       "mapViewHelp": "Limits the query to the rows in the map view.",
+      "mapViewReplaced": "A drawn area filters the query instead of the map view. Remove the area to use the map view again.",
       "noFields": "No field matches \"{text}\".",
       "remove": "Remove the filter {label}",
       "searchFields": "Search fields"
     },
     "datePlaceholder": "2024-01-31",
+    "draw": {
+      "hint": "Drag a rectangle on the map. Press Escape to stop."
+    },
     "errors": {
       "invalidArea": "Condition {row} needs an area of at least three points.",
       "invalidBbox": "Condition {row} needs a box as four numbers: west, south, east, north.",
@@ -833,6 +839,7 @@
       "within": "is within the box"
     },
     "running": "Running query...",
+    "searchThisArea": "Search this area",
     "showOnMap": "Show on map",
     "showingPmtiles": "(Currently showing PMTiles)",
     "showingQuery": "(Showing query)",
@@ -845,7 +852,9 @@
     "sridColumn": "The browser cannot filter the geometry column {columns}, because it declares {crs}. | The browser cannot filter the geometry columns {columns}, because they declare {crs}.",
     "textPlaceholder": "text",
     "true": "true",
-    "value": "Value"
+    "value": "Value",
+    "zoomToResults": "Zoom to results",
+    "zoomToResultsHelp": "Move the map to show every row the query found."
   },
   "pager": {
     "label": "Pages",

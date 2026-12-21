@@ -42,8 +42,13 @@
           <tr
             v-for="row in visibleRows" :key="row.index"
             class="parquet-data-row"
-            :class="{ 'parquet-row-selected': selectedIndex === row.index }"
+            :class="{
+              'parquet-row-selected': selectedIndex === row.index,
+              'parquet-row-hovered': hoveredIndex === row.index,
+            }"
             @click="selectRow(row)"
+            @mouseenter="$emit('hover-row', row.index)"
+            @mouseleave="$emit('hover-row', null)"
           >
             <td v-if="geometryColumn" class="parquet-data-cell parquet-geom-col">
               <button
@@ -214,9 +219,16 @@ export default {
     storageKey: {
       type: String,
       default: null
+    },
+    // The row whose shape the pointer is over on the map, as a position in
+    // `rows`. Null for none. A row outside the window is not in the DOM, so
+    // nothing is marked, which is the right answer: the reader cannot see it.
+    hoveredIndex: {
+      type: Number,
+      default: null
     }
   },
-  emits: ['zoom-to-feature', 'select-row', 'sort', 'fetch-more'],
+  emits: ['zoom-to-feature', 'select-row', 'hover-row', 'sort', 'fetch-more'],
   data() {
     return {
       selectedIndex: null,
@@ -637,6 +649,14 @@ export default {
   max-width: 300px;
   overflow: hidden;
   text-overflow: ellipsis;
+}
+
+// The pointer is over this row's shape on the map. Lighter than a selection:
+// a selection is something the reader did, this is only where they are looking.
+.parquet-row-hovered {
+  td {
+    background-color: rgba(255, 200, 0, 0.15) !important;
+  }
 }
 
 .parquet-row-selected {

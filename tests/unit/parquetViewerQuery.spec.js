@@ -35,8 +35,9 @@ const tableStub = {
   props: [
     'columns', 'rows', 'fields', 'totalRows', 'loadedRows', 'sort', 'totalExact', 'counting',
     'sortedWithinLoaded', 'fetching', 'hasMore', 'budgetNote', 'queryKey', 'storageKey',
+    'hoveredIndex',
   ],
-  emits: ['sort', 'fetch-more'],
+  emits: ['sort', 'fetch-more', 'hover-row'],
   template: '<div class="parquet-table-stub" />',
 }
 
@@ -726,5 +727,110 @@ describe('ParquetViewer scrolling for more rows', () => {
     await flushPromises()
 
     expect(table(wrapper).props('storageKey')).not.toBe(first)
+  })
+})
+
+// Reading the geometry of the rows is the expensive half of a query, and the
+// table has no use for it: its cell for the geometry column is a zoom button.
+// So it happens when, and only when, the rows are bound for the map.
+describe('handing the rows to the map', () => {
+  const table = wrapper => wrapper.findComponent({ name: 'ParquetTable' })
+
+  const withFeed = (queue = [], rows = [[1]], indexes = [4]) => {
+    loadParquetRows.mockResolvedValue({
+      columns: ['id'], rows, rowIndexes: indexes, totalRows: 1000, loadedRows: rows.length,
+      feed: fakeFeed(queue),
+    })
+  }
+
+  // A collection with tiles and a clear box: the map shows what the collection
+  // publishes, so nothing reads geometry for it.
+  it('reads no geometry while the map is showing the tiles', async () => {
+    withFeed()
+    const wrapper = viewer({ assets: [asset('a', A), asset('t', 'https://data.test/t.pmtiles')], mapApi: { getBounds: () => VIEW } })
+    await flushPromises()
+
+    expect(loadQueryGeometry).not.toHaveBeenCalled()
+    expect(wrapper.emitted('rows-change')).toHaveLength(1)
+  })
+
+  it('reads it as soon as the reader sets the box', async () => {
+    withFeed()
+    const wrapper = viewer({ assets: [asset('a', A), asset('t', 'https://data.test/t.pmtiles')], mapApi: { getBounds: () => VIEW } })
+    await flushPromises()
+
+    await wrapper.setProps({ showOnMap: true })
+    await flushPromises()
+
+    expect(loadQueryGeometry).toHaveBeenCalledTimes(1)
+    expect(wrapper.emitted('rows-change')).toHaveLength(2)
+  })
+
+  // Without tiles there is nothing else for the map to draw, so the rows of the
+  // default query are already bound for it.
+  it('reads it with no box at all when the collection has no tiles', async () => {
+    withFeed()
+    viewer({ mapApi: { getBounds: () => VIEW } })
+    await flushPromises()
+
+    expect(loadQueryGeometry).toHaveBeenCalledTimes(1)
+  })
+
+  it('reads the geometry of every batch a scroll appends', async () => {
+    withFeed([{ rows: [[2]], indexes: [9], more: false, done: true }])
+    const wrapper = viewer({ mapApi: { getBounds: () => VIEW } })
+    await flushPromises()
+    loadQueryGeometry.mockClear()
+
+    table(wrapper).vm.$emit('fetch-more')
+    await flushPromises()
+
+    expect(loadQueryGeometry).toHaveBeenCalledTimes(1)
+    expect(wrapper.emitted('rows-change').at(-1)[0]).toMatchObject({
+      loadedRows: 2, rowIndexes: [4, 9], done: true,
+    })
+  })
+
+  // The map view is the default query, so the first read of a large file
+  // already skips the row groups the view cannot touch.
+  it('prunes row groups by the box the query filters on', async () => {
+    withFeed()
+    loadParquetMetadata.mockResolvedValue({
+      file: {}, metadata: { num_rows: 2 }, columnNames: ['id'],
+      columnFields: [{ name: 'id', type: 'long' }], totalRows: 2,
+      geometryColumn: 'geometry',
+      bboxMapping: { xmin: 'bbox.xmin', ymin: 'bbox.ymin', xmax: 'bbox.xmax', ymax: 'bbox.ymax' },
+      crs: null, crsDefinition: null,
+    })
+    viewer({ mapApi: { getBounds: () => VIEW } })
+    await flushPromises()
+
+    expect(rowOptions()).toMatchObject({ bbox: VIEW })
+    expect(countMatchingRows.mock.calls.at(-1)[0]).toMatchObject({ bbox: VIEW })
+  })
+
+  it('asks for no pruning when the file declares no covering columns', async () => {
+    withFeed()
+    viewer({ mapApi: { getBounds: () => VIEW } })
+    await flushPromises()
+
+    expect(rowOptions().bbox).toBeNull()
+  })
+
+  // A filtered read holds rows from all over the file, so a row's place in the
+  // table is not its place in the file — and the feature id is the latter.
+  it('tells a row of the table and a shape on the map apart by file position', async () => {
+    withFeed([], [[1], [2]], [4, 9])
+    const wrapper = viewer({ mapApi: { getBounds: () => VIEW } })
+    await flushPromises()
+
+    expect(wrapper.vm.featureIdForRow(1)).toBe(9)
+    expect(wrapper.vm.rowForFeature(9)).toBe(1)
+    expect(wrapper.vm.rowForFeature(7)).toBeNull()
+    expect(wrapper.vm.hoveredRow).toBeNull()
+
+    await wrapper.setProps({ hoveredFeature: 9 })
+    expect(wrapper.vm.hoveredRow).toBe(1)
+    expect(table(wrapper).props('hoveredIndex')).toBe(1)
   })
 })

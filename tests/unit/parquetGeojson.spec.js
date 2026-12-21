@@ -201,6 +201,9 @@ describe('loadGeoJsonFromParquet', () => {
     expect(result.featureCollection.features).toHaveLength(2)
     expect(result.featureCollection.features[0]).toEqual({
       type: 'Feature',
+      // The row's position in the file, which is what links a feature to the
+      // row of the table preview it came from.
+      id: 0,
       geometry: POLYGON,
       properties: {},
     })
@@ -625,9 +628,11 @@ describe('a query that the table preview and the map share', () => {
     const result = await loadGeoJsonFromParquet(URL, { conditions: hit, fields: ['name'] })
 
     expect(result.exceeded).toBe(false)
+    // The ids are the matches' positions in the file, not their positions in
+    // the result: that is how a row of the table finds its shape.
     expect(result.featureCollection.features).toEqual([
-      { type: 'Feature', geometry: POINT(1), properties: { name: 'hit' } },
-      { type: 'Feature', geometry: POINT(6), properties: { name: 'hit' } },
+      { type: 'Feature', id: 1, geometry: POINT(1), properties: { name: 'hit' } },
+      { type: 'Feature', id: 6, geometry: POINT(6), properties: { name: 'hit' } },
     ])
     expect(parquetRead).not.toHaveBeenCalled()
   })

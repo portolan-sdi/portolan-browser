@@ -23,6 +23,17 @@
       <span class="grow" />
       <div v-if="queryColumns.length > 0 || sceneSearchable || assets.length > 0" class="parquet-toolbar">
         <ShowOnMapToggle :modelValue="showOnMap" :showingQuery="showingQuery" :assets="assets" @update:model-value="$emit('update:showOnMap', $event)" />
+        <!-- The result is on the map but may be off the screen: a filter can
+             answer with rows from one corner of the collection. -->
+        <button
+          v-if="showingQuery"
+          type="button"
+          class="btn btn-sm btn-outline-primary parquet-zoom-results"
+          :title="$t('query.zoomToResultsHelp')"
+          @click="$emit('zoom-to-results')"
+        >
+          {{ $t('query.zoomToResults') }}
+        </button>
         <!-- Scene mode. A collection of imagery that publishes the mirror of
              its items is searched for scenes rather than for rows: the reader
              is after pictures of a place and a time, not a table. -->
@@ -54,8 +65,9 @@
           :columns="queryColumns"
           :disabled="loading"
           :canDrawArea="canDrawArea"
+          :drawing="drawing"
           :error="validationError"
-          @draw-area="$emit('draw-area')"
+          @draw-area="$emit('draw-area', $event)"
         />
       </div>
       <div v-if="loading" class="parquet-loading">
@@ -87,8 +99,10 @@
           :budgetNote="budgetNote"
           :queryKey="queryKey"
           :storageKey="columnStorageKey"
+          :hoveredIndex="hoveredRow"
           @zoom-to-feature="onZoomToFeature"
           @select-row="onSelectRow"
+          @hover-row="onHoverRow"
           @sort="setSort"
           @fetch-more="fetchMore"
         />
@@ -127,10 +141,12 @@ import { formatBytes } from '../utils/format';
 import { readPartitionMetadata } from '../utils/partitionList';
 import { isLoadableIcebergAsset } from '../utils/icebergShared';
 import {
-  completeConditions, conditionsKey, createExtentCondition, createQueryState, filterableColumns,
-  orderByToSql, queryToSql, validateConditions,
+  completeConditions, conditionBbox, conditionsKey, createExtentCondition, createQueryState,
+  filterableColumns, orderByToSql, queryToSql, validateConditions,
 } from '../utils/queryBuilder';
 import { canSceneSearch } from '../utils/sceneSearch.js';
+import { hasTileAsset } from '../utils/mapAssets';
+import QueryChipsMixin from './QueryChipsMixin';
 import ConditionChips from './ConditionChips.vue';
 import QuerySql from './QuerySql.vue';
 import ShowOnMapToggle from './ShowOnMapToggle.vue';
@@ -174,6 +190,7 @@ export default {
     ShowOnMapToggle,
     ParquetTable: defineAsyncComponent(() => import('./ParquetTable.vue')),
   },
+  mixins: [QueryChipsMixin],
   props: {
     assets: {
       type: Array,
@@ -216,11 +233,25 @@ export default {
     sceneHover: {
       type: Array,
       default: () => []
+    },
+    // The map is in its drawing mode for this preview, so the field list offers
+    // to leave it.
+    drawing: {
+      type: Boolean,
+      default: false
+    },
+    // The shape the pointer is over on the map, by the feature id the loader
+    // gave the row — its position in the file. Null for none.
+    hoveredFeature: {
+      type: [Number, String],
+      default: null
     }
   },
   emits: [
     'zoom-to-bbox', 'highlight-bbox', 'query-change', 'query-start', 'query-failed',
-    'rows-change', 'update:showOnMap', 'draw-area',
+    'rows-change', 'update:showOnMap', 'draw-area', 'highlight-feature',
+    // Also declared by QueryChipsMixin, which eslint does not read from here.
+    'zoom-to-results',
   ],
   data() {
     return {
@@ -330,9 +361,26 @@ export default {
         return this.query.conditions;
       },
       set(conditions) {
-        this.query = { ...this.query, conditions };
-        this.runQuery();
+        this.applyConditions(conditions);
       }
+    },
+    // Whether the rows this preview loads are bound for the map: the reader set
+    // the "Show on map" box, or the collection publishes no tiles, so there is
+    // nothing else for the map to draw. The same rule the map layer applies
+    // (see _queriesShown); the preview reads it to decide whether reading the
+    // geometry of the rows is work worth doing.
+    mapWantsRows() {
+      return Boolean(this.showOnMap) || !hasTileAsset(this.assets);
+    },
+    // The column a drawn area and the map view filter. See QueryChipsMixin.
+    geometryColumnForQuery() {
+      return this.geoInfo.geometryColumn;
+    },
+    // The row the pointer is over on the map, as a position in the table. A
+    // filtered read holds rows from all over the file, so the feature id — the
+    // row's place in the file — is not its place in the table.
+    hoveredRow() {
+      return this.rowForFeature(this.hoveredFeature);
     },
     // The reader can draw an area to filter by: there is a map to draw on and
     // a geometry column to filter.
@@ -423,6 +471,12 @@ export default {
           this.loadData();
         }
       }
+    },
+    // The reader set the "Show on map" box over rows that are already loaded.
+    // Nothing read their geometry, because nothing needed it, so read it now
+    // and hand the result over.
+    mapWantsRows(wanted) {
+      if (wanted && this.tableData) {this.publishRows();}
     }
   },
   beforeUnmount() {
@@ -516,6 +570,9 @@ export default {
           {
             conditions, limit: this.query.limit, ceiling: MAX_ROWS, feed: true,
             signal: abort.signal,
+            // The map view is the default query, so the very first read of a
+            // large file already skips the row groups it cannot match.
+            bbox: this.pruneBbox(conditions), bboxMapping: this.geoInfo.bboxMapping,
           },
         );
         if (loadId !== this.loadId) {return;}
@@ -632,7 +689,11 @@ export default {
       this.feed = feed ?? null;
       this.hasMore = Boolean(feed) && !feed.done;
       this.tableData = { ...table, rows: ordered.rows, rowIndexes: ordered.indexes };
-      this.emitRowsChange();
+      // The rows are in hand, so the table shows them. What follows is for the
+      // map, and the reader is already reading.
+      this.loading = false;
+      this.loadingMessage = '';
+      await this.publishRows(abort);
     },
 
     // The table has scrolled to the end of the rows it holds. One batch at a
@@ -699,6 +760,34 @@ export default {
         matchedAll: filtered ? !batch.more : data.matchedAll,
       };
       this.hasMore = !batch.done;
+      await this.publishRows();
+    },
+
+    /**
+     * The loaded rows have changed, so say so — and, when the map is going to
+     * draw them, read their geometry first.
+     *
+     * The table needs no geometry: its cell for the column is a zoom button.
+     * The map needs all of it, and the read is the expensive half of the whole
+     * query, so it happens only when the rows are bound for the map. With tiles
+     * and the box clear, they are not.
+     */
+    async publishRows(abort = this.loadAbort) {
+      if (this.mapWantsRows) {
+        const conditions = completeConditions(this.query.conditions);
+        if (conditions.length > 0 && this.parquetFile) {
+          try {
+            await loadQueryGeometry(this.parquetFile, this.parquetMetadata, this.geoInfo.geometryColumn, this.tableData, {
+              url: this.fileUrl, conditions, signal: abort?.signal,
+            });
+          } catch (err) {
+            if (abort?.signal?.aborted) {return;}
+            // The map then reads the matching rows of the file itself, as it
+            // did before the preview started handing them over.
+            console.warn('ParquetViewer: failed to read the geometry of the query', err);
+          }
+        }
+      }
       this.emitRowsChange();
     },
 
@@ -718,6 +807,9 @@ export default {
         totalRows: this.displayRows,
         totalExact: this.matchExact,
         done: !this.hasMore,
+        // The map moved and these are the rows for where it is now, so drawing
+        // them must not move it again.
+        viewOnly: this.viewOnlyChange,
         geometryColumn: this.geoInfo.geometryColumn,
         bboxMapping: this.geoInfo.bboxMapping,
         crs: this.geoInfo.crs || 'EPSG:4326',
@@ -750,7 +842,7 @@ export default {
           conditions,
           maxBytes: COUNT_BYTE_BUDGET,
           signal: abort.signal,
-          bbox: null,
+          bbox: this.pruneBbox(conditions),
           bboxMapping: this.geoInfo.bboxMapping,
         });
         if (countId !== this.countId) {return;}
@@ -806,6 +898,7 @@ export default {
           {
             conditions, limit: this.query.limit, ceiling: MAX_ROWS, feed: true,
             signal: abort.signal,
+            bbox: this.pruneBbox(conditions), bboxMapping: this.geoInfo.bboxMapping,
           }
         );
         if (loadId !== this.loadId) {return;}
@@ -813,21 +906,8 @@ export default {
         if (loadId !== this.loadId) {return;}
         this.error = null;
         this.appliedConditions = conditions;
-        // The table shows its rows now. The map waits for their geometry.
-        this.loading = false;
-        this.loadingMessage = '';
-        if (conditions.length > 0) {
-          try {
-            await loadQueryGeometry(this.parquetFile, this.parquetMetadata, this.geoInfo.geometryColumn, this.tableData, {
-              url: this.fileUrl, conditions, signal: abort.signal,
-            });
-          } catch (err) {
-            if (loadId !== this.loadId || abort.signal.aborted) {return;}
-            // The map then reads the file itself, as it did before.
-            console.warn('ParquetViewer: failed to read the geometry of the query', err);
-          }
-          if (loadId !== this.loadId) {return;}
-        }
+        // takeFirstBatch has shown the rows and read their geometry for the
+        // map, so by here the map has the result too.
         this.mapCleared = false;
         this.$emit('query-change', { conditions, url: this.fileUrl });
       } catch (err) {
@@ -869,6 +949,39 @@ export default {
     // A filtered row sits elsewhere in the file than in the table.
     fileRow(origIndex) {
       return this.tableData?.rowIndexes?.[origIndex] ?? origIndex;
+    },
+    // A row reaches the map as a feature whose id is the row's position in the
+    // file, which is what `rowIndexes` holds. See QueryChipsMixin.
+    featureIdForRow(index) {
+      return this.fileRow(index);
+    },
+    rowForFeature(id) {
+      if (id === null || id === undefined) {return null;}
+      const indexes = this.tableData?.rowIndexes;
+      if (!indexes) {return Number(id);}
+      const row = indexes.indexOf(Number(id));
+      return row === -1 ? null : row;
+    },
+    // The pointer is over a row. The map marks its shape.
+    onHoverRow(index) {
+      this.$emit('highlight-feature', index === null ? null : this.featureIdForRow(index));
+    },
+    /**
+     * The box a spatial condition of the query covers, for row-group pruning.
+     * Pruning is all it does: a group the box keeps is read whole, and the
+     * conditions still filter its rows — which is why this is read from the
+     * conditions rather than passed beside them (see createParquetCursor).
+     *
+     * The first spatial condition wins. Two of them would both have to hold, so
+     * pruning by either is correct, and the engine applies both regardless.
+     */
+    pruneBbox(conditions) {
+      if (!this.geoInfo.bboxMapping) {return null;}
+      for (const condition of conditions) {
+        const box = conditionBbox(condition);
+        if (box) {return box;}
+      }
+      return null;
     },
     scrollToMap() {
       const mapEl = document.querySelector('.hero-map, .maps-preview');
