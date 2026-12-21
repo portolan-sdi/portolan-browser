@@ -1,13 +1,26 @@
 import { describe, it, expect } from 'vitest'
 import { mount } from '@vue/test-utils'
 import { createI18n } from 'vue-i18n'
-import ParquetTable, { PAGE_SIZE } from '../../src/components/ParquetTable.vue'
+import ParquetTable from '../../src/components/ParquetTable.vue'
+import {
+  DEFAULT_ROW_HEIGHT, MAX_WINDOW_ROWS, MIN_WINDOW_ROWS, windowRowCap,
+} from '../../src/utils/rowWindow'
 import en from '../../src/locales/en/texts.json'
 
-// Address the controls by what they say, not by where they sit, so adding
-// First/Last does not silently repoint the tests at a different button.
-const button = (wrapper, label) =>
-  wrapper.findAll('.parquet-pagination button').find(b => b.text().includes(label))
+// jsdom lays nothing out, so the pane measures a viewport of zero and the
+// window is `windowRowCap(cellCount)` rows from the scroll position. A scroll
+// still moves it, which is what these tests drive: the element's own scrollTop
+// is inert without a layout box, so define it and let the real handler read it
+// off the event target.
+const scrollTo = async (wrapper, top) => {
+  const pane = wrapper.find('.parquet-scroll-container')
+  Object.defineProperty(pane.element, 'scrollTop', {
+    value: top, writable: true, configurable: true,
+  })
+  await pane.trigger('scroll')
+}
+
+const dataRows = wrapper => wrapper.findAll('tbody tr.parquet-data-row')
 
 const factory = (rowCount, { columns = ['id', 'name'], ...props } = {}) => {
   const rows = Array.from({ length: rowCount }, (_, i) => columns.map(c => `${c}-${i}`))
@@ -23,7 +36,8 @@ const factory = (rowCount, { columns = ['id', 'name'], ...props } = {}) => {
   })
 }
 
-const cellTexts = wrapper => wrapper.findAll('tbody tr td:first-child').map(td => td.text())
+const cellTexts = wrapper =>
+  wrapper.findAll('tbody tr.parquet-data-row td:first-child').map(td => td.text())
 
 const header = (wrapper, name) => wrapper.findAll('th').find(th => th.text().includes(name))
 
@@ -34,74 +48,108 @@ describe('ParquetTable', () => {
   // rows into the preview, and rendering them all at once (over a million
   // table cells) froze the tab at multi-GB heap sizes. Only a window of the
   // loaded rows may ever be in the DOM.
-  it(`renders at most ${PAGE_SIZE} rows regardless of how many were loaded`, () => {
+  it('renders at most a windowful of rows regardless of how many were loaded', () => {
     const wrapper = factory(10000)
-    expect(wrapper.findAll('tbody tr')).toHaveLength(PAGE_SIZE)
+    expect(dataRows(wrapper)).toHaveLength(windowRowCap(2))
     expect(cellTexts(wrapper)[0]).toBe('id-0')
+    // The rows outside the window are spacer height, not markup.
+    expect(wrapper.findAll('tbody td').length).toBeLessThanOrEqual(4000)
   })
 
-  it('pages forward and back through the loaded rows', async () => {
-    const wrapper = factory(PAGE_SIZE * 2 + 5)
-    const prev = button(wrapper, 'Previous')
-    const next = button(wrapper, 'Next')
-    expect(prev.attributes('disabled')).toBeDefined()
+  // What paging used to do, the scroll position now does: the window follows
+  // it, forward and back, over the rows the query loaded.
+  it('moves the window forward and back with the scroll position', async () => {
+    const size = windowRowCap(2)
+    const wrapper = factory(500)
+    expect(cellTexts(wrapper)[0]).toBe('id-0')
 
-    await next.trigger('click')
-    expect(cellTexts(wrapper)[0]).toBe(`id-${PAGE_SIZE}`)
-    expect(prev.attributes('disabled')).toBeUndefined()
+    await scrollTo(wrapper, 200 * DEFAULT_ROW_HEIGHT)
+    // Ten rows of overscan above the scroll position, so a fast scroll does
+    // not show blank space.
+    expect(cellTexts(wrapper)[0]).toBe('id-190')
+    expect(dataRows(wrapper)).toHaveLength(size)
 
-    await next.trigger('click')
-    expect(wrapper.findAll('tbody tr')).toHaveLength(5)
-    expect(next.attributes('disabled')).toBeDefined()
+    await scrollTo(wrapper, 0)
+    expect(cellTexts(wrapper)[0]).toBe('id-0')
 
-    await prev.trigger('click')
-    expect(cellTexts(wrapper)[0]).toBe(`id-${PAGE_SIZE}`)
+    // At the end the window stops against the last row rather than running
+    // past it and shrinking.
+    await scrollTo(wrapper, 500 * DEFAULT_ROW_HEIGHT)
+    const texts = cellTexts(wrapper)
+    expect(texts[0]).toBe(`id-${500 - size}`)
+    expect(texts[texts.length - 1]).toBe('id-499')
   })
 
-  it('reports the visible range', async () => {
+  // The old pagination bar said where in the list the reader was. The spacers
+  // say it now, to the scrollbar: they hold the height of the rows that are not
+  // rendered, so the pane describes the whole list and not just the window.
+  it('stands the unrendered rows up as spacer height', async () => {
+    const size = windowRowCap(2)
     const wrapper = factory(250)
-    expect(wrapper.find('.parquet-page-info').text()).toBe(`Rows 1–${PAGE_SIZE} of 250`)
-    await button(wrapper, 'Next').trigger('click')
-    expect(wrapper.find('.parquet-page-info').text()).toBe(`Rows ${PAGE_SIZE + 1}–${PAGE_SIZE * 2} of 250`)
+    const spacerHeights = () => wrapper.findAll('tbody tr.parquet-spacer td')
+      .map(td => td.attributes('style'))
+
+    // At the top there is nothing above the window to stand in for.
+    expect(spacerHeights()).toEqual([`height: ${(250 - size) * DEFAULT_ROW_HEIGHT}px;`])
+
+    await scrollTo(wrapper, 100 * DEFAULT_ROW_HEIGHT)
+    const start = 100 - 10
+    expect(spacerHeights()).toEqual([
+      `height: ${start * DEFAULT_ROW_HEIGHT}px;`,
+      `height: ${(250 - start - size) * DEFAULT_ROW_HEIGHT}px;`,
+    ])
   })
 
-  it('hides the pagination bar when one page suffices', () => {
-    const wrapper = factory(PAGE_SIZE)
-    expect(wrapper.find('.parquet-pagination').exists()).toBe(false)
-    expect(wrapper.findAll('tbody tr')).toHaveLength(PAGE_SIZE)
+  // Nothing to scroll past, nothing to fetch: no spacers, no sentinel.
+  it('renders no spacer and no sentinel when every loaded row fits the window', () => {
+    const wrapper = factory(windowRowCap(2))
+    expect(dataRows(wrapper)).toHaveLength(windowRowCap(2))
+    expect(wrapper.find('.parquet-spacer').exists()).toBe(false)
+    expect(wrapper.find('.parquet-sentinel').exists()).toBe(false)
   })
 
   // The regression is a wide table, so the budget that matters is cells, not
-  // rows. A 140-column page of 100 rows would be 14,000 cells — the shape that
-  // froze the tab in the first place, just one page of it.
-  it('shortens the page so a wide table costs no more DOM than a narrow one', () => {
+  // rows. A 140-column window of 120 rows would be 16,800 cells — the shape
+  // that froze the tab in the first place, just one window of it.
+  it('shortens the window so a wide table costs no more DOM than a narrow one', () => {
     const columns = Array.from({ length: 140 }, (_, i) => `c${i}`)
     const wrapper = factory(1000, { columns })
-    const rendered = wrapper.findAll('tbody tr').length
-    expect(rendered).toBeLessThan(PAGE_SIZE)
-    expect(wrapper.findAll('tbody td').length).toBeLessThanOrEqual(4000)
-    // Still paginating, not collapsing to a single row.
-    expect(rendered).toBeGreaterThanOrEqual(10)
+    const rendered = dataRows(wrapper).length
+    expect(rendered).toBe(windowRowCap(140))
+    expect(rendered).toBeLessThan(windowRowCap(2))
+    expect(wrapper.findAll('tbody tr.parquet-data-row td').length).toBeLessThanOrEqual(4000)
+    // Still a window of rows, not one row at a time.
+    expect(rendered).toBeGreaterThanOrEqual(MIN_WINDOW_ROWS)
   })
 
-  it('leaves a narrow table on the full page size', () => {
-    expect(factory(1000).findAll('tbody tr')).toHaveLength(PAGE_SIZE)
+  it('leaves a narrow table on the full window', () => {
+    expect(dataRows(factory(1000))).toHaveLength(MAX_WINDOW_ROWS)
+    expect(windowRowCap(2)).toBe(MAX_WINDOW_ROWS)
   })
 
-  // A new result is a new row set, and a page position in the old one means
-  // nothing. Page 1 is what someone who just changed a filter is looking for.
-  it('returns to the first page when a new result arrives', async () => {
-    const wrapper = factory(PAGE_SIZE * 5)
-    await button(wrapper, 'Last').trigger('click')
-    expect(wrapper.vm.currentPage).toBe(4)
+  // A new result is a new row set, and a scroll position in the old one means
+  // nothing — nor does a row selected in it. Row one is what someone who just
+  // changed a chip is looking for.
+  it('scrolls back to the top and clears the selection when a new result arrives', async () => {
+    const wrapper = factory(500, { queryKey: 'a' })
+    await scrollTo(wrapper, 200 * DEFAULT_ROW_HEIGHT)
+    await dataRows(wrapper)[0].trigger('click')
+    expect(wrapper.find('.parquet-row-selected').exists()).toBe(true)
 
-    await wrapper.setProps({ rows: [['id-0', 'name-0']], totalRows: 1, loadedRows: 1 })
-    expect(wrapper.vm.currentPage).toBe(0)
+    await wrapper.setProps({
+      queryKey: 'b',
+      rows: Array.from({ length: 500 }, (_, i) => [`id-${i}`, `name-${i}`]),
+    })
+    await wrapper.vm.$nextTick()
+
+    expect(cellTexts(wrapper)[0]).toBe('id-0')
+    expect(wrapper.find('.parquet-row-selected').exists()).toBe(false)
+    expect(wrapper.find('.parquet-scroll-container').element.scrollTop).toBe(0)
   })
 
   it('tells the map when a row is deselected, not only when one is selected', async () => {
     const wrapper = factory(3)
-    const row = wrapper.findAll('tbody tr')[0]
+    const row = dataRows(wrapper)[0]
     await row.trigger('click')
     await row.trigger('click')
     const emitted = wrapper.emitted('select-row')
@@ -241,6 +289,16 @@ describe('ParquetTable', () => {
       const note = wrapper.find('.parquet-sort-note')
       expect(note.text()).toBe('sorted within the loaded rows')
       expect(note.attributes('title')).toBe(en.query.footer.sortedWithinLoadedHelp)
+    })
+
+    it('carries the column picker, counting what the table shows', () => {
+      const wrapper = factory(3, {
+        columns: ['id', 'name', 'geometry'],
+        geometryColumn: 'geometry',
+      })
+      // The geometry is not on offer: its cell is the zoom button.
+      expect(wrapper.find('.parquet-table-footer .column-picker-toggle').text())
+        .toBe('Columns (2 of 2)')
     })
   })
 })

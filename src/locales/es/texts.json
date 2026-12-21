@@ -208,10 +208,6 @@
     "dataPreview": "Tabla Iceberg",
     "loadFailed": "No se pudieron cargar los datos Iceberg: {message}",
     "loadingRows": "Cargando filas...",
-    "pager": {
-      "next": "Siguientes {count} filas",
-      "previous": "Anteriores {count} filas"
-    },
     "query": {
       "dropped": "Esta instantánea no tiene la columna de {count} condición de la consulta, así que la consulta ya no la usa. | Esta instantánea no tiene las columnas de {count} condiciones de la consulta, así que la consulta ya no las usa.",
       "snapshot": "Instantánea"
@@ -497,7 +493,14 @@
   },
   "parquet": {
     "chooseFile": "Elegir el archivo que se muestra",
+    "columnsButton": "Columnas ({shown} de {total})",
+    "columnsHideAll": "Ocultar todas",
+    "columnsPanel": "Elegir las columnas que se muestran",
+    "columnsReset": "Restablecer",
+    "columnsSearch": "Buscar columnas",
+    "columnsShowAll": "Mostrar todas",
     "dataPreview": "Tabla",
+    "fetchingMore": "Cargando más filas...",
     "footerTooLarge": "No se puede mostrar la vista previa: solo los metadatos del archivo ocupan {size}, más de lo que este navegador lee para una vista previa.",
     "globUnresolved": "No se puede mostrar la vista previa: el href es un patrón sobre muchos archivos y los metadatos de los elementos de la colección no nombran un archivo para él.",
     "hideTable": "Ocultar la tabla",
@@ -513,6 +516,7 @@
     "rangeIgnored": "No se puede mostrar la vista previa: el servidor envió el archivo completo en lugar de la parte que pidió la vista previa, así que la vista previa se detuvo en vez de descargarlo.",
     "retry": "Reintentar",
     "rowCount": "{count} fila | {count} filas",
+    "rowsRegion": "Filas de la tabla",
     "showTable": "Mostrar la tabla",
     "zoomToFeature": "Acercar a la entidad"
   },

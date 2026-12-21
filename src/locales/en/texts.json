@@ -208,10 +208,6 @@
     "dataPreview": "Iceberg table",
     "loadFailed": "Failed to load Iceberg data: {message}",
     "loadingRows": "Loading rows...",
-    "pager": {
-      "next": "Next {count} rows",
-      "previous": "Previous {count} rows"
-    },
     "query": {
       "dropped": "This snapshot has no column for {count} condition of the query, so the query no longer uses it. | This snapshot has no columns for {count} conditions of the query, so the query no longer uses them.",
       "snapshot": "Snapshot"
@@ -497,7 +493,14 @@
   },
   "parquet": {
     "chooseFile": "Choose the file to show",
+    "columnsButton": "Columns ({shown} of {total})",
+    "columnsHideAll": "Hide all",
+    "columnsPanel": "Choose the columns to show",
+    "columnsReset": "Reset",
+    "columnsSearch": "Search columns",
+    "columnsShowAll": "Show all",
     "dataPreview": "Table",
+    "fetchingMore": "Fetching more rows...",
     "footerTooLarge": "Unable to preview: the file's metadata alone is {size}, more than this browser reads for a preview.",
     "globUnresolved": "Unable to preview: the href is a pattern over many files, and the collection's item metadata does not name a file for it.",
     "hideTable": "Hide the table",
@@ -513,6 +516,7 @@
     "rangeIgnored": "Unable to preview: the server sent the whole file instead of the part the preview asked for, so the preview stopped rather than download it.",
     "retry": "Retry",
     "rowCount": "{count} row | {count} rows",
+    "rowsRegion": "Table rows",
     "showTable": "Show the table",
     "zoomToFeature": "Zoom to feature"
   },

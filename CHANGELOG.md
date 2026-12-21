@@ -37,8 +37,8 @@ Portolan Browser 0.1.0 forked from upstream 5.1.0-dev.
   The new `maxTableRows` and `maxMapFeatures` options set the table and map row caps. See
   [options](docs/options.md).
 - The data preview reads GeoParquet rows in batches through a cursor, and a count of the matching
-  rows says how exact it is. Both carry the infinite table scrolling and the viewport reads of a
-  later release.
+  rows says how exact it is. The cursor carries the table's infinite scroll, and the viewport reads
+  of a later release.
 - The map zooms to fit the rows of a GeoParquet or Iceberg query when it draws them. A page of the same query
   and a basemap switch do not move the map. A rerun of the query zooms again, and a failed rerun keeps the camera.
 - Links to a page show a preview card in chat and social apps: the title of the catalog, collection or item,
@@ -83,6 +83,14 @@ Portolan Browser 0.1.0 forked from upstream 5.1.0-dev.
   the loaded rows while the query filtered the file, and two filters that disagreed were one too many.
   A click on a column header now orders the query rather than the page. An **SQL** section under the
   table shows the statement the preview ran and copies it.
+- The data preview scrolls instead of paging. The First, Previous, Next and Last buttons are gone: the
+  table loads the next rows as the reader reaches the end of the ones it holds, up to the `maxTableRows`
+  cap, and says so while a batch is in flight. Only a window of the loaded rows is ever in the DOM, so a
+  wide table costs no more to render than a narrow one. The rows under an order are sorted again as each
+  batch lands, over the whole loaded set, and the footer keeps saying that the order covers the loaded
+  rows. A **Columns** button in the footer chooses the columns the table shows, with a search box and
+  Show all, Hide all and Reset; the browser keeps the choice per table. A hidden column is still a column
+  the chips can filter on.
 - The browser has a new layout and theme. The type is Inter and IBM Plex Mono, and the accent is the Portolan
   blue `#4163cc`. See [styling](docs/styling.md) for the design tokens.
   - One 52 px frosted bar holds the breadcrumb, a Jump field ("/" focuses it), the favorite star, Share and a

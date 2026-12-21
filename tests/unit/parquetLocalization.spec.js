@@ -116,12 +116,15 @@ describe('Spanish GeoParquet localization', () => {
     wrapper.unmount()
   })
 
-  it('translates the footer count, pagination and zoom labels', () => {
+  it('translates the footer count, the column picker and the zoom label', () => {
     const wrapper = table()
     expect(wrapper.find('.parquet-row-count').text()).toBe('Mostrando 101 de 25.000 filas')
-    expect(wrapper.find('.parquet-page-info').text()).toBe('Filas 1–100 de 101')
+    // The fixture offers one column: the geometry is the zoom button, not a
+    // column the reader can show.
+    expect(wrapper.find('.column-picker-toggle').text()).toBe('Columnas (1 de 1)')
     expect(wrapper.find('.parquet-zoom-btn').attributes('title')).toBe('Acercar a la entidad')
-    expect(wrapper.text()).not.toMatch(/rows|columns|First|Previous|Next|Last/)
+    // Nothing in the pane or the footer falls back to English.
+    expect(wrapper.text()).not.toMatch(/rows|columns|Columns|Showing|Fetching/)
     wrapper.unmount()
   })
 
