@@ -83,6 +83,7 @@ export default {
       if (!style) {return;}
 
       this.map.once('style.load', () => {
+        this.addBasemapUnderlay(basemap);
         if (this.is3D) {
           this.enable3D();
         }
@@ -94,6 +95,28 @@ export default {
         }
       });
       this.map.setStyle(style);
+    },
+
+    /**
+     * Put a raster source under the basemap style.
+     *
+     * A hybrid style carries only lines and labels. The imagery goes below the
+     * style's first layer, so the lines and the labels stay on top of it.
+     *
+     * @param {Object} basemap The active basemap options
+     */
+    addBasemapUnderlay(basemap) {
+      const underlay = basemap?.underlay;
+      if (!underlay || !this.map || this.map.getSource(underlay.id)) {
+        return;
+      }
+      this.map.addSource(underlay.id, underlay.source);
+      const first = this.map.getStyle()?.layers?.[0]?.id;
+      this.map.addLayer({
+        id: underlay.id,
+        type: 'raster',
+        source: underlay.id,
+      }, first);
     },
 
     buildRasterStyle(basemap) {
@@ -127,6 +150,8 @@ export default {
       this.map.setStyle(style);
 
       await new Promise(resolve => { this.map.once('style.load', resolve); });
+
+      this.addBasemapUnderlay(basemap);
 
       if (was3D) {
         this.enable3D();

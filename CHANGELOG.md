@@ -69,6 +69,14 @@ imagery collection, and gives a shared link a preview card.
 
 ### Changed
 
+- The Earth basemaps come from the Portolan tile service at `tiles.portolan-sdi.org`. Light, Positron and Dark
+  replace the three CARTO styles. The Satellite basemap keeps Esri World Imagery, and the Portolan hybrid style
+  now draws roads, boundaries and labels over it. A basemap can name an `underlay` raster source, which the map
+  adds below the first layer of the style. See [basemaps](docs/basemaps.md).
+- A catalog page shows its child catalogs directly below the description. The links, the providers and the
+  metadata move to a rail on the right, and each link is one line with an icon for its relation type. A button
+  on the rail collapses it, and the browser remembers the choice. Below 1100 px the page is one column: the
+  links are above the child catalogs and the metadata is below them. Collection and item pages do not change.
 - The browser has a new layout and theme. The type is Inter and IBM Plex Mono, and the accent is the Portolan
   blue `#4163cc`. See [styling](docs/styling.md) for the design tokens.
   - One 52 px frosted bar holds the breadcrumb, a Jump field ("/" focuses it), the favorite star, Share and a
