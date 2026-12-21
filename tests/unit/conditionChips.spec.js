@@ -3,6 +3,7 @@ import { mount } from '@vue/test-utils'
 import { createI18n } from 'vue-i18n'
 import ConditionChips from '../../src/components/ConditionChips.vue'
 import en from '../../src/locales/en/texts.json'
+import { conditionsToSql } from '../../src/utils/queryBuilder'
 
 // As `filterableColumns` hands them over: the schema label the reader sees,
 // and the kind the operators and the value input come from.
@@ -144,6 +145,25 @@ describe('ConditionChips', () => {
 
       await wrapper.find('.chip-operator').setValue('isNull')
       expect(lastModel(wrapper)).toEqual([attribute({ op: 'isNull', value: '' })])
+    })
+
+    it('keeps a typed value, still a draft, when the operator changes before it settles', async () => {
+      const wrapper = chips({ modelValue: [attribute({ value: '' })] })
+      await wrapper.find('.chip-label').trigger('click')
+      await wrapper.find('.chip-value').setValue('Oslo')
+      // The debounce has not fired: the typed value is still only a draft,
+      // not yet in `modelValue`. A chip interaction must still carry it
+      // through to the model the operator change emits.
+      expect(wrapper.emitted('update:modelValue')).toBeUndefined()
+
+      await wrapper.find('.chip-operator').setValue('contains')
+
+      // One model for one reader action, and the SQL it compiles to reads
+      // the typed value rather than discarding it for the stale prop.
+      expect(wrapper.emitted('update:modelValue')).toHaveLength(1)
+      const model = lastModel(wrapper)
+      expect(model).toEqual([attribute({ op: 'contains', value: 'Oslo' })])
+      expect(conditionsToSql(model)).toBe('STRPOS(LOWER("name"), LOWER(\'Oslo\')) > 0')
     })
 
     // Every change re-queries, so a burst of typing has to settle before the

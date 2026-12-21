@@ -1,6 +1,6 @@
 import { describe, it, expect, beforeEach, afterEach, vi } from 'vitest'
 import {
-  EXTENT_SYNC_DEBOUNCE_MS, PROGRAMMATIC_MOVE_MS, configuredExtentSyncMode, createExtentSync,
+  EXTENT_SYNC_DEBOUNCE_MS, configuredExtentSyncMode, createExtentSync,
 } from '../../src/utils/extentSync.js'
 
 describe('configuredExtentSyncMode', () => {
@@ -62,31 +62,37 @@ describe('createExtentSync', () => {
       expect(sync.pending).toBe(false)
     })
 
-    // The loop this cuts: zooming to a result moves the map, the chip follows
-    // the map, the query runs again, and its result zooms the map again.
-    it('ignores a move the page made itself', () => {
-      sync.suppress()
-      sync.moved()
-      vi.advanceTimersByTime(EXTENT_SYNC_DEBOUNCE_MS)
-
-      expect(apply).not.toHaveBeenCalled()
-    })
-
-    it('takes the reader\'s own move once the suppression has run out', () => {
-      sync.suppress()
-      vi.advanceTimersByTime(PROGRAMMATIC_MOVE_MS + 1)
+    // The chip follows the map, whoever moved it. A zoom to a result is still
+    // a move to somewhere, and the rows of that somewhere are the answer the
+    // reader is now looking at. Nothing here asks who moved the map: the loop
+    // that would make is cut by never moving the camera for a result.
+    it('takes a move the page made itself, like any other', () => {
       sync.moved()
       vi.advanceTimersByTime(EXTENT_SYNC_DEBOUNCE_MS)
 
       expect(apply).toHaveBeenCalledTimes(1)
     })
 
-    // A zoom to the result can land in the middle of the debounce the reader's
-    // own pan started. The move that was waiting was the page's after all.
-    it('drops a move that is waiting when the page moves the map', () => {
+    // The reader is dragging a rectangle, and the drag ends in a map event.
+    // The chip must take the rectangle they drew, not the view behind it.
+    it('ignores every move while the reader draws an area', () => {
+      sync.setSuspended(true)
+      sync.moved()
+      vi.advanceTimersByTime(EXTENT_SYNC_DEBOUNCE_MS)
+
+      expect(apply).not.toHaveBeenCalled()
+
+      sync.setSuspended(false)
+      sync.moved()
+      vi.advanceTimersByTime(EXTENT_SYNC_DEBOUNCE_MS)
+
+      expect(apply).toHaveBeenCalledTimes(1)
+    })
+
+    it('drops a move that is waiting when the drawing mode opens', () => {
       sync.moved()
       vi.advanceTimersByTime(EXTENT_SYNC_DEBOUNCE_MS - 1)
-      sync.suppress()
+      sync.setSuspended(true)
       vi.advanceTimersByTime(EXTENT_SYNC_DEBOUNCE_MS)
 
       expect(apply).not.toHaveBeenCalled()
@@ -157,12 +163,20 @@ describe('createExtentSync', () => {
       expect(pending).toEqual([true])
     })
 
-    it('does not offer an area the page moved to itself', () => {
-      sync.suppress()
+    it('does not offer an area while the reader draws one', () => {
+      sync.setSuspended(true)
       sync.moved()
 
       expect(sync.pending).toBe(false)
       expect(pending).toEqual([])
+    })
+
+    it('withdraws the offer when the drawing mode opens', () => {
+      sync.moved()
+      sync.setSuspended(true)
+
+      expect(sync.pending).toBe(false)
+      expect(pending).toEqual([true, false])
     })
 
     it('withdraws the offer when the chip goes out of effect', () => {

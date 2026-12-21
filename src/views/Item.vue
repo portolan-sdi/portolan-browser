@@ -31,7 +31,7 @@
           :assets="selectedAssets" externalStyleControl hoverCard
           :areaSearchPending="areaSearchPending" :areaSearchBusy="areaSearchBusy"
           @changed="dataChanged"
-          @camera-move="onCameraMove" @camera-idle="onCameraIdle" @search-area="searchThisArea"
+          @camera-idle="onCameraIdle" @search-area="searchThisArea"
           @area-drawn="onAreaDrawn" @draw-cancel="cancelDraw"
           @feature-hover="onFeatureHover"
         />
@@ -49,6 +49,8 @@
             @query-failed="restoreMapAfterQuery"
             @rows-change="onRowsChange('parquet', $event)"
             @extent-state="onExtentState('parquet', $event)"
+            @vue:unmounted="forgetExtentState('parquet')"
+            @request-show-on-map="onRequestShowOnMap"
             @draw-area="startDraw('parquet', $event)"
             @zoom-to-results="zoomToResults"
             @highlight-feature="onHighlightFeature"
@@ -62,6 +64,8 @@
             @highlight-bbox="highlightBbox" @page-change="setIcebergView" @query-start="clearMapForQuery" @query-failed="restoreMapAfterQuery"
             @rows-change="onRowsChange('iceberg', $event)"
             @extent-state="onExtentState('iceberg', $event)"
+            @vue:unmounted="forgetExtentState('iceberg')"
+            @request-show-on-map="onRequestShowOnMap"
             @draw-area="startDraw('iceberg', $event)"
             @zoom-to-results="zoomToResults"
             @highlight-feature="onHighlightFeature"

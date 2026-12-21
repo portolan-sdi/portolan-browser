@@ -70,44 +70,59 @@
           @draw-area="$emit('draw-area', $event)"
         />
       </div>
-      <div v-if="loading" class="parquet-loading">
-        <div class="spinner-border spinner-border-sm text-primary" role="status">
-          <span class="visually-hidden">{{ $t('loading') }}</span>
-        </div>
-        <span class="ms-2">{{ loadingMessage }}</span>
-      </div>
-      <div v-else-if="error" class="parquet-error alert alert-warning m-2">
+      <div v-if="error" class="parquet-error alert alert-warning m-2">
         <p class="mb-1">{{ error }}</p>
         <button class="btn btn-sm btn-outline-primary" @click="loadData">{{ $t('parquet.retry') }}</button>
       </div>
       <template v-else-if="tableData">
         <p v-if="partitionNote" class="parquet-partition-note">{{ partitionNote }}</p>
-        <ParquetTable
-          :columns="tableData.columns"
-          :rows="tableData.rows"
-          :fields="columnFields"
-          :totalRows="displayRows"
-          :loadedRows="tableData.loadedRows"
-          :geometryColumn="geoInfo.geometryColumn"
-          :bboxMapping="geoInfo.bboxMapping"
-          :sort="query.sort"
-          :totalExact="matchExact"
-          :counting="counting"
-          :sortedWithinLoaded="sortedWithinLoaded"
-          :fetching="fetching"
-          :hasMore="hasMore"
-          :budgetNote="budgetNote"
-          :queryKey="queryKey"
-          :storageKey="columnStorageKey"
-          :hoveredIndex="hoveredRow"
-          @zoom-to-feature="onZoomToFeature"
-          @select-row="onSelectRow"
-          @hover-row="onHoverRow"
-          @sort="setSort"
-          @fetch-more="fetchMore"
-        />
+        <!-- The table stays mounted while the next read runs. The map-view
+             chip re-reads the file on every camera move. An unmount would lose
+             the scroll position. It would also shut an open column picker. -->
+        <div class="parquet-table-area">
+          <ParquetTable
+            :columns="tableData.columns"
+            :rows="tableData.rows"
+            :fields="columnFields"
+            :totalRows="displayRows"
+            :loadedRows="tableData.loadedRows"
+            :geometryColumn="geoInfo.geometryColumn"
+            :bboxMapping="geoInfo.bboxMapping"
+            :sort="query.sort"
+            :totalExact="totalExact"
+            :counting="counting"
+            :sortedWithinLoaded="sortedWithinLoaded"
+            :fetching="fetching"
+            :hasMore="hasMore"
+            :budgetNote="budgetNote"
+            :queryKey="queryKey"
+            :storageKey="columnStorageKey"
+            :hoveredIndex="hoveredRow"
+            @zoom-to-feature="onZoomToFeature"
+            @select-row="onSelectRow"
+            @hover-row="onHoverRow"
+            @sort="setSort"
+            @fetch-more="fetchMore"
+          />
+          <!-- The spinner covers the rows and does not replace them. The reader
+               keeps reading the last result. It takes no clicks, so the footer
+               controls under it stay live. -->
+          <div v-if="loading" class="parquet-loading parquet-loading-veil" aria-live="polite">
+            <div class="spinner-border spinner-border-sm text-primary" role="status">
+              <span class="visually-hidden">{{ $t('loading') }}</span>
+            </div>
+            <span class="ms-2">{{ loadingMessage }}</span>
+          </div>
+        </div>
         <QuerySql :sql="sql" />
       </template>
+      <!-- The first read of a file has no table to overlay yet. -->
+      <div v-else-if="loading" class="parquet-loading">
+        <div class="spinner-border spinner-border-sm text-primary" role="status">
+          <span class="visually-hidden">{{ $t('loading') }}</span>
+        </div>
+        <span class="ms-2">{{ loadingMessage }}</span>
+      </div>
     </b-collapse>
   </section>
 </template>
@@ -141,8 +156,8 @@ import { formatBytes } from '../utils/format';
 import { readPartitionMetadata } from '../utils/partitionList';
 import { isLoadableIcebergAsset } from '../utils/icebergShared';
 import {
-  completeConditions, conditionBbox, conditionsKey, createExtentCondition, createQueryState,
-  filterableColumns, orderByToSql, queryToSql, validateConditions,
+  bboxCrossesDateline, completeConditions, conditionBbox, conditionsKey, createExtentCondition,
+  createQueryState, filterableColumns, orderByToSql, queryToSql, validateConditions,
 } from '../utils/queryBuilder';
 import { canSceneSearch } from '../utils/sceneSearch.js';
 import { hasTileAsset } from '../utils/mapAssets';
@@ -273,6 +288,12 @@ export default {
       // `partition:glob` walks every page of a bucket listing, which a
       // selection the reader has left behind must not keep spending.
       loadAbort: null,
+      // Cancels the reads of the open file itself. It outlives loadAbort.
+      // Hyparquet keeps this signal in the file handle. It then uses the
+      // signal for every ranged read of that file. A chip edit that aborted
+      // this controller would leave the file unreadable. Only another file, or
+      // the reader leaving, ends it.
+      fileAbort: null,
       tableData: null,
       columnNames: [],
       columnFields: [],
@@ -441,8 +462,30 @@ export default {
       if (this.isFiltered) {return this.tableData.loadedRows;}
       return this.tableData.totalRows;
     },
+    // Whether the number beside the table is the whole truth. Three things
+    // make it a lower bound. A byte budget cut the count short. The count is
+    // still running. The read stopped before the end of the result. In each
+    // case the footer must not claim an exact total.
+    totalExact() {
+      return this.matchExact && !this.counting && (this.tableData?.matchedAll ?? true);
+    },
     isFiltered() {
       return completeConditions(this.query.conditions).length > 0;
+    },
+    /**
+     * Where each loaded row sits in the file. Null when nobody knows.
+     *
+     * The loader returns the real positions for a read it filtered. Without
+     * them the rows are the file's first rows in the file's own order. A row's
+     * place in the table is then its place in the file. A sort moves the rows,
+     * and the place in the table says nothing. The map, the zoom button and
+     * the hover link all read this. A guess would point them at another row.
+     */
+    rowPositions() {
+      const data = this.tableData;
+      if (!data) {return null;}
+      if (data.positionsReal) {return data.rowIndexes;}
+      return this.query.sort ? null : data.rowIndexes;
     },
     // Names the result set the table shows. A change means the rows that follow
     // replace the ones on screen rather than extend them, so the table scrolls
@@ -454,13 +497,12 @@ export default {
         orderByToSql(this.query.sort),
       ].join('\n');
     },
-    // Where this table's column choice is kept: the collection (or the file,
-    // for an item) and the asset within it, so one choice does not follow the
-    // reader to another table.
+    // Where this table's column choice is kept. The file the table reads keys
+    // it, as the Iceberg preview keys its own. The file names the columns. Two
+    // assets over one file share a choice. No choice follows the reader to a
+    // table with other columns.
     columnStorageKey() {
-      const owner = this.stac?.id || this.fileUrl;
-      const asset = this.selectedAsset?.getKey?.();
-      return owner && asset ? `${owner}|${asset}` : null;
+      return this.fileUrl;
     }
   },
   watch: {
@@ -483,6 +525,7 @@ export default {
     // The reader has navigated away: a bucket listing still walking its pages,
     // and a count still scanning the file, have nothing left to answer.
     this.loadAbort?.abort();
+    this.fileAbort?.abort();
     this.countAbort?.abort();
   },
   methods: {
@@ -505,8 +548,12 @@ export default {
       // The load this one replaces stops where it stands: its answers are
       // dropped by the loadId checks below either way.
       this.loadAbort?.abort();
+      // The file the preview is leaving has nothing left to answer either.
+      this.fileAbort?.abort();
       const abort = new AbortController();
       this.loadAbort = abort;
+      const fileAbort = new AbortController();
+      this.fileAbort = fileAbort;
       this.loading = true;
       this.error = null;
       this.tableData = null;
@@ -541,7 +588,9 @@ export default {
           // Not awaited: the table is the point, and the total only labels it.
           this.loadCollectionRows(partition.mirrorUrl, loadId);
         }
-        const meta = await loadParquetMetadata(url);
+        // With the file's own signal. A file the reader has left behind must
+        // stop reading its footer too.
+        const meta = await loadParquetMetadata(url, { signal: fileAbort.signal });
         if (loadId !== this.loadId) {return;}
         this.parquetFile = meta.file;
         this.parquetMetadata = meta.metadata;
@@ -579,11 +628,11 @@ export default {
         // The map is not told about this query. The default conditions are the
         // preview's doing and not the reader's, so the map keeps showing what
         // the collection publishes until the reader changes a chip.
-        await this.takeFirstBatch(data, abort);
+        await this.takeFirstBatch(data, abort, conditions);
         if (loadId !== this.loadId) {return;}
       } catch (err) {
         if (loadId !== this.loadId) {return;}
-        if (abort.signal.aborted) {
+        if (abort.signal.aborted || err?.name === 'AbortError') {
           // The reader navigated away (beforeUnmount aborts this very
           // controller) before the load settled. loadId is untouched by
           // that abort, so without this check the rejection would read as a
@@ -678,9 +727,14 @@ export default {
     // covers the first batch and every batch the scroll appends, and so the
     // rows' file positions ride through it — the map and "zoom to feature"
     // look a row up in the file by that position.
-    async takeFirstBatch(data, abort) {
+    async takeFirstBatch(data, abort, conditions) {
       const { feed, ...table } = data;
       this.discardFeed();
+      // The sort carries the positions along with the rows. Where the loader
+      // gave no positions, the table positions stand in for them. That holds
+      // only while no sort moves the rows. `positionsReal` tells the two cases
+      // apart for `rowPositions`.
+      const positionsReal = Boolean(table.rowIndexes);
       const indexes = table.rowIndexes ?? table.rows.map((_, i) => i);
       const ordered = await sortRowValues({
         rows: table.rows, indexes, columns: table.columns,
@@ -688,12 +742,14 @@ export default {
       });
       this.feed = feed ?? null;
       this.hasMore = Boolean(feed) && !feed.done;
-      this.tableData = { ...table, rows: ordered.rows, rowIndexes: ordered.indexes };
+      this.tableData = {
+        ...table, rows: ordered.rows, rowIndexes: ordered.indexes, positionsReal,
+      };
       // The rows are in hand, so the table shows them. What follows is for the
       // map, and the reader is already reading.
       this.loading = false;
       this.loadingMessage = '';
-      await this.publishRows(abort);
+      await this.publishRows(abort, conditions);
     },
 
     // The table has scrolled to the end of the rows it holds. One batch at a
@@ -703,23 +759,34 @@ export default {
       if (!this.feed || this.fetching || !this.hasMore) {return;}
       const feedId = this.feedId;
       const feed = this.feed;
+      // The batch belongs to the query and the read that asked for it. A chip
+      // edit replaces both while the batch is in flight. So the batch is judged
+      // against these two, never against what the viewer holds when it lands.
+      const abort = this.loadAbort;
+      const conditions = completeConditions(this.query.conditions);
       this.fetching = true;
       try {
         const batch = await feed.next(this.query.limit);
         if (feedId !== this.feedId) {return;}
         if (batch.overBytes !== undefined) {
-          // Not a failure: the read reached the byte budget, so the rows the
-          // table holds are the rows the budget allowed.
-          this.hasMore = false;
+          // Not a failure. The read reached the byte budget. The table can
+          // show the rows the read had already decoded. They land, and then
+          // the scroll stops.
           this.budgetNote = this.$t('parquet.queryTooLarge', {
             size: formatBytes(batch.overBytes, this.$i18n.locale),
             max: formatBytes(MAX_MAP_PARQUET_BYTES, this.$i18n.locale),
           });
+          if (batch.rows?.length > 0) {
+            // `more` says the result goes on past these rows, which is what
+            // the budget means. `done` ends the scroll.
+            await this.appendBatch({ ...batch, more: true, done: true }, abort, conditions);
+          }
+          this.hasMore = false;
           return;
         }
-        await this.appendBatch(batch);
+        await this.appendBatch(batch, abort, conditions);
       } catch (err) {
-        if (feedId !== this.feedId || this.loadAbort?.signal.aborted) {return;}
+        if (feedId !== this.feedId || abort?.signal?.aborted || err?.name === 'AbortError') {return;}
         console.warn('ParquetViewer: failed to read more rows', err);
         // The rows already on screen stand. The scroll stops, because the
         // cursor's position in the file is no longer something to trust.
@@ -736,9 +803,10 @@ export default {
     // established within a batch would interleave the batches. The reflow
     // happens once, as the batch lands, so rows do not move under the reader
     // between batches.
-    async appendBatch(batch) {
+    async appendBatch(batch, abort = this.loadAbort, conditions = completeConditions(this.query.conditions)) {
       const data = this.tableData;
       if (!data) {return;}
+      const feedId = this.feedId;
       const base = data.rowIndexes ?? data.rows.map((_, i) => i);
       const added = batch.indexes ?? batch.rows.map((_, i) => data.rows.length + i);
       const ordered = await sortRowValues({
@@ -746,9 +814,12 @@ export default {
         indexes: [...base, ...added],
         columns: data.columns,
         sort: this.query.sort,
-        signal: this.loadAbort?.signal,
+        signal: abort?.signal,
       });
-      const filtered = this.isFiltered;
+      // The sort is another await. A chip edit during it has already replaced
+      // the read these rows belong to.
+      if (feedId !== this.feedId || this.tableData !== data) {return;}
+      const filtered = conditions.length > 0;
       this.tableData = {
         ...data,
         rows: ordered.rows,
@@ -758,9 +829,11 @@ export default {
         // keeps the file's own total.
         totalRows: filtered ? ordered.rows.length : data.totalRows,
         matchedAll: filtered ? !batch.more : data.matchedAll,
+        // One fabricated batch is enough to make the whole mapping a guess.
+        positionsReal: Boolean(data.positionsReal && batch.indexes),
       };
       this.hasMore = !batch.done;
-      await this.publishRows();
+      await this.publishRows(abort, conditions);
     },
 
     /**
@@ -772,40 +845,46 @@ export default {
      * query, so it happens only when the rows are bound for the map. With tiles
      * and the box clear, they are not.
      */
-    async publishRows(abort = this.loadAbort) {
+    async publishRows(abort = this.loadAbort, conditions = completeConditions(this.query.conditions)) {
+      const data = this.tableData;
       if (this.mapWantsRows) {
-        const conditions = completeConditions(this.query.conditions);
         if (conditions.length > 0 && this.parquetFile) {
           try {
-            await loadQueryGeometry(this.parquetFile, this.parquetMetadata, this.geoInfo.geometryColumn, this.tableData, {
+            await loadQueryGeometry(this.parquetFile, this.parquetMetadata, this.geoInfo.geometryColumn, data, {
               url: this.fileUrl, conditions, signal: abort?.signal,
             });
           } catch (err) {
-            if (abort?.signal?.aborted) {return;}
+            if (abort?.signal?.aborted || err?.name === 'AbortError') {return;}
             // The map then reads the matching rows of the file itself, as it
             // did before the preview started handing them over.
             console.warn('ParquetViewer: failed to read the geometry of the query', err);
           }
         }
       }
-      this.emitRowsChange();
+      // The geometry read is an await of its own. Its rows belong to the query
+      // that asked for them. Another query has started since, so the map must
+      // not draw these rows.
+      if (abort?.signal?.aborted || this.tableData !== data) {return;}
+      this.emitRowsChange(conditions);
     },
 
     // The loaded result set has changed: a first batch landed, or a scroll
     // appended one. The map draws these rows when the reader asks it to, so it
     // needs to hear about every change to them and not only about a new query.
-    emitRowsChange() {
+    emitRowsChange(conditions = completeConditions(this.query.conditions)) {
       const data = this.tableData;
       if (!data) {return;}
       this.$emit('rows-change', {
         url: this.fileUrl,
-        conditions: completeConditions(this.query.conditions),
+        conditions,
         columns: data.columns,
         rows: data.rows,
-        rowIndexes: data.rowIndexes ?? null,
+        // Null when a sort has left the loaded order saying nothing about
+        // where the rows sit in the file. The map then names no feature.
+        rowIndexes: this.rowPositions,
         loadedRows: data.loadedRows,
         totalRows: this.displayRows,
-        totalExact: this.matchExact,
+        totalExact: this.totalExact,
         done: !this.hasMore,
         // The map moved and these are the rows for where it is now, so drawing
         // them must not move it again.
@@ -851,10 +930,11 @@ export default {
       } catch (err) {
         if (countId !== this.countId || abort.signal.aborted) {return;}
         // A count is a label on the table, so a failed one leaves the table
-        // alone: the footer then falls back to the rows it holds.
+        // alone: the footer then falls back to the rows it holds. Nobody
+        // counted the matches. That number is a lower bound, and it says so.
         console.warn('ParquetViewer: failed to count the matching rows', err);
         this.matchCount = null;
-        this.matchExact = true;
+        this.matchExact = false;
       } finally {
         if (countId === this.countId && !abort.signal.aborted) {
           this.counting = false;
@@ -877,9 +957,16 @@ export default {
     async reloadRows(conditions) {
       const loadId = ++this.loadId;
       this.loadAbort?.abort();
+      // Before the first await, and beside the abort. A batch of the old read
+      // is already in flight. It lands on a feed id that has moved on, so its
+      // rows and its geometry go nowhere.
+      this.discardFeed();
       const abort = new AbortController();
       this.loadAbort = abort;
       this.loading = true;
+      // Filter B's rows must never sit beside filter A's count.
+      this.matchCount = null;
+      this.matchExact = true;
       // A query searches the file for rows. With no condition left it reads
       // the first rows again, as the first load does.
       if (conditions.length > 0) {
@@ -902,7 +989,7 @@ export default {
           }
         );
         if (loadId !== this.loadId) {return;}
-        await this.takeFirstBatch(data, abort);
+        await this.takeFirstBatch(data, abort, conditions);
         if (loadId !== this.loadId) {return;}
         this.error = null;
         this.appliedConditions = conditions;
@@ -911,7 +998,7 @@ export default {
         this.mapCleared = false;
         this.$emit('query-change', { conditions, url: this.fileUrl });
       } catch (err) {
-        if (loadId !== this.loadId || abort.signal.aborted) {return;}
+        if (loadId !== this.loadId || abort.signal.aborted || err?.name === 'AbortError') {return;}
         console.error('ParquetViewer: query failed', err);
         this.mapCleared = false;
         this.$emit('query-failed');
@@ -946,20 +1033,24 @@ export default {
           return null;
       }
     },
-    // A filtered row sits elsewhere in the file than in the table.
+    // A filtered row sits elsewhere in the file than in the table. Null when
+    // nothing knows where. See `rowPositions`.
     fileRow(origIndex) {
-      return this.tableData?.rowIndexes?.[origIndex] ?? origIndex;
+      const positions = this.rowPositions;
+      if (!positions) {return null;}
+      return positions[origIndex] ?? null;
     },
     // A row reaches the map as a feature whose id is the row's position in the
-    // file, which is what `rowIndexes` holds. See QueryChipsMixin.
+    // file, which is what `rowPositions` holds. Null means no such link. The
+    // row then draws nothing and highlights nothing. See QueryChipsMixin.
     featureIdForRow(index) {
       return this.fileRow(index);
     },
     rowForFeature(id) {
       if (id === null || id === undefined) {return null;}
-      const indexes = this.tableData?.rowIndexes;
-      if (!indexes) {return Number(id);}
-      const row = indexes.indexOf(Number(id));
+      const positions = this.rowPositions;
+      if (!positions) {return null;}
+      const row = positions.indexOf(Number(id));
       return row === -1 ? null : row;
     },
     // The pointer is over a row. The map marks its shape.
@@ -979,7 +1070,10 @@ export default {
       if (!this.geoInfo.bboxMapping) {return null;}
       for (const condition of conditions) {
         const box = conditionBbox(condition);
-        if (box) {return box;}
+        // A box that crosses the antimeridian is two boxes, and the covering
+        // statistics of a row group are one. Such a view prunes nothing, and
+        // the conditions filter the rows instead.
+        if (box) {return bboxCrossesDateline(box) ? null : box;}
       }
       return null;
     },
@@ -996,11 +1090,13 @@ export default {
         this.$emit('highlight-bbox', { bbox, crs, crsDefinition });
         return;
       }
-      if (this.geoInfo.geometryColumn && this.parquetFile && this.parquetMetadata) {
+      // Without a file position there is no row to read the geometry of. A
+      // guess would highlight another row's shape.
+      const fileRow = this.fileRow(origIndex);
+      if (fileRow !== null && this.geoInfo.geometryColumn && this.parquetFile && this.parquetMetadata) {
         try {
           const parsedBbox = await getBboxForRow(
-            this.parquetFile, this.parquetMetadata,
-            this.geoInfo.geometryColumn, this.fileRow(origIndex)
+            this.parquetFile, this.parquetMetadata, this.geoInfo.geometryColumn, fileRow
           );
           if (parsedBbox) {
             this.$emit('highlight-bbox', { bbox: parsedBbox, crs, crsDefinition });
@@ -1018,11 +1114,12 @@ export default {
         this.scrollToMap();
         return;
       }
-      if (this.geoInfo.geometryColumn && this.parquetFile && this.parquetMetadata) {
+      // See onSelectRow. No file position means no row to zoom to.
+      const fileRow = this.fileRow(origIndex);
+      if (fileRow !== null && this.geoInfo.geometryColumn && this.parquetFile && this.parquetMetadata) {
         try {
           const parsedBbox = await getBboxForRow(
-            this.parquetFile, this.parquetMetadata,
-            this.geoInfo.geometryColumn, this.fileRow(origIndex)
+            this.parquetFile, this.parquetMetadata, this.geoInfo.geometryColumn, fileRow
           );
           if (parsedBbox) {
             this.$emit('zoom-to-bbox', { bbox: parsedBbox, crs, crsDefinition });
@@ -1050,6 +1147,29 @@ export default {
   padding: 1rem;
   color: var(--pb-ink-2);
   font-size: 0.8125rem;
+}
+
+// Holds the table and the overlay over it. The drawer gives this element its
+// leftover height. The element passes that height to the table.
+.parquet-table-area {
+  position: relative;
+  display: flex;
+  flex-direction: column;
+  flex: 1 1 auto;
+  min-height: 0;
+}
+
+// The next read runs over rows the reader can still read. The overlay takes
+// no pointer events. So the count and the column picker under it stay live,
+// and an open picker stays open.
+.parquet-loading-veil {
+  position: absolute;
+  inset: 0;
+  align-items: flex-start;
+  justify-content: center;
+  padding-top: 0.75rem;
+  background: rgba(255, 255, 255, 0.62);
+  pointer-events: none;
 }
 
 .parquet-error {

@@ -5,7 +5,8 @@ import { createI18n } from 'vue-i18n'
 import ParquetViewer from '../../src/components/ParquetViewer.vue'
 import en from '../../src/locales/en/texts.json'
 import {
-  countMatchingRows, loadParquetMetadata, loadParquetRows, loadQueryGeometry, resolveParquetGlob,
+  countMatchingRows, getBboxForRow, loadParquetMetadata, loadParquetRows, loadQueryGeometry,
+  resolveParquetGlob,
 } from '../../src/utils/parquet'
 
 vi.mock('../../src/utils/parquet', () => ({
@@ -354,9 +355,12 @@ describe('ParquetViewer query and the map', () => {
       const wrapper = await liveViewer()
 
       // The table is on screen while the count is still scanning the file.
+      // The number beside it is a lower bound until the scan answers. Nobody
+      // has counted the matches yet, so an exact total would be a claim the
+      // viewer cannot make.
       expect(wrapper.find('.parquet-table-footer').exists()).toBe(true)
       expect(wrapper.find('.parquet-counting').exists()).toBe(true)
-      expect(wrapper.find('.parquet-row-count').text()).toBe('Showing 1 of 2 rows')
+      expect(wrapper.find('.parquet-row-count').text()).toBe('Showing 1 of 2+ rows')
 
       count.resolve({ count: 57, exact: true })
       await flushPromises()
@@ -393,14 +397,52 @@ describe('ParquetViewer query and the map', () => {
       expect(countMatchingRows.mock.calls[1][0].conditions).toEqual([condition])
     })
 
-    it('leaves the table alone when the count fails', async () => {
+    // A failed count is a label the viewer never got, so the footer falls back
+    // to the file's own total. That is not the number of matching rows, and it
+    // must not read as one.
+    it('leaves the table alone when the count fails, and claims no exact total', async () => {
       vi.spyOn(console, 'warn').mockImplementation(() => {})
       countMatchingRows.mockRejectedValue(new Error('boom'))
       const wrapper = await liveViewer()
 
       expect(wrapper.vm.matchCount).toBeNull()
-      expect(wrapper.find('.parquet-row-count').text()).toBe('Showing 1 of 2 rows')
+      expect(wrapper.vm.totalExact).toBe(false)
+      expect(wrapper.find('.parquet-row-count').text()).toBe('Showing 1 of 2+ rows')
       expect(wrapper.find('.parquet-error').exists()).toBe(false)
+    })
+
+    // Two scans of the file are in flight and the slower one is of the query
+    // the reader has left behind. Its number describes rows that are no longer
+    // the result, so it must not be the number under the table.
+    it('keeps the displayed number when a stale count answers after a newer one', async () => {
+      const stale = deferred()
+      countMatchingRows.mockReturnValueOnce(stale.promise)
+      const wrapper = await liveViewer()
+
+      countMatchingRows.mockResolvedValueOnce({ count: 7, exact: true })
+      await runQuery(wrapper)
+      await flushPromises()
+      expect(wrapper.find('.parquet-row-count').text()).toBe('Showing 1 of 7 rows')
+
+      stale.resolve({ count: 4000, exact: true })
+      await flushPromises()
+
+      expect(wrapper.vm.matchCount).toBe(7)
+      expect(wrapper.find('.parquet-row-count').text()).toBe('Showing 1 of 7 rows')
+    })
+
+    // Filter B's rows beside filter A's count is the one thing the footer must
+    // never show, so the count goes as the new read starts.
+    it('forgets the count of the query the reader has left behind', async () => {
+      const wrapper = viewer()
+      await flushPromises()
+      expect(wrapper.vm.matchCount).toBe(2)
+
+      countMatchingRows.mockReturnValueOnce(deferred().promise)
+      await runQuery(wrapper)
+
+      expect(wrapper.vm.matchCount).toBeNull()
+      expect(wrapper.vm.totalExact).toBe(false)
     })
   })
 
@@ -606,6 +648,72 @@ describe('ParquetViewer scrolling for more rows', () => {
     expect(table(wrapper).props('fetching')).toBe(false)
   })
 
+  // The read the reader left behind is still running, and the read that
+  // replaced it has not answered yet. A batch used to land in that window. It
+  // was judged against the live query and the live controller, both of which
+  // the chip edit had already replaced.
+  describe('a batch that lands after a chip edit', () => {
+    // The batch in flight, with the next read deliberately left pending.
+    const chipEditMidBatch = async (wrapper, batch) => {
+      const feed = firstBatch(fakeFeed())
+      feed.next = () => batch.promise
+      loadParquetRows.mockResolvedValue({
+        columns: ['id'], rows: [[1]], totalRows: 1000, loadedRows: 1, feed,
+      })
+      await flushPromises()
+      table(wrapper).vm.$emit('fetch-more')
+      await nextTick()
+      loadParquetRows.mockImplementationOnce(() => new Promise(() => {}))
+      await runQuery(wrapper)
+      loadQueryGeometry.mockClear()
+    }
+
+    it('goes nowhere, and above all not under the new query', async () => {
+      const batch = deferred()
+      const wrapper = viewer()
+      await chipEditMidBatch(wrapper, batch)
+      const changes = wrapper.emitted('rows-change').length
+
+      batch.resolve({ rows: [[2]], indexes: null, more: true, done: false })
+      await flushPromises()
+
+      // The geometry read is what remembers the rows for the map, by the query
+      // they matched. Under the new query these rows are the old filter's.
+      expect(loadQueryGeometry).not.toHaveBeenCalled()
+      expect(wrapper.emitted('rows-change')).toHaveLength(changes)
+      expect(table(wrapper).props('rows')).toEqual([[1]])
+    })
+
+    it('paints no error when the chip edit aborted it', async () => {
+      const batch = deferred()
+      const wrapper = viewer()
+      await chipEditMidBatch(wrapper, batch)
+
+      batch.reject(Object.assign(new Error('Aborted'), { name: 'AbortError' }))
+      await flushPromises()
+
+      // "Failed to load parquet data: Aborted" under a result the reader is
+      // reading is the viewer blaming the file for its own bookkeeping.
+      expect(wrapper.vm.validationError).toBeNull()
+      expect(wrapper.find('.chip-error').exists()).toBe(false)
+    })
+  })
+
+  // The map-view chip re-reads the file on every settled camera move. Without
+  // the spinner over the table, every pan destroys and rebuilds the table. The
+  // scroll position goes with it, and so does an open column picker.
+  it('keeps the table on screen while the next read runs', async () => {
+    firstBatch(fakeFeed())
+    const wrapper = viewer()
+    await flushPromises()
+    loadParquetRows.mockImplementationOnce(() => new Promise(() => {}))
+
+    await runQuery(wrapper)
+
+    expect(table(wrapper).exists()).toBe(true)
+    expect(wrapper.find('.parquet-loading-veil').exists()).toBe(true)
+  })
+
   it('stops the scroll when the read reaches the end of the result', async () => {
     firstBatch(fakeFeed([{ rows: [[2]], indexes: null, more: false, done: true }]))
     const wrapper = viewer()
@@ -629,6 +737,21 @@ describe('ParquetViewer scrolling for more rows', () => {
     expect(table(wrapper).props('hasMore')).toBe(false)
     expect(table(wrapper).props('budgetNote')).toContain('83.9 MB')
     expect(table(wrapper).props('rows')).toEqual([[1]])
+  })
+
+  // The loader hands back the rows it had already decoded together with the
+  // overrun. Throwing them away is throwing away bytes already paid for.
+  it('keeps the rows an over-budget batch had already decoded', async () => {
+    firstBatch(fakeFeed([{ rows: [[2], [3]], indexes: null, overBytes: 80 * 1024 * 1024 }]))
+    const wrapper = viewer()
+    await flushPromises()
+
+    await scroll(wrapper)
+
+    expect(table(wrapper).props('rows')).toEqual([[1], [2], [3]])
+    expect(table(wrapper).props('loadedRows')).toBe(3)
+    expect(table(wrapper).props('hasMore')).toBe(false)
+    expect(table(wrapper).props('budgetNote')).toContain('83.9 MB')
   })
 
   it('keeps the rows on screen when a batch fails, and stops asking for more', async () => {
@@ -832,5 +955,46 @@ describe('handing the rows to the map', () => {
     await wrapper.setProps({ hoveredFeature: 9 })
     expect(wrapper.vm.hoveredRow).toBe(1)
     expect(table(wrapper).props('hoveredIndex')).toBe(1)
+  })
+
+  it('carries the file positions through a sort when the loader gave them', async () => {
+    withFeed([], [[3], [1]], [4, 9])
+    const wrapper = viewer({ mapApi: { getBounds: () => VIEW } })
+    await flushPromises()
+
+    table(wrapper).vm.$emit('sort', { column: 'id', dir: 'asc' })
+    await flushPromises()
+
+    expect(table(wrapper).props('rows')).toEqual([[1], [3]])
+    // Row 0 of the table is the row that sat at file position 9.
+    expect(wrapper.vm.featureIdForRow(0)).toBe(9)
+    expect(wrapper.vm.rowForFeature(4)).toBe(1)
+  })
+
+  // An unfiltered read holds the file's first rows in the file's own order. A
+  // row's place in the table is then its place in the file, until a sort moves
+  // the rows. Nothing records where they came from, and a guess would send the
+  // zoom button to another row's geometry.
+  it('names no file position for a sorted read the loader gave none for', async () => {
+    loadParquetRows.mockResolvedValue({
+      columns: ['id'], rows: [[3], [1]], rowIndexes: undefined, totalRows: 1000, loadedRows: 2,
+      feed: fakeFeed(),
+    })
+    const wrapper = viewer({ mapApi: { getBounds: () => VIEW } })
+    await flushPromises()
+    expect(wrapper.vm.featureIdForRow(1)).toBe(1)
+
+    table(wrapper).vm.$emit('sort', { column: 'id', dir: 'asc' })
+    await flushPromises()
+
+    expect(table(wrapper).props('rows')).toEqual([[1], [3]])
+    expect(wrapper.vm.featureIdForRow(0)).toBeNull()
+    expect(wrapper.vm.rowForFeature(0)).toBeNull()
+    expect(wrapper.vm.hoveredRow).toBeNull()
+    // No linkage means no linkage: the map is told of no feature ids either.
+    expect(wrapper.emitted('rows-change').at(-1)[0].rowIndexes).toBeNull()
+
+    await wrapper.vm.onZoomToFeature({ origIndex: 0, bbox: null })
+    expect(getBboxForRow).not.toHaveBeenCalled()
   })
 })

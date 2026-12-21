@@ -5,6 +5,7 @@ import { createI18n } from 'vue-i18n'
 import IcebergViewer from '../../src/components/IcebergViewer.vue'
 import en from '../../src/locales/en/texts.json'
 import { countIcebergRows, loadIcebergRows, loadIcebergSnapshots } from '../../src/utils/iceberg'
+import { MAX_ROWS } from '../../src/utils/parquetShared'
 
 vi.mock('../../src/utils/iceberg', () => ({
   countIcebergRows: vi.fn(), loadIcebergRows: vi.fn(), loadIcebergSnapshots: vi.fn(),
@@ -53,7 +54,7 @@ const stubs = () => ({
     name: 'ParquetTable',
     props: [
       'columns', 'rows', 'fields', 'totalRows', 'loadedRows', 'geometryColumn', 'sort', 'totalExact',
-      'counting', 'fetching', 'hasMore', 'queryKey', 'storageKey',
+      'counting', 'fetching', 'hasMore', 'queryKey', 'storageKey', 'hoveredIndex', 'budgetNote',
     ],
     emits: ['fetch-more'],
     template: '<div class="table-stub" />',
@@ -283,6 +284,18 @@ describe('IcebergViewer', () => {
     expect(signal.aborted).toBe(true)
   })
 
+  // A chip edit mid-read aborts the read it replaces, and that read rejects
+  // with an AbortError. Painting it would put a load failure under the rows of
+  // the read the reader is now looking at.
+  it('shows no failure when a read comes back aborted', async () => {
+    loadIcebergRows.mockRejectedValue(Object.assign(new Error('Aborted'), { name: 'AbortError' }))
+    const wrapper = viewer()
+    await flushPromises()
+
+    expect(wrapper.find('.iceberg-error').exists()).toBe(false)
+    expect(wrapper.find('.chip-error').exists()).toBe(false)
+  })
+
   it('reloads for the asset the reader selects', async () => {
     loadIcebergRows.mockResolvedValue(tableData())
     const second = { ...icebergAsset('second'), href: 'https://example.com/wh/other/metadata/v2.metadata.json' }
@@ -332,12 +345,44 @@ describe('IcebergViewer', () => {
       expect(wrapper.find('.chip-extent').exists()).toBe(false)
     })
 
-    it('reads the whole table when the collection names no geometry column', async () => {
+    // Hardly any collection declares `table:primary_geometry`, so without this
+    // the reader of a real table gets no map-view chip at all. The read itself
+    // names the column it drew the boxes from, which is that statement arriving
+    // late rather than never.
+    it('takes the geometry column from the first read when the collection declares none', async () => {
       loadIcebergRows.mockResolvedValue(tableData())
       const wrapper = viewer([icebergAsset()], { mapApi: mapApi() })
       await flushPromises()
 
-      expect(loadIcebergRows.mock.calls[0][1].where).toBe('')
+      // The first read has no column to filter on. The second has the one the
+      // first read found.
+      expect(loadIcebergRows.mock.calls.map(call => call[1].where)).toEqual(['', VIEW_SQL])
+      const chip = wrapper.find('.iceberg-chips .chip-extent')
+      expect(chip.exists()).toBe(true)
+      expect(chip.find('.chip-toggle').element.checked).toBe(true)
+      // The preview asked, not the reader, so the map keeps showing the tiles.
+      expect(wrapper.emitted('update:showOnMap')).toBeUndefined()
+    })
+
+    it('reads the whole table once when the read names a column but there is no map', async () => {
+      loadIcebergRows.mockResolvedValue(tableData())
+      const wrapper = viewer([icebergAsset()])
+      await flushPromises()
+
+      expect(loadIcebergRows).toHaveBeenCalledTimes(1)
+      expect(wrapper.find('.chip-extent').exists()).toBe(false)
+    })
+
+    // The chip comes back once and once only. A bar the reader emptied is
+    // theirs, and the map view returning to it would undo their own clearing.
+    it('does not bring the map view back after the reader clears the chips', async () => {
+      loadIcebergRows.mockResolvedValue(tableData())
+      const wrapper = viewer([icebergAsset()], { mapApi: mapApi() })
+      await flushPromises()
+
+      await run(wrapper, '')
+
+      expect(loadIcebergRows.mock.calls.at(-1)[1].where).toBe('')
       expect(wrapper.find('.chip-extent').exists()).toBe(false)
     })
 
@@ -412,7 +457,9 @@ describe('IcebergViewer', () => {
       expect(signals[1].aborted).toBe(false)
     })
 
-    it('leaves the table alone when the count fails', async () => {
+    // A count that failed is no count, and the footer must not read as one.
+    // The fallback is the read's own floor, so it is marked as a floor.
+    it('leaves the table alone when the count fails, and claims no exact total', async () => {
       loadIcebergRows.mockResolvedValue(tableData({ loadedRows: PAGE }))
       countIcebergRows.mockRejectedValue(new Error('count failed'))
       vi.spyOn(console, 'warn').mockImplementation(() => {})
@@ -420,7 +467,22 @@ describe('IcebergViewer', () => {
 
       expect(wrapper.find('.iceberg-error').exists()).toBe(false)
       // With no count of its own, the footer falls back to the page read.
+      expect(wrapper.find('.parquet-row-count').text()).toBe('Showing 100 of 205,915+ rows')
+      expect(wrapper.findComponent({ name: 'ParquetTable' }).props('totalExact')).toBe(false)
+    })
+
+    // Filter B's rows beside filter A's count is the same lie told the other
+    // way around, so a new query drops the old count before it asks.
+    it('claims no exact total while the count of a new query runs', async () => {
+      loadIcebergRows.mockResolvedValue(tableData({ loadedRows: PAGE }))
+      const wrapper = await tableViewer()
       expect(wrapper.find('.parquet-row-count').text()).toBe('Showing 100 of 205,915 rows')
+      countIcebergRows.mockReturnValue(new Promise(() => {}))
+
+      await run(wrapper, "name = 'a'")
+
+      expect(wrapper.findComponent({ name: 'ParquetTable' }).props('totalExact')).toBe(false)
+      expect(wrapper.find('.parquet-row-count').text()).toBe('Showing 100 of 205,915+ rows')
     })
 
     it('aborts the count when the viewer unmounts', async () => {
@@ -473,6 +535,49 @@ describe('IcebergViewer', () => {
 
       expect(table().props('sort')).toBe(null)
       expect(loadIcebergRows.mock.calls.at(-1)[1].orderBy).toBe('')
+    })
+
+    // The map reads the same table for itself, in manifest order and with no
+    // ORDER BY, so a feature id is a position in that order. Under a sort the
+    // table's row at that position is another row, and marking it would point
+    // the reader at the wrong one.
+    it('marks no row from the map while a sort is active', async () => {
+      loadIcebergRows.mockResolvedValue(tableData({ loadedRows: PAGE }))
+      const wrapper = viewer([icebergAsset()], { hoveredFeature: 1 })
+      await flushPromises()
+      expect(parquetTable(wrapper).props('hoveredIndex')).toBe(1)
+
+      parquetTable(wrapper).vm.$emit('sort', { column: 'name', dir: 'asc' })
+      await flushPromises()
+
+      expect(parquetTable(wrapper).props('hoveredIndex')).toBe(null)
+    })
+
+    it('marks no shape on the map from a row while a sort is active', async () => {
+      loadIcebergRows.mockResolvedValue(tableData({ loadedRows: PAGE }))
+      const wrapper = viewer()
+      await flushPromises()
+      parquetTable(wrapper).vm.$emit('hover-row', 1)
+      expect(wrapper.emitted('highlight-feature').at(-1)).toEqual([1])
+
+      parquetTable(wrapper).vm.$emit('sort', { column: 'name', dir: 'asc' })
+      await flushPromises()
+      parquetTable(wrapper).vm.$emit('hover-row', 1)
+
+      expect(wrapper.emitted('highlight-feature').at(-1)).toEqual([null])
+    })
+
+    it('links the rows again once the order goes', async () => {
+      loadIcebergRows.mockResolvedValue(tableData({ loadedRows: PAGE }))
+      const wrapper = viewer([icebergAsset()], { hoveredFeature: 1 })
+      await flushPromises()
+      parquetTable(wrapper).vm.$emit('sort', { column: 'name', dir: 'asc' })
+      await flushPromises()
+
+      parquetTable(wrapper).vm.$emit('sort', null)
+      await flushPromises()
+
+      expect(parquetTable(wrapper).props('hoveredIndex')).toBe(1)
     })
 
     it('keeps the order when the next page is appended', async () => {
@@ -878,6 +983,67 @@ describe('IcebergViewer', () => {
 
       expect(parquetTable(wrapper).props('hasMore')).toBe(false)
       expect(rowInfo(wrapper)).toBe('40 rows')
+    })
+
+    // The scroll is endless, the table is not. Every row the preview holds
+    // costs memory and a cell of its own, so `maxTableRows` is the ceiling the
+    // GeoParquet preview already reads, and the Iceberg scroll stops there too.
+    const scrollToCap = async (wrapper) => {
+      for (let loaded = PAGE; loaded < MAX_ROWS; loaded += PAGE) {
+        await scrollToEnd(wrapper)
+      }
+    }
+
+    it('stops the scroll at the row cap, with no read past it', async () => {
+      loadIcebergRows.mockResolvedValue(page(0))
+      const wrapper = viewer()
+      await flushPromises()
+
+      await scrollToCap(wrapper)
+
+      expect(parquetTable(wrapper).props('loadedRows')).toBe(MAX_ROWS)
+      expect(parquetTable(wrapper).props('hasMore')).toBe(false)
+      expect(rowInfo(wrapper)).toBe('Rows 1–1,000 of 205,915')
+
+      // The table asks once more all the same: the viewer refuses.
+      await scrollToEnd(wrapper)
+
+      expect(loadIcebergRows).toHaveBeenCalledTimes(MAX_ROWS / PAGE)
+    })
+
+    it('says in the footer that the cap stopped the rows', async () => {
+      loadIcebergRows.mockResolvedValue(page(0))
+      const wrapper = await tableViewer()
+
+      await scrollToCap(wrapper)
+
+      expect(wrapper.find('.parquet-budget-note').text()).toBe('the preview stops at 1,000 rows')
+    })
+
+    it('says nothing about the cap while the rows are under it', async () => {
+      loadIcebergRows.mockResolvedValue(page(0))
+      const wrapper = await tableViewer()
+
+      await scrollToEnd(wrapper)
+
+      expect(wrapper.find('.parquet-budget-note').exists()).toBe(false)
+    })
+
+    // A read the preview cancelled rejects with an AbortError. The reader sees
+    // the result of the read that replaced it, so a failure over those good
+    // rows would be about nothing they did or can fix.
+    it('paints no failure when an appended page comes back aborted', async () => {
+      loadIcebergRows.mockResolvedValueOnce(page(0))
+        .mockRejectedValueOnce(Object.assign(new Error('Aborted'), { name: 'AbortError' }))
+      const wrapper = viewer()
+      await flushPromises()
+
+      await scrollToEnd(wrapper)
+
+      expect(wrapper.find('.chip-error').exists()).toBe(false)
+      expect(wrapper.find('.iceberg-error').exists()).toBe(false)
+      expect(parquetTable(wrapper).props('fetching')).toBe(false)
+      expect(parquetTable(wrapper).props('rows')).toEqual([[0n, 'a']])
     })
 
     it('drops a page whose result set the reader has moved on from', async () => {
@@ -1653,6 +1819,61 @@ describe('IcebergViewer', () => {
       await wrapper.find('.show-on-map input').setValue(true)
 
       expect(wrapper.emitted('update:showOnMap')).toEqual([[true]])
+    })
+
+    it('publishes the loaded rows when the reader sets the box here', async () => {
+      loadIcebergRows.mockResolvedValue(tableData())
+      const wrapper = viewer([icebergAsset(), tiles])
+      await flushPromises()
+      const before = wrapper.emitted('rows-change').length
+
+      await wrapper.find('.show-on-map input').setValue(true)
+      await wrapper.setProps({ showOnMap: true })
+
+      expect(wrapper.emitted('rows-change')).toHaveLength(before + 1)
+    })
+
+    // One box serves both previews of a page, so it flips for this one when the
+    // reader sets it in the other. Publishing then draws this preview's default
+    // rows, which the reader never asked for and is not even looking at.
+    it('publishes nothing when the box flips for the other preview', async () => {
+      loadIcebergRows.mockResolvedValue(tableData())
+      const wrapper = viewer([icebergAsset(), tiles])
+      await flushPromises()
+      const before = wrapper.emitted('rows-change').length
+
+      await wrapper.setProps({ showOnMap: true })
+
+      expect(wrapper.emitted('rows-change')).toHaveLength(before)
+    })
+
+    // Setting the box here answers for that flip and no later one. The reader
+    // who sets it off here and on again in the other preview is in that one.
+    it('publishes nothing for a later flip it did not ask for', async () => {
+      loadIcebergRows.mockResolvedValue(tableData())
+      const wrapper = viewer([icebergAsset(), tiles])
+      await flushPromises()
+      await wrapper.find('.show-on-map input').setValue(true)
+      await wrapper.setProps({ showOnMap: true })
+      const before = wrapper.emitted('rows-change').length
+
+      await wrapper.setProps({ showOnMap: false })
+      await wrapper.setProps({ showOnMap: true })
+
+      expect(wrapper.emitted('rows-change')).toHaveLength(before)
+    })
+
+    it('publishes nothing when the box flips while the preview is folded', async () => {
+      loadIcebergRows.mockResolvedValue(tableData())
+      const wrapper = viewer([icebergAsset(), tiles])
+      await flushPromises()
+      await wrapper.find('.show-on-map input').setValue(true)
+      const before = wrapper.emitted('rows-change').length
+
+      await wrapper.find('.drawer-fold').trigger('click')
+      await wrapper.setProps({ showOnMap: true })
+
+      expect(wrapper.emitted('rows-change')).toHaveLength(before)
     })
   })
 

@@ -24,6 +24,11 @@ export default class BboxDrawInteraction {
     this._onMouseUp = this._onMouseUp.bind(this);
     this._onKeyDown = this._onKeyDown.bind(this);
 
+    // What the map's own handlers were doing before this took them off, so
+    // destroy gives back the state it found and not a state it assumed.
+    this._hadDragPan = this.map.dragPan?.isEnabled?.() ?? true;
+    this._hadBoxZoom = this.map.boxZoom?.isEnabled?.() ?? true;
+
     this._addSource();
     this._attachEvents();
     if (!this.requireShift) {
@@ -33,6 +38,9 @@ export default class BboxDrawInteraction {
       this._previousCursor = this.map.getCanvas().style.cursor;
       this.map.getCanvas().style.cursor = 'crosshair';
       this.map.dragPan?.disable?.();
+      // Shift and drag is the map's own zoom to a box. Here a drag draws, and
+      // the two together would draw a rectangle and then zoom away from it.
+      this.map.boxZoom?.disable?.();
     }
   }
 
@@ -61,6 +69,10 @@ export default class BboxDrawInteraction {
     canvas.addEventListener('mousedown', this._onMouseDown);
     canvas.addEventListener('mousemove', this._onMouseMove);
     canvas.addEventListener('mouseup', this._onMouseUp);
+    // Also on the window: a reader who releases the button outside the map
+    // never gives the canvas its mouseup. The drag stays armed, and their next
+    // click on the map finishes a rectangle they had abandoned.
+    window.addEventListener('mouseup', this._onMouseUp);
     // On the document, not the canvas: the canvas is only focusable in some
     // browsers, and Escape has to work wherever the reader's focus happens to
     // be when they change their mind.
@@ -94,7 +106,7 @@ export default class BboxDrawInteraction {
   _onMouseUp(e) {
     if (!this._drawing || !this._startPoint) {return;}
     this._drawing = false;
-    const end = { x: e.offsetX, y: e.offsetY };
+    const end = this._canvasPoint(e);
     // In the preview's drawing mode panning stays off until the mode ends, so
     // a second rectangle can be drawn without the map sliding away first.
     if (this.requireShift) {this.map.dragPan.enable();}
@@ -116,6 +128,16 @@ export default class BboxDrawInteraction {
     this._startPoint = null;
     const extent = [sw.lng, sw.lat, ne.lng, ne.lat];
     this.onExtentChanged(extent);
+  }
+
+  // Where an event happened, in canvas pixels. `offsetX` is measured against
+  // the element the event reached, so an event the window caught needs the
+  // canvas's own box instead.
+  _canvasPoint(e) {
+    const canvas = this.map.getCanvas();
+    const box = e.target === canvas ? null : canvas.getBoundingClientRect?.();
+    if (!box) {return { x: e.offsetX, y: e.offsetY };}
+    return { x: e.clientX - box.left, y: e.clientY - box.top };
   }
 
   _updateRect(start, end) {
@@ -164,10 +186,12 @@ export default class BboxDrawInteraction {
     canvas.removeEventListener('mousedown', this._onMouseDown);
     canvas.removeEventListener('mousemove', this._onMouseMove);
     canvas.removeEventListener('mouseup', this._onMouseUp);
+    window.removeEventListener('mouseup', this._onMouseUp);
     document.removeEventListener('keydown', this._onKeyDown);
     if (!this.requireShift) {
       canvas.style.cursor = this._previousCursor ?? '';
-      this.map.dragPan?.enable?.();
+      if (this._hadDragPan) {this.map.dragPan?.enable?.();}
+      if (this._hadBoxZoom) {this.map.boxZoom?.enable?.();}
     }
 
     if (this.map.getLayer(this._lineLayerId)) {this.map.removeLayer(this._lineLayerId);}

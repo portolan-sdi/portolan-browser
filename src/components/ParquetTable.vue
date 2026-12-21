@@ -354,6 +354,14 @@ export default {
       // A batch landed (or the parent dropped the request), so the table may
       // ask again once the reader reaches the end of the new rows.
       this.pendingFetch = false;
+      // Under an order the parent re-sorts the whole loaded set as a batch
+      // lands. The row this index named may now be elsewhere. Nothing here
+      // identifies a row, so the selection goes rather than move to another
+      // row. Without an order a batch only extends the list.
+      if (this.sort && this.selectedIndex !== null) {
+        this.selectedIndex = null;
+        this.$emit('select-row', { origIndex: null, bbox: null });
+      }
       this.$nextTick(() => {
         this.measure();
         this.observeSentinel();

@@ -97,13 +97,12 @@ Portolan Browser 0.1.0 forked from upstream 5.1.0-dev.
   view where the page has a map and the table has a geometry column, and a row count beside the table
   says how many rows the filter matches in all. Conditions are chips rather than a form behind a
   **Query** button: each chip reads "field op value", a click reopens it, a checkbox switches it off
-  without removing it, and the chip for the map view cannot be removed. A change applies itself, so the
-  Run and Clear buttons are gone. The table's own text filter is gone with them, because it filtered
-  the loaded rows while the query filtered the file, and two filters that disagreed were one too many.
-  A click on a column header now orders the query rather than the page. An **SQL** section under the
-  table shows the statement the preview ran and copies it.
-- The data preview scrolls instead of paging. The First, Previous, Next and Last buttons are gone: the
-  table loads the next rows as the reader reaches the end of the ones it holds, up to the `maxTableRows`
+  without removing it, and the chip for the map view cannot be removed. A change applies itself, so there
+  is no Run button to press. "Clear all" is still there, beside the chips. A click on a column header now
+  orders the query rather than the page. A GeoParquet preview orders the rows it holds, and an Iceberg
+  preview orders them in the statement it sends. An **SQL** section under the table shows the statement
+  the preview ran and copies it.
+- The data preview scrolls instead of paging. The table loads the next rows as the reader reaches the end of the ones it holds, up to the `maxTableRows`
   cap, and says so while a batch is in flight. Only a window of the loaded rows is ever in the DOM, so a
   wide table costs no more to render than a narrow one. The rows under an order are sorted again as each
   batch lands, over the whole loaded set, and the footer keeps saying that the order covers the loaded
@@ -135,6 +134,13 @@ Portolan Browser 0.1.0 forked from upstream 5.1.0-dev.
   names the classes its style colours. The legend still leaves out a line layer that only outlines a fill,
   because the fill describes the same features. A line swatch draws as a bar. An area swatch stays a box.
   A style that paints one constant colour gets one swatch. The name of the style labels it.
+
+### Removed
+
+- The pager under a data preview. First, Previous, Next and Last are gone, and the table scrolls instead.
+- The text filter above a data preview. It filtered the rows the table held while the chips filter the
+  file, and two filters that disagreed were one too many.
+- The **Query** button of a data preview. A change to a chip runs the query itself.
 
 ### Fixed
 

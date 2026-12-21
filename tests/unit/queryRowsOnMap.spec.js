@@ -316,6 +316,30 @@ describe('the rows of a data preview on the map', () => {
       expect(map.fits).toHaveLength(1)
     })
 
+    // The skip is armed for one result, by its key. Armed as a flag, a result
+    // that drew nothing would never consume it, and the next zoom to a result
+    // would be refused for good.
+    it('leave a zoom to a result that draws nothing for the next result', async () => {
+      let empty = true
+      injectParquet(layer, () => ({
+        exceeded: false,
+        featureCollection: empty ? collectionOf(0) : collectionOf(3),
+        totalRows: empty ? 0 : 3,
+      }))
+      await layer.setAssets([parquetAsset()])
+      await layer.setQueryRows('parquet', atView([5, 5, 15, 15], true))
+      map.fits.length = 0
+
+      empty = false
+      await layer.setQueryRows('parquet', {
+        url: 'https://example.com/data.parquet',
+        conditions: [extentCondition([5, 5, 15, 15]), nameCondition()],
+        loadedRows: 100,
+      })
+
+      expect(map.fits).toHaveLength(1)
+    })
+
     // Setting the box is the reader asking to see the rows, wherever the map is.
     it('are zoomed to when the reader then sets the box', async () => {
       layer.setShowQueries(false)
@@ -344,20 +368,6 @@ describe('the rows of a data preview on the map', () => {
 
       expect(layer.zoomToQueryResult()).toBe(true)
       expect(map.fits.at(-1).bounds).toEqual([[0, 0], [3, 3]])
-    })
-
-    it('says that the page moved the camera, so the map view does not re-query', async () => {
-      const moves = []
-      layer = new StacMapLayer(map, { onCameraMove: () => moves.push(true) })
-      injectParquet(layer, () => ({ exceeded: false, featureCollection: collectionOf(4), totalRows: 4 }))
-      layer.setShowQueries(true)
-      await layer.setAssets([parquetAsset()])
-      await layer.setQueryRows('parquet', query)
-      moves.length = 0
-
-      layer.zoomToQueryResult()
-
-      expect(moves).toHaveLength(1)
     })
 
     it('does nothing while the map draws no query', () => {

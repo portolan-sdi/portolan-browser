@@ -626,9 +626,12 @@ export default class StacMapLayer {
     // same query zooms again. A failed rerun keeps the camera, and so does a
     // redraw while the rerun reads, such as a basemap switch.
     this._refitQuery = false;
-    // The next result does not move the camera: the reader moved the map and
-    // the result is the answer for where they moved it to. See _fitQueryResult.
-    this._skipNextQueryFit = false;
+    // The one result that does not move the camera, by its result key. The map
+    // moved and this result is the answer for where it moved to, so fitting it
+    // would move the map again. Keyed, not a flag: a flag that no draw ever
+    // consumes would silently disable the next zoom to a result for good.
+    // See _fitQueryResult.
+    this._skipFitForKey = null;
     // The rows the map draws for the current query, as the FeatureCollection
     // the last draw or refresh put in the source. "Zoom to results" reads its
     // bounds, which no spatial aggregate of the engine gives us.
@@ -1308,6 +1311,21 @@ export default class StacMapLayer {
     return null;
   }
 
+  // The result key the rows of this payload belong to, named before the map
+  // has drawn them. _queryResultKey names the result the map draws now, which
+  // is still the one before. The two formulas must stay the same.
+  _queryKeyFor(format, payload = {}) {
+    if (format === 'iceberg') {
+      const target = (payload.url || this._icebergTarget) ?? '';
+      return `iceberg|${target}|${payload.snapshotId ?? ''}|${payload.where ?? ''}`;
+    }
+    const next = completeConditions(payload.conditions ?? []);
+    // No conditions is no query, and setParquetQuery drops the target with
+    // them, so the key of an empty query names no file either.
+    const target = (next.length > 0 ? (payload.url || this._parquetTarget) : null) ?? '';
+    return `parquet|${target}|${conditionsKey(next)}`;
+  }
+
   // Zoom the map to the rows of a query result that the map now draws, so the
   // reader sees all of the result. `format` is the format of the drawn rows.
   // The map zooms once for each result. A result with no geometry does not
@@ -1320,8 +1338,8 @@ export default class StacMapLayer {
     if (readKey !== key) {return;}
     // The reader moved the map and these are the rows for where it now is. The
     // camera is where they put it, and this result counts as fitted to it.
-    if (this._skipNextQueryFit) {
-      this._skipNextQueryFit = false;
+    if (this._skipFitForKey !== null && this._skipFitForKey === key) {
+      this._skipFitForKey = null;
       this._refitQuery = false;
       this._fittedQueryKey = key;
       return;
@@ -1367,8 +1385,9 @@ export default class StacMapLayer {
     const next = Boolean(show);
     if (next === this._showQueries) {return Promise.resolve();}
     this._showQueries = next;
-    // A result that shows again gets a new zoom.
+    // A result that shows again gets a new zoom, and nothing holds it back.
     this._fittedQueryKey = null;
+    this._skipFitForKey = null;
     // The sources that carried the mark are about to be replaced either way.
     this._hoveredQueryFeature = null;
     return this._onQueryChanged(this._queryFormat());
@@ -1428,6 +1447,7 @@ export default class StacMapLayer {
     this._queryPending = true;
     // The rows are off the map, so there is nothing left to zoom to or to mark.
     this._drawnQueryCollection = null;
+    this._skipFitForKey = null;
     this._hoveredQueryFeature = null;
     this._abortInflightParquet();
     this._postNotice(null);
@@ -1538,10 +1558,11 @@ export default class StacMapLayer {
    */
   setQueryRows(format, payload = {}) {
     if (!this._queriesShown()) {return Promise.resolve();}
-    // These rows answer for where the reader just moved the map to. Drawing
-    // them must not move it again: the camera is theirs, and a zoom here would
-    // fight every pan.
-    if (payload.viewOnly) {this._skipNextQueryFit = true;}
+    // These rows answer for where the map has just moved to. Drawing them must
+    // not move it again, which would fight every pan. Armed for this result
+    // only, and disarmed by any other, so a result that draws nothing cannot
+    // leave the next zoom to a result switched off.
+    this._skipFitForKey = payload.viewOnly ? this._queryKeyFor(format, payload) : null;
     if (format === 'iceberg') {
       const rows = Math.min(Math.max(0, Number(payload.loadedRows) || 0) || MAX_ICEBERG_MAP_ROWS, MAX_ICEBERG_MAP_ROWS);
       const grew = rows !== this._icebergMaxRows;
@@ -3183,11 +3204,6 @@ export default class StacMapLayer {
   _fitBbox(bbox, padding = { top: 50, bottom: 50, left: 50, right: 60 }, { overview = true } = {}) {
     if (!this.map || typeof this.map.fitBounds !== 'function') {return;}
     const bounds = [[bbox[0], bbox[1]], [bbox[2], bbox[3]]];
-    // The page is about to move the map itself. The extent chip follows the
-    // map, so without this a zoom to the result would ask for the result
-    // again, and the answer would zoom again.
-    this.options.onCameraMove?.();
-
     // For global/near-global data, fitBounds lands at z0–1 where the world
     // repeats and vertical panning is locked. Start 2 levels in: compute the
     // fit camera and jump there with a higher zoom.
