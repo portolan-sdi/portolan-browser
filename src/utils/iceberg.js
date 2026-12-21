@@ -216,18 +216,41 @@ async function openTable(url, signal) {
   return { tableUrl, resolver, metadata };
 }
 
-// Rows in a snapshot, from the snapshot summary. The snapshot is `snapshotId`
-// when the caller reads one, and the table's current snapshot otherwise. Null
-// when the writer left the summary out. A table with deletes may hold fewer rows
-// than this says, so treat it as the table's size and not as an exact count.
+// One count from a snapshot summary, or null when the writer left it out.
+function summaryCount(summary, key) {
+  const value = Number(summary?.[key]);
+  return summary?.[key] != null && Number.isFinite(value) ? value : null;
+}
+
+// The live row count of a snapshot summary: `total-records` minus
+// `total-position-deletes`, clamped at 0. A merge-on-read writer hides deleted
+// rows this way and leaves them counted in `total-records`. An equality delete
+// hides rows by value rather than position, and the summary cannot say how many
+// rows that removed, so `total-records` stands in unchanged and `known` is
+// false. `known` is also false when the writer left `total-records` out.
+// Shared by `totalRecords` and `summarizeSnapshots`, so the data preview, the
+// map layer and the snapshots tab always agree on one table's row count.
+function liveRowCount(summary) {
+  const total = summaryCount(summary, 'total-records');
+  if (total === null) {return { rows: null, known: false };}
+  const equalityDeletes = summaryCount(summary, 'total-equality-deletes') ?? 0;
+  if (equalityDeletes !== 0) {return { rows: total, known: false };}
+  const positionDeletes = summaryCount(summary, 'total-position-deletes') ?? 0;
+  return { rows: Math.max(0, total - positionDeletes), known: true };
+}
+
+// The live row count of a snapshot, from its summary. The snapshot is
+// `snapshotId` when the caller reads one, and the table's current snapshot
+// otherwise. `rows` is null when the writer left `total-records` out. `known`
+// is false when the count cannot be exact (see `liveRowCount`), including when
+// `rows` is null.
 function totalRecords(metadata, snapshotId) {
   // icebird parses a snapshot id as a number when it fits in 53 bits and as a
   // BigInt when it does not, and `===` finds no match between the two. Compare
   // the ids as text.
   const wanted = String(snapshotId ?? metadata['current-snapshot-id']);
   const snapshot = metadata.snapshots?.find(s => String(s['snapshot-id']) === wanted);
-  const total = Number(snapshot?.summary?.['total-records']);
-  return Number.isFinite(total) ? total : null;
+  return liveRowCount(snapshot?.summary);
 }
 
 /**
@@ -370,7 +393,7 @@ export async function loadGeoJsonFromIceberg(url, {
   return {
     exceeded: false,
     featureCollection: { type: 'FeatureCollection', features },
-    totalRows: totalRecords(metadata, snapshot),
+    totalRows: totalRecords(metadata, snapshot).rows,
     missingFields: [...absentColumns, ...unusableColumns].sort(),
     reprojectedFrom: transform ? crs : null,
     droppedFeatures,
@@ -426,8 +449,9 @@ function toCell(value, isGeometry) {
  * an array in column order. The primary geometry column is left out of `rows`.
  * Its bounding boxes come back in `bboxes`, one per row and null where the
  * geometry is null, so the preview can zoom the map to a row. `crs` names the
- * CRS of those boxes. `totalRows` is the table's size from the snapshot
- * summary, or the loaded count when the summary has none.
+ * CRS of those boxes. `totalRows` is the table's live row count from the
+ * snapshot summary (see `liveRowCount`), or the loaded count when the summary
+ * has none, or when a position delete count is not known to be exact.
  *
  * Reads `maxRows` rows in table order, starting after the first `offset` rows,
  * so a caller can page through the whole table. The order is stable for one
@@ -435,14 +459,15 @@ function toCell(value, isGeometry) {
  * files in manifest order. Page one (`offset` 0) holds the same rows that
  * `loadGeoJsonFromIceberg` reads for the map. `fields` lists every column of the
  * table in schema order, the geometry column included, with its type, for the
- * query tab. `totalKnown` says whether
- * `totalRows` comes from the snapshot summary. Without a summary, `totalRows`
- * is only the rows seen so far, `offset` plus the page. `where` is a SQL
- * condition that filters the rows. The snapshot summary counts the whole table,
- * so a filtered read never reports a known total. `snapshotId` reads the table
- * as it was at that snapshot (time travel), and the total comes from that
- * snapshot's summary. An id the table does not have is ignored, and the read
- * uses the current snapshot. An aborted `signal` rejects with an `AbortError`.
+ * query tab. `totalKnown` says whether `totalRows` is exact. It is false
+ * without a summary, and false when the snapshot has equality deletes, because
+ * the summary cannot say how many rows those removed; `totalRows` is then only
+ * the rows seen so far, `offset` plus the page. `where` is a SQL condition that
+ * filters the rows. The snapshot summary counts the whole table, so a filtered
+ * read never reports a known total. `snapshotId` reads the table as it was at
+ * that snapshot (time travel), and the total comes from that snapshot's
+ * summary. An id the table does not have is ignored, and the read uses the
+ * current snapshot. An aborted `signal` rejects with an `AbortError`.
  */
 export async function loadIcebergRows(url, {
   signal,
@@ -477,7 +502,9 @@ export async function loadIcebergRows(url, {
     if (rows.length >= maxRows) {break;}
   }
 
-  const total = whereClause(where) ? null : totalRecords(metadata, snapshot);
+  const { rows: total, known: totalKnown } = whereClause(where)
+    ? { rows: null, known: false }
+    : totalRecords(metadata, snapshot);
   return {
     columns,
     rows,
@@ -485,7 +512,7 @@ export async function loadIcebergRows(url, {
     offset,
     loadedRows: rows.length,
     totalRows: total ?? offset + rows.length,
-    totalKnown: total !== null,
+    totalKnown,
     geometryColumn: primary?.name ?? null,
     bboxes,
     // A type without a CRS means OGC:CRS84, which the map takes as lon/lat.
@@ -494,12 +521,6 @@ export async function loadIcebergRows(url, {
     // row. Null for any other CRS, where the code alone is enough.
     crsDefinition: primary ? projjsonDefinition(metadata, primary.crs) : null,
   };
-}
-
-// One count from a snapshot summary, or null when the writer left it out.
-function summaryCount(summary, key) {
-  const value = Number(summary?.[key]);
-  return summary?.[key] != null && Number.isFinite(value) ? value : null;
 }
 
 /**
@@ -603,17 +624,14 @@ export function summarizeSnapshots(metadata, url = null) {
   const tags = snapshotTags(metadata);
   const snapshots = (metadata.snapshots ?? []).map((snapshot) => {
     const { summary } = snapshot;
-    const total = summaryCount(summary, 'total-records');
-    const positionDeletes = summaryCount(summary, 'total-position-deletes') ?? 0;
-    const equalityDeletes = summaryCount(summary, 'total-equality-deletes') ?? 0;
     const committed = Number(snapshot['timestamp-ms']);
     return {
       id: String(snapshot['snapshot-id']),
       timestamp: Number.isFinite(committed) ? new Date(committed) : null,
       operation: summary?.operation ?? null,
-      // A writer can report more position deletes than records. Clamp, so the
-      // snapshots table never prints a negative row count.
-      rows: total !== null && equalityDeletes === 0 ? Math.max(0, total - positionDeletes) : total,
+      // The live row count. A writer can report more position deletes than
+      // records; `liveRowCount` clamps, so this never prints a negative count.
+      rows: liveRowCount(summary).rows,
       files: summaryCount(summary, 'total-data-files'),
       current: currentId !== null && String(snapshot['snapshot-id']) === currentId,
       // The columns of the table at this snapshot, for the query builder.

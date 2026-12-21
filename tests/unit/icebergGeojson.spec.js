@@ -715,6 +715,71 @@ describe('summarizeSnapshots', () => {
   })
 })
 
+describe('data preview and map row counts with merge-on-read deletes', () => {
+  // A table with one snapshot carrying the given summary, matching the shape
+  // `summarizeSnapshots` reads.
+  const withSummary = (summary) => metadata([
+    { id: 1, name: 'id', type: 'long' },
+    { id: 2, name: 'object_geometry', type: 'geometry' },
+  ], {
+    'current-snapshot-id': 1n,
+    snapshots: [{ 'snapshot-id': 1n, summary }],
+  })
+
+  it('subtracts position deletes from total-records, like the Snapshots tab', async () => {
+    // The housing/v1.1.0 case from issue #170: 1,002 total records, 501 of
+    // them hidden by position deletes, so 501 rows are live.
+    icebird.icebergMetadata.mockResolvedValue(withSummary({
+      'total-records': '1002', 'total-position-deletes': '501',
+    }))
+    rowsAre([{ id: 1n, object_geometry: null }])
+    const preview = await loadIcebergRows(URL)
+
+    expect(preview.totalRows).toBe(501)
+    expect(preview.totalKnown).toBe(true)
+
+    rowsAre([])
+    const map = await loadGeoJsonFromIceberg(URL)
+    expect(map.totalRows).toBe(501)
+  })
+
+  it('clamps at 0 when a writer over-reports position deletes', async () => {
+    icebird.icebergMetadata.mockResolvedValue(withSummary({
+      'total-records': '5', 'total-position-deletes': '9',
+    }))
+    rowsAre([])
+
+    const preview = await loadIcebergRows(URL)
+    expect(preview.totalRows).toBe(0)
+    expect(preview.totalKnown).toBe(true)
+  })
+
+  it('cannot give an exact count when equality deletes hide an unknown number of rows', async () => {
+    icebird.icebergMetadata.mockResolvedValue(withSummary({
+      'total-records': '1002', 'total-position-deletes': '501', 'total-equality-deletes': '5',
+    }))
+    rowsAre([{ id: 1n, object_geometry: null }])
+    const preview = await loadIcebergRows(URL)
+
+    // total-records stands in, unchanged, and is not reported as exact.
+    expect(preview.totalRows).toBe(1002)
+    expect(preview.totalKnown).toBe(false)
+
+    rowsAre([])
+    const map = await loadGeoJsonFromIceberg(URL)
+    expect(map.totalRows).toBe(1002)
+  })
+
+  it('reports the exact total-records count when the snapshot has no deletes', async () => {
+    icebird.icebergMetadata.mockResolvedValue(withSummary({ 'total-records': '1002' }))
+    rowsAre([])
+
+    const preview = await loadIcebergRows(URL)
+    expect(preview.totalRows).toBe(1002)
+    expect(preview.totalKnown).toBe(true)
+  })
+})
+
 describe('snapshotMetadataFiles', () => {
   const META = 'https://example.com/wh/tbl/metadata/00003-c.metadata.json'
   const table = (extra = {}) => ({
