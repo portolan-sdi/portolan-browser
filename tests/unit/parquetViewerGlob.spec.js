@@ -4,7 +4,7 @@ import { createI18n } from 'vue-i18n'
 import ParquetViewer from '../../src/components/ParquetViewer.vue'
 import en from '../../src/locales/en/texts.json'
 import {
-  loadParquetMetadata, loadParquetRows, readMirrorRowTotal, resolveParquetGlob,
+  countMatchingRows, loadParquetMetadata, loadParquetRows, readMirrorRowTotal, resolveParquetGlob,
 } from '../../src/utils/parquet'
 import { isPartitionPlaceholder } from '../../src/utils/parquetGlob.js'
 
@@ -12,6 +12,7 @@ import { isPartitionPlaceholder } from '../../src/utils/parquetGlob.js'
 // contract between the viewer and the resolver, and a hand-written stub here
 // would let the two drift apart.
 vi.mock('../../src/utils/parquet', async () => ({
+  countMatchingRows: vi.fn(),
   createPartitionPlaceholder: (await vi.importActual('../../src/utils/parquetGlob.js'))
     .createPartitionPlaceholder,
   findParquetAssets: assets => assets,
@@ -31,7 +32,6 @@ vi.mock('../../src/utils/parquet', async () => ({
     .isPartitionPlaceholder,
   readMirrorRowTotal: vi.fn(),
   resolveParquetGlob: vi.fn(),
-  MAX_ROWS: 10000,
 }))
 
 const GLOB_HREF = 'https://data.test/ftw/2017/zone=*/utm*.parquet'
@@ -47,7 +47,7 @@ const viewer = (assets = []) => mount(ParquetViewer, {
       // Declares the props the tests read, which a generated stub does not.
       ParquetTable: {
         name: 'ParquetTable',
-        props: ['totalRows', 'loadedRows'],
+        props: ['totalRows', 'loadedRows', 'totalExact', 'counting'],
         template: '<div class="parquet-table-stub" />',
       },
     },
@@ -79,8 +79,17 @@ const partitionOf = (extra = {}) => ({
   title: 'UTM zone 1', count: 54, totalRows: null, mirrorUrl: null, ...extra,
 })
 
+// The rows the table says it covers. The viewer prefers the count of the
+// conditions once it answers, so these tests hold the count open: what they are
+// about is the total the partition metadata and the item mirror supply.
+const tableTotal = wrapper => wrapper.findComponent({ name: 'ParquetTable' }).props('totalRows')
+
 beforeEach(() => {
   vi.spyOn(console, 'error').mockImplementation(() => {})
+  // The count covers the one partition the table read. An unfiltered read of
+  // one partition of many must still report the collection's total, so a
+  // resolved count here is the assertion that the count does not shadow it.
+  countMatchingRows.mockResolvedValue({ count: 7335, exact: true })
 })
 
 afterEach(() => {
@@ -207,10 +216,8 @@ describe('ParquetViewer glob resolution', () => {
     tableLoads(7335)
     const wrapper = viewer([globAsset])
     await flushPromises()
-    expect(wrapper.vm.rowInfo).toBe('7,335 / 133,102,683 rows')
-    // The table reports the same total, so neither count reads as the whole
-    // collection on its own.
-    expect(wrapper.findComponent({ name: 'ParquetTable' }).props('totalRows')).toBe(133102683)
+    expect(tableTotal(wrapper)).toBe(133102683)
+    expect(wrapper.findComponent({ name: 'ParquetTable' }).props('loadedRows')).toBe(7335)
     expect(readMirrorRowTotal).not.toHaveBeenCalled()
     wrapper.unmount()
   })
@@ -225,16 +232,18 @@ describe('ParquetViewer glob resolution', () => {
     const wrapper = viewer([globAsset])
     await flushPromises()
     expect(readMirrorRowTotal).toHaveBeenCalledWith('https://data.test/ftw/2017/items.parquet')
-    expect(wrapper.vm.rowInfo).toBe('7,335 / 133,102,683 rows')
+    expect(tableTotal(wrapper)).toBe(133102683)
     wrapper.unmount()
   })
 
-  it('names the partition in the count when no total is available', async () => {
+  it('falls back to the rows of the partition when no total is available', async () => {
     resolveParquetGlob.mockResolvedValue({ url: PARTITION_HREF, partition: partitionOf() })
     tableLoads(7335)
     const wrapper = viewer([globAsset])
     await flushPromises()
-    expect(wrapper.vm.rowInfo).toBe('7,335 rows in this partition')
+    expect(tableTotal(wrapper)).toBe(7335)
+    expect(wrapper.find('.parquet-partition-note').text())
+      .toBe('Preview of the first of 54 partitions: UTM zone 1.')
     wrapper.unmount()
   })
 
@@ -249,16 +258,16 @@ describe('ParquetViewer glob resolution', () => {
     const wrapper = viewer([globAsset])
     await flushPromises()
     expect(wrapper.find('.parquet-error').exists()).toBe(false)
-    expect(wrapper.vm.rowInfo).toBe('7,335 rows in this partition')
+    expect(tableTotal(wrapper)).toBe(7335)
     wrapper.unmount()
   })
 
-  it('counts a concrete asset as before', async () => {
+  it('counts the rows of a concrete asset from the file itself', async () => {
     resolveParquetGlob.mockResolvedValue({ url: PARTITION_HREF, partition: null })
     tableLoads(7335)
     const wrapper = viewer([{ getKey: () => 'cells', getAbsoluteUrl: () => PARTITION_HREF }])
     await flushPromises()
-    expect(wrapper.vm.rowInfo).toBe('7,335 rows')
+    expect(tableTotal(wrapper)).toBe(7335)
     wrapper.unmount()
   })
 
@@ -281,7 +290,7 @@ describe('ParquetViewer glob resolution', () => {
     await flushPromises()
 
     expect(wrapper.vm.collectionRows).toBeNull()
-    expect(wrapper.vm.rowInfo).toBe('7,335 rows')
+    expect(tableTotal(wrapper)).toBe(7335)
     wrapper.unmount()
   })
 

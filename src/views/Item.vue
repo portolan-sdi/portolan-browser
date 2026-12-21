@@ -36,6 +36,7 @@
         <div v-if="hasAssets" class="data-previews">
           <ParquetViewer
             v-model:showOnMap="showQueryOnMap" :showingQuery="mapShowsQuery" :assets="assets"
+            :mapApi="previewMapApi"
             @zoom-to-bbox="zoomToBbox"
             @highlight-bbox="highlightBbox"
             @query-change="setParquetQuery" @query-start="clearMapForQuery"
@@ -43,6 +44,7 @@
           />
           <IcebergViewer
             v-model:showOnMap="showQueryOnMap" :showingQuery="mapShowsQuery" :assets="assets"
+            :mapApi="previewMapApi"
             @zoom-to-bbox="zoomToBbox"
             @highlight-bbox="highlightBbox" @page-change="setIcebergView" @query-start="clearMapForQuery" @query-failed="restoreMapAfterQuery"
           />
@@ -82,6 +84,13 @@ export default defineComponent({
     };
   },
   computed: {
+    // What the data previews may ask of the map. The extent chip reads the
+    // view through it, which is all a preview needs of a map on an item page.
+    previewMapApi() {
+      return {
+        getBounds: () => this.$refs.mapView?.getBoundsArray?.() ?? null,
+      };
+    },
     ...mapState(['data']),
     ...mapGetters(['collectionLink', 'parentLink'])
   },

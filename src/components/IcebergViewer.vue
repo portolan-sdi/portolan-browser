@@ -37,33 +37,18 @@
                 {{ snapshotLabel(snapshot) }}
               </option>
             </select>
-            <button
-              type="button"
-              class="btn btn-sm iceberg-query-toggle"
-              :class="queryOpen ? 'btn-primary' : 'btn-outline-primary'"
-              :aria-expanded="queryOpen ? 'true' : 'false'"
-              aria-controls="iceberg-query-panel"
-              :title="$t('query.toggle')"
-              @click="queryOpen = !queryOpen"
-            >
-              <BIconSearch />
-              <span class="ms-1">{{ $t('query.button') }}</span>
-              <b-badge v-if="appliedCount > 0" variant="light" class="ms-1 iceberg-query-count">{{ appliedCount }}</b-badge>
-            </button>
             <ShowOnMapToggle :modelValue="showOnMap" :showingQuery="showingQuery" :assets="assets" @update:model-value="$emit('update:showOnMap', $event)" />
           </div>
           <p v-if="droppedNote" class="iceberg-dropped-note text-muted" role="status" aria-live="polite">{{ droppedNote }}</p>
           <p v-if="sridNote" class="iceberg-dropped-note text-muted">{{ sridNote }}</p>
-          <div v-if="queryOpen" id="iceberg-query-panel" class="iceberg-query">
-            <QueryBuilder
+          <div class="iceberg-chips">
+            <ConditionChips
               v-model="conditions"
               :columns="queryColumns"
               :disabled="loading"
-              :canClear="Boolean(where || conditions.length > 0)"
+              :canDrawArea="canDrawArea"
               :error="queryError || validationError"
-              :help="$t('query.limitHelp', { limit: pageSize.toLocaleString($i18n.locale) })"
-              @run="runQuery"
-              @clear="clearQuery"
+              @draw-area="$emit('draw-area')"
             />
           </div>
           <div v-if="loading" class="iceberg-loading">
@@ -80,12 +65,17 @@
             <ParquetTable
               :columns="tableData.columns"
               :rows="tableData.rows"
-              :totalRows="tableData.loadedRows"
+              :totalRows="displayRows"
               :loadedRows="tableData.loadedRows"
               :geometryColumn="tableData.geometryColumn"
+              :sort="query.sort"
+              :totalExact="matchExact"
+              :counting="counting"
               @zoom-to-feature="onZoomToFeature"
               @select-row="onSelectRow"
+              @sort="setSort"
             />
+            <QuerySql :sql="sql" />
           </template>
           <div v-if="offset > 0 || hasNext" class="iceberg-pager">
             <button
@@ -182,16 +172,15 @@
 import { defineAsyncComponent } from 'vue';
 import { BCollapse, BBadge, BTabs, BTab } from 'bootstrap-vue-next';
 import BIconChevronDown from '~icons/bi/chevron-down';
-import BIconSearch from '~icons/bi/search';
-import { loadIcebergRows, loadIcebergSnapshots } from '../utils/iceberg';
-import {
-  icebergField, icebergMetadataUrl, isLoadableIcebergAsset, MAX_ICEBERG_PREVIEW_ROWS,
-} from '../utils/icebergShared';
+import { countIcebergRows, loadIcebergRows, loadIcebergSnapshots } from '../utils/iceberg';
+import { icebergField, icebergMetadataUrl, isLoadableIcebergAsset } from '../utils/icebergShared';
 import { isParquetAsset } from '../utils/parquetShared';
 import {
-  completeConditions, conditionsToSql, filterableColumns, sridGeometryColumns, validateConditions,
+  completeConditions, conditionsToSql, createExtentCondition, createQueryState, filterableColumns,
+  orderByToSql, queryToSql, sridGeometryColumns, validateConditions,
 } from '../utils/queryBuilder';
-import QueryBuilder from './QueryBuilder.vue';
+import ConditionChips from './ConditionChips.vue';
+import QuerySql from './QuerySql.vue';
 import ShowOnMapToggle from './ShowOnMapToggle.vue';
 import CopyButton from './CopyButton.vue';
 
@@ -211,8 +200,8 @@ export default {
     BTabs,
     BTab,
     BIconChevronDown,
-    BIconSearch,
-    QueryBuilder,
+    ConditionChips,
+    QuerySql,
     ShowOnMapToggle,
     CopyButton,
     ParquetTable: defineAsyncComponent(() => import('./ParquetTable.vue')),
@@ -232,9 +221,15 @@ export default {
     showingQuery: {
       type: Boolean,
       default: false
+    },
+    // What the preview may ask of the map. The extent chip reads the view
+    // through it; without a map there is no extent chip.
+    mapApi: {
+      type: Object,
+      default: null
     }
   },
-  emits: ['zoom-to-bbox', 'highlight-bbox', 'page-change', 'query-start', 'query-failed', 'update:showOnMap'],
+  emits: ['zoom-to-bbox', 'highlight-bbox', 'page-change', 'query-start', 'query-failed', 'update:showOnMap', 'draw-area'],
   data() {
     return {
       open: true,
@@ -255,15 +250,22 @@ export default {
       // The SQL condition the table and the map are filtered by. `where` is what
       // the last run applied.
       where: '',
-      // The conditions the reader has built, which `where` is made from on a run.
-      conditions: [],
+      // The query the chips build: its conditions, its order and its row cap.
+      // `where` and `orderBy` are what the last read compiled it to.
+      query: createQueryState(),
+      orderBy: '',
+      // Rows the current filter matches over the whole table, and whether that
+      // number is exact. The count runs beside the page rather than before it.
+      matchCount: null,
+      matchExact: true,
+      counting: false,
+      countAbort: null,
+      countId: 0,
       validationError: null,
       // The snapshot the table and the map are read at. Empty means the default,
       // which is the snapshot the collection names, or else the table's current
       // one. The drop-down above the table sets it and loads the table at once.
       snapshotId: '',
-      // The query builder above the table shows.
-      queryOpen: false,
       // The conditions of the filter on the table, as the last run applied them.
       appliedList: [],
       // Says that a change of snapshot removed conditions on missing columns.
@@ -340,10 +342,48 @@ export default {
         recommend: first.recommend,
       }, columns.length);
     },
-    // A failed filter shows its message in the open query builder, next to the
+    // The chips edit the conditions of the query state, and every change
+    // re-reads the table. There is no Run button, so this setter is the whole
+    // of what applying a filter means.
+    conditions: {
+      get() {
+        return this.query.conditions;
+      },
+      set(conditions) {
+        this.query = { ...this.query, conditions };
+        this.runQuery();
+      }
+    },
+    // The reader can draw an area to filter by: there is a map to draw on and
+    // a geometry column the collection names.
+    canDrawArea() {
+      return Boolean(this.mapApi && this.declaredGeometryColumn);
+    },
+    // The geometry column the collection names. The extent chip needs a column
+    // before the first read, and the snapshot schemas that would name one load
+    // beside the rows rather than before them, so this is the only statement
+    // of it the preview has in time.
+    declaredGeometryColumn() {
+      return this.selectedAsset ? icebergField(this.selectedAsset, 'table:primary_geometry') : null;
+    },
+    // Rows the filter matches, which the footer under the table counts the
+    // page against. The count of the filter wins once it answers.
+    displayRows() {
+      if (!this.tableData) {return 0;}
+      return this.matchCount ?? this.tableData.totalRows;
+    },
+    // The statement the disclosure under the table shows, over the table the
+    // preview read.
+    sql() {
+      return queryToSql(this.query, {
+        table: this.sqlSource(),
+        columns: this.tableData?.columns ?? null,
+      });
+    },
+    // A failed filter shows its message under the chip bar, next to the
     // conditions. Any other failure shows above the table with a Retry button.
     queryError() {
-      return this.where && this.queryOpen ? this.error : null;
+      return this.where ? this.error : null;
     },
     // The snapshot a read uses when the reader picks none. This matches the
     // loader, which pins the snapshot the collection names when the table still
@@ -364,13 +404,11 @@ export default {
         this.selectSnapshot(id);
       }
     },
-    // The conditions of the filter on the table, for the badge on the button.
-    appliedCount() {
-      return this.where ? this.appliedList.length : 0;
-    },
-    // Rows per page. The map draws the geometries of the page on screen.
+    // Rows per page. The map draws the geometries of the page on screen. The
+    // query state holds it, so one number drives the read, the pager and the
+    // LIMIT the disclosure shows.
     pageSize() {
-      return MAX_ICEBERG_PREVIEW_ROWS;
+      return this.query.limit;
     },
     // Another page follows. A full page is the sign of that, unless the snapshot
     // summary gives the table size and the rows seen have reached it.
@@ -397,16 +435,28 @@ export default {
       immediate: true,
       handler() {
         if (this.selectedAsset) {
-          // Another table starts on its first page, with no filter. Its columns
-          // are not the columns of the one before.
+          // Another table starts on its first page. Its columns are not the
+          // columns of the one before, so nothing of the old query carries
+          // over.
           this.offset = 0;
-          this.where = '';
-          this.conditions = [];
+          this.orderBy = '';
+          this.matchCount = null;
+          this.matchExact = true;
+          this.countAbort?.abort();
+          this.counting = false;
           this.validationError = null;
           this.snapshotId = '';
-          this.appliedList = [];
           this.droppedNote = null;
           this.columnInfo = [];
+          // The preview answers before the reader asks: the default query is
+          // the map view, when the page has a map and the collection names a
+          // geometry column to compare against. `appliedList` records it, so a
+          // snapshot that lacks that geometry column drops the chip and says
+          // so, rather than leave the read carrying a condition the bar no
+          // longer shows.
+          this.query = { ...createQueryState(), conditions: this.defaultConditions() };
+          this.where = conditionsToSql(this.query.conditions);
+          this.appliedList = completeConditions(this.query.conditions);
           this.loadData();
           this.loadSnapshots();
         }
@@ -421,8 +471,17 @@ export default {
   beforeUnmount() {
     this.loadAbort?.abort();
     this.snapshotsAbort?.abort();
+    this.countAbort?.abort();
   },
   methods: {
+    // The FROM of the statement the disclosure shows: the file itself, so the
+    // statement is one a reader can run in another tool. A quote in a URL is
+    // doubled, because the statement is text a reader may paste anywhere.
+    sqlSource() {
+      const url = this.selectedAsset ? icebergMetadataUrl(this.selectedAsset) : null;
+      return url ? `'${String(url).replaceAll('\'', '\'\'')}'` : 'data';
+    },
+
     async loadData() {
       if (!this.selectedAsset) {return;}
 
@@ -436,15 +495,19 @@ export default {
       // The filter and snapshot this load runs. A later run may change them before it ends.
       const where = this.where;
       const snapshotId = this.snapshotId;
+      const orderBy = this.orderBy;
 
       try {
         const url = icebergMetadataUrl(this.selectedAsset);
+        this.startCount(url, where, snapshotId);
         const data = await loadIcebergRows(url, {
           signal: abort.signal,
-          geometryColumn: icebergField(this.selectedAsset, 'table:primary_geometry'),
+          geometryColumn: this.declaredGeometryColumn,
           snapshotId: snapshotId || icebergField(this.selectedAsset, 'iceberg:current_snapshot_id'),
           offset: this.offset,
+          maxRows: this.query.limit,
           where,
+          orderBy,
         });
         if (loadId !== this.loadId) {return;}
         this.tableData = data;
@@ -473,11 +536,21 @@ export default {
         }
       }
     },
-    // Apply the conditions to the table below the builder, at the snapshot the
-    // table shows. The map shows the same rows. No conditions means no filter.
+    // The default query of a freshly opened preview: the map view, when the
+    // page has a map that knows where it is looking and the collection names a
+    // geometry column. Without either there is no extent chip and the default
+    // query reads the first page unconditioned.
+    defaultConditions() {
+      const column = this.declaredGeometryColumn;
+      const bbox = column ? this.mapApi?.getBounds?.() : null;
+      return bbox ? [createExtentCondition(column, bbox)] : [];
+    },
+
+    // Read the table again with the query as it now stands, at the snapshot the
+    // table shows. The map shows the same rows. A read always starts at the
+    // first page: a filter or an order makes a page number mean something else.
     runQuery() {
-      if (this.loading) {return;}
-      const problem = validateConditions(this.conditions);
+      const problem = validateConditions(this.query.conditions);
       if (problem) {
         this.validationError = this.$t(`query.errors.${problem.reason}`, { row: problem.index + 1 });
         return;
@@ -485,27 +558,57 @@ export default {
       this.validationError = null;
       this.droppedNote = null;
       this.startMapQuery();
-      this.where = conditionsToSql(this.conditions);
-      this.appliedList = this.where ? completeConditions(this.conditions) : [];
+      this.where = conditionsToSql(this.query.conditions);
+      this.orderBy = orderByToSql(this.query.sort);
+      this.appliedList = completeConditions(this.query.conditions);
       this.offset = 0;
       this.loadData();
+    },
+
+    // A header click puts a new order in the query state. Unlike the GeoParquet
+    // preview, the order goes into the SQL, so it covers the whole table and
+    // the pages stay in one order.
+    setSort(sort) {
+      this.query = { ...this.query, sort };
+      this.runQuery();
+    },
+
+    // Count the rows the filter matches over the whole table, beside the page
+    // the table shows. Unfiltered, the snapshot summary answers without a read;
+    // filtered, icebird runs a COUNT(*) that prunes manifests. A superseded
+    // query's count is aborted, so the reader never pays for a stale number.
+    async startCount(url, where, snapshotId) {
+      const countId = ++this.countId;
+      this.countAbort?.abort();
+      const abort = new AbortController();
+      this.countAbort = abort;
+      this.counting = true;
+      try {
+        const { count, exact } = await countIcebergRows(url, {
+          signal: abort.signal,
+          snapshotId: snapshotId || icebergField(this.selectedAsset, 'iceberg:current_snapshot_id'),
+          where,
+        });
+        if (countId !== this.countId) {return;}
+        this.matchCount = count;
+        this.matchExact = exact;
+      } catch (err) {
+        if (countId !== this.countId || abort.signal.aborted) {return;}
+        // A count is a label on the table, so a failed one leaves the table
+        // alone: the footer then falls back to what the page read reports.
+        console.warn('IcebergViewer: failed to count the matching rows', err);
+        this.matchCount = null;
+        this.matchExact = true;
+      } finally {
+        if (countId === this.countId && !abort.signal.aborted) {
+          this.counting = false;
+        }
+      }
     },
     // Take the old rows off the map while the new ones load.
     startMapQuery() {
       this.mapCleared = true;
       this.$emit('query-start');
-    },
-    // Remove the filter. The snapshot stays, because the drop-down shows it.
-    clearQuery() {
-      this.conditions = [];
-      this.validationError = null;
-      this.droppedNote = null;
-      if (!this.where) {return;}
-      this.startMapQuery();
-      this.where = '';
-      this.appliedList = [];
-      this.offset = 0;
-      this.loadData();
     },
     // Read the table at another snapshot, from the drop-down above the table or
     // a Load button. The filter stays. The default snapshot is stored as empty,
@@ -527,7 +630,10 @@ export default {
       if (!snapshot?.fields) {return;}
       const names = new Set(snapshot.fields.map(field => field.name));
       const fits = condition => !condition.column || names.has(condition.column);
-      this.conditions = this.conditions.filter(fits);
+      // Set on the state and not through the `conditions` setter: this runs
+      // just before a read of the new snapshot, which the setter would make a
+      // second read of.
+      this.query = { ...this.query, conditions: this.query.conditions.filter(fits) };
       const kept = this.appliedList.filter(fits);
       const dropped = this.appliedList.length - kept.length;
       if (dropped === 0) {return;}
@@ -680,11 +786,8 @@ export default {
   }
 }
 
-.iceberg-query {
-  margin: 0 0.75rem 0.5rem;
-  padding: 0.75rem;
-  border: 1px solid rgba(0, 0, 0, 0.1);
-  border-radius: $border-radius;
+.iceberg-chips {
+  padding: 0 0.75rem 0.5rem;
 }
 
 .iceberg-snapshot-actions {

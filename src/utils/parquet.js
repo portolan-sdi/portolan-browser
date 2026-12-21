@@ -16,7 +16,9 @@ import {
   VECTOR_NOTICE_TOO_LARGE,
 } from './parquetShared.js';
 import { collect, executeSql } from 'squirreling';
-import { completeConditions, conditionColumns, conditionsKey, conditionsToSql } from './queryBuilder.js';
+import {
+  completeConditions, conditionColumns, conditionsKey, conditionsToSql, orderByToSql,
+} from './queryBuilder.js';
 import {
   createPartitionPlaceholder,
   GLOB_UNRESOLVED,
@@ -620,6 +622,53 @@ async function matchIndexesInGroup({ file, metadata, tested, query, groupStart, 
 // run here over the rows of one row group at a time.
 function conditionsQuery(conditions) {
   return `SELECT * FROM t WHERE (${conditionsToSql(conditions)})`;
+}
+
+// Whether a sort can run over a read: it names a column that read holds.
+// A sort on any other column — the geometry column, which the table preview
+// never reads, or a column the reader has since dropped — is no order at all.
+function sortApplies(sort, columns) {
+  return Boolean(sort?.column) && columns.includes(sort.column);
+}
+
+/**
+ * The rows of a finished read, in the order `sort` asks for.
+ *
+ * One ORDER BY pass over the whole collected set, run after the read and never
+ * inside a row group. A row group is a slice of the file, so an order
+ * established within one would interleave the slices: the result would be each
+ * group sorted in turn, which is not the file sorted. The order therefore
+ * covers the rows that were loaded, and when the read stopped early — at
+ * `limit`, or at the byte budget — those are not every row of the file, so the
+ * result is the page in order and not the first page of the ordered file.
+ *
+ * `rows` are objects. `indexes`, when given, are the matching rows' positions
+ * in the file, and they come back reordered alongside the rows, because the map
+ * and "zoom to feature" look a row up in the file by that position. They ride
+ * through the query under ROW_INDEX, the same carrier `matchIndexesInGroup`
+ * uses, and are stripped from the rows that come back.
+ *
+ * The engine's ORDER BY is stable, puts nulls first and compares dates as
+ * dates, so none of that is repeated here.
+ */
+async function sortCollectedRows({ rows, indexes, columns, sort, signal }) {
+  if (!sortApplies(sort, columns)) {return { rows, indexes };}
+  const order = orderByToSql(sort);
+  const tagged = indexes
+    ? rows.map((row, i) => ({ ...row, [ROW_INDEX]: indexes[i] }))
+    : rows;
+  const sorted = await collect(executeSql({
+    tables: { t: tagged }, query: `SELECT * FROM t ORDER BY ${order}`, signal,
+  }));
+  if (!indexes) {return { rows: sorted, indexes };}
+  return {
+    rows: sorted.map((row) => {
+      const copy = { ...row };
+      delete copy[ROW_INDEX];
+      return copy;
+    }),
+    indexes: sorted.map(row => row[ROW_INDEX]),
+  };
 }
 
 /**
@@ -1306,9 +1355,14 @@ export async function readMirrorRowTotal(url, { signal } = {}) {
  * otherwise read the whole column to answer a preview. Over the budget the call
  * rejects with a ParquetTransportError whose code is PARQUET_BYTE_BUDGET, so
  * the caller can tell a budget from a failed read.
+ *
+ * `sort` is `{ column, dir }`, with `dir` of `asc` or `desc`, and orders the
+ * rows the read collected — see `sortCollectedRows` for why that is not the
+ * same as ordering the file. A `sort` on a column the read does not hold is
+ * ignored.
  */
 export async function loadParquetRows(file, metadata, columnNames, geometryColumn, {
-  conditions = [], signal, limit = MAX_ROWS, maxBytes = MAX_MAP_PARQUET_BYTES,
+  conditions = [], signal, limit = MAX_ROWS, maxBytes = MAX_MAP_PARQUET_BYTES, sort = null,
 } = {}) {
   const totalRows = Number(metadata.num_rows);
   const columnsToRead = columnNames.filter(n => n !== geometryColumn);
@@ -1325,18 +1379,21 @@ export async function loadParquetRows(file, metadata, columnNames, geometryColum
         { bytes: result.overBytes, maxBytes },
       );
     }
+    const ordered = await sortCollectedRows({
+      rows: result.rows, indexes: result.indexes, columns: columnsToRead, sort, signal,
+    });
     return {
-      rows: result.rows.map(row => columnsToRead.map(name => row[name])),
-      rowIndexes: result.indexes,
-      loadedRows: result.rows.length,
-      totalRows: result.rows.length,
+      rows: ordered.rows.map(row => columnsToRead.map(name => row[name])),
+      rowIndexes: ordered.indexes,
+      loadedRows: ordered.rows.length,
+      totalRows: ordered.rows.length,
       matchedAll: !result.more,
       columns: columnsToRead,
     };
   }
 
   const rowEnd = Math.min(totalRows, limit);
-  const rows = await readParquet({
+  let rows = await readParquet({
     file,
     metadata,
     compressors,
@@ -1344,6 +1401,20 @@ export async function loadParquetRows(file, metadata, columnNames, geometryColum
     rowStart: 0,
     rowEnd,
   });
+  // The unfiltered read hands back a value array per row, which has no column
+  // names for an ORDER BY to name. The rows go through objects for the pass and
+  // come back as the value arrays the caller expects.
+  if (sortApplies(sort, columnsToRead)) {
+    const ordered = await sortCollectedRows({
+      rows: rows.map(values => Object.fromEntries(
+        columnsToRead.map((name, i) => [name, values[i]]),
+      )),
+      columns: columnsToRead,
+      sort,
+      signal,
+    });
+    rows = ordered.rows.map(row => columnsToRead.map(name => row[name]));
+  }
   return {
     rows,
     loadedRows: rowEnd,

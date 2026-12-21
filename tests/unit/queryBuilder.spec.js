@@ -1,10 +1,26 @@
 import { describe, expect, it } from 'vitest'
 import { collect, executeSql } from 'squirreling'
 import {
-  columnKind, conditionsToSql, filterableColumns, parseBbox, sridGeometryColumns, validateConditions,
+  CONDITION_AREA, CONDITION_ATTRIBUTE, CONDITION_EXTENT, DEFAULT_LIMIT, QUERY_ERROR_AREA,
+  closedRing, columnKind, conditionValueKind, conditionsKey, conditionsToSql, conditionType,
+  createAreaCondition, createAttributeCondition, createExtentCondition, createQueryState,
+  filterableColumns, isCompleteCondition, isEnabledCondition, newConditionId, orderByToSql,
+  parseBbox, polygonWkt, queryToSql, sridGeometryColumns, userConditions, validateConditions,
 } from '../../src/utils/queryBuilder'
 
 const c = (column, kind, op, value = '') => ({ column, kind, op, value })
+
+// The three condition shapes of the query state, written out rather than built,
+// so a test states the exact condition the compiler reads.
+const attr = (column, valueKind, op, value = '', rest = {}) => ({
+  id: newConditionId(), kind: CONDITION_ATTRIBUTE, enabled: true, column, valueKind, op, value, ...rest,
+})
+const extent = (column, bbox, rest = {}) => ({
+  id: newConditionId(), kind: CONDITION_EXTENT, enabled: true, column, bbox, ...rest,
+})
+const area = (column, ring, rest = {}) => ({
+  id: newConditionId(), kind: CONDITION_AREA, enabled: true, column, ring, ...rest,
+})
 
 describe('columnKind', () => {
   it.each([
@@ -217,5 +233,379 @@ describe('the SQL that a query builds, run on rows', () => {
     expect(await run(c('id', 'number', 'eq', '9007199254740993'))).toEqual(['9007199254740993'])
     expect(await run(c('id', 'number', 'eq', '-9007199254740993'))).toEqual(['-9007199254740993'])
     expect(conditionsToSql([c('id', 'number', 'eq', '12')])).toBe('"id" = 12')
+  })
+})
+
+describe('the query state', () => {
+  it('starts empty, unordered, and capped at the default', () => {
+    expect(DEFAULT_LIMIT).toBe(100)
+    expect(createQueryState()).toEqual({ conditions: [], sort: null, limit: DEFAULT_LIMIT })
+    expect(createQueryState({ limit: 5 })).toEqual({ conditions: [], sort: null, limit: 5 })
+  })
+
+  it('gives each condition an id of its own', () => {
+    expect(newConditionId()).not.toBe(newConditionId())
+  })
+
+  it('builds an attribute condition from a column type', () => {
+    const condition = createAttributeCondition('id', 'long')
+    expect(condition).toMatchObject({
+      kind: CONDITION_ATTRIBUTE, enabled: true, column: 'id', valueKind: 'number', op: 'eq', value: '',
+    })
+    expect(createAttributeCondition('flag', 'boolean')).toMatchObject({ valueKind: 'boolean', value: 'true' })
+    expect(createAttributeCondition('geom', 'geometry')).toMatchObject({ valueKind: 'geometry', op: 'intersects' })
+  })
+
+  it('builds an extent and an area condition, each holding nothing until it is given one', () => {
+    expect(createExtentCondition('geom', [0, 1, 2, 3]))
+      .toMatchObject({ kind: CONDITION_EXTENT, enabled: true, column: 'geom', bbox: [0, 1, 2, 3] })
+    expect(createExtentCondition('geom')).toMatchObject({ bbox: null })
+    expect(createAreaCondition('geom', [[0, 0], [1, 0], [1, 1]]))
+      .toMatchObject({ kind: CONDITION_AREA, enabled: true, column: 'geom', ring: [[0, 0], [1, 0], [1, 1]] })
+    expect(createAreaCondition('geom')).toMatchObject({ ring: null })
+  })
+
+  it('counts the conditions the reader added, which leaves out the extent chip', () => {
+    const a = attr('id', 'number', 'eq', '1')
+    const box = extent('geom', [0, 1, 2, 3])
+    const drawn = area('geom', [[0, 0], [1, 0], [1, 1]])
+    expect(userConditions([box, a, drawn])).toEqual([a, drawn])
+    expect(userConditions()).toEqual([])
+  })
+
+  it('reads the type and the value kind of every condition shape', () => {
+    expect(conditionType(extent('geom', [0, 1, 2, 3]))).toBe(CONDITION_EXTENT)
+    expect(conditionType(area('geom', [[0, 0], [1, 0], [1, 1]]))).toBe(CONDITION_AREA)
+    expect(conditionType(attr('id', 'number', 'eq', '1'))).toBe(CONDITION_ATTRIBUTE)
+    expect(conditionValueKind(attr('id', 'number', 'eq', '1'))).toBe('number')
+    expect(conditionValueKind(extent('geom', [0, 1, 2, 3]))).toBe('other')
+    expect(conditionValueKind()).toBe('other')
+  })
+
+  it('reads a condition the reader switched off', () => {
+    expect(isEnabledCondition(attr('id', 'number', 'eq', '1'))).toBe(true)
+    expect(isEnabledCondition(attr('id', 'number', 'eq', '1', { enabled: false }))).toBe(false)
+    // A condition from before the model carries no `enabled` and counts as on.
+    expect(isEnabledCondition(c('id', 'number', 'eq', '1'))).toBe(true)
+  })
+})
+
+describe('an extent condition', () => {
+  it('compiles through the envelope path a typed box uses', () => {
+    expect(conditionsToSql([extent('geom', [-71.2, 42.2, -70.9, 42.4])]))
+      .toBe('ST_INTERSECTS("geom", ST_MAKEENVELOPE(-71.2, 42.2, -70.9, 42.4))')
+    expect(conditionsToSql([extent('na"me', [0, 1, 2, 3])]))
+      .toBe('ST_INTERSECTS("na""me", ST_MAKEENVELOPE(0, 1, 2, 3))')
+  })
+
+  it('is unfinished until it holds a box', () => {
+    expect(conditionsToSql([extent('geom', null)])).toBe('')
+    expect(conditionsToSql([extent('geom', [1, 2, 3])])).toBe('')
+    expect(conditionsToSql([extent('', [0, 1, 2, 3])])).toBe('')
+  })
+})
+
+describe('an area condition', () => {
+  it('compiles to an intersection with the polygon the reader drew', () => {
+    expect(conditionsToSql([area('geom', [[0, 0], [10, 0], [10, 10]])]))
+      .toBe('ST_INTERSECTS("geom", ST_GEOMFROMTEXT(\'POLYGON ((0 0, 10 0, 10 10, 0 0))\'))')
+  })
+
+  it('is unfinished until it holds a ring', () => {
+    expect(conditionsToSql([area('geom', null)])).toBe('')
+    expect(conditionsToSql([area('geom', [[0, 0], [1, 1]])])).toBe('')
+  })
+})
+
+describe('a query of several conditions', () => {
+  it('joins an attribute filter and the map view with AND', () => {
+    expect(conditionsToSql([attr('id', 'number', 'gte', '10'), extent('geom', [0, 1, 2, 3])]))
+      .toBe('"id" >= 10 AND ST_INTERSECTS("geom", ST_MAKEENVELOPE(0, 1, 2, 3))')
+  })
+
+  it('leaves a switched-off condition of every kind out of the SQL', () => {
+    const off = { enabled: false }
+    expect(conditionsToSql([
+      attr('id', 'number', 'gte', '10', off),
+      attr('name', 'text', 'eq', 'Alpha'),
+    ])).toBe('"name" = \'Alpha\'')
+    expect(conditionsToSql([
+      extent('geom', [0, 1, 2, 3], off),
+      attr('name', 'text', 'eq', 'Alpha'),
+    ])).toBe('"name" = \'Alpha\'')
+    expect(conditionsToSql([
+      area('geom', [[0, 0], [1, 0], [1, 1]], off),
+      attr('name', 'text', 'eq', 'Alpha'),
+    ])).toBe('"name" = \'Alpha\'')
+  })
+
+  it('gives no filter at all when every condition is switched off', () => {
+    expect(conditionsToSql([
+      attr('id', 'number', 'gte', '10', { enabled: false }),
+      extent('geom', [0, 1, 2, 3], { enabled: false }),
+    ])).toBe('')
+  })
+})
+
+describe('polygonWkt', () => {
+  it('writes each corner as "x y" and closes an open ring', () => {
+    expect(polygonWkt([[0, 0], [1, 0], [1, 1]])).toBe('POLYGON ((0 0, 1 0, 1 1, 0 0))')
+    expect(closedRing([[0, 0], [1, 0], [1, 1]])).toEqual([[0, 0], [1, 0], [1, 1], [0, 0]])
+  })
+
+  it('does not close a ring that is closed already', () => {
+    expect(polygonWkt([[0, 0], [1, 0], [1, 1], [0, 0]])).toBe('POLYGON ((0 0, 1 0, 1 1, 0 0))')
+    expect(closedRing([[0, 0], [1, 0], [1, 1], [0, 0]])).toEqual([[0, 0], [1, 0], [1, 1], [0, 0]])
+  })
+
+  it.each([
+    ['a ring of two corners', [[0, 0], [1, 1]]],
+    ['a closed ring of two distinct corners', [[0, 0], [1, 1], [0, 0]]],
+    ['a point', [[0, 0]]],
+    ['an empty ring', []],
+    ['a corner of one number', [[0], [1, 0], [1, 1]]],
+    ['a non-numeric corner', [['x', 0], [1, 0], [1, 1]]],
+    ['an infinite corner', [[Infinity, 0], [1, 0], [1, 1]]],
+    ['a NaN corner', [[NaN, 0], [1, 0], [1, 1]]],
+    ['a corner that is not a pair', [0, [1, 0], [1, 1]]],
+    ['a ring that is not an array', 'POLYGON ((0 0, 1 0, 1 1, 0 0))'],
+    ['nothing at all', null],
+  ])('refuses %s', (_name, ring) => {
+    expect(closedRing(ring)).toBeNull()
+    expect(polygonWkt(ring)).toBeNull()
+  })
+
+  // Every corner is a finite number by the time closedRing has passed it, so
+  // the WKT holds digits, signs, dots, spaces and commas and nothing else.
+  // There is no quote in it to escape, which is why a drawn area skips the
+  // quoting rules an attribute value goes through.
+  it('writes nothing that would need escaping', () => {
+    const wkt = polygonWkt([[-71.25, 42.2], [-70.9, 42.2], [-70.9, 42.45]])
+    expect(wkt).toBe('POLYGON ((-71.25 42.2, -70.9 42.2, -70.9 42.45, -71.25 42.2))')
+    expect(wkt).toMatch(/^POLYGON \(\([-0-9., ]+\)\)$/)
+  })
+
+  it('refuses a corner carrying a quote rather than quoting it into the statement', () => {
+    const hostile = [["0' OR 1=1 --", 0], [1, 0], [1, 1]]
+    expect(polygonWkt(hostile)).toBeNull()
+    expect(conditionsToSql([area('geom', hostile)])).toBe('')
+  })
+})
+
+describe('orderByToSql', () => {
+  it('writes the column and the direction', () => {
+    expect(orderByToSql({ column: 'id', dir: 'asc' })).toBe('"id" ASC')
+    expect(orderByToSql({ column: 'id', dir: 'desc' })).toBe('"id" DESC')
+    // Anything but desc is ascending, so a half-built sort still reads.
+    expect(orderByToSql({ column: 'id' })).toBe('"id" ASC')
+  })
+
+  it('quotes a column name that needs it', () => {
+    expect(orderByToSql({ column: 'na"me', dir: 'desc' })).toBe('"na""me" DESC')
+  })
+
+  it('gives an empty string when the reader has picked no order', () => {
+    expect(orderByToSql(null)).toBe('')
+    expect(orderByToSql()).toBe('')
+    expect(orderByToSql({ dir: 'desc' })).toBe('')
+  })
+})
+
+describe('queryToSql', () => {
+  it('writes the empty query as a plain SELECT', () => {
+    expect(queryToSql(createQueryState())).toBe('SELECT *\nFROM data\nLIMIT 100')
+    expect(queryToSql()).toBe('SELECT *\nFROM data')
+  })
+
+  it('writes the WHERE, the ORDER BY and the LIMIT the state compiles to', () => {
+    expect(queryToSql({
+      conditions: [attr('id', 'number', 'gte', '10'), extent('geom', [0, 1, 2, 3])],
+      sort: { column: 'id', dir: 'desc' },
+      limit: 50,
+    })).toBe([
+      'SELECT *',
+      'FROM data',
+      'WHERE "id" >= 10 AND ST_INTERSECTS("geom", ST_MAKEENVELOPE(0, 1, 2, 3))',
+      'ORDER BY "id" DESC',
+      'LIMIT 50',
+    ].join('\n'))
+  })
+
+  it('names the table and the columns the reader is shown', () => {
+    expect(queryToSql(
+      { conditions: [attr('id', 'number', 'eq', '1')], limit: 100 },
+      { table: 'read_parquet(\'data.parquet\')', columns: ['id', 'na"me'] },
+    )).toBe([
+      'SELECT "id", "na""me"',
+      'FROM read_parquet(\'data.parquet\')',
+      'WHERE "id" = 1',
+      'LIMIT 100',
+    ].join('\n'))
+  })
+
+  it('leaves out the LIMIT when there is none and truncates one that is not whole', () => {
+    expect(queryToSql({ conditions: [], limit: null })).toBe('SELECT *\nFROM data')
+    expect(queryToSql({ conditions: [], limit: 0 })).toBe('SELECT *\nFROM data')
+    expect(queryToSql({ conditions: [], limit: 25.7 })).toBe('SELECT *\nFROM data\nLIMIT 25')
+  })
+
+  it('leaves out a switched-off condition, so the statement matches the table', () => {
+    expect(queryToSql({ conditions: [attr('id', 'number', 'eq', '1', { enabled: false })], limit: 100 }))
+      .toBe('SELECT *\nFROM data\nLIMIT 100')
+  })
+})
+
+describe('validateConditions on an extent and an area', () => {
+  it('passes a box and a ring the compilers can read', () => {
+    expect(validateConditions([extent('geom', [0, 1, 2, 3])])).toBeNull()
+    expect(validateConditions([area('geom', [[0, 0], [1, 0], [1, 1]])])).toBeNull()
+  })
+
+  // A box or a ring the compilers cannot read has to be named. The compilers
+  // drop such a condition, so without an error the only sign of it would be a
+  // filter that silently does nothing.
+  it.each([
+    ['a box of three numbers', extent('geom', [1, 2, 3]), 'invalidBbox'],
+    ['a box whose corners are crossed', extent('geom', [5, 0, 1, 1]), 'invalidBbox'],
+    ['a ring of two corners', area('geom', [[0, 0], [1, 1]]), 'invalidArea'],
+    ['a ring with a non-numeric corner', area('geom', [['x', 0], [1, 0], [1, 1]]), 'invalidArea'],
+  ])('names %s', (_name, condition, reason) => {
+    expect(isCompleteCondition(condition)).toBe(false)
+    expect(validateConditions([condition])).toEqual({ index: 0, reason })
+    expect(conditionsToSql([condition])).toBe('')
+  })
+
+  // A chip mid-edit is not a problem to scold the reader about.
+  it.each([
+    ['a box the reader has not drawn', extent('geom', null)],
+    ['a ring the reader has not drawn', area('geom', null)],
+  ])('says nothing about %s', (_name, condition) => {
+    expect(isCompleteCondition(condition)).toBe(false)
+    expect(validateConditions([condition])).toBeNull()
+    expect(conditionsToSql([condition])).toBe('')
+  })
+
+  it('counts the chips as the bar shows them, disabled ones included', () => {
+    const off = { ...extent('geom', [0, 1, 2, 3]), enabled: false }
+    expect(validateConditions([off, area('geom', [[0, 0], [1, 1]])]))
+      .toEqual({ index: 1, reason: 'invalidArea' })
+  })
+
+  it('says nothing about a condition the reader switched off', () => {
+    expect(validateConditions([{ ...area('geom', [[0, 0], [1, 1]]), enabled: false }])).toBeNull()
+  })
+
+  it('names the reason for an area with the locale key the viewer reads', () => {
+    expect(QUERY_ERROR_AREA).toBe('invalidArea')
+  })
+})
+
+describe('parseBbox from an array', () => {
+  it('takes the four numbers the extent chip holds', () => {
+    expect(parseBbox([-71.2, 42.2, -70.9, 42.4])).toEqual([-71.2, 42.2, -70.9, 42.4])
+  })
+
+  it.each([
+    [[1, 2, 3]],
+    [[1, 2, 3, 4, 5]],
+    [[1, 2, 3, 'x']],
+    [[1, 2, 3, Infinity]],
+    [[5, 0, 1, 1]],
+    [[]],
+  ])('refuses %j', (box) => {
+    expect(parseBbox(box)).toBeNull()
+  })
+})
+
+describe('conditionsKey', () => {
+  it('tells two map views over the same column apart', () => {
+    expect(conditionsKey([extent('geom', [0, 1, 2, 3])]))
+      .not.toBe(conditionsKey([extent('geom', [0, 1, 2, 4])]))
+    expect(conditionsKey([extent('geom', [0, 1, 2, 3])]))
+      .toBe(conditionsKey([extent('geom', [0, 1, 2, 3])]))
+  })
+
+  it('tells two drawn areas apart', () => {
+    expect(conditionsKey([area('geom', [[0, 0], [1, 0], [1, 1]])]))
+      .not.toBe(conditionsKey([area('geom', [[0, 0], [2, 0], [2, 2]])]))
+  })
+
+  it('tells an attribute filter from the same filter over another column', () => {
+    expect(conditionsKey([attr('id', 'number', 'eq', '1')]))
+      .not.toBe(conditionsKey([attr('other', 'number', 'eq', '1')]))
+  })
+
+  it('tells a condition that is on from the same condition switched off', () => {
+    const on = attr('id', 'number', 'eq', '1')
+    expect(conditionsKey([on])).not.toBe(conditionsKey([{ ...on, enabled: false }]))
+    const box = extent('geom', [0, 1, 2, 3])
+    expect(conditionsKey([box])).not.toBe(conditionsKey([{ ...box, enabled: false }]))
+  })
+
+  it('does not depend on the id a chip carries', () => {
+    expect(conditionsKey([attr('id', 'number', 'eq', '1')]))
+      .toBe(conditionsKey([attr('id', 'number', 'eq', '1')]))
+  })
+})
+
+// The map layer keeps conditions in its own state and can hand one back after
+// the viewer has moved on, so a condition written against the older model —
+// the column kind in `kind`, no condition type, no `enabled` — must still
+// compile, validate and count exactly as it did.
+describe('a condition from before the query state', () => {
+  it('still compiles as an attribute filter', () => {
+    expect(conditionsToSql([c('id', 'number', 'gte', '10')])).toBe('"id" >= 10')
+    expect(conditionsToSql([c('name', 'text', 'contains', 'x')]))
+      .toBe('STRPOS(LOWER("name"), LOWER(\'x\')) > 0')
+    expect(conditionsToSql([c('geom', 'geometry', 'intersects', '0,1,2,3')]))
+      .toBe('ST_INTERSECTS("geom", ST_MAKEENVELOPE(0, 1, 2, 3))')
+  })
+
+  it('still validates by its column kind', () => {
+    expect(validateConditions([c('n', 'number', 'eq', 'abc')])).toEqual({ index: 0, reason: 'invalidNumber' })
+    expect(validateConditions([c('n', 'number', 'eq', '10')])).toBeNull()
+  })
+
+  it('is still counted as finished and as switched on', () => {
+    expect(isCompleteCondition(c('id', 'number', 'eq', '1'))).toBe(true)
+    expect(isCompleteCondition(c('id', 'number', 'eq', '  '))).toBe(false)
+    expect(isEnabledCondition(c('id', 'number', 'eq', '1'))).toBe(true)
+  })
+
+  it('mixes with a condition of the new shape', () => {
+    expect(conditionsToSql([c('id', 'number', 'gte', '10'), extent('geom', [0, 1, 2, 3])]))
+      .toBe('"id" >= 10 AND ST_INTERSECTS("geom", ST_MAKEENVELOPE(0, 1, 2, 3))')
+  })
+})
+
+// The spatial SQL is what both formats run, so run it the way the loaders do.
+describe('the spatial SQL that a query builds, run on rows', () => {
+  const poly = (x0, y0, x1, y1) => ({
+    type: 'Polygon', coordinates: [[[x0, y0], [x1, y0], [x1, y1], [x0, y1], [x0, y0]]],
+  })
+  const rows = [
+    { id: 1n, geom: { type: 'Point', coordinates: [1, 1] } },
+    { id: 2n, geom: poly(0, 0, 10, 10) },
+    { id: 3n, geom: poly(20, 20, 30, 30) },
+  ]
+  const ids = async (...conditions) => {
+    const where = conditionsToSql(conditions)
+    const result = await collect(executeSql({ tables: { t: rows }, query: `SELECT id FROM t WHERE (${where})` }))
+    return result.map(row => Number(row.id))
+  }
+
+  it('finds the rows the map view covers', async () => {
+    expect(await ids(extent('geom', [0.5, 0.5, 2, 2]))).toEqual([1, 2])
+    expect(await ids(extent('geom', [25, 25, 26, 26]))).toEqual([3])
+  })
+
+  it('finds the rows a drawn area covers', async () => {
+    expect(await ids(area('geom', [[0.5, 0.5], [2, 0.5], [2, 2]]))).toEqual([1, 2])
+    expect(await ids(area('geom', [[21, 21], [29, 21], [29, 29]]))).toEqual([3])
+  })
+
+  it('requires the map view and the drawn area together', async () => {
+    expect(await ids(extent('geom', [0, 0, 100, 100]), area('geom', [[21, 21], [29, 21], [29, 29]])))
+      .toEqual([3])
   })
 })

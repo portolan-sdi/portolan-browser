@@ -88,6 +88,15 @@ imagery collection, and gives a shared link a preview card.
   metadata move to a rail on the right, and each link is one line with an icon for its relation type. A button
   on the rail collapses it, and the browser remembers the choice. Below 1100 px the page is one column: the
   links are above the child catalogs and the metadata is below them. Collection and item pages do not change.
+- The data preview asks for nothing before it answers. It opens on its first rows, filtered to the map
+  view where the page has a map and the table has a geometry column, and a row count beside the table
+  says how many rows the filter matches in all. Conditions are chips rather than a form behind a
+  **Query** button: each chip reads "field op value", a click reopens it, a checkbox switches it off
+  without removing it, and the chip for the map view cannot be removed. A change applies itself, so the
+  Run and Clear buttons are gone. The table's own text filter is gone with them, because it filtered
+  the loaded rows while the query filtered the file, and two filters that disagreed were one too many.
+  A click on a column header now orders the query rather than the page. An **SQL** section under the
+  table shows the statement the preview ran and copies it.
 - The browser has a new layout and theme. The type is Inter and IBM Plex Mono, and the accent is the Portolan
   blue `#4163cc`. See [styling](docs/styling.md) for the design tokens.
   - One 52 px frosted bar holds the breadcrumb, a Jump field ("/" focuses it), the favorite star, Share and a
