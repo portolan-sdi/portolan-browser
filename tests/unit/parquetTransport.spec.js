@@ -1,0 +1,208 @@
+import { afterEach, describe, expect, it, vi } from 'vitest'
+import {
+  limitConcurrency,
+  MAX_FOOTER_BYTES,
+  openParquetFile,
+  PARQUET_FOOTER_INVALID,
+  PARQUET_FOOTER_TOO_LARGE,
+  PARQUET_RANGE_IGNORED,
+  PARQUET_RANGE_MISMATCH,
+  probeFooterSize,
+  rangeCheckedFetch,
+} from '../../src/utils/parquetTransport.js'
+// The codes themselves live in parquetShared.js, which loads no reader; taking
+// them from the transport here also covers its re-export of them.
+import * as shared from '../../src/utils/parquetShared.js'
+
+// The limiter and its range merging are covered by parquetConcurrency.spec.js,
+// which reaches them through utils/parquet.js, the way the loader does. This
+// file covers what the transport adds around them: the checks on a ranged
+// response and the metadata footer budget.
+
+const rangedInit = (value) => ({ headers: new Headers({ Range: value }) })
+
+describe('rangeCheckedFetch', () => {
+  it('passes a request without a Range header through', async () => {
+    const head = new Response(null, { status: 200 })
+    const checked = rangeCheckedFetch(async () => head)
+
+    expect(await checked('https://example.test/x.parquet', { method: 'HEAD' })).toBe(head)
+  })
+
+  it('refuses an HTTP 200 answer to a ranged GET instead of reading the whole file', async () => {
+    const whole = new Response(new ArrayBuffer(1000), { status: 200 })
+    const checked = rangeCheckedFetch(async () => whole)
+
+    await expect(checked('https://example.test/x.parquet', rangedInit('bytes=0-99')))
+      .rejects.toMatchObject({ code: PARQUET_RANGE_IGNORED })
+  })
+
+  it('refuses a 206 with no Content-Range', async () => {
+    const checked = rangeCheckedFetch(async () => new Response(new ArrayBuffer(100), { status: 206 }))
+
+    await expect(checked('https://example.test/x.parquet', rangedInit('bytes=0-99')))
+      .rejects.toMatchObject({ code: PARQUET_RANGE_MISMATCH })
+  })
+
+  it('refuses a 206 that answers a different range', async () => {
+    const checked = rangeCheckedFetch(async () => new Response(new ArrayBuffer(100), {
+      status: 206, headers: { 'Content-Range': 'bytes 500-599/1000' },
+    }))
+
+    await expect(checked('https://example.test/x.parquet', rangedInit('bytes=0-99')))
+      .rejects.toMatchObject({ code: PARQUET_RANGE_MISMATCH })
+  })
+
+  it('accepts a 206 over the range that was asked for', async () => {
+    const answer = new Response(new ArrayBuffer(100), {
+      status: 206, headers: { 'Content-Range': 'bytes 0-99/1000' },
+    })
+    const checked = rangeCheckedFetch(async () => answer)
+
+    expect(await checked('https://example.test/x.parquet', rangedInit('bytes=0-99'))).toBe(answer)
+  })
+
+  it('accepts an open-ended range, which hyparquet sends for a read to the end', async () => {
+    const answer = new Response(new ArrayBuffer(8), {
+      status: 206, headers: { 'Content-Range': 'bytes 992-999/1000' },
+    })
+    const checked = rangeCheckedFetch(async () => answer)
+
+    expect(await checked('https://example.test/x.parquet', rangedInit('bytes=992-'))).toBe(answer)
+  })
+})
+
+describe('limitConcurrency', () => {
+  it('rejects a slice the server answered short rather than reading it at the wrong offset', async () => {
+    const limited = limitConcurrency({
+      byteLength: 1000,
+      slice: async () => new ArrayBuffer(10),
+    })
+
+    await expect(limited.slice(0, 100)).rejects.toMatchObject({ code: PARQUET_RANGE_MISMATCH })
+  })
+})
+
+// A file whose trailer declares `footerBytes` bytes of metadata.
+function fileWithFooter(footerBytes, size = 1000) {
+  const bytes = new Uint8Array(size)
+  const view = new DataView(bytes.buffer)
+  view.setUint32(size - 8, footerBytes, true)
+  bytes.set([0x50, 0x41, 0x52, 0x31], size - 4)
+  return bytes
+}
+
+const asyncBuffer = (bytes) => ({
+  byteLength: bytes.byteLength,
+  slice: async (start, end = bytes.byteLength) => bytes.slice(start, end).buffer,
+})
+
+describe('probeFooterSize', () => {
+  it('reads the footer length from the trailer', async () => {
+    expect(await probeFooterSize(asyncBuffer(fileWithFooter(400)))).toBe(400)
+  })
+
+  it('says nothing about a file too short to hold a trailer', async () => {
+    expect(await probeFooterSize(asyncBuffer(new Uint8Array(4)))).toBeNull()
+  })
+
+  it('says nothing when the magic is not PAR1', async () => {
+    const bytes = fileWithFooter(400)
+    bytes.set([0x50, 0x41, 0x52, 0x45], bytes.byteLength - 4)
+
+    expect(await probeFooterSize(asyncBuffer(bytes))).toBeNull()
+  })
+
+  it('refuses a declared length the file cannot hold', async () => {
+    await expect(probeFooterSize(asyncBuffer(fileWithFooter(5000, 1000))))
+      .rejects.toMatchObject({ code: PARQUET_FOOTER_INVALID })
+  })
+})
+
+describe('openParquetFile', () => {
+  const URL = 'https://example.test/x.parquet'
+
+  // Serves `bytes` over HEAD and ranged GET, as a host that honours Range does.
+  function serve(bytes) {
+    return vi.fn(async (url, init = {}) => {
+      const total = bytes.byteLength
+      if (init.method === 'HEAD') {
+        return new Response(null, { status: 200, headers: { 'Content-Length': String(total) } })
+      }
+      const range = /bytes=(\d+)-(\d*)/.exec(new Headers(init.headers).get('Range') || '')
+      const start = Number(range[1])
+      const end = range[2] === '' ? total - 1 : Number(range[2])
+      return new Response(bytes.slice(start, end + 1).buffer, {
+        status: 206,
+        headers: { 'Content-Range': `bytes ${start}-${end}/${total}` },
+      })
+    })
+  }
+
+  afterEach(() => {
+    vi.unstubAllGlobals()
+  })
+
+  it('opens a file whose footer fits the budget', async () => {
+    vi.stubGlobal('fetch', serve(fileWithFooter(400)))
+    const file = await openParquetFile(URL)
+
+    expect(file.byteLength).toBe(1000)
+  })
+
+  it('refuses a footer over the budget before fetching it', async () => {
+    const fetchStub = serve(fileWithFooter(500))
+    vi.stubGlobal('fetch', fetchStub)
+
+    await expect(openParquetFile(URL, { maxFooterBytes: 64 }))
+      .rejects.toMatchObject({ code: PARQUET_FOOTER_TOO_LARGE, bytes: 500, maxBytes: 64 })
+    // The HEAD probe and the 8-byte trailer read, and nothing more.
+    expect(fetchStub).toHaveBeenCalledTimes(2)
+  })
+
+  it('refuses a host that answers a range with the whole file', async () => {
+    vi.stubGlobal('fetch', vi.fn(async (url, init = {}) => {
+      if (init.method === 'HEAD') {
+        return new Response(null, { status: 200, headers: { 'Content-Length': '1000' } })
+      }
+      return new Response(fileWithFooter(400).buffer, { status: 200 })
+    }))
+
+    // Opening a file this size asks for no range (its footer cannot be over
+    // the budget), so the refusal lands on the first read of it.
+    const file = await openParquetFile(URL)
+
+    await expect(file.slice(0, 10)).rejects.toMatchObject({ code: PARQUET_RANGE_IGNORED })
+  })
+
+  it('refuses a host that answers the trailer probe with the whole file', async () => {
+    vi.stubGlobal('fetch', vi.fn(async (url, init = {}) => {
+      if (init.method === 'HEAD') {
+        return new Response(null, { status: 200, headers: { 'Content-Length': '1000' } })
+      }
+      return new Response(fileWithFooter(400).buffer, { status: 200 })
+    }))
+
+    await expect(openParquetFile(URL, { maxFooterBytes: 64 }))
+      .rejects.toMatchObject({ code: PARQUET_RANGE_IGNORED })
+  })
+
+  it('asks for no range at all when the file cannot hold an over-budget footer', async () => {
+    const fetchStub = serve(fileWithFooter(400))
+    vi.stubGlobal('fetch', fetchStub)
+    await openParquetFile(URL)
+
+    // The HEAD probe and nothing else.
+    expect(fetchStub).toHaveBeenCalledTimes(1)
+  })
+
+  it('budgets the footer at 16 MiB by default', () => {
+    expect(MAX_FOOTER_BYTES).toBe(16 * 1024 * 1024)
+  })
+
+  it('re-exports the codes a consumer can read without loading the reader', () => {
+    expect(PARQUET_RANGE_IGNORED).toBe(shared.PARQUET_RANGE_IGNORED)
+    expect(PARQUET_FOOTER_TOO_LARGE).toBe(shared.PARQUET_FOOTER_TOO_LARGE)
+    expect(shared.PARQUET_BYTE_BUDGET).toBe('byteBudget')
+  })
+})

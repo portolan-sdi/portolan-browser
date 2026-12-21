@@ -8,7 +8,8 @@
 //
 // Import-light on purpose: the parquet table preview imports it from a code
 // path that must not pull hyparquet or any other heavy dependency into the
-// bundle. Only constants from parquetShared.js come in.
+// bundle. Only constants from parquetShared.js come in, which itself imports
+// nothing beyond the deployment's configuration.
 
 import { GLOB_UNRESOLVED, WILDCARD } from './parquetShared.js';
 

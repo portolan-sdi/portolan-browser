@@ -30,7 +30,15 @@ Portolan Browser 0.1.0 forked from upstream 5.1.0-dev.
   languages, the interface locale, and the fallback locale. The same list is sent as `Accept-Language`.
   A chosen language that exists only for the data keeps the interface in the fallback locale, survives a
   catalog switch, and is restored from storage on the next visit.
-
+- Parquet reads go through a bounded transport. The browser holds range requests to 16 at a time,
+  joins adjacent ranges into one request, and rejects a host that answers a ranged request with the
+  whole file. It refuses a metadata footer over 16 MB before it downloads it. A query charges the
+  columns it tests against a byte budget, and a notice names the sizes when the budget stops it.
+  The new `maxTableRows` and `maxMapFeatures` options set the table and map row caps. See
+  [options](docs/options.md).
+- The data preview reads GeoParquet rows in batches through a cursor, and a count of the matching
+  rows says how exact it is. Both carry the infinite table scrolling and the viewport reads of a
+  later release.
 - The map zooms to fit the rows of a GeoParquet or Iceberg query when it draws them. A page of the same query
   and a basemap switch do not move the map. A rerun of the query zooms again, and a failed rerun keeps the camera.
 - Links to a page show a preview card in chat and social apps: the title of the catalog, collection or item,
@@ -94,6 +102,9 @@ Portolan Browser 0.1.0 forked from upstream 5.1.0-dev.
 
 ### Fixed
 
+- The data preview of an Iceberg table counts its live rows. It subtracts the position deletes a
+  merge-on-read writer leaves in `total-records`, so the row count and the pager match the rows the
+  table holds, and the pager no longer offers an empty next page.
 - The map finds a collection's item mirror by key as well as by role, so a served mosaic of the collection
   draws. A mirror keyed `geoparquet-items`, `items` or `quads`, or roled `stac-items`, now reaches the tile
   server's raster index. Before, only the role `collection-mirror` did, and collections that role their

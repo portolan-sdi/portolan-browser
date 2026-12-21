@@ -38,6 +38,15 @@ import {
   MAX_MAP_PARQUET_BYTES,
 } from '../../src/utils/parquet.js'
 
+// A stand-in AsyncBuffer. The transport reads the Parquet trailer of a file
+// larger than the footer budget, so the buffer answers a slice; the bytes are
+// not `PAR1`, which the transport reads as "the trailer settles nothing" and
+// leaves the footer unbudgeted.
+const mockBuffer = (byteLength) => ({
+  byteLength,
+  slice: async (start, end) => new ArrayBuffer(end - start),
+})
+
 const POLYGON = {
   type: 'Polygon',
   coordinates: [[[-71.1, 42.2], [-70.9, 42.2], [-70.9, 42.4], [-71.1, 42.2]]],
@@ -126,7 +135,7 @@ function mockParquetFile({ numRows, rows = [], crs = null, geo = true, columns =
     ],
     schema,
   }
-  asyncBufferFromUrl.mockResolvedValue({ byteLength })
+  asyncBufferFromUrl.mockResolvedValue(mockBuffer(byteLength))
   parquetMetadataAsync.mockResolvedValue(metadata)
   // A column may be given as a bare name, or as a schema element so a test can
   // set a logical type (e.g. `{ name: 'built', converted_type: 'DATE' }`).
@@ -220,6 +229,8 @@ describe('loadGeoJsonFromParquet', () => {
     await loadGeoJsonFromParquet('https://example.com/data.parquet', { signal: controller.signal })
     expect(asyncBufferFromUrl).toHaveBeenCalledWith({
       url: 'https://example.com/data.parquet',
+      // The range-checking fetch the transport reads through.
+      fetch: expect.any(Function),
       requestInit: { signal: controller.signal },
     })
   })
@@ -557,7 +568,7 @@ describe('a query that the table preview and the map share', () => {
   beforeEach(() => {
     vi.clearAllMocks()
     clearMatchedRows()
-    asyncBufferFromUrl.mockResolvedValue({ byteLength: MAX_MAP_PARQUET_BYTES + 1 })
+    asyncBufferFromUrl.mockResolvedValue(mockBuffer(MAX_MAP_PARQUET_BYTES + 1))
     parquetMetadataAsync.mockResolvedValue(metadata)
     parquetSchema.mockReturnValue({ children: ['geometry', 'name', 'id'].map(name => ({ element: { name } })) })
     parquetRead.mockImplementation(async (opts) => {

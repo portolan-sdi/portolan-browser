@@ -88,6 +88,8 @@ The override order for the configuration is:
   - [displayOverviewsForChildren](#displayoverviewsforchildren)
   - [displayGeoTiffByDefault](#displaygeotiffbydefault)
   - [maxDisplayPixels](#maxdisplaypixels)
+  - [maxTableRows](#maxtablerows)
+  - [maxMapFeatures](#maxmapfeatures)
   - [crs](#crs)
   - [getMapSourceOptions](#getmapsourceoptions)
   - [getStacLayerOptions](#getstaclayeroptions)
@@ -674,6 +676,22 @@ The maximum number of pixels the coarsest resolution level of a GeoTIFF or Zarr 
 Larger assets are not shown on the map automatically. When such an asset is selected through the "Show on map" button, STAC Browser asks for confirmation before displaying it.
 
 If set to `null` (default), the ol-stac default (16 megapixels) applies. Set to a higher number to allow larger assets, or to `Infinity` to display assets of any size without confirmation.
+
+### maxTableRows
+
+The maximum number of rows the data preview reads from a Parquet or GeoParquet file (`1000` by default).
+
+The preview reads every column of the file, so each row costs more here than on the map. A query reports whether more rows matched than this cap holds.
+
+Must be a positive whole number. Any other value falls back to the default.
+
+### maxMapFeatures
+
+The maximum number of features the map draws from a GeoParquet file that has no tiled asset (`10000` by default).
+
+Above this count the map shows a notice instead of the features, because the download and the decode both happen on the main thread. The browser also refuses a file over 50 MB, whatever its row count.
+
+Must be a positive whole number. Any other value falls back to the default.
 
 ### crs
 
