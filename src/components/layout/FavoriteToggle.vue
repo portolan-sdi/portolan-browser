@@ -14,17 +14,6 @@ import { mapState } from 'vuex';
 import BIconStar from '~icons/bi/star';
 import BIconStarFill from '~icons/bi/star-fill';
 import { toFavorite } from '../../store/favorites';
-import { catalogKey } from '../../utils/registry';
-
-// The key two links of one catalog share: a link to its folder and a link
-// to its catalog.json are the same favorite.
-function keyOf(href) {
-  try {
-    return catalogKey(href) || href;
-  } catch {
-    return href;
-  }
-}
 
 // A star that adds a catalog, collection, or item to the favorites, or
 // removes it. `source` is a STAC object or { href, title, type }.
@@ -41,19 +30,16 @@ export default {
   },
   computed: {
     ...mapState(['showFavorites']),
-    ...mapState('favorites', ['favorites']),
     enabled() {
       return this.showFavorites && Boolean(this.favorite);
     },
     favorite() {
       return toFavorite(this.source);
     },
+    // The store matches spellings of one address, so a star rendered for a
+    // folder link finds the favorite stored under its catalog.json link.
     stored() {
-      if (!this.favorite) {
-        return null;
-      }
-      const key = keyOf(this.favorite.href);
-      return this.favorites.find(other => other.href === this.favorite.href || keyOf(other.href) === key) || null;
+      return this.$store.getters['favorites/findFavorite'](this.source);
     },
     isOn() {
       return Boolean(this.stored);
@@ -67,12 +53,7 @@ export default {
   },
   methods: {
     toggle() {
-      if (this.stored) {
-        this.$store.commit('favorites/remove', this.stored.href);
-      }
-      else {
-        this.$store.commit('favorites/add', this.favorite);
-      }
+      this.$store.dispatch('favorites/toggle', this.source);
     }
   }
 };

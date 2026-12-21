@@ -1,6 +1,22 @@
-// Small number formatters for counts and sizes in the interface.
+// Small formatters for the counts, sizes and texts in the interface.
+
+import Utils from '../utils';
 
 const UNITS = ['B', 'KB', 'MB', 'GB', 'TB', 'PB'];
+
+// One formatter per locale and number of digits. Building one costs more than
+// formatting with it, and a long file list formats many sizes.
+const numberFormats = new Map();
+
+function numberFormat(locale, digits) {
+  const key = `${locale || ''}|${digits}`;
+  let format = numberFormats.get(key);
+  if (!format) {
+    format = new Intl.NumberFormat(locale || undefined, { maximumFractionDigits: digits, minimumFractionDigits: digits });
+    numberFormats.set(key, format);
+  }
+  return format;
+}
 
 /**
  * Formats a size in bytes with decimal units and one decimal place, for
@@ -22,7 +38,7 @@ export function formatBytes(bytes, locale) {
     unit++;
   }
   const digits = unit === 0 || value >= 100 ? 0 : 1;
-  const number = new Intl.NumberFormat(locale || undefined, { maximumFractionDigits: digits, minimumFractionDigits: digits }).format(value);
+  const number = numberFormat(locale, digits).format(value);
   return `${number} ${UNITS[unit]}`;
 }
 
@@ -39,6 +55,22 @@ export function formatCount(value, locale) {
     return '';
   }
   return value.toLocaleString(locale || undefined);
+}
+
+/**
+ * Returns the first sentence of a description, without Markdown. Returns the
+ * whole text when it holds no sentence end.
+ *
+ * @param {string} text
+ * @returns {string}
+ */
+export function firstSentence(text) {
+  const plain = Utils.summarizeMd(text);
+  if (!plain) {
+    return '';
+  }
+  const match = /^(.+?[.!?])(\s|$)/u.exec(plain);
+  return (match ? match[1] : plain).trim();
 }
 
 /**

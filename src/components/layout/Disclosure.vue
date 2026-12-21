@@ -4,7 +4,7 @@
       <BIconChevronRight class="chev" aria-hidden="true" />
       <span>{{ title }}</span>
     </summary>
-    <div v-if="open" class="disclosure-body">
+    <div v-show="open" class="disclosure-body">
       <slot />
     </div>
   </details>
@@ -13,8 +13,8 @@
 <script>
 import BIconChevronRight from '~icons/bi/chevron-right';
 
-// One row that opens to show more. It is closed by default, and its content
-// renders only once it opens.
+// One row that opens to show more. It starts closed. The content stays in the
+// DOM, so async parts load before the row opens and the opening does not jump.
 export default {
   name: 'Disclosure',
   components: {
@@ -24,15 +24,11 @@ export default {
     title: {
       type: String,
       required: true
-    },
-    initiallyOpen: {
-      type: Boolean,
-      default: false
     }
   },
   data() {
     return {
-      open: this.initiallyOpen
+      open: false
     };
   }
 };

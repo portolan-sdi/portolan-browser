@@ -3,7 +3,7 @@
     <div v-for="fact in facts" :key="fact.key" :class="`fact-${fact.key}`">
       <dt>{{ fact.label }}</dt>
       <dd>
-        <a v-if="fact.href" :href="fact.href" target="_blank" rel="noopener noreferrer">{{ fact.value }}</a>
+        <a v-if="safeHref(fact.href)" :href="safeHref(fact.href)" target="_blank" rel="noopener noreferrer">{{ fact.value }}</a>
         <span v-else-if="fact.html" v-html="fact.html" />
         <template v-else>{{ fact.value }}</template>
       </dd>
@@ -12,12 +12,19 @@
 </template>
 
 <script>
-// A short list of facts, label on the left and value on the right.
+import { safeHref } from '../../utils/safeHref';
+
+// A short list of facts, label on the left and value on the right. A fact
+// href comes from catalog JSON, so a value whose href is not a plain http(s)
+// URL renders as text.
 export default {
   name: 'FactList',
   props: {
     // [{ key, label, value?, html?, href? }]
     facts: { type: Array, default: () => [] }
+  },
+  methods: {
+    safeHref
   }
 };
 </script>

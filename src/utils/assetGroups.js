@@ -6,6 +6,7 @@ import { isParquetAsset } from './parquetShared.js';
 import { isCogAsset, isPmtilesAsset, isXyzRasterAsset, isXyzVectorAsset } from './mapAssets.js';
 import { isStyleAsset } from './portolanStyles.js';
 import { isZarrAsset } from './zarrSource.js';
+import { fileName } from './resourceLinks.js';
 
 export const GROUP_ORDER = ['data', 'tiles', 'docs', 'styles', 'archive', 'other'];
 
@@ -26,8 +27,7 @@ function mediaType(asset) {
 }
 
 function basename(asset) {
-  const href = asset?.getAbsoluteUrl?.() || asset?.href || '';
-  return href.split(/[?#]/)[0].split('/').pop().toLowerCase();
+  return fileName(asset?.getAbsoluteUrl?.() || asset?.href).toLowerCase();
 }
 
 /**

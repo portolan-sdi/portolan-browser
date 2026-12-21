@@ -4,7 +4,7 @@
       <template #panel>
         <EntityPanel
           :data="data" :assets="assets" :shown="selectedReferences" :hasFileExtras="hasThumbnails"
-          :additionalLinks="additionalLinks" :collectionLink="collectionLink"
+          :additionalLinks="additionalLinks" :collectionLink="collectionLink" isPageEntity
           @show-asset="showAsset"
         >
           <template #overview-start>
@@ -99,7 +99,12 @@ export default defineComponent({
     }
   },
   created() {
+    // The map is the stage of this page, so the asset list reads what the map
+    // shows. See the note on `tab` in ShowAssetLinkMixin.
     this.tab = this.tabIds.map;
+  },
+  beforeUnmount() {
+    clearTimeout(this.parquetQueryTimer);
   },
   methods: {
     // The map is the whole stage, and the thumbnails sit in the Files tab.
@@ -112,7 +117,6 @@ export default defineComponent({
         }
         return;
       }
-      this.tab = this.tabIds.map;
       this.selectedAssets = [asset];
     },
     zoomToBbox({ bbox, crs, crsDefinition }) {
@@ -134,6 +138,29 @@ export default defineComponent({
     setParquetQuery(query) {
       if (this.$refs.mapView?.setParquetQuery) {
         this.$refs.mapView.setParquetQuery(query);
+        return;
+      }
+      // MapView loads as its own chunk, which can resolve after the data
+      // preview sends its first query. Hold the query for the map.
+      this.pendingParquetQuery = { query };
+      this.sendPendingParquetQuery();
+    },
+    sendPendingParquetQuery(tries = 40) {
+      clearTimeout(this.parquetQueryTimer);
+      if (!this.pendingParquetQuery) {
+        return;
+      }
+      const map = this.$refs.mapView;
+      if (map?.setParquetQuery) {
+        const { query } = this.pendingParquetQuery;
+        this.pendingParquetQuery = null;
+        map.setParquetQuery(query);
+      }
+      else if (tries > 0) {
+        this.parquetQueryTimer = setTimeout(() => this.sendPendingParquetQuery(tries - 1), 50);
+      }
+      else {
+        this.pendingParquetQuery = null;
       }
     },
     highlightBbox({ bbox, crs, crsDefinition }) {

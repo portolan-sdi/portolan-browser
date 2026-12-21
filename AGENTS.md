@@ -55,3 +55,5 @@ This repo is a fork of [radiantearth/stac-browser](https://github.com/radiantear
 Do not delete these files. Do not wire new code to them. Map options that the MapLibre stack does not implement carry a note in `docs/options.md`.
 
 Dark mode is out of scope for the fork's map components. The default config enforces the light color mode. Upstream dark-mode styling for map controls is not ported.
+
+The redesign (December 2026) rewrote the layout around fork-owned components. `src/StacBrowser.vue`, `src/components/StacSource.vue`, `src/components/Catalogs.vue`, the `src/components/layout/` and `src/components/panel/` folders, and `src/theme/custom.scss` diverge from upstream on purpose. On an upstream sync, keep the fork's version of these files and port upstream changes by hand.

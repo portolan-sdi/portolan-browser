@@ -296,10 +296,6 @@ export default {
       if (!this.selectedAssetKey) {return this.icebergAssets[0] || null;}
       return this.icebergAssets.find(a => a.getKey() === this.selectedAssetKey) || this.icebergAssets[0];
     },
-    selectedAssetTitle() {
-      if (!this.selectedAsset) {return '';}
-      return this.selectedAsset.title || this.selectedAsset.getKey();
-    },
     // The snapshot the collection names, as a string: the extension types it as
     // a string because a 64-bit id loses precision as a JSON number.
     pinnedSnapshotId() {

@@ -26,6 +26,7 @@ describe('parseRegistryExport', () => {
       id: 'example-catalog',
       title: 'Example Catalog',
       url: 'https://stac.example/catalog.json',
+      key: 'https://stac.example',
       isApi: false,
       logo: null,
       collectionCount: 3,

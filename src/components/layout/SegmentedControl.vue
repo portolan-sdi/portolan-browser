@@ -1,6 +1,6 @@
 <template>
   <div
-    ref="root" class="seg" :class="{ wide, small }" role="tablist"
+    ref="root" class="seg" :class="{ wide, small, ready: measured }" role="tablist"
     :aria-label="label"
     @keydown="onKeydown"
   >
@@ -19,6 +19,8 @@
 </template>
 
 <script>
+import { formatCount } from '../../utils/format';
+
 // A row of mutually exclusive choices with a thumb that slides to the chosen
 // one. It follows the tabs pattern: arrow keys, Home and End move the choice,
 // and only the chosen button is in the tab order.
@@ -51,6 +53,9 @@ export default {
   data() {
     return {
       thumb: { left: 0, width: 0 },
+      // The thumb slides only after its first measure, so a fresh control
+      // does not play a grow-from-nothing animation.
+      measured: false,
       buttons: {}
     };
   },
@@ -79,10 +84,17 @@ export default {
       this.observer = new ResizeObserver(() => this.measure());
       this.observer.observe(this.$refs.root);
     }
-    // Web fonts change the width of the labels once they arrive.
-    document.fonts?.ready?.then(() => this.measure());
+    // Web fonts change the width of the labels once they arrive. The promise
+    // can settle after unmount, so it checks that the control still lives.
+    this.alive = true;
+    document.fonts?.ready?.then(() => {
+      if (this.alive) {
+        this.measure();
+      }
+    });
   },
   beforeUnmount() {
+    this.alive = false;
     this.observer?.disconnect();
   },
   methods: {
@@ -98,9 +110,17 @@ export default {
       const el = this.buttons[this.modelValue];
       if (!el) {
         this.thumb = { left: 0, width: 0 };
+        this.measured = false;
         return;
       }
       this.thumb = { left: el.offsetLeft, width: el.offsetWidth };
+      // Enable the slide one frame later: the first position must paint
+      // without a transition from the zero-width start.
+      if (!this.measured) {
+        requestAnimationFrame(() => {
+          this.measured = true;
+        });
+      }
     },
     select(value) {
       if (value !== this.modelValue) {
@@ -108,7 +128,7 @@ export default {
       }
     },
     formatCount(count) {
-      return typeof count === 'number' ? count.toLocaleString() : count;
+      return typeof count === 'number' ? formatCount(count, this.$store?.state.uiLanguage) : count;
     },
     onKeydown(event) {
       const values = this.options.map(o => o.value);
@@ -194,6 +214,10 @@ export default {
     border-radius: 7px;
     background: var(--pb-raised);
     box-shadow: 0 1px 2px rgba(0, 0, 0, 0.16), 0 0 0 0.5px var(--pb-line);
+  }
+
+  // The slide starts after the first measure placed the thumb.
+  &.ready .thumb {
     transition: transform 0.22s var(--pb-ease), width 0.22s var(--pb-ease);
   }
 

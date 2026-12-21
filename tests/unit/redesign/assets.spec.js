@@ -89,4 +89,12 @@ describe('useDataSnippets', () => {
     expect(useDataSnippets({})).toEqual([])
     expect(useDataSnippets(null)).toEqual([])
   })
+
+  it('leaves out the URL snippet for an address a terminal cannot take as one line', () => {
+    const newline = useDataSnippets({ href: 'https://x/a.parquet\nrm -rf ~', type: 'application/vnd.apache.parquet' })
+    expect(newline.map(s => s.id)).toEqual(['duckdb', 'python'])
+    const space = useDataSnippets({ href: 'https://x/a b.csv', type: 'text/csv' })
+    expect(space.map(s => s.id)).toEqual([])
+    expect(useDataSnippets({ href: 'javascript:alert(1)', type: 'text/csv' })).toEqual([])
+  })
 })

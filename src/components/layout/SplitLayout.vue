@@ -113,17 +113,34 @@ export default {
       this.dragging = true;
       this.dragStartY = event.clientY;
       this.dragStartHeight = this.drawerHeight;
+      this.pendingY = null;
       window.addEventListener('pointermove', this.onDrag);
       window.addEventListener('pointerup', this.stopDrag);
       window.addEventListener('pointercancel', this.stopDrag);
     },
     onDrag(event) {
-      // The handle sits above the table, so dragging up makes the table taller.
-      this.setHeight(this.dragStartHeight + (this.dragStartY - event.clientY), false);
+      // One resize per frame at most, however fast the pointer moves. The
+      // handle sits above the table, so dragging up makes the table taller.
+      this.pendingY = event.clientY;
+      if (this.dragFrame) {
+        return;
+      }
+      this.dragFrame = requestAnimationFrame(() => {
+        this.dragFrame = null;
+        this.setHeight(this.dragStartHeight + (this.dragStartY - this.pendingY), false);
+      });
     },
     stopDrag() {
+      if (this.dragFrame) {
+        cancelAnimationFrame(this.dragFrame);
+        this.dragFrame = null;
+      }
       if (this.dragging) {
-        this.setHeight(this.drawerHeight);
+        // Apply the last pointer position, which a cancelled frame may hold.
+        const height = this.pendingY === null
+          ? this.drawerHeight
+          : this.dragStartHeight + (this.dragStartY - this.pendingY);
+        this.setHeight(height);
       }
       this.dragging = false;
       window.removeEventListener('pointermove', this.onDrag);

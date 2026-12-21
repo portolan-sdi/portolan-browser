@@ -1,3 +1,9 @@
+// The bar holds this many crumbs before the middle folds.
+const MAX_CRUMBS = 5;
+
+// The URL of a STAC object, which is the key of a crumb.
+const urlOf = stac => stac?.getAbsoluteUrl?.();
+
 // Keeps the first and the last crumbs and folds the middle into one "…"
 // entry that lists what it hides, so a deep trail fits in the bar.
 export function collapse(trail, maxCrumbs) {
@@ -27,8 +33,6 @@ export function buildCrumbs({
   current = null,
   parentUrl = null,
   extra = null,
-  maxCrumbs = 5,
-  getUrl = stac => stac?.getAbsoluteUrl?.(),
   getTitle = stac => stac?.title || stac?.id || '',
   toPath = url => url
 }) {
@@ -37,12 +41,12 @@ export function buildCrumbs({
     trail.push({ key: 'registry', label: registry.label, to: registry.to });
   }
 
-  const currentUrl = current ? getUrl(current) : null;
-  const rootUrl = root ? getUrl(root) : null;
+  const currentUrl = current ? urlOf(current) : null;
+  const rootUrl = root ? urlOf(root) : null;
 
   let chain = [];
   const usable = Array.isArray(parents) && parents.length > 0
-    && (!parentUrl || getUrl(parents[0]) === parentUrl);
+    && (!parentUrl || urlOf(parents[0]) === parentUrl);
   if (usable) {
     chain = parents.slice().reverse();
   }
@@ -50,13 +54,13 @@ export function buildCrumbs({
     chain = [root];
   }
   // The root comes first even when the parent chain stops short of it.
-  if (root && rootUrl !== currentUrl && (chain.length === 0 || getUrl(chain[0]) !== rootUrl)) {
+  if (root && rootUrl !== currentUrl && (chain.length === 0 || urlOf(chain[0]) !== rootUrl)) {
     chain.unshift(root);
   }
 
   const seen = new Set();
   for (const stac of chain) {
-    const url = getUrl(stac);
+    const url = urlOf(stac);
     if (!url || url === currentUrl || seen.has(url)) {
       continue;
     }
@@ -74,6 +78,6 @@ export function buildCrumbs({
     trail[trail.length - 1].to = null;
   }
 
-  return collapse(trail, maxCrumbs);
+  return collapse(trail, MAX_CRUMBS);
 }
 

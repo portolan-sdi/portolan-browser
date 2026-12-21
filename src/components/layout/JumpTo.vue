@@ -21,7 +21,7 @@
         <span>{{ r.label }}</span>
         <small>{{ r.hint }}</small>
       </router-link>
-      <p v-if="results.length === 0" class="jump-empty">{{ $t('bar.jump.noMatch', { query: query.trim() }) }}</p>
+      <p v-if="results.length === 0" class="jump-empty">{{ $t('bar.jump.noMatch', { query: debouncedQuery }) }}</p>
     </div>
   </div>
 </template>
@@ -33,6 +33,9 @@ import { getDisplayTitle } from '../../models/stac';
 import Utils from '../../utils';
 
 const MAX_RESULTS = 8;
+// The list follows the typing after this pause, so one keystroke costs at
+// most one search over the children and the registry.
+const DEBOUNCE_MS = 120;
 
 export default {
   name: 'JumpTo',
@@ -42,6 +45,8 @@ export default {
   data() {
     return {
       query: '',
+      // The query the results follow: `query` after a short pause.
+      debouncedQuery: '',
       focused: false,
       active: 0
     };
@@ -51,37 +56,57 @@ export default {
     ...mapState('registry', { registryEntries: 'entries' }),
     ...mapGetters(['catalogs', 'canSearch', 'searchBrowserLink', 'toBrowserPath']),
     open() {
-      return this.focused && this.query.trim().length > 0;
+      // The list opens with the debounced query, so it never says "no match"
+      // for a search it has not run yet.
+      return this.focused && this.debouncedQuery.length > 0;
     },
     childResults() {
-      const query = this.query.trim();
+      const query = this.debouncedQuery;
       if (!query || !Array.isArray(this.catalogs)) {
         return [];
       }
       const catalogTitle = this.data ? getDisplayTitle(this.data) : '';
-      return this.catalogs
-        .map(child => ({ child, label: getDisplayTitle(child) }))
-        .filter(({ child, label }) => Utils.search(query, [label, child.id]))
-        .map(({ child, label }) => ({
+      // Only the shown matches become result objects, and the walk stops as
+      // soon as the list is full.
+      const results = [];
+      for (const child of this.catalogs) {
+        const label = getDisplayTitle(child);
+        if (!Utils.search(query, [label, child.id])) {
+          continue;
+        }
+        results.push({
           key: `child:${child.getAbsoluteUrl()}`,
           label,
           hint: this.$t('bar.jump.inCatalog', { catalog: catalogTitle }),
           to: this.toBrowserPath(child.getAbsoluteUrl())
-        }));
+        });
+        if (results.length >= MAX_RESULTS) {
+          break;
+        }
+      }
+      return results;
     },
     registryResults() {
-      const query = this.query.trim();
+      const query = this.debouncedQuery;
       if (!query || !this.allowSelectCatalog) {
         return [];
       }
-      return this.registryEntries
-        .filter(entry => Utils.search(query, [entry.title, entry.id]))
-        .map(entry => ({
+      const results = [];
+      for (const entry of this.registryEntries) {
+        if (!Utils.search(query, [entry.title, entry.id])) {
+          continue;
+        }
+        results.push({
           key: `registry:${entry.url}`,
           label: entry.title,
           hint: this.$t('bar.jump.catalog'),
           to: this.toBrowserPath(entry.url)
-        }));
+        });
+        if (results.length >= MAX_RESULTS) {
+          break;
+        }
+      }
+      return results;
     },
     searchResult() {
       if (!this.canSearch || !this.searchBrowserLink) {
@@ -89,9 +114,9 @@ export default {
       }
       return [{
         key: 'search',
-        label: this.$t('bar.jump.searchApi', { query: this.query.trim() }),
+        label: this.$t('bar.jump.searchApi', { query: this.debouncedQuery }),
         hint: this.$t('search.title'),
-        to: { path: this.searchBrowserLink, query: { '.q': this.query.trim() } }
+        to: { path: this.searchBrowserLink, query: { '.q': this.debouncedQuery } }
       }];
     },
     results() {
@@ -101,14 +126,25 @@ export default {
     }
   },
   watch: {
-    query() {
+    query(value) {
       this.active = 0;
+      clearTimeout(this.debounceTimer);
+      const trimmed = value.trim();
+      // A cleared field empties the list at once; typing waits for a pause.
+      if (!trimmed) {
+        this.debouncedQuery = '';
+        return;
+      }
+      this.debounceTimer = setTimeout(() => {
+        this.debouncedQuery = trimmed;
+      }, DEBOUNCE_MS);
     }
   },
   mounted() {
     document.addEventListener('keydown', this.onGlobalKey);
   },
   beforeUnmount() {
+    clearTimeout(this.debounceTimer);
     document.removeEventListener('keydown', this.onGlobalKey);
   },
   methods: {
@@ -138,7 +174,18 @@ export default {
       event.preventDefault();
       this.$refs.input?.focus();
     },
+    // Applies the typed query at once, for a key that acts on the results.
+    flushQuery() {
+      clearTimeout(this.debounceTimer);
+      const trimmed = this.query.trim();
+      if (this.debouncedQuery !== trimmed) {
+        this.debouncedQuery = trimmed;
+      }
+    },
     onKeydown(event) {
+      if (event.key === 'Enter') {
+        this.flushQuery();
+      }
       if (!this.open) {
         return;
       }
@@ -189,7 +236,7 @@ export default {
 
   &:focus-within {
     background: var(--pb-raised);
-    box-shadow: 0 0 0 1px var(--pb-line-2), 0 0 0 4px var(--pb-accent-soft);
+    box-shadow: var(--pb-focus-ring);
   }
 
   input {

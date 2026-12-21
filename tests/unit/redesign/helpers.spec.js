@@ -1,10 +1,13 @@
 import { describe, it, expect } from 'vitest'
+import create from 'stac-js'
+import { childrenAreCollections, featureCount } from '../../../src/utils/stacInfo.js'
 import { buildCrumbs, collapse } from '../../../src/utils/breadcrumb.js'
-import { formatBytes, formatCount, htmlToText } from '../../../src/utils/format.js'
+import { firstSentence, formatBytes, formatCount, htmlToText } from '../../../src/utils/format.js'
 import { summarizeFeature } from '../../../src/utils/hoverFeature.js'
 import { pickResourceLinks, sourceLink } from '../../../src/utils/resourceLinks.js'
+import { safeHref } from '../../../src/utils/safeHref.js'
 import { byLineParts, byLineText, formatDay, providerRoles } from '../../../src/utils/providers.js'
-import { firstSentence } from '../../../src/components/panel/CatalogRow.vue'
+import { barTitle, watchLargeTitle } from '../../../src/utils/barTitle.js'
 
 const stac = (url, title) => ({ title, getAbsoluteUrl: () => url })
 
@@ -89,6 +92,20 @@ describe('summarizeFeature', () => {
     expect(rows.map(r => r.value)).toEqual(['11713', (11713).toLocaleString(), '19104', '2023'])
   })
 
+  it('groups a measure whose name ends in an id-like word', () => {
+    const { rows } = summarizeFeature({ valid: 11713, grid: 11713, objectId: 11713 })
+    expect(rows.map(r => r.value)).toEqual([(11713).toLocaleString(), (11713).toLocaleString(), '11713'])
+  })
+
+  it('groups in the language the reader chose', () => {
+    expect(summarizeFeature({ area: 608310 }, 'es').rows[0].value).toBe('608.310')
+    expect(summarizeFeature({ area: 608310 }, 'en').rows[0].value).toBe('608,310')
+  })
+
+  it('survives a feature without properties', () => {
+    expect(summarizeFeature(null)).toBeNull()
+  })
+
   it('shortens a long value', () => {
     const { rows } = summarizeFeature({ text: 'x'.repeat(100) })
     expect(rows[0].value).toHaveLength(48)
@@ -137,6 +154,30 @@ describe('pickResourceLinks', () => {
   it('finds the source link', () => {
     expect(sourceLink([{ rel: 'via', href: 'https://src' }])).toEqual({ rel: 'via', href: 'https://src' })
     expect(sourceLink([{ rel: 'self', href: 'x' }])).toBeNull()
+  })
+})
+
+describe('safeHref', () => {
+  it('passes a plain http(s) URL through', () => {
+    expect(safeHref('https://example.com/catalog.json')).toBe('https://example.com/catalog.json')
+    expect(safeHref('http://example.com/a?b=c#d')).toBe('http://example.com/a?b=c#d')
+  })
+
+  it('refuses other schemes', () => {
+    expect(safeHref('javascript:alert(1)')).toBeNull()
+    expect(safeHref('data:text/html,<script>alert(1)</script>')).toBeNull()
+    expect(safeHref('file:///etc/passwd')).toBeNull()
+  })
+
+  it('refuses credentials in the URL', () => {
+    expect(safeHref('https://user:pass@example.com/')).toBeNull()
+    expect(safeHref('https://user@example.com/')).toBeNull()
+  })
+
+  it('refuses what is not an absolute URL', () => {
+    expect(safeHref('README.md')).toBeNull()
+    expect(safeHref('')).toBeNull()
+    expect(safeHref(null)).toBeNull()
   })
 })
 
@@ -195,6 +236,20 @@ describe('providers', () => {
   })
 })
 
+describe('watchLargeTitle', () => {
+  it('lets only the current writer clear the bar', () => {
+    const stopA = watchLargeTitle(null, 'A')
+    expect(barTitle.text).toBe('A')
+    const stopB = watchLargeTitle(null, 'B')
+    expect(barTitle.text).toBe('B')
+    // The stop of a page that already handed over must not clear the bar.
+    stopA()
+    expect(barTitle.text).toBe('B')
+    stopB()
+    expect(barTitle.text).toBe('')
+  })
+})
+
 describe('firstSentence', () => {
   it('takes the first sentence without Markdown', () => {
     expect(firstSentence('Land use for **each** parcel. More text follows.')).toBe('Land use for each parcel.')
@@ -225,5 +280,52 @@ describe('htmlToText', () => {
 
   it('returns an empty string for null', () => {
     expect(htmlToText(null)).toBe('')
+  })
+})
+
+describe('featureCount', () => {
+  const stac = fields => ({ getMetadata: key => fields[key] })
+
+  it('prefers the row count of the table extension', () => {
+    expect(featureCount(stac({ 'table:row_count': 12, 'geoparquet:feature_count': 9 }))).toBe(12)
+  })
+
+  it('falls back to the GeoParquet count', () => {
+    expect(featureCount(stac({ 'geoparquet:feature_count': 9 }))).toBe(9)
+  })
+
+  it('reads a plain object that has no getMetadata', () => {
+    expect(featureCount({ 'table:row_count': 3 })).toBe(3)
+  })
+
+  it('returns null when nothing states a count', () => {
+    expect(featureCount(stac({}))).toBeNull()
+    expect(featureCount(null)).toBeNull()
+    expect(featureCount(stac({ 'table:row_count': 'many' }))).toBeNull()
+  })
+})
+
+describe('childrenAreCollections', () => {
+  const collection = create({
+    type: 'Collection', stac_version: '1.1.0', id: 'c', description: 'c', license: 'other',
+    extent: { spatial: { bbox: [[0, 0, 1, 1]] }, temporal: { interval: [[null, null]] } }, links: []
+  }, false, false, 'https://x/c/collection.json')
+  const catalog = create({
+    type: 'Catalog', stac_version: '1.1.0', id: 'k', description: 'k', links: []
+  }, false, false, 'https://x/k/catalog.json')
+
+  it('reads the answer off the first loaded child', () => {
+    const links = [{ href: 'a' }, { href: 'b' }]
+    const loaded = { b: collection }
+    expect(childrenAreCollections(links, link => loaded[link.href])).toBe(true)
+  })
+
+  it('says no for a catalog of catalogs', () => {
+    expect(childrenAreCollections([catalog, collection])).toBe(false)
+  })
+
+  it('says no while nothing has loaded', () => {
+    expect(childrenAreCollections([{ href: 'a' }])).toBe(false)
+    expect(childrenAreCollections([])).toBe(false)
   })
 })

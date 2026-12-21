@@ -128,8 +128,9 @@ export function splitTitle(title) {
  * localise them.
  *
  * @param {object} data The parsed `exports/catalogs.json` of the registry.
- * @returns {Array.<object>} Entries with `id`, `title`, `url`, `isApi`, `logo`, counts,
- *   `kind`, `producers`, `processors`, `host`, `totalSizeBytes` and `updated`.
+ * @returns {Array.<object>} Entries with `id`, `title`, `url`, `key`, `isApi`, `logo`,
+ *   counts, `kind`, `producers`, `processors`, `host`, `totalSizeBytes` and `updated`.
+ *   `key` is the `catalogKey` of `url`, computed once here so lookups need no URL parse.
  */
 export function parseRegistryExport(data) {
   if (!isObject(data) || !Array.isArray(data.links)) {
@@ -159,6 +160,7 @@ export function parseRegistryExport(data) {
       id,
       title: hasText(link.title) ? link.title : id,
       url,
+      key: catalogKey(url),
       isApi: link['portolan_registry:api_type'] === 'api',
       logo: catalogLogo(link['portolan_registry:logo']),
       collectionCount: positiveInteger(link['portolan_registry:collection_count']),

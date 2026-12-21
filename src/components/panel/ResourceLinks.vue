@@ -13,7 +13,8 @@
 <script>
 import { markRaw } from 'vue';
 import { toAbsolute } from 'stac-js/src/http.js';
-import { pickResourceLinks } from '../../utils/resourceLinks';
+import { pickResourceLinks, RESOURCE_KINDS } from '../../utils/resourceLinks';
+import { safeHref } from '../../utils/safeHref';
 import BIconDownload from '~icons/bi/download';
 import BIconExclamationCircle from '~icons/bi/exclamation-circle';
 import BIconFileEarmarkText from '~icons/bi/file-earmark-text';
@@ -21,7 +22,7 @@ import BIconGit from '~icons/bi/git';
 import BIconRobot from '~icons/bi/robot';
 
 // The icon of each kind of link. The same icons mark these relation types on main.
-export const LINK_ICONS = {
+const LINK_ICONS = {
   download: BIconDownload,
   readme: BIconFileEarmarkText,
   agents: BIconRobot,
@@ -38,7 +39,7 @@ export default {
     stac: { type: Object, default: null },
     // An asset to offer as the download link.
     download: { type: Object, default: null },
-    kinds: { type: Array, default: () => ['readme', 'agents', 'vcs', 'issues'] }
+    kinds: { type: Array, default: () => RESOURCE_KINDS }
   },
   data() {
     return {
@@ -49,7 +50,8 @@ export default {
     entries() {
       const entries = [];
       if (this.download) {
-        const href = this.download.getAbsoluteUrl?.() || this.download.href;
+        // The hrefs come from catalog JSON: only a plain http(s) URL renders.
+        const href = safeHref(this.download.getAbsoluteUrl?.() || this.download.href);
         if (href) {
           entries.push({ key: 'download', label: this.$t('panel.links.download'), href, download: true });
         }
@@ -60,8 +62,10 @@ export default {
           continue;
         }
         const base = this.stac.getAbsoluteUrl?.();
-        const href = base ? toAbsolute(link.href, base) : link.href;
-        entries.push({ key: kind, label: this.$t(`panel.links.${kind}`), href });
+        const href = safeHref(base ? toAbsolute(link.href, base) : link.href);
+        if (href) {
+          entries.push({ key: kind, label: this.$t(`panel.links.${kind}`), href });
+        }
       }
       return entries;
     }

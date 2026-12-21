@@ -43,6 +43,15 @@ export default {
     current() {
       return this.snippets.find(s => s.id === this.selected) || this.snippets[0];
     }
+  },
+  watch: {
+    // Another asset offers other snippets. Fall back to the first one, so the
+    // control always marks the snippet below it.
+    snippets(snippets) {
+      if (snippets.length > 0 && !snippets.some(s => s.id === this.selected)) {
+        this.selected = snippets[0].id;
+      }
+    }
   }
 };
 </script>

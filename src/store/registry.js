@@ -19,14 +19,19 @@ export default {
   getters: {
     loading: state => state.status === 'loading',
     failed: state => state.status === 'error',
+    // The entries by their precomputed key, built once per load.
+    entriesByKey: state => {
+      const map = new Map();
+      for (const entry of state.entries) {
+        map.set(entry.key, entry);
+      }
+      return map;
+    },
     // The registry entry of a catalog URL, or null. Spellings of one catalog
     // (with or without catalog.json, a trailing slash) match.
-    entryForUrl: state => (url) => {
+    entryForUrl: (state, getters) => (url) => {
       const key = catalogKey(url);
-      if (!key) {
-        return null;
-      }
-      return state.entries.find(entry => catalogKey(entry.url) === key) || null;
+      return key ? getters.entriesByKey.get(key) || null : null;
     }
   },
   mutations: {

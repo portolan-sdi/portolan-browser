@@ -92,11 +92,12 @@ describe('FactList', () => {
 })
 
 describe('Disclosure', () => {
-  it('renders its content only once it opens', async () => {
+  it('keeps its content in the DOM and shows it once it opens', async () => {
     const wrapper = mount(Disclosure, { props: { title: 'More details' }, slots: { default: '<p class="inside">x</p>' } })
-    expect(wrapper.find('.inside').exists()).toBe(false)
+    expect(wrapper.find('.inside').exists()).toBe(true)
+    expect(wrapper.find('.disclosure-body').isVisible()).toBe(false)
     wrapper.find('details').element.open = true
     await wrapper.find('details').trigger('toggle')
-    expect(wrapper.find('.inside').exists()).toBe(true)
+    expect(wrapper.find('.disclosure-body').isVisible()).toBe(true)
   })
 })

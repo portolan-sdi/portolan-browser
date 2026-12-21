@@ -18,9 +18,15 @@ const FILES = {
   agents: /^agents(\.[a-z]+)?$/i
 };
 
-function fileName(link) {
-  const href = typeof link?.href === 'string' ? link.href : '';
-  return href.split(/[?#]/)[0].split('/').pop();
+/**
+ * The file a href points at: the last path segment, query and fragment
+ * stripped. Also names asset files in ./assetGroups.js.
+ *
+ * @param {*} href
+ * @returns {string}
+ */
+export function fileName(href) {
+  return (typeof href === 'string' ? href : '').split(/[?#]/)[0].split('/').pop();
 }
 
 /**
@@ -39,7 +45,7 @@ export function pickResourceLinks(links) {
       link = link || list.find(l => l.rel === rel);
     }
     if (!link && FILES[kind]) {
-      link = list.find(l => FILES[kind].test(fileName(l)));
+      link = list.find(l => FILES[kind].test(fileName(l.href)));
     }
     if (link) {
       result.push({ kind, link });

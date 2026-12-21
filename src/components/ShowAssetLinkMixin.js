@@ -14,6 +14,11 @@ const COG_MIME_TYPES = [
   'application/x-geotiff',
 ];
 
+// `tab`, `tabIds` and `handleEmptyMap` come from upstream, where the page puts
+// the assets and the thumbnails in two tabs. The redesigned panel owns its own
+// tabs, and both views pin `tab` to the map, so the thumbnails branches here
+// never run and `handleEmptyMap` has no caller. They stay for the next
+// upstream sync. Fork code must not add a branch on `tab`.
 export default {
   data() {
     return {

@@ -1,4 +1,4 @@
-import { describe, it, expect, beforeEach } from 'vitest'
+import { describe, it, expect, beforeEach, afterEach, vi } from 'vitest'
 import { mount } from '@vue/test-utils'
 import SplitLayout, { clampDrawer, DEFAULT_DRAWER, MIN_DRAWER, MIN_MAP } from '../../../src/components/layout/SplitLayout.vue'
 
@@ -14,6 +14,7 @@ describe('clampDrawer', () => {
 
 describe('SplitLayout drawer', () => {
   beforeEach(() => localStorage.clear())
+  afterEach(() => vi.unstubAllGlobals())
 
   const factory = () => mount(SplitLayout, {
     slots: { panel: '<p>panel</p>', stage: '<p>map</p>', drawer: '<div class="drawer">table</div>' },
@@ -39,6 +40,30 @@ describe('SplitLayout drawer', () => {
     await handle.trigger('keydown', { key: 'Home' })
     expect(wrapper.vm.drawerHeight).toBe(800 - MIN_MAP)
     expect(factory().vm.drawerHeight).toBe(800 - MIN_MAP)
+  })
+
+  it('applies at most one resize per animation frame while dragging', async () => {
+    const frames = []
+    vi.stubGlobal('requestAnimationFrame', cb => frames.push(cb))
+    vi.stubGlobal('cancelAnimationFrame', () => {})
+    const wrapper = factory()
+    wrapper.vm.stageHeight = 800
+    await wrapper.find('.drawer-resizer').trigger('pointerdown', { button: 0, clientY: 500 })
+    const move = clientY => {
+      const event = new Event('pointermove')
+      event.clientY = clientY
+      window.dispatchEvent(event)
+    }
+    move(490)
+    move(460)
+    // Two moves share one frame, and nothing resizes before the frame runs.
+    expect(frames).toHaveLength(1)
+    expect(wrapper.vm.drawerHeight).toBe(DEFAULT_DRAWER)
+    frames[0]()
+    expect(wrapper.vm.drawerHeight).toBe(DEFAULT_DRAWER + 40)
+    window.dispatchEvent(new Event('pointerup'))
+    expect(wrapper.vm.drawerHeight).toBe(DEFAULT_DRAWER + 40)
+    wrapper.unmount()
   })
 
   it('offers no separator without a drawer', () => {

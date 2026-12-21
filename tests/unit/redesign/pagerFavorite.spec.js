@@ -3,6 +3,7 @@ import { mount } from '@vue/test-utils'
 import { createStore } from 'vuex'
 import Pager, { pageEntries } from '../../../src/components/layout/Pager.vue'
 import FavoriteToggle from '../../../src/components/layout/FavoriteToggle.vue'
+import favorites from '../../../src/store/favorites'
 
 vi.mock('../../../src/components/maps/StacMapLayer.js', () => ({ default: class {} }))
 
@@ -48,19 +49,16 @@ describe('Pager', () => {
 })
 
 describe('FavoriteToggle', () => {
-  const makeStore = favorites => createStore({
-    state: { showFavorites: true },
-    modules: {
-      favorites: {
-        namespaced: true,
-        state: { favorites },
-        mutations: {
-          add(state, favorite) { state.favorites.push(favorite) },
-          remove(state, href) { state.favorites = state.favorites.filter(f => f.href !== href) }
-        }
-      }
-    }
-  })
+  // The real favorites module: the toggle leans on its getters and actions.
+  const makeStore = initial => {
+    localStorage.clear()
+    const store = createStore({
+      state: { showFavorites: true },
+      modules: { favorites }
+    })
+    store.commit('favorites/set', initial)
+    return store
+  }
   const factory = (store, source) => mount(FavoriteToggle, {
     props: { source },
     global: { plugins: [store], mocks: { $t } }

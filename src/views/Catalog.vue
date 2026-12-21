@@ -6,7 +6,7 @@
           :data="data" :assets="assets" :shown="selectedReferences"
           :additionalLinks="additionalLinks"
           :hasItems="hasItems" :hasFileExtras="hasThumbnails || (hasItemAssets && !hasItems)" :collectionLink="collectionLink"
-          :childrenLabel="hasCatalogs ? childrenLabel : null" :initialTab="showFilters && hasItems ? 'items' : 'overview'"
+          :childrenLabel="hasCatalogs ? childrenLabel : null" isPageEntity
           @show-asset="showAsset"
         >
           <template #start>
@@ -172,6 +172,7 @@ import DeprecationMixin from '../components/DeprecationMixin.js';
 import { getIgnoredFields } from '../ignored-metadata.js';
 import { getDisplayTitle } from '../models/stac';
 import { byLineParts, byLineText, formatDay } from '../utils/providers';
+import { childrenAreCollections } from '../utils/stacInfo';
 import { fetchQueryablesForLink, fetchSortablesForLink } from '../store/utils';
 
 export default defineComponent({
@@ -211,8 +212,6 @@ export default defineComponent({
       showQueryOnMap: false,
       // The map draws a query result now, in place of the tiles.
       mapShowsQuery: false,
-      // Collections or items, on a catalog that has both.
-      childTab: 'catalogs',
       // The tile service renders a mosaic of this collection, which the map
       // reports once it has resolved one.
       hasMosaic: false,
@@ -265,11 +264,18 @@ export default defineComponent({
       return byLineText(this.$t, parts, formatDay(this.data.getMetadata?.('updated'), this.uiLanguage));
     },
     childrenLabel() {
-      // Children that have not loaded yet count as collections when every
-      // child that has loaded is one.
-      const loaded = this.catalogs.map(c => this.getStac(c)).filter(Boolean);
-      const collections = loaded.length > 0 && loaded.every(c => c.isCollection);
+      const collections = childrenAreCollections(this.catalogs, this.getStac);
       return this.$t(collections ? 'panel.tabs.collections' : 'panel.tabs.catalogs');
+    },
+    // Collections or items, on a catalog that has both. The URL carries the
+    // choice, so the Items view of such a catalog is a link.
+    childTab: {
+      get() {
+        return this.stateQueryParameters.childTab === 'items' ? 'items' : 'catalogs';
+      },
+      set(value) {
+        this.$store.commit('updateState', { type: 'childTab', value: value === 'items' ? 'items' : null });
+      }
     },
     childOptions() {
       return [
@@ -400,11 +406,16 @@ export default defineComponent({
     }
   },
   created() {
+    // The map is the stage of this page, so the asset list reads what the map
+    // shows. See the note on `tab` in ShowAssetLinkMixin.
     this.tab = this.tabIds.map;
     // The by-line of a root catalog reads its producer from the registry.
     if (!this.isCollection && this.$router.hasRoute('select')) {
       this.$store.dispatch('registry/load');
     }
+  },
+  beforeUnmount() {
+    clearTimeout(this.parquetQueryTimer);
   },
   methods: {
     // The map is the whole stage, and the thumbnails sit in the Files tab.
@@ -417,13 +428,18 @@ export default defineComponent({
         }
         return;
       }
-      this.tab = this.tabIds.map;
       this.selectedAssets = [asset];
     },
     filtersShown(show) {
       this.$store.commit('updateState', {type: 'itemFilterOpen', value: show ? 1 : null});
     },
     async loadMoreCollections() {
+      // The button and the visibility trigger both call this, and a search
+      // turns off the store's own guard. Two requests would fetch one page
+      // twice and append it twice.
+      if (this.loadingCollections) {
+        return;
+      }
       const requestId = this.currentSearchRequestId;
       this.loadingCollections = "more";
       try {
@@ -500,6 +516,29 @@ export default defineComponent({
     setParquetQuery(query) {
       if (this.$refs.mapView?.setParquetQuery) {
         this.$refs.mapView.setParquetQuery(query);
+        return;
+      }
+      // MapView loads as its own chunk, which can resolve after the data
+      // preview sends its first query. Hold the query for the map.
+      this.pendingParquetQuery = { query };
+      this.sendPendingParquetQuery();
+    },
+    sendPendingParquetQuery(tries = 40) {
+      clearTimeout(this.parquetQueryTimer);
+      if (!this.pendingParquetQuery) {
+        return;
+      }
+      const map = this.$refs.mapView;
+      if (map?.setParquetQuery) {
+        const { query } = this.pendingParquetQuery;
+        this.pendingParquetQuery = null;
+        map.setParquetQuery(query);
+      }
+      else if (tries > 0) {
+        this.parquetQueryTimer = setTimeout(() => this.sendPendingParquetQuery(tries - 1), 50);
+      }
+      else {
+        this.pendingParquetQuery = null;
       }
     },
     highlightBbox({ bbox, crs, crsDefinition }) {

@@ -4,7 +4,7 @@
       <h2>{{ $t(`panel.files.groups.${group.key}`) }}</h2>
       <FileRow
         v-for="asset in group.assets" :key="asset.getKey()" :asset="asset"
-        :shown="isShown(asset)" :definition="definition"
+        :shown="isShown(asset)"
         @show="(...args) => $emit('show-asset', ...args)"
       />
     </section>
@@ -26,8 +26,7 @@ export default {
   props: {
     assets: { type: Array, default: () => [] },
     // The assets the map shows now.
-    shown: { type: Array, default: () => [] },
-    definition: { type: Boolean, default: false }
+    shown: { type: Array, default: () => [] }
   },
   emits: ['show-asset'],
   computed: {

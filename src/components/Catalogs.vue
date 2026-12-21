@@ -68,7 +68,10 @@
       </div>
     </section>
     <Pagination v-if="showPagination" class="mb-3" :pagination="pagination" @paginate="paginate" />
-    <b-button v-else-if="hasMore" @click="loadMore" :variant="compact ? 'outline-primary' : 'primary'" :size="compact ? 'sm' : undefined" class="load-more" v-visible.300="loadMore">
+    <b-button
+      v-else-if="hasMore" @click="loadMore" :disabled="loading" :variant="compact ? 'outline-primary' : 'primary'"
+      :size="compact ? 'sm' : undefined" class="load-more" v-visible.300="loadMore"
+    >
       <b-spinner v-if="loading && loadingMore" small />
       {{ $t('catalogs.loadMore') }}
     </b-button>
@@ -91,6 +94,7 @@ import ViewMixin from './ViewMixin';
 import { sortStac } from '../models/stac';
 import { TYPES } from './ApiCapabilitiesMixin.js';
 import { hasText, URI } from 'stac-js/src/utils.js';
+import { childrenAreCollections } from '../utils/stacInfo';
 
 // The rows of a catalog page show this many children on one page.
 export const ROW_PAGE_SIZE = 20;
@@ -197,13 +201,28 @@ export default defineComponent({
       searchTerm: '',
       sort: Utils.parseApiSortParameter(), // get empty sort object
       selectedKeywords: [],
-      selectedSearchTerms: [],
-      rowPage: 1,
-      rowPageSize: this.tiles ? TILE_PAGE_SIZE : ROW_PAGE_SIZE
+      selectedSearchTerms: []
     };
   },
   computed: {
-    ...mapState(['data', 'defaultCollectionSort', 'uiLanguage']),
+    ...mapState(['data', 'defaultCollectionSort', 'stateQueryParameters', 'uiLanguage']),
+    rowPageSize() {
+      return this.tiles ? TILE_PAGE_SIZE : ROW_PAGE_SIZE;
+    },
+    pageCount() {
+      return Math.max(1, Math.ceil(this.catalogView.length / this.rowPageSize));
+    },
+    // The page of the children, which the URL carries so that a page is a
+    // link. A page past the end of a shorter list reads as the last page.
+    rowPage: {
+      get() {
+        const page = Number.parseInt(this.stateQueryParameters.page, 10);
+        return Number.isInteger(page) && page > 1 ? Math.min(page, this.pageCount) : 1;
+      },
+      set(page) {
+        this.$store.commit('updateState', { type: 'page', value: page > 1 ? page : null });
+      }
+    },
     ...mapGetters(['searchBrowserLink', 'supportsConformance']),
     ...mapGetters(['getStac']),
     advancedSearchLink() {
@@ -235,7 +254,7 @@ export default defineComponent({
       if (this.title !== null) {
         return this.title;
       }
-      let key = (this.collectionsOnly || this.allCatalogs.every(catalog => catalog.isCollection)) ? 'stacCollection' : 'stacCatalog';
+      let key = (this.collectionsOnly || this.childrenAreCollections) ? 'stacCollection' : 'stacCatalog';
       return this.$t(key, this.allCatalogs.length );
     },
     // The filter field beside the title of the rows. It filters by title
@@ -255,13 +274,10 @@ export default defineComponent({
       }
       return this.isComplete && this.catalogs.length > 1;
     },
-    // "10 collections", or "4/10 collections" while a filter is on. A list of
-    // links that has not loaded yet counts as collections when every child
-    // that has loaded is one.
+    // "10 collections", or "4/10 collections" while a filter is on.
     rowsTitle() {
       const total = this.count ?? this.allCatalogs.length;
-      const loaded = this.allCatalogs.filter(catalog => catalog instanceof STAC);
-      const collections = this.collectionsOnly || (loaded.length > 0 && loaded.every(catalog => catalog.isCollection));
+      const collections = this.collectionsOnly || this.childrenAreCollections;
       const key = collections ? 'catalogs.rowsCollections' : 'catalogs.rowsCatalogs';
       const shown = this.catalogs.length !== this.catalogView.length ? `${this.catalogView.length}/${total}` : String(total);
       return this.$t(key, { count: shown }, total);
@@ -273,6 +289,11 @@ export default defineComponent({
     },
     compact() {
       return this.rows || this.tiles;
+    },
+    // Whether the children are collections, which the title and the rows name.
+    // One answer, so a half-loaded list reads the same everywhere.
+    childrenAreCollections() {
+      return childrenAreCollections(this.allCatalogs);
     },
     // The size class of the tiles, from the number of children on the page.
     tileDensity() {

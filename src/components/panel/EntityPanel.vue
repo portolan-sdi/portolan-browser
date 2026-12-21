@@ -84,6 +84,7 @@ import { byLineParts, byLineText, formatDay, providerRoles } from '../../utils/p
 import { getIgnoredFields } from '../../ignored-metadata.js';
 import { getDisplayTitle } from '../../models/stac';
 import { formatCount } from '../../utils/format';
+import { featureCount } from '../../utils/stacInfo';
 
 // The text panel of a collection or an item: the title, a by-line and the
 // Overview, Columns, Files and Items tabs.
@@ -121,18 +122,18 @@ export default {
     // The Files tab has more than the assets, such as item asset definitions.
     hasFileExtras: { type: Boolean, default: false },
     collectionLink: { type: Object, default: null },
-    // The tab to show first: overview, columns, files or items.
-    initialTab: { type: String, default: 'overview' }
+    // The entity on screen is the page's own, so the store knows its title.
+    isPageEntity: { type: Boolean, default: false }
   },
-  emits: ['show-asset', 'update:tab'],
+  emits: ['show-asset'],
   data() {
     return {
-      tab: this.initialTab,
+      tab: 'overview',
       expandedDescription: false
     };
   },
   computed: {
-    ...mapState(['uiLanguage']),
+    ...mapState(['stateQueryParameters', 'uiLanguage']),
     ...mapGetters('registry', ['entryForUrl']),
     ...mapGetters(['root']),
     ...mapGetters({ pageTitle: 'title' }),
@@ -140,7 +141,7 @@ export default {
     // title show too. An item keeps its title in `properties`, so an entity
     // that is not the page's own reads it with getDisplayTitle.
     title() {
-      if (this.data === this.$store.state.data && this.pageTitle) {
+      if (this.isPageEntity && this.pageTitle) {
         return this.pageTitle;
       }
       return getDisplayTitle(this.data, this.data.id);
@@ -166,6 +167,27 @@ export default {
         tabs.push({ value: 'items', label: this.$t('panel.tabs.items'), controls: 'panel-items' });
       }
       return tabs;
+    },
+    // The tab that the page opens on when the URL names none: the Files tab
+    // for a link that expands a file row, and the Items tab for a carried
+    // search, which arrives after the panel is built.
+    defaultTab() {
+      const state = this.stateQueryParameters;
+      if (this.hasFiles && (state.asset?.length > 0 || state.itemdef?.length > 0)) {
+        return 'files';
+      }
+      if (this.hasItems && state.itemFilterOpen) {
+        return 'items';
+      }
+      return 'overview';
+    },
+    // The tab the URL asks for, which a link and a reload both carry.
+    wantedTab() {
+      const chosen = this.stateQueryParameters.tab;
+      if (typeof chosen === 'string' && this.tabs.some(t => t.value === chosen)) {
+        return chosen;
+      }
+      return this.defaultTab;
     },
     meta() {
       return key => this.data.getMetadata?.(key) ?? this.data[key];
@@ -222,7 +244,7 @@ export default {
     },
     facts() {
       const facts = [];
-      const count = this.meta('table:row_count') ?? this.meta('geoparquet:feature_count') ?? this.dataAsset?.['table:row_count'];
+      const count = featureCount(this.data) ?? this.dataAsset?.['table:row_count'];
       if (typeof count === 'number') {
         facts.push({ key: 'features', label: this.$t('panel.facts.features'), value: formatCount(count, this.uiLanguage) });
       }
@@ -296,8 +318,16 @@ export default {
     },
   },
   watch: {
+    wantedTab: {
+      immediate: true,
+      handler(tab) {
+        this.tab = tab;
+      }
+    },
     tab(tab) {
-      this.$emit('update:tab', tab);
+      // The URL carries the tab, so a link and a reload both land on it. A tab
+      // the page would open on anyway stays out of the URL.
+      this.$store.commit('updateState', { type: 'tab', value: tab === this.defaultTab ? null : tab });
     },
     tabs(tabs) {
       if (!tabs.some(t => t.value === this.tab)) {
@@ -305,14 +335,16 @@ export default {
       }
     }
   },
+  created() {
+    // The by-line of a catalog reads its producer from the registry, which any
+    // page may be the first to need. The action loads it once.
+    if (this.$router.hasRoute('select')) {
+      this.$store.dispatch('registry/load');
+    }
+  },
   methods: {
     formatDate(value, withTime = false) {
       return formatDay(value, this.uiLanguage, withTime);
-    },
-    showTab(tab) {
-      if (this.tabs.some(t => t.value === tab)) {
-        this.tab = tab;
-      }
     }
   }
 };

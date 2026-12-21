@@ -69,6 +69,15 @@ export default {
       const link = this.current.getLinkWithRel('parent') || this.current.getLinkWithRel('root');
       return link ? toAbsolute(link.href, this.current.getAbsoluteUrl()) : null;
     },
+    // The parent chain adds the crumbs between the root and the page. A page
+    // whose parent is the root has none, so it needs no chain.
+    needsParentChain() {
+      if (!this.current || !this.parentUrl) {
+        return false;
+      }
+      const rootUrl = this.root?.getAbsoluteUrl?.();
+      return rootUrl !== this.parentUrl && rootUrl !== this.current.getAbsoluteUrl?.();
+    },
     crumbs() {
       if (this.isRegistry) {
         return [];
@@ -103,8 +112,18 @@ export default {
     current: {
       immediate: true,
       handler(stac, old) {
-        if (stac && stac !== old && this.parentUrl) {
-          this.$store.dispatch('loadParents').catch(error => console.error(error));
+        if (!stac || stac === old || !this.needsParentChain) {
+          return;
+        }
+        // Each parent URL comes from the document before it, so the chain is
+        // serial. The first paint shows the root alone, and the chain runs
+        // once the page is idle, behind the children and the thumbnails.
+        const load = () => this.$store.dispatch('loadParents').catch(error => console.error(error));
+        if (typeof requestIdleCallback === 'function') {
+          requestIdleCallback(load, { timeout: 2000 });
+        }
+        else {
+          setTimeout(load, 300);
         }
       }
     }

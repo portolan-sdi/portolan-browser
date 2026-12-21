@@ -10,7 +10,8 @@
   --pb-ink: #{$body-color};
   --pb-ink-2: #{$body-secondary-color};
   --pb-ink-3: #{$body-tertiary-color};
-  --pb-line: rgba(27, 26, 23, 0.1);
+  // $border-color in variables.scss is the one source of the hairline color.
+  --pb-line: #{$border-color};
   --pb-line-2: rgba(27, 26, 23, 0.17);
   --pb-fill: rgba(27, 26, 23, 0.05);
   --pb-fill-2: rgba(27, 26, 23, 0.085);
@@ -23,6 +24,8 @@
   --pb-shadow-1: 0 1px 2px rgba(27, 26, 23, 0.06);
   --pb-shadow-2: 0 10px 30px -12px rgba(27, 26, 23, 0.28), 0 1px 2px rgba(27, 26, 23, 0.06);
   --pb-ease: cubic-bezier(0.3, 0.7, 0.2, 1);
+  // The focus ring every focusable control shares.
+  --pb-focus-ring: 0 0 0 1px var(--pb-line-2), 0 0 0 4px var(--pb-accent-soft);
   --pb-bar-height: 52px;
   --pb-mono: #{$font-family-monospace};
 
@@ -164,7 +167,7 @@ body {
 
     &:focus {
       border-color: var(--pb-line-2);
-      box-shadow: 0 0 0 4px var(--pb-accent-soft);
+      box-shadow: var(--pb-focus-ring);
     }
   }
 
@@ -202,7 +205,7 @@ body {
     --bs-accordion-border-color: var(--pb-line);
     --bs-accordion-active-bg: var(--pb-accent-soft);
     --bs-accordion-active-color: var(--pb-ink);
-    --bs-accordion-btn-focus-box-shadow: 0 0 0 4px var(--pb-accent-soft);
+    --bs-accordion-btn-focus-box-shadow: var(--pb-focus-ring);
   }
 
   .list-group {

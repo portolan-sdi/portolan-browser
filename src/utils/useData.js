@@ -2,6 +2,7 @@
 // query and a few lines of Python. Only the formats a snippet can read get one.
 
 import { isParquetAsset } from './parquetShared.js';
+import { safeHref } from './safeHref.js';
 import { isCogAsset } from './mapAssets.js';
 import { isZarrAsset } from './zarrSource.js';
 
@@ -33,7 +34,14 @@ export function useDataSnippets(asset, stac = null) {
   if (typeof href !== 'string' || href.length === 0) {
     return [];
   }
-  const snippets = [{ id: 'url', language: 'text', code: href }];
+  const snippets = [];
+  // The URL snippet is copied into a terminal or shell as-is, so it is held to
+  // a plain http(s) URL with no whitespace or control characters: a href with
+  // an embedded newline would paste a second command.
+  // eslint-disable-next-line no-control-regex
+  if (safeHref(href) && !/[\s\u0000-\u001f\u007f]/.test(href)) {
+    snippets.push({ id: 'url', language: 'text', code: href });
+  }
   if (isParquetAsset(asset)) {
     const geo = isGeoParquet(asset, stac);
     const sql = [

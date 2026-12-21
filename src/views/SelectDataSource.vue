@@ -53,38 +53,38 @@
             </tr>
           </thead>
           <tbody>
-            <tr v-for="catalog in pagedCatalogs" :key="catalog.id" class="registry-row">
+            <tr v-for="row in rows" :key="row.catalog.id" class="registry-row">
               <td>
                 <div class="cell">
                   <!-- The logo is decorative: the name it stands for is right beside it,
                        so alt text here would only make a screen reader say it twice. -->
-                  <span v-if="catalog.logo && !failedLogos.has(catalog.id)" class="logo">
+                  <span v-if="row.catalog.logo && !failedLogos.has(row.catalog.id)" class="logo">
                     <img
-                      :src="catalog.logo.href" alt="" loading="lazy" referrerpolicy="no-referrer"
-                      @error="markFailed(catalog.id)"
+                      :src="row.catalog.logo.href" alt="" loading="lazy" referrerpolicy="no-referrer"
+                      @error="markFailed(row.catalog.id)"
                     >
                   </span>
-                  <span v-else class="logo none" aria-hidden="true">{{ initial(catalog) }}</span>
+                  <span v-else class="logo none" aria-hidden="true">{{ row.initial }}</span>
                   <span class="txt">
-                    <router-link :to="toBrowserPath(catalog.url)" class="catalog-name">
-                      <strong>{{ nameOf(catalog).name }}</strong>
-                      <span v-if="nameOf(catalog).rest" class="sub"> {{ nameOf(catalog).rest }}</span>
+                    <router-link :to="toBrowserPath(row.catalog.url)" class="catalog-name">
+                      <strong>{{ row.name }}</strong>
+                      <span v-if="row.rest" class="sub"> {{ row.rest }}</span>
                     </router-link>
-                    <span v-if="catalog.isApi" class="kind"> {{ $t('index.api') }}</span>
-                    <span v-if="byLine(catalog)" class="by">{{ byLine(catalog) }}</span>
+                    <span v-if="row.catalog.isApi" class="kind"> {{ $t('index.api') }}</span>
+                    <span v-if="row.byLine" class="by">{{ row.byLine }}</span>
                   </span>
                 </div>
               </td>
-              <td>{{ formatCount(catalog.collectionCount) }}</td>
+              <td>{{ row.collections }}</td>
               <td class="strong">
-                {{ formatCount(catalog.featureCount) }}<span
-                  v-if="catalog.countsPartial && catalog.featureCount" class="partial"
+                {{ row.features }}<span
+                  v-if="row.catalog.countsPartial && row.catalog.featureCount" class="partial"
                   :title="$t('index.countsPartialTitle')"
                 >+<span class="visually-hidden"> {{ $t('index.countsPartialTitle') }}</span></span>
               </td>
-              <td>{{ formatSize(catalog.totalSizeBytes) }}</td>
+              <td>{{ row.size }}</td>
               <td class="fav-col">
-                <FavoriteToggle :source="{ href: catalog.url, title: catalog.title, type: 'Catalog' }" />
+                <FavoriteToggle :source="{ href: row.catalog.url, title: row.catalog.title, type: 'Catalog' }" />
               </td>
             </tr>
           </tbody>
@@ -110,11 +110,18 @@ import Pager from '../components/layout/Pager.vue';
 import { barTitle, watchLargeTitle } from '../utils/barTitle';
 import Utils from '../utils';
 import { catalogKey, splitTitle } from '../utils/registry';
-import { formatBytes } from '../utils/format';
+import { formatBytes, formatCount } from '../utils/format';
+import { byLineParts, byLineText, formatDay } from '../utils/providers';
 
 // Text that starts with a scheme, or a path to a JSON file, is an address to
 // load. Everything else filters the list.
 const URL_LIKE = /^(?:[a-z][a-z0-9+.-]*:\/\/|www\.)|\.json(?:[?#].*)?$/i;
+
+// `www.` passes URL_LIKE but names no scheme, which the URL constructor
+// requires, so the address loads over https.
+function toLoadableUrl(value) {
+  return /^www\./i.test(value) ? `https://${value}` : value;
+}
 
 const NUMERIC = ['collectionCount', 'featureCount', 'totalSizeBytes'];
 
@@ -161,11 +168,28 @@ export default defineComponent({
       const start = (this.page - 1) * this.pageSize;
       return this.shownCatalogs.slice(start, start + this.pageSize);
     },
+    // The shown page, with everything a row says computed once per entry.
+    rows() {
+      return this.pagedCatalogs.map(catalog => {
+        const { name, rest } = splitTitle(catalog.title);
+        const initial = (name || catalog.id || '?').trim().charAt(0).toLocaleUpperCase(this.uiLanguage);
+        return {
+          catalog,
+          name,
+          rest,
+          initial,
+          byLine: this.byLine(catalog),
+          collections: formatCount(catalog.collectionCount, this.uiLanguage),
+          features: formatCount(catalog.featureCount, this.uiLanguage),
+          size: formatBytes(catalog.totalSizeBytes, this.uiLanguage)
+        };
+      });
+    },
     favoriteKeys() {
       return new Set(this.favorites.map(fav => catalogKey(fav.href)).filter(Boolean));
     },
     favoriteCatalogs() {
-      return this.catalogs.filter(catalog => this.favoriteKeys.has(catalogKey(catalog.url)));
+      return this.catalogs.filter(catalog => this.favoriteKeys.has(catalog.key));
     },
     looksLikeUrl() {
       return URL_LIKE.test(this.query.trim());
@@ -188,7 +212,7 @@ export default defineComponent({
         return null;
       }
       try {
-        let url = new URL(value);
+        let url = new URL(toLoadableUrl(value));
         if (!url.protocol) {
           return this.$t('index.urlMissingProtocol');
         }
@@ -204,10 +228,8 @@ export default defineComponent({
       return this.submitted && this.looksLikeUrl && Boolean(this.error);
     },
     generatedLabel() {
-      if (!this.generated) {
-        return '';
-      }
-      return new Date(this.generated).toLocaleDateString(this.uiLanguage, { day: 'numeric', month: 'short', year: 'numeric' });
+      // The same day formatter as the panel, with its UTC pin.
+      return formatDay(this.generated, this.uiLanguage) || '';
     }
   },
   watch: {
@@ -244,41 +266,15 @@ export default defineComponent({
     this.stopLargeTitle?.();
   },
   methods: {
-    nameOf(catalog) {
-      return splitTitle(catalog.title);
-    },
-    initial(catalog) {
-      const name = this.nameOf(catalog).name || catalog.id || '?';
-      return name.trim().charAt(0).toLocaleUpperCase(this.uiLanguage);
-    },
     markFailed(id) {
       // A new Set so the view re-renders.
       this.failedLogos = new Set(this.failedLogos).add(id);
     },
     // The registry stores no prose about a catalog, so say who makes it and
-    // who hosts it. Official catalogs say so. Mirrors say nothing, because
-    // most catalogs are mirrors.
+    // who hosts it, with the same phrasing as the panel. Mirrors say nothing,
+    // because most catalogs are mirrors.
     byLine(catalog) {
-      const producer = catalog.producers[0]?.name;
-      const others = Math.max(catalog.producers.length - 1, 0);
-      const host = catalog.host?.name;
-      if (catalog.kind === 'official' && producer) {
-        return this.$t('index.byLine.official', { producer });
-      }
-      let who = producer;
-      if (producer && others > 0) {
-        who = this.$t('index.byLine.andMore', { producer, count: others }, others);
-      }
-      if (who && host && host !== producer) {
-        return this.$t('index.byLine.hosted', { producer: who, host });
-      }
-      return who || '';
-    },
-    formatCount(value) {
-      return Number.isInteger(value) ? value.toLocaleString(this.uiLanguage) : '';
-    },
-    formatSize(value) {
-      return formatBytes(value, this.uiLanguage);
+      return byLineText(this.$t, byLineParts([], catalog));
     },
     sortBy(key) {
       if (this.sort.key === key) {
@@ -324,7 +320,7 @@ export default defineComponent({
       if (this.looksLikeUrl) {
         this.submitted = true;
         if (!this.error) {
-          this.$router.push(this.toBrowserPath(value));
+          this.$router.push(this.toBrowserPath(toLoadableUrl(value)));
         }
         return;
       }
@@ -381,7 +377,7 @@ export default defineComponent({
     transition: box-shadow 0.15s;
 
     &:focus-within {
-      box-shadow: 0 0 0 4px var(--pb-accent-soft), var(--pb-shadow-1);
+      box-shadow: var(--pb-focus-ring), var(--pb-shadow-1);
     }
 
     &.invalid {

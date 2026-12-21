@@ -20,18 +20,8 @@ import { STAC } from 'stac-js';
 import AuthImage from '../AuthImage.vue';
 import CardMixin from '../CardMixin';
 import StacLink from '../StacLink.vue';
-import Utils from '../../utils';
-import { formatCount } from '../../utils/format';
-
-// The first sentence of a description, without Markdown.
-export function firstSentence(text) {
-  const plain = Utils.summarizeMd(text);
-  if (!plain) {
-    return '';
-  }
-  const match = /^(.+?[.!?])(\s|$)/u.exec(plain);
-  return (match ? match[1] : plain).trim();
-}
+import { firstSentence, formatCount } from '../../utils/format';
+import { featureCount } from '../../utils/stacInfo';
 
 // One child of a catalog: a small thumbnail, the name, the first sentence of
 // its description and its feature count.
@@ -60,8 +50,8 @@ export default {
       if (!(this.data instanceof STAC)) {
         return '';
       }
-      const count = this.data.getMetadata('table:row_count') ?? this.data.getMetadata('geoparquet:feature_count');
-      return typeof count === 'number' ? formatCount(count, this.uiLanguage) : '';
+      const count = featureCount(this.data);
+      return count === null ? '' : formatCount(count, this.uiLanguage);
     }
   },
   methods: {

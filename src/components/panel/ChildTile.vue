@@ -20,8 +20,8 @@ import CardMixin from '../CardMixin';
 import StacLink from '../StacLink.vue';
 import Utils from '../../utils';
 import { getDisplayTitle } from '../../models/stac';
-import { formatCount } from '../../utils/format';
-import { firstSentence } from './CatalogRow.vue';
+import { firstSentence, formatCount } from '../../utils/format';
+import { featureCount } from '../../utils/stacInfo';
 
 // A child without a thumbnail of its own shows the first thumbnail found this
 // many levels down. The search follows the first child of each level only, so
@@ -127,31 +127,50 @@ export default {
       if (!(this.data instanceof STAC)) {
         return '';
       }
-      const count = this.data.getMetadata('table:row_count') ?? this.data.getMetadata('geoparquet:feature_count');
-      return typeof count === 'number'
-        ? this.$t('panel.tile.features', { count: formatCount(count, this.uiLanguage) }, count)
-        : '';
+      const count = featureCount(this.data);
+      return count === null
+        ? ''
+        : this.$t('panel.tile.features', { count: formatCount(count, this.uiLanguage) }, count);
     }
   },
   watch: {
     'inherited.pending': {
       handler(urls) {
-        const queued = this.$store.state.queue || [];
         for (const url of urls) {
-          if (!queued.includes(url)) {
-            this.$store.commit('queue', url);
+          if (this.attempted.has(url)) {
+            continue;
           }
+          this.attempted.add(url);
+          this.$store.commit('queue', url);
         }
       }
     }
   },
+  created() {
+    // The documents this tile has asked for. The queue drops a URL as soon as
+    // it loads it, so the watcher needs its own record to keep from asking
+    // again on every recompute. It drives no rendering, so it stays off `data`.
+    this.attempted = new Set();
+  },
   methods: {
     load(visible) {
-      this.visible = visible || this.visible;
-      if (this.catalog instanceof STAC) {
+      this.visible = visible;
+      const url = this.catalog instanceof STAC ? null : this.catalog.getAbsoluteUrl();
+      if (visible) {
+        if (url) {
+          this.$store.commit('queue', url);
+        }
         return;
       }
-      this.$store.commit(visible ? 'queue' : 'unqueue', this.catalog.getAbsoluteUrl());
+      // Off screen the tile shows nothing, so it stops the search and drops
+      // what it has asked for and not received.
+      if (url) {
+        this.$store.commit('unqueue', url);
+      }
+      for (const pending of this.attempted) {
+        this.$store.commit('unqueue', pending);
+      }
+      this.attempted.clear();
     }
   }
 };
