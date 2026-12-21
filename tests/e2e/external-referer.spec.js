@@ -46,6 +46,14 @@ async function createServers(worker, instances) {
 // The Back link sits at the start of the bar.
 const backButton = page => page.locator('header.app-bar').getByRole('link', { name: /^back$/i });
 
+// The referer carries the originating page's whole state, so panel state
+// such as `.tab` rides along. Compare its path and the parameters under
+// test instead of the exact string.
+const referer = (url) => {
+  const value = route(url).searchParams.get('.referer');
+  return value === null ? null : new URL(value, 'http://route.invalid');
+};
+
 test.describe('Referer handling and Back button', () => {
   test('attaches the referer when navigating to external content and returns via the Back button', async ({ page, worker }) => {
     const instances = createInstances();
@@ -59,7 +67,9 @@ test.describe('Referer handling and Back button', () => {
 
     await openChildrenTab(page);
     await page.getByRole('link', { name: /External Collection A/ }).click();
-    await expect(page).toHaveURL(url => route(url).pathname === EXTERNAL_A_PATH && route(url).searchParams.get('.referer') === `${PRODUCT_PATH}?example=1`);
+    await expect(page).toHaveURL(url => route(url).pathname === EXTERNAL_A_PATH
+      && referer(url)?.pathname === PRODUCT_PATH
+      && referer(url)?.searchParams.get('example') === '1');
     await expect(page.getByRole('heading', { name: /External Collection A/ })).toBeVisible();
 
     await backButton(page).click();
@@ -81,7 +91,8 @@ test.describe('Referer handling and Back button', () => {
 
     await openChildrenTab(page);
     await page.getByRole('link', { name: /External Collection B/ }).click();
-    await expect(page).toHaveURL(url => route(url).pathname === EXTERNAL_B_PATH && route(url).searchParams.get('.referer') === PRODUCT_PATH);
+    await expect(page).toHaveURL(url => route(url).pathname === EXTERNAL_B_PATH
+      && referer(url)?.pathname === PRODUCT_PATH);
 
     await backButton(page).click();
     await expect(page).toHaveURL(url => route(url).pathname === PRODUCT_PATH);
