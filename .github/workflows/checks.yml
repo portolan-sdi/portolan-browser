@@ -50,4 +50,10 @@ jobs:
         run: shellcheck tests/docker/*.sh tests/integration/*.sh docker/docker-entrypoint.sh
       - name: Run unit tests
         if: ${{ !cancelled() && steps.install.outcome == 'success' }}
+        # Node 25 turns the experimental Web Storage globals on by default.
+        # That defines localStorage as undefined, so vitest keeps happy-dom's
+        # storage out of the test globals and specs that call localStorage
+        # fail. Turn the flag off until vitest copies the storage over it.
+        env:
+          NODE_OPTIONS: --no-experimental-webstorage
         run: pnpm run test:unit

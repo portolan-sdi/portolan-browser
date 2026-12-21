@@ -4,9 +4,10 @@ on:
   push:
     branches:
       - main
+  # No branch filter on pull_request: GitHub applies the filter to the
+  # target branch, so a filter leaves pull requests into a stacked or
+  # release branch untested. See portolan-ops norms/ci.md.
   pull_request:
-    branches:
-      - main
   workflow_dispatch:
 
 permissions:

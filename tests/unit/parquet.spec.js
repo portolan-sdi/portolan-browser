@@ -258,14 +258,23 @@ describe('native GEOMETRY logical type', () => {
       if (url !== FIXTURE_URL) {
         return new Response(null, { status: 404 })
       }
-      const headers = { 'Content-Length': String(fixture.byteLength) }
+      const total = fixture.byteLength
       if (init.method === 'HEAD') {
-        return new Response(null, { status: 200, headers })
+        return new Response(null, { status: 200, headers: { 'Content-Length': String(total) } })
       }
-      // Status 200 for a ranged GET tells hyparquet the server ignores Range,
-      // so it buffers the whole (tiny) file and slices it itself.
-      const body = fixture.buffer.slice(fixture.byteOffset, fixture.byteOffset + fixture.byteLength)
-      return new Response(body, { status: 200, headers })
+      // A real ranged answer: the transport refuses a 200 to a ranged GET,
+      // because that is a host which ignored Range and sent the whole file.
+      const range = /bytes=(\d+)-(\d*)/.exec(new Headers(init.headers).get('Range') || '')
+      const start = Number(range[1])
+      const end = range[2] === '' ? total - 1 : Number(range[2])
+      const body = fixture.buffer.slice(fixture.byteOffset + start, fixture.byteOffset + end + 1)
+      return new Response(body, {
+        status: 206,
+        headers: {
+          'Content-Length': String(end - start + 1),
+          'Content-Range': `bytes ${start}-${end}/${total}`,
+        },
+      })
     })
   })
 

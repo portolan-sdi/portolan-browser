@@ -42,6 +42,8 @@ export default {
   displayPreviewsForChildren: true,
   displayOverviewsForChildren: false,
   maxDisplayPixels: null,
+  maxTableRows: 1000,
+  maxMapFeatures: 10000,
   buildTileUrlTemplate: null,
   tileServerUrl: "https://tiles.portolan-sdi.org",
   tileServerFallbackToPmtiles: true,

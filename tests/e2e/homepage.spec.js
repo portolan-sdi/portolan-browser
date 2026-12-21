@@ -254,9 +254,10 @@ test.describe('STAC Browser Data Source Selection', () => {
     await page.getByRole('button', { name: 'More' }).click();
     await page.getByRole('menuitem', { name: /language/i }).click();
     await page.locator('.more-menu-list .lang-item').filter({ hasText: /español/i }).click();
-    await expect(page.getByRole('heading', { level: 1, name: 'Catálogos' })).toBeVisible();
+    // The page heading is `index.title`, translated; it is not literally "Catalogs".
+    await expect(page.getByRole('heading', { level: 1, name: 'Buscar en el registro de Portolan' })).toBeVisible();
     // navigate away and back
     await page.goto(HOME_PATH);
-    await expect(page.getByRole('heading', { level: 1, name: 'Catálogos' })).toBeVisible();
+    await expect(page.getByRole('heading', { level: 1, name: 'Buscar en el registro de Portolan' })).toBeVisible();
   });
 });

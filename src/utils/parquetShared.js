@@ -3,21 +3,38 @@
 // StacMapLayer can import it statically without pulling hyparquet into the
 // map bundle (hyparquet lives behind utils/parquet.js, which is lazy-loaded
 // via StacMapLayer._loadParquetDeps).
+//
+// The row caps below are read from the deployment's configuration. They are
+// read once, at import: a cap decides how much of a file the browser will ever
+// read, which is a property of the deployment, not something a reader changes
+// while a preview is open.
+
+import CONFIG from '../merged-config.js';
 
 export const PARQUET_MEDIA_TYPES = [
   'application/vnd.apache.parquet',
   'application/x-parquet',
 ];
 
+// A deployment's own cap, when it set one. Anything that is not a positive
+// whole number is ignored in favour of the default, because a cap of 0, -1 or
+// "lots" would otherwise read as "show nothing".
+function configuredCap(value, fallback) {
+  const number = Number(value);
+  return Number.isInteger(number) && number > 0 ? number : fallback;
+}
+
 // Row cap for the table preview in ParquetViewer: ten pages of the table.
 // The table reads every column, so on a wide file each row costs far more
 // than on the map, which reads only the geometry and the styled fields.
-export const MAX_ROWS = 1000;
+// Configurable as `maxTableRows` (see docs/options.md).
+export const MAX_ROWS = configuredCap(CONFIG.maxTableRows, 1000);
 
 // Feature-count cap for rendering a GeoParquet directly on the map. Beyond
 // this the whole-file download and main-thread decode get expensive; MapLibre
 // handles the rendering itself fine (geojson-vt tiles client-side).
-export const MAX_MAP_FEATURES = 10000;
+// Configurable as `maxMapFeatures` (see docs/options.md).
+export const MAX_MAP_FEATURES = configuredCap(CONFIG.maxMapFeatures, 10000);
 
 // Byte cap for rendering GeoParquet directly: files this large are too
 // expensive to download and decode on the main thread even if their row
@@ -59,6 +76,34 @@ export const VECTOR_NOTICE_CRS_SRID = 'crsSrid';
 // Earth can hold them. The notice carries `crs`. This is not a defect in the
 // table, so the message says what the reader can still do with it.
 export const VECTOR_NOTICE_CRS_NONE = 'crsNone';
+
+// Codes on a rejection from the bounded transport (utils/parquetTransport.js).
+// They live here, not there, because telling a budget from a network error must
+// not cost a consumer the reader: StacMapLayer imports this module statically
+// and hyparquet only behind a lazy import.
+/** A ranged GET was answered with 200: the host ignored `Range`. */
+export const PARQUET_RANGE_IGNORED = 'rangeIgnored';
+/** A ranged response did not cover the range that was asked for. */
+export const PARQUET_RANGE_MISMATCH = 'rangeMismatch';
+/** The metadata footer is larger than the footer budget. */
+export const PARQUET_FOOTER_TOO_LARGE = 'footerTooLarge';
+/** The trailer declares a footer length the file cannot hold. */
+export const PARQUET_FOOTER_INVALID = 'footerInvalid';
+/** A read would have passed its byte budget. */
+export const PARQUET_BYTE_BUDGET = 'byteBudget';
+
+/**
+ * An error a caller can act on: `code` is one of the constants above, and the
+ * remaining fields carry the numbers a message needs (`bytes`, `maxBytes`).
+ */
+export class ParquetTransportError extends Error {
+  constructor(code, message, details = {}) {
+    super(message);
+    this.name = 'ParquetTransportError';
+    this.code = code;
+    Object.assign(this, details);
+  }
+}
 
 // Error code on a rejection that says the files a pattern names cannot be
 // reached from the browser: an href whose wildcard no item expands, or a
