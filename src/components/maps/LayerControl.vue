@@ -89,6 +89,13 @@ export default {
       type: Boolean,
       default: false,
     },
+    // Counts the changes the layer has made to its layer set. The layer itself
+    // is markRaw, so a watcher cannot see inside it: embedded, where no popover
+    // reopens to refresh the list, this is what says the list is stale.
+    layerRevision: {
+      type: Number,
+      default: 0,
+    },
   },
   emits: ['switch-basemap', 'zoom-to-layer'],
   data() {
@@ -112,6 +119,11 @@ export default {
   },
   watch: {
     stacLayer() {
+      if (this.embedded) {
+        this.update();
+      }
+    },
+    layerRevision() {
       if (this.embedded) {
         this.update();
       }

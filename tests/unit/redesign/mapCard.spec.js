@@ -65,6 +65,18 @@ describe('LayerControl embedded', () => {
     expect(wrapper.vm.overlayLayers.map(l => l.title)).toEqual(['Tiles'])
   })
 
+  it('re-reads the layers when the layer reports a change', async () => {
+    // The layer is markRaw in MapView, so a change inside it reaches the list
+    // only through the revision counter.
+    const overlays = []
+    const layer = { ...stacLayer, getAssetOverlays: () => overlays }
+    const wrapper = mount(LayerControl, { props: { embedded: true, stacLayer: layer, layerRevision: 0 }, global })
+    expect(wrapper.vm.overlayLayers).toEqual([])
+    overlays.push({ id: 'a', title: 'Tiles', visible: true, asset: {} })
+    await wrapper.setProps({ layerRevision: 1 })
+    expect(wrapper.vm.overlayLayers.map(l => l.title)).toEqual(['Tiles'])
+  })
+
   it('keeps the button when it is not embedded', () => {
     const wrapper = mount(LayerControl, { props: { stacLayer }, global })
     expect(wrapper.find('button.layer-btn').exists()).toBe(true)

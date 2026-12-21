@@ -119,7 +119,6 @@ export default {
 }
 
 .style-select {
-  position: relative;
   flex: 1 1 auto;
   display: flex;
   align-items: center;
@@ -133,26 +132,29 @@ export default {
     field-sizing: content;
     max-width: 100%;
     min-width: 0;
-    padding: 3px 22px 3px 6px;
+    padding: 3px 20px 3px 6px;
     border: 0;
     border-radius: 6px;
     background: transparent;
+    font-family: inherit;
     font-size: 0.75rem;
     font-weight: 600;
     color: var(--pb-ink);
     text-overflow: ellipsis;
     cursor: pointer;
+    transition: background-color 0.15s var(--pb-ease);
 
     &:hover {
       background: var(--pb-fill);
     }
   }
 
+  // Sits inside the select's right padding, right after the text.
   svg {
-    position: absolute;
-    right: 5px;
-    width: 11px;
-    height: 11px;
+    flex: none;
+    margin-left: -16px;
+    width: 10px;
+    height: 10px;
     color: var(--pb-ink-3);
     pointer-events: none;
   }

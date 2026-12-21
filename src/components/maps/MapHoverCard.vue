@@ -9,6 +9,7 @@
 // A small card that follows the pointer and lists the first attributes of the
 // data feature under it. It reads the rendered features, so it works for
 // vector tiles and for GeoParquet drawn as GeoJSON alike.
+import { mapState } from 'vuex';
 import { summarizeFeature } from '../../utils/hoverFeature';
 
 export default {
@@ -24,6 +25,7 @@ export default {
     };
   },
   computed: {
+    ...mapState(['uiLanguage']),
     position() {
       return { left: `${this.point.x}px`, top: `${this.point.y}px` };
     }
@@ -35,10 +37,16 @@ export default {
         if (old) {
           old.off('mousemove', this.onMove);
           old.off('mouseout', this.clear);
+          old.off('movestart', this.onMoveStart);
+          old.off('moveend', this.onMoveEnd);
         }
         if (map) {
           map.on('mousemove', this.onMove);
           map.on('mouseout', this.clear);
+          // A drag slides every feature under a standing pointer, which the
+          // card would otherwise flick through. It comes back on moveend.
+          map.on('movestart', this.onMoveStart);
+          map.on('moveend', this.onMoveEnd);
         }
       }
     }
@@ -47,14 +55,27 @@ export default {
     if (this.map) {
       this.map.off('mousemove', this.onMove);
       this.map.off('mouseout', this.clear);
+      this.map.off('movestart', this.onMoveStart);
+      this.map.off('moveend', this.onMoveEnd);
     }
     cancelAnimationFrame(this.frame);
   },
   methods: {
     clear() {
       this.feature = null;
+      this.hitKey = null;
+    },
+    onMoveStart() {
+      this.moving = true;
+      this.clear();
+    },
+    onMoveEnd() {
+      this.moving = false;
     },
     onMove(event) {
+      if (this.moving) {
+        return;
+      }
       // One query per frame at most, however fast the pointer moves.
       this.pending = event;
       if (this.frame) {
@@ -67,12 +88,12 @@ export default {
     },
     update(event) {
       if (!event || !this.map || !this.stacLayer?.getDataLayerIds) {
-        this.feature = null;
+        this.clear();
         return;
       }
       const layers = this.stacLayer.getDataLayerIds();
       if (layers.length === 0) {
-        this.feature = null;
+        this.clear();
         return;
       }
       let hit;
@@ -81,8 +102,19 @@ export default {
       } catch {
         hit = null;
       }
-      this.feature = hit ? summarizeFeature(hit.properties) : null;
       this.point = { x: event.point.x, y: event.point.y };
+      // The same feature under the pointer keeps the card it already has: a
+      // fresh summary object per frame patches the DOM sixty times a second
+      // for no change on screen.
+      // Only a feature that carries an id can be recognised again. Without one
+      // the card is rebuilt, because every feature of the layer would share a
+      // key and the card would stick on the first of them.
+      const key = hit && hit.id !== undefined && hit.id !== null ? `${hit.layer?.id}\n${hit.id}` : null;
+      if (key && this.feature && key === this.hitKey) {
+        return;
+      }
+      this.hitKey = key;
+      this.feature = hit ? summarizeFeature(hit.properties, this.uiLanguage) : null;
     }
   }
 };

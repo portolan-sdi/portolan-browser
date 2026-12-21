@@ -4,6 +4,7 @@
       <LayerControl
         v-if="!externalStyleControl"
         :map="map" :basemaps="basemaps" :activeBasemapIndex="activeBasemapIndex" :stacLayer="stacLayer"
+        :layerRevision="layerRevision"
         @switch-basemap="switchBasemap" @zoom-to-layer="zoomToLayer"
       />
       <StylePicker
@@ -24,6 +25,7 @@
           <LayerControl
             embedded
             :map="map" :basemaps="basemaps" :activeBasemapIndex="activeBasemapIndex" :stacLayer="stacLayer"
+            :layerRevision="layerRevision"
             @switch-basemap="switchBasemap" @zoom-to-layer="zoomToLayer"
           />
         </template>
@@ -154,6 +156,10 @@ export default {
       // over a selection the user made while the assets were still loading.
       styleApplied: false,
       vectorNotice: null,
+      // Vue holds the layer with markRaw, so a change inside it is invisible to
+      // a watcher. The layer reports each change to its layer set here, and the
+      // layer list reads this instead. See StacMapLayer.revision.
+      layerRevision: 0,
     };
   },
   computed: {
@@ -410,7 +416,13 @@ export default {
         onMosaic: () => {
           this.$emit('mosaic', true);
         },
+        onLayersChanged: () => {
+          this.layerRevision++;
+        },
       }));
+      // Captured once: an asset load takes a while, and the component can be
+      // unmounted, or moved to another STAC entity, before it returns.
+      const layer = this.stacLayer;
 
       this.stacLayer.setStac(this.stac);
 
@@ -440,13 +452,21 @@ export default {
       // tile- or COG-backed collection never pays for a style fetch it will
       // not consult, and a slow style host delays styling, never data.
       this.stacLayer.expectStyleFields();
-      const stylesReady = this.loadStyles();
+      // The catch keeps a style failure from rejecting out of here before the
+      // await below reaches this promise. loadStyles reports its own failures.
+      const stylesReady = this.loadStyles().catch(err => {
+        console.warn('Failed to load styles:', err);
+      });
 
       if (this.assets && this.assets.length > 0) {
         await this.stacLayer.setAssets(this.assets);
       } else {
         await this.stacLayer.autoLoadVisualAssets(this.stac);
       }
+
+      // The layer below is gone, or belongs to another entity: nothing that
+      // follows may write to this map.
+      if (layer !== this.stacLayer) {return;}
 
       // isEmpty() reads asset-backed state (_cogList, _overlayLayerIds), so
       // it must wait for the load above.
@@ -460,6 +480,7 @@ export default {
       }
 
       await stylesReady;
+      if (layer !== this.stacLayer) {return;}
       // The picker is live for the whole asset load, so by now the user may
       // already have chosen a style. Auto-applying the default here regardless
       // would snap their selection back and repaint the map — apply it only if
