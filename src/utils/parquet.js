@@ -17,8 +17,9 @@ import {
 } from './parquetShared.js';
 import { collect, executeSql } from 'squirreling';
 import {
-  completeConditions, conditionColumns, conditionsKey, conditionsToSql, orderByToSql,
+  completeConditions, conditionColumns, conditionsKey, conditionsToSql,
 } from './queryBuilder.js';
+import { ROW_INDEX, sortRowValues } from './rowSort.js';
 import {
   createPartitionPlaceholder,
   GLOB_UNRESOLVED,
@@ -43,6 +44,9 @@ export { createPartitionPlaceholder, GLOB_UNRESOLVED, isPartitionPlaceholder, re
 // Re-exported so callers (and tests) can reach the CRS layer through the
 // loader they already import.
 export { createDomainGuard, createLonLatTransform, reprojectGeometry };
+// Re-exported so a caller reaches the order of a read through the loader that
+// produced it. utils/rowSort.js documents the pass itself.
+export { sortRowValues };
 
 // How long the reprojection loop may hold the main thread before yielding.
 // One frame at 60 Hz: long enough that the yields cost little, short enough
@@ -522,9 +526,6 @@ function toStyleValue(value, { dateOnly = false, stringInts = false } = {}) {
   return undefined;
 }
 
-// The column that carries a row's position in the file through the query.
-const ROW_INDEX = '__portolan_row';
-
 // The compressed bytes of `column` in each row group, from the file footer.
 // A nested column has one chunk per leaf, and all of them count.
 function columnBytesByGroup(metadata, column) {
@@ -622,53 +623,6 @@ async function matchIndexesInGroup({ file, metadata, tested, query, groupStart, 
 // run here over the rows of one row group at a time.
 function conditionsQuery(conditions) {
   return `SELECT * FROM t WHERE (${conditionsToSql(conditions)})`;
-}
-
-// Whether a sort can run over a read: it names a column that read holds.
-// A sort on any other column — the geometry column, which the table preview
-// never reads, or a column the reader has since dropped — is no order at all.
-function sortApplies(sort, columns) {
-  return Boolean(sort?.column) && columns.includes(sort.column);
-}
-
-/**
- * The rows of a finished read, in the order `sort` asks for.
- *
- * One ORDER BY pass over the whole collected set, run after the read and never
- * inside a row group. A row group is a slice of the file, so an order
- * established within one would interleave the slices: the result would be each
- * group sorted in turn, which is not the file sorted. The order therefore
- * covers the rows that were loaded, and when the read stopped early — at
- * `limit`, or at the byte budget — those are not every row of the file, so the
- * result is the page in order and not the first page of the ordered file.
- *
- * `rows` are objects. `indexes`, when given, are the matching rows' positions
- * in the file, and they come back reordered alongside the rows, because the map
- * and "zoom to feature" look a row up in the file by that position. They ride
- * through the query under ROW_INDEX, the same carrier `matchIndexesInGroup`
- * uses, and are stripped from the rows that come back.
- *
- * The engine's ORDER BY is stable, puts nulls first and compares dates as
- * dates, so none of that is repeated here.
- */
-async function sortCollectedRows({ rows, indexes, columns, sort, signal }) {
-  if (!sortApplies(sort, columns)) {return { rows, indexes };}
-  const order = orderByToSql(sort);
-  const tagged = indexes
-    ? rows.map((row, i) => ({ ...row, [ROW_INDEX]: indexes[i] }))
-    : rows;
-  const sorted = await collect(executeSql({
-    tables: { t: tagged }, query: `SELECT * FROM t ORDER BY ${order}`, signal,
-  }));
-  if (!indexes) {return { rows: sorted, indexes };}
-  return {
-    rows: sorted.map((row) => {
-      const copy = { ...row };
-      delete copy[ROW_INDEX];
-      return copy;
-    }),
-    indexes: sorted.map(row => row[ROW_INDEX]),
-  };
 }
 
 /**
@@ -1341,8 +1295,59 @@ export async function readMirrorRowTotal(url, { signal } = {}) {
 }
 
 /**
- * Read the rows of the table preview, at most `limit` (MAX_ROWS) of them. With
- * `conditions`, only the rows that match, and `rowIndexes` gives the file
+ * The rows of a query, a batch at a time, in the shape the table preview reads.
+ *
+ * This is `createParquetCursor` with the preview's conventions on top: the
+ * geometry column is dropped (the table shows a zoom button in its place, and
+ * the map reads the geometry separately), and each row comes back as a value
+ * array in `columns` order rather than as an object, because that is what the
+ * table renders from.
+ *
+ * `ceiling` is the most rows the feed will ever hand out, over every batch —
+ * MAX_ROWS by default, which is what keeps an endless scroll from decoding a
+ * whole file. `batchSize` is how many one `next()` reads.
+ *
+ * The byte budget applies to a filtered read only. An unfiltered read takes the
+ * file's first rows, which is what the preview has always done whatever the
+ * file weighs, and charging it the compressed size of the row groups it spans
+ * would refuse previews that work today.
+ *
+ * @returns `{ columns, filtered, done, rowCount, next(size) }`. A batch is
+ *   `{ rows, indexes, more, done, overBytes, rowCount }`; `indexes` are the
+ *   rows' positions in the file on a filtered read and null otherwise.
+ */
+export function createRowFeed({
+  file, metadata, columnNames, geometryColumn = null, conditions = [], batchSize = MAX_ROWS,
+  ceiling = MAX_ROWS, maxBytes = MAX_MAP_PARQUET_BYTES, signal, bbox = null, bboxMapping = null,
+}) {
+  const columns = columnNames.filter(name => name !== geometryColumn);
+  const filtered = completeConditions(conditions).length > 0;
+  const cursor = createParquetCursor({
+    file, metadata, columns, conditions, batchSize, limit: ceiling,
+    maxBytes: filtered ? maxBytes : Infinity, signal, bbox, bboxMapping,
+  });
+  return {
+    columns,
+    filtered,
+    get done() {return cursor.done;},
+    get rowCount() {return cursor.rowCount;},
+    async next(size = batchSize) {
+      const batch = await cursor.next(size);
+      return {
+        rows: batch.rows.map(row => columns.map(name => row[name])),
+        indexes: filtered ? batch.indexes : null,
+        more: Boolean(batch.more),
+        done: Boolean(batch.done),
+        overBytes: batch.overBytes,
+        rowCount: batch.rowCount,
+      };
+    },
+  };
+}
+
+/**
+ * Read the first rows of the table preview, at most `limit` (MAX_ROWS) of them.
+ * With `conditions`, only the rows that match, and `rowIndexes` gives the file
  * position of each, so the preview can find the geometry of a row. `matchedAll`
  * is false when more rows match than the preview holds.
  *
@@ -1360,67 +1365,49 @@ export async function readMirrorRowTotal(url, { signal } = {}) {
  * rows the read collected — see `sortCollectedRows` for why that is not the
  * same as ordering the file. A `sort` on a column the read does not hold is
  * ignored.
+ *
+ * With `feed`, the result carries the `createRowFeed` the first batch came
+ * from, so a caller that scrolls for more rows continues the same read instead
+ * of starting a second one. `ceiling` then bounds that whole read; it defaults
+ * to `limit`, which is one batch and nothing more.
  */
 export async function loadParquetRows(file, metadata, columnNames, geometryColumn, {
   conditions = [], signal, limit = MAX_ROWS, maxBytes = MAX_MAP_PARQUET_BYTES, sort = null,
+  ceiling = null, feed = false, bbox = null, bboxMapping = null,
 } = {}) {
   const totalRows = Number(metadata.num_rows);
-  const columnsToRead = columnNames.filter(n => n !== geometryColumn);
-
-  if (completeConditions(conditions).length > 0) {
-    const result = await readMatchingRows({
-      file, metadata, columns: columnsToRead, conditions, limit, signal, maxBytes,
-    });
-    if (result.overBytes) {
-      throw new ParquetTransportError(
-        PARQUET_BYTE_BUDGET,
-        `The query would read ${result.overBytes} bytes, over the ${maxBytes} byte budget. `
-        + 'Query a smaller file, or filter on a narrower column.',
-        { bytes: result.overBytes, maxBytes },
-      );
-    }
-    const ordered = await sortCollectedRows({
-      rows: result.rows, indexes: result.indexes, columns: columnsToRead, sort, signal,
-    });
-    return {
-      rows: ordered.rows.map(row => columnsToRead.map(name => row[name])),
+  const rowFeed = createRowFeed({
+    file, metadata, columnNames, geometryColumn, conditions, batchSize: limit,
+    ceiling: ceiling ?? limit, maxBytes, signal, bbox, bboxMapping,
+  });
+  const batch = await rowFeed.next(limit);
+  if (batch.overBytes !== undefined) {
+    throw new ParquetTransportError(
+      PARQUET_BYTE_BUDGET,
+      `The query would read ${batch.overBytes} bytes, over the ${maxBytes} byte budget. `
+      + 'Query a smaller file, or filter on a narrower column.',
+      { bytes: batch.overBytes, maxBytes },
+    );
+  }
+  const ordered = await sortRowValues({
+    rows: batch.rows, indexes: batch.indexes, columns: rowFeed.columns, sort, signal,
+  });
+  const data = rowFeed.filtered
+    ? {
+      rows: ordered.rows,
       rowIndexes: ordered.indexes,
       loadedRows: ordered.rows.length,
       totalRows: ordered.rows.length,
-      matchedAll: !result.more,
-      columns: columnsToRead,
+      matchedAll: !batch.more,
+      columns: rowFeed.columns,
+    }
+    : {
+      rows: ordered.rows,
+      loadedRows: ordered.rows.length,
+      totalRows,
+      columns: rowFeed.columns,
     };
-  }
-
-  const rowEnd = Math.min(totalRows, limit);
-  let rows = await readParquet({
-    file,
-    metadata,
-    compressors,
-    columns: columnsToRead,
-    rowStart: 0,
-    rowEnd,
-  });
-  // The unfiltered read hands back a value array per row, which has no column
-  // names for an ORDER BY to name. The rows go through objects for the pass and
-  // come back as the value arrays the caller expects.
-  if (sortApplies(sort, columnsToRead)) {
-    const ordered = await sortCollectedRows({
-      rows: rows.map(values => Object.fromEntries(
-        columnsToRead.map((name, i) => [name, values[i]]),
-      )),
-      columns: columnsToRead,
-      sort,
-      signal,
-    });
-    rows = ordered.rows.map(row => columnsToRead.map(name => row[name]));
-  }
-  return {
-    rows,
-    loadedRows: rowEnd,
-    totalRows,
-    columns: columnsToRead,
-  };
+  return feed ? { ...data, feed: rowFeed } : data;
 }
 
 /**

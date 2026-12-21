@@ -1,6 +1,18 @@
 <template>
   <div class="parquet-table-wrapper">
-    <div ref="scrollContainer" class="parquet-scroll-container">
+    <!-- The pane scrolls, not the page: the table lives in a drawer whose
+         height the reader drags, and the footer under it holds the controls, so
+         neither may be pushed off the end by a list that keeps growing.
+         `tabindex` makes the pane keyboard-scrollable, which a plain overflow
+         box is not in every browser. -->
+    <div
+      ref="scrollContainer"
+      class="parquet-scroll-container"
+      tabindex="0"
+      role="region"
+      :aria-label="$t('parquet.rowsRegion')"
+      @scroll.passive="onScroll"
+    >
       <table class="table table-sm table-striped parquet-data-table">
         <thead>
           <tr>
@@ -22,9 +34,15 @@
           </tr>
         </thead>
         <tbody>
+          <!-- The rows outside the window are not in the DOM; the spacers hold
+               their height, so the scrollbar describes the whole list. -->
+          <tr v-if="windowRange.padTop > 0" class="parquet-spacer" aria-hidden="true">
+            <td :colspan="cellCount" :style="{ height: `${windowRange.padTop}px` }" />
+          </tr>
           <tr
-            v-for="row in visibleRows" :key="row._origIndex"
-            :class="{ 'parquet-row-selected': selectedIndex === row._origIndex }"
+            v-for="row in visibleRows" :key="row.index"
+            class="parquet-data-row"
+            :class="{ 'parquet-row-selected': selectedIndex === row.index }"
             @click="selectRow(row)"
           >
             <td v-if="geometryColumn" class="parquet-data-cell parquet-geom-col">
@@ -47,79 +65,66 @@
                 </svg>
               </button>
             </td>
-            <td v-for="col in displayColumns" :key="col" class="parquet-data-cell">
-              <a v-if="isUrl(row[col])" :href="row[col]" target="_blank" rel="noopener noreferrer">{{ formatCellValue(row[col]) }}</a>
-              <template v-else>{{ formatCellValue(row[col]) }}</template>
+            <td v-for="ci in displayIndexes" :key="ci" class="parquet-data-cell">
+              <a v-if="isUrl(row.values[ci])" :href="row.values[ci]" target="_blank" rel="noopener noreferrer">{{ formatCellValue(row.values[ci]) }}</a>
+              <template v-else>{{ formatCellValue(row.values[ci]) }}</template>
+            </td>
+          </tr>
+          <tr v-if="windowRange.padBottom > 0" class="parquet-spacer" aria-hidden="true">
+            <td :colspan="cellCount" :style="{ height: `${windowRange.padBottom}px` }" />
+          </tr>
+          <tr v-if="fetching" class="parquet-fetching" role="status" aria-live="polite">
+            <td :colspan="cellCount">
+              <span class="spinner-border spinner-border-sm text-primary" aria-hidden="true" />
+              <span class="ms-2">{{ $t('parquet.fetchingMore') }}</span>
             </td>
           </tr>
         </tbody>
       </table>
+      <!-- Outside the table, at the very end of what the pane scrolls over:
+           seeing it means the reader has reached the loaded rows. -->
+      <div v-if="hasMore" ref="sentinel" class="parquet-sentinel" aria-hidden="true" />
     </div>
-    <div v-if="pageCount > 1" class="parquet-pagination">
-      <button
-        type="button" class="btn btn-sm btn-outline-primary"
-        :disabled="currentPage === 0"
-        @click="goToPage(0)"
-      >
-        {{ $t('pagination.first') }}
-      </button>
-      <button
-        type="button" class="btn btn-sm btn-outline-primary"
-        :disabled="currentPage === 0"
-        @click="goToPage(currentPage - 1)"
-      >
-        {{ $t('pagination.previous') }}
-      </button>
-      <span class="parquet-page-info" role="status" aria-live="polite">
-        {{ $t('parquet.pageRows', { from: pageFrom.toLocaleString($i18n.locale), to: pageTo.toLocaleString($i18n.locale), total: indexedRows.length.toLocaleString($i18n.locale) }, indexedRows.length) }}
-      </span>
-      <button
-        type="button" class="btn btn-sm btn-outline-primary"
-        :disabled="currentPage >= pageCount - 1"
-        @click="goToPage(currentPage + 1)"
-      >
-        {{ $t('pagination.next') }}
-      </button>
-      <button
-        type="button" class="btn btn-sm btn-outline-primary"
-        :disabled="currentPage >= pageCount - 1"
-        @click="goToPage(pageCount - 1)"
-      >
-        {{ $t('pagination.last') }}
-      </button>
-    </div>
-    <div class="parquet-table-footer" role="status" aria-live="polite">
+    <div class="parquet-table-footer">
       <span v-if="counting" class="spinner-border spinner-border-sm text-primary parquet-counting" aria-hidden="true" />
-      <span class="parquet-row-count">{{ countText }}</span>
+      <span class="parquet-row-count" role="status" aria-live="polite">{{ countText }}</span>
       <!-- An order over a part of a table is not the order of the table. Say
            so where the count is, rather than let a sorted first page read as
            the first rows of the whole table. -->
       <span v-if="sortedWithinLoaded" class="parquet-sort-note" :title="$t('query.footer.sortedWithinLoadedHelp')">
         {{ $t('query.footer.sortedWithinLoaded') }}
       </span>
+      <span v-if="budgetNote" class="parquet-budget-note">{{ budgetNote }}</span>
+      <span class="grow" />
+      <ColumnPicker
+        v-if="pickerColumns.length > 0"
+        :columns="pickerColumns"
+        :hidden="hiddenList"
+        :customized="Boolean(storedColumns)"
+        @update:hidden="setHidden"
+        @reset="resetColumns"
+      />
     </div>
   </div>
 </template>
 
 <script>
-// The most rows to put in the DOM at once. The loader caps what it decodes
-// (MAX_ROWS), but rendering every loaded row at once is fatal on a wide
-// table: 10k rows × ~140 columns is over a million table cells, which freezes
-// the tab and grows the heap into the gigabytes long after the data itself (a
-// few hundred MB) decoded fine. The pager walks every row the query loaded —
-// only the rendering is windowed.
-export const PAGE_SIZE = 100;
+import BrowserStorage from '../browser-store';
+import ColumnPicker from './ColumnPicker.vue';
+import { DEFAULT_ROW_HEIGHT, rowWindow, windowRowCap } from '../utils/rowWindow';
 
-// What actually costs is cells, not rows, so a page of a 140-column table has
-// to be shorter than a page of a two-column one to stay within the same budget.
-// 4000 keeps a page's DOM about the size of a 40-column page of PAGE_SIZE rows,
-// which renders comfortably; MIN_PAGE_SIZE stops a pathologically wide table
-// from paginating one row at a time.
-const MAX_CELLS_PER_PAGE = 4000;
-const MIN_PAGE_SIZE = 10;
+// The scroll position at which the table asks for the next batch, in pixels
+// from the end of the loaded rows. The sentinel's margin does the same job
+// where IntersectionObserver is available; this is the fallback, and it also
+// covers a pane too short to scroll at all.
+const FETCH_MARGIN = 200;
+
+// Where a reader's choice of columns is kept, per collection and asset.
+const COLUMNS_PREFIX = 'parquetColumns:';
 
 export default {
   name: 'ParquetTable',
+  components: { ColumnPicker },
   props: {
     columns: {
       type: Array,
@@ -128,6 +133,13 @@ export default {
     rows: {
       type: Array,
       required: true
+    },
+    // `{ name, type }` per column, for the type beside each name in the column
+    // picker. The names come from `columns`, so a missing entry only costs the
+    // type.
+    fields: {
+      type: Array,
+      default: () => []
     },
     totalRows: {
       type: Number,
@@ -169,17 +181,63 @@ export default {
     sortedWithinLoaded: {
       type: Boolean,
       default: false
+    },
+    // A batch is in flight: the table shows a row saying so and asks for no
+    // other batch until it lands.
+    fetching: {
+      type: Boolean,
+      default: false
+    },
+    // More rows can be fetched. False disarms the sentinel, which is what ends
+    // the scroll: the list has reached the end of the result, the row cap or
+    // the byte budget.
+    hasMore: {
+      type: Boolean,
+      default: false
+    },
+    // Why the scroll stopped short of the result, when it did — a byte budget,
+    // for instance. Shown beside the count.
+    budgetNote: {
+      type: String,
+      default: null
+    },
+    // Changes when the parent starts a new result set, which means the rows
+    // that follow replace rather than extend the ones on screen. The table
+    // scrolls back to the top, because row one is what someone who just
+    // changed a chip is looking for.
+    queryKey: {
+      type: String,
+      default: ''
+    },
+    // Identifies the table whose columns a reader's choice applies to:
+    // collection and asset. Without one the choice is not kept.
+    storageKey: {
+      type: String,
+      default: null
     }
   },
-  emits: ['zoom-to-feature', 'select-row', 'sort'],
+  emits: ['zoom-to-feature', 'select-row', 'sort', 'fetch-more'],
   data() {
     return {
       selectedIndex: null,
-      page: 0,
+      scrollTop: 0,
+      viewportHeight: 0,
+      rowHeight: DEFAULT_ROW_HEIGHT,
+      measuredRow: false,
+      // A batch has been asked for and the parent has not said it is in flight
+      // yet. Without this the sentinel fires once per intersection callback
+      // and the table asks three times for the same batch.
+      pendingFetch: false,
+      // The reader's own choice of columns, as storage holds it, or null for
+      // the table's guess.
+      storedColumns: null,
     };
   },
   computed: {
-    hiddenColumns() {
+    // The columns the table hides unless the reader says otherwise: the
+    // geometry, whose cell is a zoom button, and the bbox columns, which
+    // describe the geometry rather than the feature.
+    autoHidden() {
       const hidden = new Set();
       if (this.geometryColumn) {hidden.add(this.geometryColumn);}
       if (this.bboxMapping) {
@@ -199,17 +257,44 @@ export default {
       }
       return hidden;
     },
+    // A stored choice covers the columns it was made over. A column the file
+    // has gained since falls back to the table's guess, so a new geometry or
+    // bbox column does not appear because an old choice said nothing about it.
+    hiddenColumns() {
+      const stored = this.storedColumns;
+      if (!stored) {return this.autoHidden;}
+      const known = new Set(stored.known ?? []);
+      const hidden = new Set(stored.hidden ?? []);
+      const result = new Set(this.columns.filter(
+        col => known.has(col) ? hidden.has(col) : this.autoHidden.has(col)
+      ));
+      // The geometry has its own cell whatever the choice says.
+      if (this.geometryColumn) {result.add(this.geometryColumn);}
+      return result;
+    },
+    hiddenList() {
+      return this.pickerColumns.map(c => c.name).filter(name => this.hiddenColumns.has(name));
+    },
+    // What the picker offers. The geometry column is not among them: its cell
+    // is the zoom button, and its value is a blob of WKB that no one reads.
+    pickerColumns() {
+      const types = new Map(this.fields.map(field => [field.name, field.type]));
+      return this.columns
+        .filter(col => col !== this.geometryColumn)
+        .map(col => ({ name: col, type: types.get(col) ?? null }));
+    },
     displayColumns() {
       return this.columns.filter(c => !this.hiddenColumns.has(c));
     },
-    indexedRows() {
-      return this.rows.map((row, i) => {
-        const obj = { _origIndex: i };
-        this.columns.forEach((col, ci) => {
-          obj[col] = row[ci];
-        });
-        return obj;
-      });
+    // The position of each shown column in a row's value array, so a cell is
+    // read straight from the array: building a row object per rendered row
+    // costs more than the render itself on a wide table.
+    displayIndexes() {
+      const positions = new Map(this.columns.map((col, i) => [col, i]));
+      return this.displayColumns.map(col => positions.get(col));
+    },
+    cellCount() {
+      return this.displayColumns.length + (this.geometryColumn ? 1 : 0);
     },
     // "Showing N of M rows", where N is what the table holds and M what the
     // query matches. A count the byte budget cut short is a lower bound, and
@@ -226,46 +311,141 @@ export default {
         loaded: format(this.loadedRows), total
       }, this.totalRows);
     },
-    pageSize() {
-      const columns = Math.max(1, this.displayColumns.length);
-      return Math.max(MIN_PAGE_SIZE, Math.min(PAGE_SIZE, Math.floor(MAX_CELLS_PER_PAGE / columns)));
+    rowCap() {
+      return windowRowCap(this.cellCount);
     },
-    pageCount() {
-      return Math.max(1, Math.ceil(this.indexedRows.length / this.pageSize));
-    },
-    // Clamped rather than trusting `page`: a re-query can land a shorter row
-    // set under the current page between the watcher reset and this read.
-    currentPage() {
-      return Math.min(this.page, this.pageCount - 1);
-    },
-    pageFrom() {
-      return this.indexedRows.length === 0 ? 0 : this.currentPage * this.pageSize + 1;
-    },
-    pageTo() {
-      return Math.min((this.currentPage + 1) * this.pageSize, this.indexedRows.length);
+    windowRange() {
+      return rowWindow({
+        scrollTop: this.scrollTop,
+        viewportHeight: this.viewportHeight,
+        rowHeight: this.rowHeight,
+        rowCount: this.rows.length,
+        maxRows: this.rowCap,
+      });
     },
     visibleRows() {
-      return this.indexedRows.slice(this.currentPage * this.pageSize, (this.currentPage + 1) * this.pageSize);
+      const { start, end } = this.windowRange;
+      return this.rows.slice(start, end).map((values, i) => ({ index: start + i, values }));
     }
   },
   watch: {
-    // A new row set is a new result, and a page position in the old one means
-    // nothing. Reset to the first page rather than letting `currentPage` clamp
-    // to the last: page 1 is what someone who just changed a chip is looking
-    // for.
-    indexedRows() {
-      this.page = 0;
-    },
-  },
-  methods: {
-    // The pagination bar sits below a fixed-height scroll box, so reaching it
-    // means being scrolled to the bottom. Without this the next page opens
-    // mid-way down and its first rows are never seen.
-    goToPage(page) {
-      this.page = Math.max(0, Math.min(this.pageCount - 1, page));
+    // A new result set, not more of the old one.
+    queryKey() {
+      this.selectedIndex = null;
+      this.pendingFetch = false;
+      this.scrollTop = 0;
       this.$nextTick(() => {
         if (this.$refs.scrollContainer) {this.$refs.scrollContainer.scrollTop = 0;}
       });
+    },
+    rows() {
+      // A batch landed (or the parent dropped the request), so the table may
+      // ask again once the reader reaches the end of the new rows.
+      this.pendingFetch = false;
+      this.$nextTick(() => {
+        this.measure();
+        this.observeSentinel();
+      });
+    },
+    fetching(value) {
+      if (!value) {this.pendingFetch = false;}
+    },
+    hasMore() {
+      this.$nextTick(() => this.observeSentinel());
+    },
+    storageKey: {
+      immediate: true,
+      handler() {
+        this.storedColumns = this.readStoredColumns();
+      }
+    }
+  },
+  mounted() {
+    this.measure();
+    this.observeSentinel();
+    if (typeof ResizeObserver !== 'undefined' && this.$refs.scrollContainer) {
+      this.paneObserver = new ResizeObserver(() => this.measure());
+      this.paneObserver.observe(this.$refs.scrollContainer);
+    }
+  },
+  beforeUnmount() {
+    this.paneObserver?.disconnect();
+    this.sentinelObserver?.disconnect();
+  },
+  methods: {
+    // The pane's size and the height of one row, which is what the window math
+    // converts a scroll position into. The row height is measured once: a
+    // later change to it would move every spacer and jump the scroll under the
+    // reader.
+    measure() {
+      const pane = this.$refs.scrollContainer;
+      if (!pane) {return;}
+      this.viewportHeight = pane.clientHeight;
+      this.scrollTop = pane.scrollTop;
+      if (!this.measuredRow) {
+        const row = pane.querySelector('tbody tr.parquet-data-row');
+        const height = row?.getBoundingClientRect?.().height ?? 0;
+        if (height > 0) {
+          this.rowHeight = height;
+          this.measuredRow = true;
+        }
+      }
+      this.maybeFetchOnScroll(pane);
+    },
+    onScroll(event) {
+      const pane = event.target;
+      this.scrollTop = pane.scrollTop;
+      this.maybeFetchOnScroll(pane);
+    },
+    // The sentinel covers the usual case. This covers a browser without
+    // IntersectionObserver, and a pane showing the whole list, where the
+    // sentinel is on screen from the start.
+    maybeFetchOnScroll(pane) {
+      // Nothing is laid out yet, so "the reader has reached the end" is not
+      // something this can answer: every measurement is zero. The sentinel
+      // covers a list that turns out to be shorter than the pane.
+      if (!this.hasMore || !(pane.scrollHeight > 0)) {return;}
+      const remaining = pane.scrollHeight - pane.scrollTop - pane.clientHeight;
+      if (remaining <= FETCH_MARGIN) {this.requestMore();}
+    },
+    observeSentinel() {
+      this.sentinelObserver?.disconnect();
+      this.sentinelObserver = null;
+      if (typeof IntersectionObserver === 'undefined') {return;}
+      const sentinel = this.$refs.sentinel;
+      if (!sentinel) {return;}
+      this.sentinelObserver = new IntersectionObserver(entries => {
+        if (entries.some(entry => entry.isIntersecting)) {this.requestMore();}
+      }, { root: this.$refs.scrollContainer, rootMargin: `0px 0px ${FETCH_MARGIN}px 0px` });
+      this.sentinelObserver.observe(sentinel);
+    },
+    // One batch at a time. The engine's cursor refuses a second read while one
+    // is in flight, so asking twice is not merely wasteful.
+    requestMore() {
+      if (!this.hasMore || this.fetching || this.pendingFetch) {return;}
+      this.pendingFetch = true;
+      this.$emit('fetch-more');
+    },
+    readStoredColumns() {
+      if (!this.storageKey) {return null;}
+      const stored = new BrowserStorage().get(COLUMNS_PREFIX + this.storageKey);
+      return stored && Array.isArray(stored.known) && Array.isArray(stored.hidden) ? stored : null;
+    },
+    // The whole choice is stored, not the difference from the guess: a column
+    // the reader hid and a column the table hides for them read the same in the
+    // table, and only the stored `known` list tells them apart later.
+    setHidden(hidden) {
+      const choice = { known: [...this.columns], hidden };
+      this.storedColumns = choice;
+      if (this.storageKey) {
+        new BrowserStorage().set(COLUMNS_PREFIX + this.storageKey, choice);
+      }
+    },
+    resetColumns() {
+      this.storedColumns = null;
+      if (this.storageKey) {
+        new BrowserStorage().remove(COLUMNS_PREFIX + this.storageKey);
+      }
     },
     // Ascending, then descending, then back to the file's own order. The
     // parent re-queries in that order; the table itself reorders nothing.
@@ -294,6 +474,11 @@ export default {
       if (typeof val === 'bigint') {return val.toString();}
       return val;
     },
+    // A bbox path can name a nested field, so the lookup needs the row as an
+    // object. Built for the one row a click is about, never for a rendered row.
+    rowObject(values) {
+      return Object.fromEntries(this.columns.map((col, i) => [col, values[i]]));
+    },
     getNestedValue(row, path) {
       if (!path) {return undefined;}
       if (row[path] !== undefined) {return row[path];}
@@ -305,43 +490,30 @@ export default {
       }
       return val;
     },
+    bboxOf(values) {
+      if (!this.bboxMapping) {return null;}
+      const row = this.rowObject(values);
+      const bbox = [
+        this.getNestedValue(row, this.bboxMapping.xmin),
+        this.getNestedValue(row, this.bboxMapping.ymin),
+        this.getNestedValue(row, this.bboxMapping.xmax),
+        this.getNestedValue(row, this.bboxMapping.ymax),
+      ];
+      return bbox.some(v => v == null) ? null : bbox;
+    },
     selectRow(row) {
-      this.selectedIndex = this.selectedIndex === row._origIndex ? null : row._origIndex;
+      this.selectedIndex = this.selectedIndex === row.index ? null : row.index;
       // Deselecting has to say so, or the map keeps highlighting a row that may
-      // now be pages away with nothing left to click to clear it.
+      // now be far up the list with nothing left to click to clear it.
       if (this.selectedIndex === null) {
         this.$emit('select-row', { origIndex: null, bbox: null });
       }
       else {
-        let bbox = null;
-        if (this.bboxMapping) {
-          bbox = [
-            this.getNestedValue(row, this.bboxMapping.xmin),
-            this.getNestedValue(row, this.bboxMapping.ymin),
-            this.getNestedValue(row, this.bboxMapping.xmax),
-            this.getNestedValue(row, this.bboxMapping.ymax),
-          ];
-          if (bbox.some(v => v == null)) {
-            bbox = null;
-          }
-        }
-        this.$emit('select-row', { origIndex: row._origIndex, bbox });
+        this.$emit('select-row', { origIndex: row.index, bbox: this.bboxOf(row.values) });
       }
     },
     zoomToRow(row) {
-      let bbox = null;
-      if (this.bboxMapping) {
-        bbox = [
-          this.getNestedValue(row, this.bboxMapping.xmin),
-          this.getNestedValue(row, this.bboxMapping.ymin),
-          this.getNestedValue(row, this.bboxMapping.xmax),
-          this.getNestedValue(row, this.bboxMapping.ymax),
-        ];
-        if (bbox.some(v => v == null)) {
-          bbox = null;
-        }
-      }
-      this.$emit('zoom-to-feature', { origIndex: row._origIndex, bbox });
+      this.$emit('zoom-to-feature', { origIndex: row.index, bbox: this.bboxOf(row.values) });
     }
   }
 };
@@ -354,6 +526,10 @@ export default {
   border: 1px solid rgba(0, 0, 0, 0.1);
   border-radius: $border-radius;
   overflow: hidden;
+  // The pane takes the height the drawer gives it and the footer stays put.
+  display: flex;
+  flex-direction: column;
+  min-height: 0;
 }
 
 .parquet-table-footer {
@@ -364,10 +540,16 @@ export default {
   background: $light;
   border-top: 1px solid rgba(0, 0, 0, 0.1);
   flex-wrap: wrap;
+  flex: none;
+
+  .grow {
+    flex: 1;
+  }
 }
 
 .parquet-row-count,
-.parquet-sort-note {
+.parquet-sort-note,
+.parquet-budget-note {
   font-size: 0.8rem;
   color: $secondary;
   white-space: nowrap;
@@ -375,6 +557,10 @@ export default {
 
 .parquet-sort-note {
   font-style: italic;
+}
+
+.parquet-budget-note {
+  white-space: normal;
 }
 
 .parquet-counting {
@@ -386,22 +572,28 @@ export default {
 .parquet-scroll-container {
   overflow: auto;
   max-height: 400px;
+  flex: 1;
+  min-height: 0;
+
+  &:focus-visible {
+    outline: 2px solid $primary;
+    outline-offset: -2px;
+  }
 }
 
-.parquet-pagination {
-  display: flex;
-  align-items: center;
-  justify-content: center;
-  gap: 0.75rem;
-  padding: 0.5rem;
-  background: $light;
-  border-top: 1px solid rgba(0, 0, 0, 0.1);
+.parquet-spacer td {
+  padding: 0;
+  border: 0;
 }
 
-.parquet-page-info {
+.parquet-fetching td {
+  text-align: center;
   font-size: 0.8rem;
   color: $secondary;
-  white-space: nowrap;
+}
+
+.parquet-sentinel {
+  height: 1px;
 }
 
 .parquet-data-table {
@@ -416,7 +608,7 @@ export default {
     background: white;
   }
 
-  tbody tr {
+  tbody tr.parquet-data-row {
     cursor: pointer;
   }
 }

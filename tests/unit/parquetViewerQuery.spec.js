@@ -32,8 +32,11 @@ const asset = (key, href) => ({ getKey: () => key, href, title: key })
 
 const tableStub = {
   name: 'ParquetTable',
-  props: ['totalRows', 'loadedRows', 'sort', 'totalExact', 'counting', 'sortedWithinLoaded'],
-  emits: ['sort'],
+  props: [
+    'columns', 'rows', 'fields', 'totalRows', 'loadedRows', 'sort', 'totalExact', 'counting',
+    'sortedWithinLoaded', 'fetching', 'hasMore', 'budgetNote', 'queryKey', 'storageKey',
+  ],
+  emits: ['sort', 'fetch-more'],
   template: '<div class="parquet-table-stub" />',
 }
 
@@ -453,10 +456,12 @@ describe('ParquetViewer query and the map', () => {
   })
 
   describe('a header sort', () => {
+    // The viewer orders the rows itself rather than ask the loader to: one
+    // pass has to cover the first batch and every batch the scroll appends, so
+    // it cannot live inside the call that reads the first one.
     it('puts the order in the query state and reads the file again in it', async () => {
       const wrapper = viewer()
       await flushPromises()
-      expect(rowOptions().sort).toBeUndefined()
 
       wrapper.findComponent({ name: 'ParquetTable' }).vm.$emit('sort', { column: 'id', dir: 'asc' })
       await flushPromises()
@@ -464,8 +469,9 @@ describe('ParquetViewer query and the map', () => {
       expect(wrapper.vm.query.sort).toEqual({ column: 'id', dir: 'asc' })
       expect(loadParquetRows).toHaveBeenCalledTimes(2)
       expect(rowOptions()).toEqual(expect.objectContaining({
-        conditions: [], sort: { column: 'id', dir: 'asc' }, limit: 100,
+        conditions: [], limit: 100, ceiling: 1000, feed: true,
       }))
+      expect(rowOptions().sort).toBeUndefined()
       expect(wrapper.findComponent({ name: 'ParquetTable' }).props('sort'))
         .toEqual({ column: 'id', dir: 'asc' })
     })
@@ -488,7 +494,237 @@ describe('ParquetViewer query and the map', () => {
       await flushPromises()
 
       expect(wrapper.vm.query.sort).toBeNull()
-      expect(rowOptions().sort).toBeNull()
+      expect(table().props('sort')).toBeNull()
     })
+  })
+})
+
+// A feed of batches, as `loadParquetRows` hands one back when it is asked for
+// one. `queue` is what each `next()` answers, in turn; anything past it is the
+// end of the read.
+const fakeFeed = (queue = []) => {
+  const pending = [...queue]
+  const feed = {
+    done: false,
+    calls: [],
+    async next(size) {
+      feed.calls.push(size)
+      const batch = pending.shift() ?? { rows: [], indexes: null, more: false, done: true }
+      feed.done = Boolean(batch.done)
+      return batch
+    },
+  }
+  return feed
+}
+
+describe('ParquetViewer scrolling for more rows', () => {
+  const table = wrapper => wrapper.findComponent({ name: 'ParquetTable' })
+
+  // The first batch and the feed the rest of the read comes from, as the
+  // loader returns them for `feed: true`.
+  const firstBatch = (feed, rows = [[1]]) => {
+    loadParquetRows.mockResolvedValue({
+      columns: ['id'], rows, totalRows: 1000, loadedRows: rows.length, feed,
+    })
+    return feed
+  }
+
+  const scroll = async (wrapper) => {
+    table(wrapper).vm.$emit('fetch-more')
+    await flushPromises()
+  }
+
+  it('arms the scroll while the read has more to give, and reads a batch at a time', async () => {
+    const feed = firstBatch(fakeFeed([{ rows: [[2]], indexes: null, more: true, done: false }]))
+    const wrapper = viewer()
+    await flushPromises()
+    expect(table(wrapper).props('hasMore')).toBe(true)
+
+    await scroll(wrapper)
+
+    // DEFAULT_LIMIT: the batch size is the query's own row cap.
+    expect(feed.calls).toEqual([100])
+  })
+
+  it('appends the batch to the rows the table holds', async () => {
+    firstBatch(fakeFeed([{ rows: [[2], [3]], indexes: null, more: true, done: false }]))
+    const wrapper = viewer()
+    await flushPromises()
+    expect(table(wrapper).props('rows')).toEqual([[1]])
+
+    await scroll(wrapper)
+
+    expect(table(wrapper).props('rows')).toEqual([[1], [2], [3]])
+    expect(table(wrapper).props('loadedRows')).toBe(3)
+    // One read of the file, continued — not a second read of it.
+    expect(loadParquetRows).toHaveBeenCalledTimes(1)
+  })
+
+  it('reads one batch at a time, however often the table asks', async () => {
+    const batch = deferred()
+    const feed = firstBatch(fakeFeed())
+    feed.next = (size) => {
+      feed.calls.push(size)
+      return batch.promise
+    }
+    const wrapper = viewer()
+    await flushPromises()
+
+    table(wrapper).vm.$emit('fetch-more')
+    table(wrapper).vm.$emit('fetch-more')
+    await nextTick()
+
+    expect(feed.calls).toHaveLength(1)
+    expect(table(wrapper).props('fetching')).toBe(true)
+    batch.resolve({ rows: [[2]], indexes: null, more: false, done: true })
+    await flushPromises()
+    expect(table(wrapper).props('fetching')).toBe(false)
+  })
+
+  // The chip the reader changed is the query now. A batch of the read they
+  // left behind describes rows that are no longer the result.
+  it('drops a batch whose query has been replaced', async () => {
+    const batch = deferred()
+    const feed = firstBatch(fakeFeed())
+    feed.next = () => batch.promise
+    const wrapper = viewer()
+    await flushPromises()
+    table(wrapper).vm.$emit('fetch-more')
+    await nextTick()
+
+    loadParquetRows.mockResolvedValue({
+      columns: ['id'], rows: [[9]], totalRows: 1, loadedRows: 1, rowIndexes: [0],
+      matchedAll: true, feed: fakeFeed(),
+    })
+    await runQuery(wrapper)
+    await flushPromises()
+    batch.resolve({ rows: [[2]], indexes: null, more: true, done: false })
+    await flushPromises()
+
+    expect(table(wrapper).props('rows')).toEqual([[9]])
+    expect(table(wrapper).props('fetching')).toBe(false)
+  })
+
+  it('stops the scroll when the read reaches the end of the result', async () => {
+    firstBatch(fakeFeed([{ rows: [[2]], indexes: null, more: false, done: true }]))
+    const wrapper = viewer()
+    await flushPromises()
+
+    await scroll(wrapper)
+
+    expect(table(wrapper).props('hasMore')).toBe(false)
+    expect(table(wrapper).props('budgetNote')).toBeNull()
+  })
+
+  // A byte budget is not a failed read: the rows the table holds are the rows
+  // the budget allowed, and the table says so beside the count.
+  it('stops the scroll at the byte budget and says why', async () => {
+    firstBatch(fakeFeed([{ rows: [], indexes: null, overBytes: 80 * 1024 * 1024 }]))
+    const wrapper = viewer()
+    await flushPromises()
+
+    await scroll(wrapper)
+
+    expect(table(wrapper).props('hasMore')).toBe(false)
+    expect(table(wrapper).props('budgetNote')).toContain('83.9 MB')
+    expect(table(wrapper).props('rows')).toEqual([[1]])
+  })
+
+  it('keeps the rows on screen when a batch fails, and stops asking for more', async () => {
+    vi.spyOn(console, 'warn').mockImplementation(() => {})
+    const feed = firstBatch(fakeFeed())
+    feed.next = () => Promise.reject(new Error('boom'))
+    const wrapper = viewer()
+    await flushPromises()
+
+    await scroll(wrapper)
+
+    expect(table(wrapper).props('rows')).toEqual([[1]])
+    expect(table(wrapper).props('hasMore')).toBe(false)
+    expect(wrapper.vm.validationError).toContain('boom')
+  })
+
+  // An order established within a batch would interleave the batches, so the
+  // ORDER BY pass runs again over the whole loaded set as each one lands.
+  it('re-sorts the loaded rows when a batch lands', async () => {
+    // More rows match than the table will hold, so the order covers a part of
+    // the result and the footer has to say so.
+    countMatchingRows.mockResolvedValue({ count: 1000, exact: true })
+    loadParquetRows.mockResolvedValue({
+      columns: ['id'], rows: [[3]], totalRows: 1000, loadedRows: 1,
+      feed: fakeFeed([{ rows: [[1], [2]], indexes: null, more: true, done: false }]),
+    })
+    const wrapper = viewer()
+    await flushPromises()
+    table(wrapper).vm.$emit('sort', { column: 'id', dir: 'asc' })
+    await flushPromises()
+
+    await scroll(wrapper)
+
+    expect(table(wrapper).props('rows')).toEqual([[1], [2], [3]])
+    expect(table(wrapper).props('sortedWithinLoaded')).toBe(true)
+  })
+
+  // Phase 3 draws the loaded rows on the map, so it has to hear about every
+  // change to them and not only about a new query.
+  it('says that the loaded rows changed, for the first batch and for each append', async () => {
+    firstBatch(fakeFeed([{ rows: [[2]], indexes: null, more: true, done: false }]))
+    const wrapper = viewer()
+    await flushPromises()
+    expect(wrapper.emitted('rows-change')).toHaveLength(1)
+
+    await scroll(wrapper)
+
+    const changes = wrapper.emitted('rows-change')
+    expect(changes).toHaveLength(2)
+    expect(changes.at(-1)[0]).toMatchObject({
+      url: A, rows: [[1], [2]], columns: ['id'], loadedRows: 2, done: false,
+    })
+  })
+
+  // A new result set is not more of the old one, and the table scrolls back to
+  // the top when this changes.
+  it('names the result set so the table can tell a new one from more of the old', async () => {
+    firstBatch(fakeFeed([{ rows: [[2]], indexes: null, more: true, done: false }]))
+    const wrapper = viewer()
+    await flushPromises()
+    const first = table(wrapper).props('queryKey')
+
+    await scroll(wrapper)
+    expect(table(wrapper).props('queryKey')).toBe(first)
+
+    await runQuery(wrapper)
+    await flushPromises()
+    expect(table(wrapper).props('queryKey')).not.toBe(first)
+  })
+
+  // The chips filter the file, not the table: a column the reader hid is still
+  // a column they can ask about.
+  it('offers every schema column to the chips, whatever the table shows', async () => {
+    loadParquetMetadata.mockResolvedValue({
+      file: {}, metadata: { num_rows: 2 }, columnNames: ['id', 'name'],
+      columnFields: [{ name: 'id', type: 'long' }, { name: 'name', type: 'string' }],
+      totalRows: 2, geometryColumn: 'geometry', bboxMapping: null, crs: null, crsDefinition: null,
+    })
+    firstBatch(fakeFeed())
+    const wrapper = viewer()
+    await flushPromises()
+
+    expect(table(wrapper).props('columns')).toEqual(['id'])
+    expect(wrapper.vm.queryColumns.map(c => c.name)).toEqual(['id', 'name'])
+    expect(table(wrapper).props('fields').map(f => f.name)).toEqual(['id', 'name'])
+  })
+
+  it('keeps one table column choice out of another', async () => {
+    firstBatch(fakeFeed())
+    const wrapper = viewer({ assets: [asset('a', A), asset('b', B)] })
+    await flushPromises()
+    const first = table(wrapper).props('storageKey')
+    expect(first).toContain('a')
+
+    await wrapper.find('.parquet-asset-select').setValue('b')
+    await flushPromises()
+
+    expect(table(wrapper).props('storageKey')).not.toBe(first)
   })
 })

@@ -51,7 +51,11 @@ const stubs = () => ({
   BTab: { props: ['title'], template: '<div class="tab-stub" :data-title="title"><slot /></div>' },
   ParquetTable: {
     name: 'ParquetTable',
-    props: ['columns', 'rows', 'totalRows', 'loadedRows', 'geometryColumn', 'sort', 'totalExact', 'counting'],
+    props: [
+      'columns', 'rows', 'fields', 'totalRows', 'loadedRows', 'geometryColumn', 'sort', 'totalExact',
+      'counting', 'fetching', 'hasMore', 'queryKey', 'storageKey',
+    ],
+    emits: ['fetch-more'],
     template: '<div class="table-stub" />',
   },
 })
@@ -112,6 +116,16 @@ const run = async (wrapper, text) => {
   await flushPromises()
 }
 
+const parquetTable = wrapper => wrapper.findComponent({ name: 'ParquetTable' })
+// What the drawer bar says about the rows loaded.
+const rowInfo = wrapper => wrapper.find('.iceberg-meta-info').text()
+// There are no pager buttons: the table asks for the next page when the reader
+// scrolls to the end of the rows it holds, and that ask is the whole of paging.
+const scrollToEnd = async (wrapper) => {
+  parquetTable(wrapper).vm.$emit('fetch-more')
+  await flushPromises()
+}
+
 const snapshot = (id, extra = {}) => ({
   id, timestamp: new Date('2026-10-08T14:54:16.789Z'), operation: 'append', rows: 402756, files: 1, current: false, ...extra,
 })
@@ -167,15 +181,20 @@ describe('IcebergViewer', () => {
     const wrapper = viewer()
     await flushPromises()
 
-    const table = wrapper.findComponent({ name: 'ParquetTable' })
-    // The table counts the rows it holds against the rows the query matches.
-    expect(table.props()).toMatchObject({
+    // The table counts the rows it holds against the rows the query matches,
+    // and knows that more of them can be fetched.
+    expect(parquetTable(wrapper).props()).toMatchObject({
       columns: ['id', 'name'],
+      fields: tableData().fields,
       totalRows: 205915,
       loadedRows: PAGE,
       geometryColumn: 'geom',
+      hasMore: true,
+      fetching: false,
+      // The column choice is kept per table, under the metadata file.
+      storageKey: URL,
     })
-    expect(wrapper.find('.iceberg-meta-info').text()).toBe('Rows 1–100 of 205,915')
+    expect(rowInfo(wrapper)).toBe('Rows 1–100 of 205,915')
   })
 
   it('omits the outstanding count when the table fits in the preview', async () => {
@@ -184,8 +203,9 @@ describe('IcebergViewer', () => {
     const wrapper = viewer()
     await flushPromises()
 
-    expect(wrapper.find('.iceberg-meta-info').text()).toBe('2 rows')
-    expect(wrapper.find('.iceberg-pager').exists()).toBe(false)
+    expect(rowInfo(wrapper)).toBe('2 rows')
+    // Nothing is left to fetch, so the table never asks.
+    expect(parquetTable(wrapper).props('hasMore')).toBe(false)
   })
 
   it('zooms the map to the clicked row with the geometry CRS', async () => {
@@ -421,18 +441,21 @@ describe('IcebergViewer', () => {
   // A header click is a re-query in that order, because an order over one page
   // is not the order of the table.
   describe('sorting from the table header', () => {
-    it('compiles the order into the next read and starts again at page one', async () => {
+    it('compiles the order into the next read and starts the rows again from the first', async () => {
       loadIcebergRows.mockResolvedValue(tableData({ loadedRows: PAGE }))
       const wrapper = viewer()
       await flushPromises()
-      await wrapper.find('.iceberg-next').trigger('click')
-      await flushPromises()
+      await scrollToEnd(wrapper)
       expect(loadIcebergRows.mock.calls.at(-1)[1].offset).toBe(PAGE)
+      const before = parquetTable(wrapper).props('queryKey')
 
-      wrapper.findComponent({ name: 'ParquetTable' }).vm.$emit('sort', { column: 'name', dir: 'desc' })
+      parquetTable(wrapper).vm.$emit('sort', { column: 'name', dir: 'desc' })
       await flushPromises()
 
       expect(loadIcebergRows.mock.calls.at(-1)[1]).toMatchObject({ orderBy: '"name" DESC', offset: 0 })
+      // A new result set, not more of the old one: the table scrolls back up.
+      expect(parquetTable(wrapper).props('queryKey')).not.toBe(before)
+      expect(parquetTable(wrapper).props('loadedRows')).toBe(PAGE)
     })
 
     it('hands the order back to the table, and drops it again', async () => {
@@ -452,15 +475,14 @@ describe('IcebergViewer', () => {
       expect(loadIcebergRows.mock.calls.at(-1)[1].orderBy).toBe('')
     })
 
-    it('keeps the order when the reader pages', async () => {
+    it('keeps the order when the next page is appended', async () => {
       loadIcebergRows.mockResolvedValue(tableData({ loadedRows: PAGE }))
       const wrapper = viewer()
       await flushPromises()
-      wrapper.findComponent({ name: 'ParquetTable' }).vm.$emit('sort', { column: 'name', dir: 'asc' })
+      parquetTable(wrapper).vm.$emit('sort', { column: 'name', dir: 'asc' })
       await flushPromises()
 
-      await wrapper.find('.iceberg-next').trigger('click')
-      await flushPromises()
+      await scrollToEnd(wrapper)
 
       expect(loadIcebergRows.mock.calls.at(-1)[1]).toMatchObject({ orderBy: '"name" ASC', offset: PAGE })
     })
@@ -726,167 +748,221 @@ describe('IcebergViewer', () => {
     })
   })
 
-  describe('paging through the table', () => {
+  // There is no pager. The table asks for the next page when the reader
+  // scrolls to the end of the rows it holds, and that page is appended to them.
+  describe('appending rows as the reader scrolls', () => {
     const page = (offset, extra = {}) => tableData({
-      offset, loadedRows: PAGE, totalRows: 205915, rows: [[BigInt(offset), 'a']], bboxes: [null], ...extra,
+      offset,
+      loadedRows: PAGE,
+      totalRows: 205915,
+      rows: [[BigInt(offset), 'a']],
+      bboxes: [[offset, 0, offset, 1]],
+      ...extra,
     })
-    const button = (wrapper, name) => wrapper.find(`.iceberg-${name}`)
 
-    it('offers the next 100 rows and no previous page on page one', async () => {
+    it('tells the table there is more to fetch, and counts the rows from the first', async () => {
       loadIcebergRows.mockResolvedValue(page(0))
       const wrapper = viewer()
       await flushPromises()
 
-      expect(button(wrapper, 'next').text()).toBe('Next 100 rows')
-      expect(button(wrapper, 'next').attributes('disabled')).toBeUndefined()
-      expect(button(wrapper, 'previous').text()).toBe('Previous 100 rows')
-      expect(button(wrapper, 'previous').attributes('disabled')).toBeDefined()
-      expect(wrapper.find('.iceberg-pager-info').text()).toBe('Rows 1–100 of 205,915')
+      expect(parquetTable(wrapper).props()).toMatchObject({
+        hasMore: true, fetching: false, loadedRows: PAGE,
+      })
+      expect(rowInfo(wrapper)).toBe('Rows 1–100 of 205,915')
     })
 
-    it('loads the next page by offset, with the same snapshot and geometry options', async () => {
+    it('reads the next page by offset, with the same snapshot and geometry options', async () => {
       loadIcebergRows.mockResolvedValueOnce(page(0)).mockResolvedValueOnce(page(PAGE))
       const wrapper = viewer([icebergAsset('iceberg', {
         'table:primary_geometry': 'geom', 'iceberg:current_snapshot_id': '42',
       })])
       await flushPromises()
 
-      await button(wrapper, 'next').trigger('click')
-      await flushPromises()
+      await scrollToEnd(wrapper)
 
       expect(loadIcebergRows).toHaveBeenCalledTimes(2)
       expect(loadIcebergRows.mock.calls[1][1]).toMatchObject({
-        offset: PAGE, geometryColumn: 'geom', snapshotId: '42', maxRows: PAGE,
+        offset: PAGE, geometryColumn: 'geom', snapshotId: '42', maxRows: PAGE, where: '', orderBy: '',
       })
-      expect(wrapper.find('.iceberg-pager-info').text()).toBe('Rows 101–200 of 205,915')
-      expect(wrapper.find('.iceberg-meta-info').text()).toBe('Rows 101–200 of 205,915')
+      expect(rowInfo(wrapper)).toBe('Rows 1–200 of 205,915')
     })
 
-    it('tells the map which page the table shows, once the rows are loaded', async () => {
-      loadIcebergRows.mockResolvedValueOnce(page(0)).mockResolvedValueOnce(page(PAGE)).mockResolvedValueOnce(page(0))
-      const wrapper = viewer()
-      await flushPromises()
-      expect(wrapper.emitted('page-change')).toEqual([[{ offset: 0, where: '', snapshotId: '', url: URL }]])
-
-      await button(wrapper, 'next').trigger('click')
-      await flushPromises()
-      await button(wrapper, 'previous').trigger('click')
-      await flushPromises()
-
-      expect(wrapper.emitted('page-change')).toEqual([
-        [{ offset: 0, where: '', snapshotId: '', url: URL }],
-        [{ offset: PAGE, where: '', snapshotId: '', url: URL }],
-        [{ offset: 0, where: '', snapshotId: '', url: URL }],
-      ])
-    })
-
-    it('does not move the map to a page that failed to load', async () => {
-      loadIcebergRows.mockResolvedValueOnce(page(0)).mockRejectedValueOnce(new Error('page failed'))
-      vi.spyOn(console, 'error').mockImplementation(() => {})
-      const wrapper = viewer()
-      await flushPromises()
-      await button(wrapper, 'next').trigger('click')
-      await flushPromises()
-
-      expect(wrapper.emitted('page-change')).toEqual([[{ offset: 0, where: '', snapshotId: '', url: URL }]])
-    })
-
-    it('goes back a page', async () => {
-      loadIcebergRows.mockResolvedValueOnce(page(0)).mockResolvedValueOnce(page(PAGE)).mockResolvedValueOnce(page(0))
-      const wrapper = viewer()
-      await flushPromises()
-      await button(wrapper, 'next').trigger('click')
-      await flushPromises()
-
-      await button(wrapper, 'previous').trigger('click')
-      await flushPromises()
-
-      expect(loadIcebergRows.mock.calls.map(c => c[1].offset)).toEqual([0, PAGE, 0])
-    })
-
-    it('shows the rows of the new page in the table', async () => {
+    it('puts the appended rows after the ones already shown', async () => {
       loadIcebergRows.mockResolvedValueOnce(page(0)).mockResolvedValueOnce(page(PAGE, { rows: [[100n, 'z']] }))
       const wrapper = viewer()
       await flushPromises()
-      await button(wrapper, 'next').trigger('click')
-      await flushPromises()
+      const key = parquetTable(wrapper).props('queryKey')
 
-      expect(wrapper.findComponent({ name: 'ParquetTable' }).props('rows')).toEqual([[100n, 'z']])
+      await scrollToEnd(wrapper)
+
+      expect(parquetTable(wrapper).props('rows')).toEqual([[0n, 'a'], [100n, 'z']])
+      expect(parquetTable(wrapper).props('loadedRows')).toBe(2 * PAGE)
+      // More of the same result set, so the table stays where the reader left it.
+      expect(parquetTable(wrapper).props('queryKey')).toBe(key)
+      // One box per row, in the same order, so a click still finds its own.
+      parquetTable(wrapper).vm.$emit('select-row', { origIndex: 1, bbox: null })
+      expect(wrapper.emitted('highlight-bbox').at(-1)[0].bbox).toEqual([PAGE, 0, PAGE, 1])
     })
 
-    it('stops offering next on the last page, a short page', async () => {
-      loadIcebergRows.mockResolvedValueOnce(page(0)).mockResolvedValueOnce(page(205900, { loadedRows: 15 }))
+    it('leaves the rows and the map where they are while a page is in flight', async () => {
+      loadIcebergRows.mockResolvedValueOnce(page(0))
       const wrapper = viewer()
       await flushPromises()
-      await button(wrapper, 'next').trigger('click')
-      await flushPromises()
+      loadIcebergRows.mockImplementation(() => new Promise(() => {}))
 
-      expect(button(wrapper, 'next').attributes('disabled')).toBeDefined()
-      expect(button(wrapper, 'previous').attributes('disabled')).toBeUndefined()
-      expect(wrapper.find('.iceberg-pager-info').text()).toBe('Rows 205,901–205,915 of 205,915')
+      await scrollToEnd(wrapper)
+
+      // `fetching` keeps the rows on screen; `loading` would blank them.
+      expect(parquetTable(wrapper).exists()).toBe(true)
+      expect(parquetTable(wrapper).props('fetching')).toBe(true)
+      expect(wrapper.find('.iceberg-loading').exists()).toBe(false)
+      expect(wrapper.emitted('query-start')).toBeUndefined()
     })
 
-    it('stops at the table size when a full page ends exactly on it', async () => {
+    it('does not ask for a second page while one is in flight', async () => {
+      loadIcebergRows.mockResolvedValueOnce(page(0))
+      const wrapper = viewer()
+      await flushPromises()
+      loadIcebergRows.mockImplementation(() => new Promise(() => {}))
+
+      await scrollToEnd(wrapper)
+      await scrollToEnd(wrapper)
+
+      expect(loadIcebergRows).toHaveBeenCalledTimes(2)
+    })
+
+    it('stops at the end of a short page', async () => {
+      loadIcebergRows.mockResolvedValueOnce(page(0)).mockResolvedValueOnce(page(PAGE, { loadedRows: 15 }))
+      const wrapper = viewer()
+      await flushPromises()
+
+      await scrollToEnd(wrapper)
+
+      expect(parquetTable(wrapper).props('hasMore')).toBe(false)
+      expect(parquetTable(wrapper).props('loadedRows')).toBe(PAGE + 15)
+    })
+
+    it('stops at the table size the summary gives, with no read past the end', async () => {
       loadIcebergRows.mockResolvedValueOnce(page(0, { totalRows: 200 }))
         .mockResolvedValueOnce(page(PAGE, { totalRows: 200 }))
       const wrapper = viewer()
       await flushPromises()
-      await button(wrapper, 'next').trigger('click')
-      await flushPromises()
 
-      expect(button(wrapper, 'next').attributes('disabled')).toBeDefined()
+      await scrollToEnd(wrapper)
+      expect(parquetTable(wrapper).props('hasMore')).toBe(false)
+
+      // The table asks once more all the same: the viewer refuses.
+      await scrollToEnd(wrapper)
+
+      expect(loadIcebergRows).toHaveBeenCalledTimes(2)
     })
 
-    it('offers next after a full page when the table size is unknown, and shows no total', async () => {
+    it('carries on past a full page when the table size is unknown, and shows no total', async () => {
       loadIcebergRows.mockResolvedValue(page(0, { totalKnown: false, totalRows: PAGE }))
       const wrapper = viewer()
       await flushPromises()
+      expect(rowInfo(wrapper)).toBe('Rows 1–100')
 
-      expect(button(wrapper, 'next').attributes('disabled')).toBeUndefined()
-      expect(wrapper.find('.iceberg-pager-info').text()).toBe('Rows 1–100')
+      await scrollToEnd(wrapper)
+
+      expect(loadIcebergRows.mock.calls.at(-1)[1].offset).toBe(PAGE)
+      expect(parquetTable(wrapper).props('hasMore')).toBe(true)
+      // The rows seen are all the table can say about its size.
+      expect(rowInfo(wrapper)).toBe('Rows 1–200')
     })
 
-    it('shows no pager for a table that fits on one page', async () => {
+    it('asks for nothing more when the whole table arrived in one page', async () => {
       loadIcebergRows.mockResolvedValue(tableData({ loadedRows: 40, totalRows: 40 }))
       const wrapper = viewer()
       await flushPromises()
 
-      expect(wrapper.find('.iceberg-pager').exists()).toBe(false)
+      expect(parquetTable(wrapper).props('hasMore')).toBe(false)
+      expect(rowInfo(wrapper)).toBe('40 rows')
     })
 
-    it('keeps the pager when a page fails, so the reader can go back', async () => {
-      loadIcebergRows.mockResolvedValueOnce(page(0)).mockRejectedValueOnce(new Error('page failed'))
-      vi.spyOn(console, 'error').mockImplementation(() => {})
+    it('drops a page whose result set the reader has moved on from', async () => {
+      let release
+      loadIcebergRows
+        .mockResolvedValueOnce(page(0))
+        .mockImplementationOnce(() => new Promise(resolve => { release = resolve }))
+        .mockResolvedValue(page(0, { rows: [[7n, 'fresh']] }))
       const wrapper = viewer()
       await flushPromises()
-      await button(wrapper, 'next').trigger('click')
+      await scrollToEnd(wrapper)
+
+      // The filter changes while that page is in flight, so the read it belongs
+      // to is no longer the read on screen.
+      await run(wrapper, "name = 'a'")
+      release(page(PAGE, { rows: [[999n, 'stale']] }))
       await flushPromises()
 
-      expect(wrapper.find('.iceberg-error').text()).toContain('page failed')
-      expect(button(wrapper, 'previous').attributes('disabled')).toBeUndefined()
+      expect(parquetTable(wrapper).props('rows')).toEqual([[7n, 'fresh']])
+      expect(parquetTable(wrapper).props('loadedRows')).toBe(PAGE)
     })
 
-    it('retries the page that failed, not page one', async () => {
-      loadIcebergRows.mockResolvedValueOnce(page(0)).mockRejectedValueOnce(new Error('x')).mockResolvedValueOnce(page(PAGE))
-      vi.spyOn(console, 'error').mockImplementation(() => {})
+    it('keeps the rows on screen when an appended page fails', async () => {
+      loadIcebergRows
+        .mockResolvedValueOnce(page(0))
+        .mockResolvedValueOnce(page(0, { rows: [[1n, 'kept']] }))
+        .mockRejectedValueOnce(new Error('page failed'))
+      vi.spyOn(console, 'warn').mockImplementation(() => {})
       const wrapper = viewer()
       await flushPromises()
-      await button(wrapper, 'next').trigger('click')
-      await flushPromises()
+      await run(wrapper, "name = 'a'")
 
-      await wrapper.find('.iceberg-error button').trigger('click')
-      await flushPromises()
+      await scrollToEnd(wrapper)
 
-      expect(loadIcebergRows.mock.calls.map(c => c[1].offset)).toEqual([0, PAGE, PAGE])
+      expect(parquetTable(wrapper).props('rows')).toEqual([[1n, 'kept']])
+      expect(parquetTable(wrapper).props('fetching')).toBe(false)
+      // The scroll stops: the next offset is no longer something to trust.
+      expect(parquetTable(wrapper).props('hasMore')).toBe(false)
+      expect(wrapper.find('.chip-error').text()).toContain('page failed')
+      // The map hears about rows that loaded, and the failed page loaded none.
+      expect(wrapper.emitted('rows-change')).toHaveLength(2)
     })
 
-    it('starts the next table on its first page', async () => {
+    // The reader was reading those rows when the next page failed, so the
+    // message goes beside the chips and the table stays where it is. The error
+    // box with the Retry button would swap the rows out for itself.
+    it('keeps the table up when an appended page fails under no filter', async () => {
+      loadIcebergRows.mockResolvedValueOnce(page(0))
+        .mockRejectedValueOnce(new Error('page failed'))
+      vi.spyOn(console, 'warn').mockImplementation(() => {})
+      const wrapper = viewer()
+      await flushPromises()
+
+      await scrollToEnd(wrapper)
+
+      expect(wrapper.find('.iceberg-error').exists()).toBe(false)
+      expect(wrapper.find('.chip-error').text()).toContain('page failed')
+      expect(parquetTable(wrapper).exists()).toBe(true)
+      expect(parquetTable(wrapper).props('rows')).toEqual([[0n, 'a']])
+      expect(parquetTable(wrapper).props('hasMore')).toBe(false)
+    })
+
+    // A change of the query replaces the rows the failed page would have
+    // extended, so the message about it goes with them.
+    it('drops the message about a failed page when the query changes', async () => {
+      loadIcebergRows.mockResolvedValueOnce(page(0))
+        .mockRejectedValueOnce(new Error('page failed'))
+        .mockResolvedValueOnce(page(0))
+      vi.spyOn(console, 'warn').mockImplementation(() => {})
+      const wrapper = viewer()
+      await flushPromises()
+      await scrollToEnd(wrapper)
+
+      await run(wrapper, 'id > 1')
+
+      expect(wrapper.find('.chip-error').exists()).toBe(false)
+      expect(loadIcebergRows.mock.calls.map(c => c[1].offset)).toEqual([0, PAGE, 0])
+    })
+
+    it('starts the next table from its first rows', async () => {
       loadIcebergRows.mockResolvedValue(page(0))
       const second = { ...icebergAsset('second'), href: 'https://example.com/wh/other/metadata/v2.metadata.json' }
       const wrapper = viewer([icebergAsset('first'), second])
       await flushPromises()
-      await button(wrapper, 'next').trigger('click')
-      await flushPromises()
+      await scrollToEnd(wrapper)
 
       await wrapper.find('select').setValue('second')
       await flushPromises()
@@ -894,20 +970,63 @@ describe('IcebergViewer', () => {
       const last = loadIcebergRows.mock.calls.at(-1)
       expect(last[0]).toBe('https://example.com/wh/other/metadata/v2.metadata.json')
       expect(last[1].offset).toBe(0)
+      expect(parquetTable(wrapper).props('loadedRows')).toBe(PAGE)
     })
 
-    it('does not page while a page is loading', async () => {
-      loadIcebergRows.mockResolvedValueOnce(page(0))
+    // The map draws the rows the table holds, so it hears about every change to
+    // them: the first page, and each page appended to it.
+    it('tells the map about the first page and about every page appended to it', async () => {
+      loadIcebergRows.mockResolvedValueOnce(page(0)).mockResolvedValueOnce(page(PAGE, { rows: [[100n, 'z']] }))
       const wrapper = viewer()
       await flushPromises()
-      loadIcebergRows.mockImplementation(() => new Promise(() => {}))
 
-      await button(wrapper, 'next').trigger('click')
-      await flushPromises()
-      await button(wrapper, 'next').trigger('click')
+      expect(wrapper.emitted('rows-change')).toHaveLength(1)
+      expect(wrapper.emitted('rows-change')[0][0]).toEqual({
+        url: URL,
+        where: '',
+        snapshotId: '',
+        columns: ['id', 'name'],
+        rows: [[0n, 'a']],
+        bboxes: [[0, 0, 0, 1]],
+        loadedRows: PAGE,
+        totalRows: 205915,
+        totalExact: true,
+        done: false,
+        geometryColumn: 'geom',
+        crs: 'EPSG:4326',
+        crsDefinition: null,
+      })
+
+      await scrollToEnd(wrapper)
+
+      expect(wrapper.emitted('rows-change')).toHaveLength(2)
+      expect(wrapper.emitted('rows-change')[1][0]).toMatchObject({
+        rows: [[0n, 'a'], [100n, 'z']],
+        bboxes: [[0, 0, 0, 1], [PAGE, 0, PAGE, 1]],
+        loadedRows: 2 * PAGE,
+        done: false,
+      })
+    })
+
+    it('tells the map that the result is done once nothing more remains', async () => {
+      loadIcebergRows.mockResolvedValueOnce(page(0)).mockResolvedValueOnce(page(PAGE, { loadedRows: 15 }))
+      const wrapper = viewer()
       await flushPromises()
 
-      expect(loadIcebergRows).toHaveBeenCalledTimes(2)
+      await scrollToEnd(wrapper)
+
+      expect(wrapper.emitted('rows-change').at(-1)[0]).toMatchObject({ done: true, loadedRows: PAGE + 15 })
+    })
+
+    it('leaves the page the map draws alone when a page is appended', async () => {
+      loadIcebergRows.mockResolvedValue(page(0))
+      const wrapper = viewer()
+      await flushPromises()
+      expect(wrapper.emitted('page-change')).toEqual([[{ offset: 0, where: '', snapshotId: '', url: URL }]])
+
+      await scrollToEnd(wrapper)
+
+      expect(wrapper.emitted('page-change')).toHaveLength(1)
     })
   })
 
@@ -1024,28 +1143,31 @@ describe('IcebergViewer', () => {
       expect(wrapper.emitted('page-change').at(-1)).toEqual([{ offset: 0, where: '"name" = \'a\'', snapshotId: '', url: URL }])
     })
 
-    it('keeps the filter when the reader pages', async () => {
+    it('keeps the filter on the pages appended after it', async () => {
       loadIcebergRows.mockResolvedValue(firstPage({ totalKnown: false }))
       const wrapper = viewer()
       await flushPromises()
       await run(wrapper, "name = 'a'")
 
-      await wrapper.find('.iceberg-next').trigger('click')
-      await flushPromises()
+      await scrollToEnd(wrapper)
 
       expect(loadIcebergRows.mock.calls.at(-1)[1]).toMatchObject({ where: '"name" = \'a\'', offset: PAGE })
     })
 
-    it('goes back to the first page when the condition changes', async () => {
+    it('starts the rows again from the first when the condition changes', async () => {
       loadIcebergRows.mockResolvedValue(firstPage())
       const wrapper = viewer()
       await flushPromises()
-      await wrapper.find('.iceberg-next').trigger('click')
-      await flushPromises()
+      await scrollToEnd(wrapper)
+      expect(parquetTable(wrapper).props('loadedRows')).toBe(2 * PAGE)
+      const before = parquetTable(wrapper).props('queryKey')
 
       await run(wrapper, "name = 'b'")
 
       expect(loadIcebergRows.mock.calls.at(-1)[1]).toMatchObject({ where: '"name" = \'b\'', offset: 0 })
+      expect(parquetTable(wrapper).props('loadedRows')).toBe(PAGE)
+      // The key changes, which is what scrolls the table back to the top.
+      expect(parquetTable(wrapper).props('queryKey')).not.toBe(before)
     })
 
     it('shows an invalid query\'s message under the chips and keeps the map where it was', async () => {
@@ -1379,28 +1501,30 @@ describe('IcebergViewer', () => {
       expect(wrapper.emitted('page-change').at(-1)).toEqual([{ offset: 0, where: '', snapshotId: '', url: URL }])
     })
 
-    it('keeps the snapshot when the reader pages', async () => {
+    it('keeps the snapshot on the pages appended after it', async () => {
       loadIcebergRows.mockResolvedValue(firstPage())
       loadIcebergSnapshots.mockResolvedValue(threeSnapshots())
       const wrapper = viewer()
       await flushPromises()
       await pick(wrapper, '1')
 
-      await wrapper.find('.iceberg-next').trigger('click')
-      await flushPromises()
+      await scrollToEnd(wrapper)
 
       expect(loadIcebergRows.mock.calls.at(-1)[1]).toMatchObject({ snapshotId: '1', offset: PAGE })
     })
 
-    it('counts the pages against the snapshot\'s own size', async () => {
+    it('counts the rows against the snapshot\'s own size, and starts them again', async () => {
       loadIcebergRows.mockResolvedValueOnce(firstPage()).mockResolvedValueOnce(firstPage({ totalRows: 4000 }))
       loadIcebergSnapshots.mockResolvedValue(threeSnapshots())
       const wrapper = viewer()
       await flushPromises()
+      const before = parquetTable(wrapper).props('queryKey')
 
       await pick(wrapper, '1')
 
-      expect(wrapper.find('.iceberg-pager-info').text()).toBe('Rows 1–100 of 4,000')
+      expect(rowInfo(wrapper)).toBe('Rows 1–100 of 4,000')
+      expect(parquetTable(wrapper).props('loadedRows')).toBe(PAGE)
+      expect(parquetTable(wrapper).props('queryKey')).not.toBe(before)
     })
 
     it('keeps the snapshot when the filter is cleared', async () => {
@@ -1618,12 +1742,11 @@ describe('IcebergViewer', () => {
       expect(wrapper.emitted('query-start')).toHaveLength(1)
     })
 
-    it('does not clear the map to page, or when a query is invalid', async () => {
+    it('does not clear the map to append a page, or when a query is invalid', async () => {
       loadIcebergRows.mockResolvedValue(tableData({ loadedRows: PAGE }))
       const wrapper = viewer()
       await flushPromises()
-      await wrapper.find('.iceberg-next').trigger('click')
-      await flushPromises()
+      await scrollToEnd(wrapper)
 
       wrapper.vm.conditions = [{ id: 1, kind: 'attribute', enabled: true, column: 'id', valueKind: 'number', op: 'gt', value: 'abc' }]
       await flushPromises()
