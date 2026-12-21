@@ -1,11 +1,28 @@
-// A simple query: a list of conditions that all must hold. The Iceberg and the
-// GeoParquet viewers share this model, so the reader sees one query builder for
-// both formats. This module has no dependencies, so the map layer and the
-// loaders can import it without pulling in icebird or hyparquet.
+// A simple query: a list of conditions that all must hold, an order, and a row
+// cap. The Iceberg and the GeoParquet viewers share this model, so the reader
+// sees one set of filter chips for both formats. This module has no
+// dependencies, so the map layer and the loaders can import it without pulling
+// in icebird or hyparquet.
 //
-// A condition is `{ column, kind, op, value }`. `kind` is the column kind from
-// `columnKind`, and the viewer stores it in the condition so the loaders do not
-// need the schema to read the value.
+// A condition is `{ id, kind, enabled, ... }`. `kind` says what the condition
+// filters on:
+//
+// - `attribute`: one column against a value, as `{ column, valueKind, op,
+//   value }`. `valueKind` is the column kind from `columnKind`, and the viewer
+//   stores it in the condition so the loaders do not need the schema to read
+//   the value.
+// - `extent`: the map view, as `{ column, bbox: [west, south, east, north] }`.
+//   It compiles through the same envelope path a typed box does.
+// - `area`: a polygon the reader drew, as `{ column, ring: [[x, y], …] }`.
+//
+// A condition with `enabled: false` is one the reader switched off without
+// removing: it stays in the chip bar, dimmed, and no compiler reads it.
+//
+// A condition from before this model has no `kind` of its own and carries the
+// column kind in `kind`. Every reader below goes through `conditionType` and
+// `conditionValueKind`, so such a condition still compiles as an attribute
+// filter. The map layer stores conditions in its own state, so it can hand one
+// back after the viewer has moved on.
 
 // The operators a reader can pick. The labels are locale keys under
 // `query.operators`.
@@ -41,6 +58,7 @@ export const OPERATORS_BY_KIND = {
 export const QUERY_ERROR_NUMBER = 'invalidNumber';
 export const QUERY_ERROR_DATE = 'invalidDate';
 export const QUERY_ERROR_BBOX = 'invalidBbox';
+export const QUERY_ERROR_AREA = 'invalidArea';
 
 const NUMBER_TYPE = /^(?:int|integer|long|bigint|smallint|tinyint|float|double|number|decimal(?:\(.*\))?)$/;
 const DATE_TYPE = /^(?:date|timestamp|timestamptz|timestamp_ns|timestamptz_ns)$/;
@@ -117,17 +135,6 @@ export function needsValue(op) {
   return !NULL_CHECKS.includes(op);
 }
 
-// A condition the reader has finished. An incomplete row is a row in progress,
-// and a run leaves it out.
-export function isCompleteCondition(condition) {
-  if (!condition?.column || !condition.op) {return false;}
-  if (!needsValue(condition.op)) {return true;}
-  return String(condition.value ?? '').trim() !== '';
-}
-
-export function completeConditions(conditions) {
-  return (conditions ?? []).filter(isCompleteCondition);
-}
 
 function parseNumber(value) {
   const text = String(value).trim();
@@ -137,10 +144,12 @@ function parseNumber(value) {
 
 /**
  * A box from text: `xmin, ymin, xmax, ymax` in lon/lat, split by commas or
- * spaces. Returns the four numbers or null when the text is not a box.
+ * spaces. An array of four numbers, which is how the extent chip holds the map
+ * view, is taken as it is. Returns the four numbers or null when the value is
+ * not a box.
  */
 export function parseBbox(value) {
-  const parts = String(value).trim().split(/[\s,]+/);
+  const parts = Array.isArray(value) ? value : String(value).trim().split(/[\s,]+/);
   if (parts.length !== 4) {return null;}
   const box = parts.map(Number);
   if (!box.every(Number.isFinite)) {return null;}
@@ -159,6 +168,140 @@ export function parseBbox(value) {
 // ISO string with a zone.
 const ENGINE_DATE_PREFIX = /^\d{4}-\d{2}-\d{2}/;
 
+// The smallest ring a polygon can have: three distinct corners, plus the
+// repeat of the first that closes it.
+const MIN_RING_POINTS = 3;
+
+/**
+ * The ring of a drawn area as a closed list of `[x, y]` pairs, or null when it
+ * is not a ring. A ring the caller left open — the drawing tools hand back the
+ * corners the reader clicked — is closed here, because WKT states the first
+ * point again at the end.
+ */
+export function closedRing(ring) {
+  if (!Array.isArray(ring) || ring.length < MIN_RING_POINTS) {return null;}
+  const points = ring.map(point => (Array.isArray(point) ? point.slice(0, 2).map(Number) : [NaN, NaN]));
+  if (!points.every(point => point.length === 2 && point.every(Number.isFinite))) {return null;}
+  const first = points[0];
+  const last = points.at(-1);
+  const closed = first[0] === last[0] && first[1] === last[1] ? points : [...points, first];
+  // The repeat of the first point is not a corner, so a closed ring of three
+  // points draws a line and not an area.
+  return closed.length > MIN_RING_POINTS ? closed : null;
+}
+
+/**
+ * A ring as a WKT polygon, such as `POLYGON ((0 0, 1 0, 1 1, 0 0))`. The
+ * engine reads it through ST_GEOMFROMTEXT. There is nothing to escape: every
+ * coordinate is a finite number by the time `closedRing` has passed it, so the
+ * text this builds holds digits, signs, dots, spaces and commas and nothing
+ * else — which is what keeps a drawn area out of the quoting rules the value
+ * of an attribute filter goes through.
+ */
+export function polygonWkt(ring) {
+  const points = closedRing(ring);
+  if (!points) {return null;}
+  return `POLYGON ((${points.map(([x, y]) => `${x} ${y}`).join(', ')}))`;
+}
+
+// The three kinds of condition. `attribute` filters a column, `extent` the map
+// view, `area` a polygon the reader drew.
+export const CONDITION_ATTRIBUTE = 'attribute';
+export const CONDITION_EXTENT = 'extent';
+export const CONDITION_AREA = 'area';
+
+const CONDITION_KINDS = [CONDITION_ATTRIBUTE, CONDITION_EXTENT, CONDITION_AREA];
+
+// Rows a preview reads before the reader asks for more. The chip bar applies
+// itself on every change, so this is what one re-query costs.
+export const DEFAULT_LIMIT = 100;
+
+let nextConditionId = 0;
+
+// A key for a chip, unique within one page. The chip bar keys its list by it,
+// so editing a condition does not re-create its popover.
+export function newConditionId() {
+  nextConditionId += 1;
+  return nextConditionId;
+}
+
+/**
+ * What a condition filters on: `attribute`, `extent` or `area`. A condition
+ * written against the older model carries its column kind in `kind`, which is
+ * none of the three, and is an attribute filter.
+ */
+export function conditionType(condition) {
+  const kind = condition?.kind;
+  return CONDITION_KINDS.includes(kind) ? kind : CONDITION_ATTRIBUTE;
+}
+
+// The column kind an attribute condition compares against. Falls back to the
+// older model, which kept it in `kind`.
+export function conditionValueKind(condition) {
+  if (condition?.valueKind) {return condition.valueKind;}
+  const kind = condition?.kind;
+  return CONDITION_KINDS.includes(kind) ? 'other' : (kind ?? 'other');
+}
+
+// A condition the reader has switched off stays in the bar and out of the SQL.
+export function isEnabledCondition(condition) {
+  return condition?.enabled !== false;
+}
+
+// The empty query: no conditions, no order, the default row cap.
+export function createQueryState({ limit = DEFAULT_LIMIT } = {}) {
+  return { conditions: [], sort: null, limit };
+}
+
+export function createAttributeCondition(column, type) {
+  const valueKind = columnKind(type);
+  return {
+    id: newConditionId(),
+    kind: CONDITION_ATTRIBUTE,
+    enabled: true,
+    column,
+    valueKind,
+    op: OPERATORS_BY_KIND[valueKind]?.[0] ?? OPERATORS.eq,
+    value: valueKind === 'boolean' ? 'true' : '',
+  };
+}
+
+export function createExtentCondition(column, bbox) {
+  return { id: newConditionId(), kind: CONDITION_EXTENT, enabled: true, column, bbox: bbox ?? null };
+}
+
+export function createAreaCondition(column, ring) {
+  return { id: newConditionId(), kind: CONDITION_AREA, enabled: true, column, ring: ring ?? null };
+}
+
+// The conditions the reader added. The extent chip is there from the start, so
+// "Clear all" and the chip count describe these alone.
+export function userConditions(conditions) {
+  return (conditions ?? []).filter(condition => conditionType(condition) !== CONDITION_EXTENT);
+}
+
+// A condition the reader has finished. An incomplete chip is a chip in
+// progress, and a query leaves it out.
+export function isCompleteCondition(condition) {
+  switch (conditionType(condition)) {
+    case CONDITION_EXTENT:
+      return Boolean(condition.column) && parseBbox(condition.bbox) !== null;
+    case CONDITION_AREA:
+      return Boolean(condition.column) && closedRing(condition.ring) !== null;
+    default:
+      if (!condition?.column || !condition.op) {return false;}
+      if (!needsValue(condition.op)) {return true;}
+      return String(condition.value ?? '').trim() !== '';
+  }
+}
+
+// The conditions a compiler reads: enabled, and finished. Every caller of this
+// module filters through it, so switching a chip off takes its condition out of
+// the table, the count, the map and the SQL at once.
+export function completeConditions(conditions) {
+  return (conditions ?? []).filter(condition => isEnabledCondition(condition) && isCompleteCondition(condition));
+}
+
 function parseDate(value) {
   const text = String(value).trim();
   if (!ENGINE_DATE_PREFIX.test(text)) {return null;}
@@ -169,12 +312,36 @@ function parseDate(value) {
 /**
  * The first problem in the conditions, or null. The result is
  * `{ index, reason }` with a `QUERY_ERROR_*` reason, so the viewer can name the
- * row. The compilers below assume the conditions passed this check.
+ * chip. `index` counts the conditions as the chip bar shows them, the disabled
+ * ones included, because the reader is being pointed at a chip.
+ *
+ * A chip the reader has not finished is not a problem: it carries no value, no
+ * box or no ring yet, it compiles to nothing, and saying so would scold
+ * someone mid-edit. A chip that carries one the engine cannot read is a
+ * problem, and it has to be named — the compilers drop such a chip, so without
+ * this the only sign would be a filter that silently does nothing.
+ *
+ * The compilers below assume the conditions passed this check.
  */
 export function validateConditions(conditions) {
-  const list = completeConditions(conditions);
+  const list = conditions ?? [];
   for (let index = 0; index < list.length; index++) {
-    const { kind, op, value } = list[index];
+    const condition = list[index];
+    if (!isEnabledCondition(condition)) {continue;}
+    const type = conditionType(condition);
+    if (type === CONDITION_EXTENT) {
+      const drawn = condition.bbox !== null && condition.bbox !== undefined;
+      if (drawn && parseBbox(condition.bbox) === null) {return { index, reason: QUERY_ERROR_BBOX };}
+      continue;
+    }
+    if (type === CONDITION_AREA) {
+      const drawn = condition.ring !== null && condition.ring !== undefined;
+      if (drawn && closedRing(condition.ring) === null) {return { index, reason: QUERY_ERROR_AREA };}
+      continue;
+    }
+    if (!isCompleteCondition(condition)) {continue;}
+    const { op, value } = condition;
+    const kind = conditionValueKind(condition);
     if (!needsValue(op)) {continue;}
     if (kind === 'number' && parseNumber(value) === null) {
       return { index, reason: QUERY_ERROR_NUMBER };
@@ -208,7 +375,9 @@ function numberLiteral(value) {
   return String(parseNumber(value));
 }
 
-function sqlValue({ kind, value }) {
+function sqlValue(condition) {
+  const kind = conditionValueKind(condition);
+  const { value } = condition;
   if (kind === 'number') {return numberLiteral(value);}
   if (kind === 'boolean') {return String(value) === 'true' ? 'TRUE' : 'FALSE';}
   return quoteText(String(value).trim());
@@ -222,6 +391,16 @@ const SQL_COMPARE = { eq: '=', ne: '<>', gt: '>', gte: '>=', lt: '<', lte: '<=' 
 
 function sqlCondition(condition) {
   const column = quoteIdentifier(condition.column);
+  switch (conditionType(condition)) {
+    // The map view and a typed box take the same path, so one engine reads one
+    // kind of statement for both.
+    case CONDITION_EXTENT:
+      return `ST_INTERSECTS(${column}, ${envelope(condition.bbox)})`;
+    case CONDITION_AREA:
+      return `ST_INTERSECTS(${column}, ST_GEOMFROMTEXT(${quoteText(polygonWkt(condition.ring))}))`;
+    default:
+      break;
+  }
   switch (condition.op) {
     case OPERATORS.isNull: return `${column} IS NULL`;
     case OPERATORS.notNull: return `${column} IS NOT NULL`;
@@ -254,6 +433,48 @@ export function conditionColumns(conditions) {
 }
 
 // One string for a list of conditions, so a cache can tell two queries apart.
+// The box of the extent chip and the ring of a drawn area are part of it: a
+// pan is a different query over the same column.
 export function conditionsKey(conditions) {
-  return JSON.stringify(completeConditions(conditions).map(({ column, op, value }) => [column, op, value ?? '']));
+  return JSON.stringify(completeConditions(conditions).map(condition => [
+    conditionType(condition),
+    condition.column,
+    condition.op ?? '',
+    condition.value ?? '',
+    condition.bbox ?? null,
+    condition.ring ?? null,
+  ]));
+}
+
+/**
+ * The ORDER BY part of a query, or an empty string when the reader has picked
+ * no order. `sort` is `{ column, dir }` with `dir` of `asc` or `desc`. The
+ * engine sorts nulls first and reads dates as dates, so no clause of its own is
+ * needed for either.
+ */
+export function orderByToSql(sort) {
+  if (!sort?.column) {return '';}
+  return `${quoteIdentifier(sort.column)} ${sort.dir === 'desc' ? 'DESC' : 'ASC'}`;
+}
+
+/**
+ * The whole query as a SELECT a reader can read and a tool can run: the one
+ * the engine is given, with the WHERE and the ORDER BY the state compiles to.
+ * `columns` names the columns to select; without it the statement selects
+ * every column. `table` names the table in the FROM, which is what a reader
+ * replaces with their own path.
+ *
+ * This is for the disclosure under the table and for copying. The loaders
+ * build their own statements from `conditionsToSql` and `orderByToSql`,
+ * because each reads its rows its own way.
+ */
+export function queryToSql({ conditions = [], sort = null, limit = null } = {}, { table = 'data', columns = null } = {}) {
+  const selected = columns?.length ? columns.map(quoteIdentifier).join(', ') : '*';
+  const lines = [`SELECT ${selected}`, `FROM ${table}`];
+  const where = conditionsToSql(conditions);
+  if (where) {lines.push(`WHERE ${where}`);}
+  const order = orderByToSql(sort);
+  if (order) {lines.push(`ORDER BY ${order}`);}
+  if (limit) {lines.push(`LIMIT ${Math.trunc(limit)}`);}
+  return lines.join('\n');
 }

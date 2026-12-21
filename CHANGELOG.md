@@ -59,7 +59,7 @@ Portolan Browser 0.1.0 forked from upstream 5.1.0-dev.
   same item mirror the mosaic is keyed by. A click opens the item the reader pointed at. The tier
   starts nine zoom levels under the mosaic's own maximum, where a scene covers enough of the screen
   to click, and the layer picker lists a row that switches it off.
-- A **Scenes** mode beside **Query** in the item table's toolbar searches a collection of imagery that
+- A **Scenes** mode in the item table's toolbar searches a collection of imagery that
   has an item mirror. A search takes the current viewport, a time range and the filters of the mirror,
   such as cloud cover, platform and constellation. The answer is a list of cards. A card shows a
   thumbnail where the table has one. A click on a card draws that scene's COG, or takes it off the map.
@@ -74,6 +74,15 @@ Portolan Browser 0.1.0 forked from upstream 5.1.0-dev.
 
 ### Changed
 
+- The data preview asks for nothing before it answers. It opens on its first rows, filtered to the map
+  view where the page has a map and the table has a geometry column, and a row count beside the table
+  says how many rows the filter matches in all. Conditions are chips rather than a form behind a
+  **Query** button: each chip reads "field op value", a click reopens it, a checkbox switches it off
+  without removing it, and the chip for the map view cannot be removed. A change applies itself, so the
+  Run and Clear buttons are gone. The table's own text filter is gone with them, because it filtered
+  the loaded rows while the query filtered the file, and two filters that disagreed were one too many.
+  A click on a column header now orders the query rather than the page. An **SQL** section under the
+  table shows the statement the preview ran and copies it.
 - The browser has a new layout and theme. The type is Inter and IBM Plex Mono, and the accent is the Portolan
   blue `#4163cc`. See [styling](docs/styling.md) for the design tokens.
   - One 52 px frosted bar holds the breadcrumb, a Jump field ("/" focuses it), the favorite star, Share and a

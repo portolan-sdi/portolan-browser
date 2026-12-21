@@ -8,6 +8,8 @@ import es from '../../src/locales/es/texts.json'
 import { loadParquetMetadata, loadParquetRows } from '../../src/utils/parquet'
 
 vi.mock('../../src/utils/parquet', () => ({
+  countMatchingRows: vi.fn(async () => ({ count: 0, exact: true })),
+  createPartitionPlaceholder: vi.fn(),
   findParquetAssets: assets => assets,
   loadParquetMetadata: vi.fn(),
   loadParquetRows: vi.fn(),
@@ -68,36 +70,55 @@ describe('Spanish GeoParquet localization', () => {
     expect(missingKeys(en, es)).toEqual([])
   })
 
+  const table = (props = {}) => mount(ParquetTable, {
+    props: {
+      columns: ['id', 'geometry'],
+      rows: Array.from({ length: 101 }, (_, i) => [i, null]),
+      totalRows: 25000,
+      loadedRows: 101,
+      geometryColumn: 'geometry',
+      ...props,
+    },
+    global: { plugins: [localization()] },
+  })
+
   it.each([[0, '0 filas'], [1, '1 fila'], [2, '2 filas']])(
-    'translates row counts for %i rows', async (count, label) => {
-      const wrapper = viewer()
-      await wrapper.setData({ tableData: { totalRows: count, loadedRows: count } })
-      expect(wrapper.vm.rowInfo).toBe(label)
+    'translates the footer count when the table holds every matching row, for %i rows',
+    (count, label) => {
+      const wrapper = table({
+        rows: Array.from({ length: count }, (_, i) => [i, null]),
+        totalRows: count,
+        loadedRows: count,
+      })
+      expect(wrapper.find('.parquet-row-count').text()).toBe(label)
       wrapper.unmount()
     }
   )
 
-  it('translates and formats partial row counts in the selected locale', async () => {
-    const wrapper = viewer()
-    await wrapper.setData({ tableData: { totalRows: 25000, loadedRows: 10000 } })
-    expect(wrapper.vm.rowInfo).toBe('10.000 / 25.000 filas')
+  it('translates and formats a footer count over a part of the result', () => {
+    const wrapper = table({ loadedRows: 10000, totalRows: 25000 })
+    expect(wrapper.find('.parquet-row-count').text()).toBe('Mostrando 10.000 de 25.000 filas')
     wrapper.unmount()
   })
 
-  it('translates table controls, row counts, pagination and zoom labels', () => {
-    const wrapper = mount(ParquetTable, {
-      props: {
-        columns: ['id', 'geometry'],
-        rows: Array.from({ length: 101 }, (_, i) => [i, null]),
-        totalRows: 25000,
-        loadedRows: 101,
-        geometryColumn: 'geometry',
-      },
-      global: { plugins: [localization()] },
-    })
-    expect(wrapper.find('input').attributes('placeholder')).toBe('Filtrar filas...')
-    expect(wrapper.find('select option').text()).toBe('Todas las columnas')
-    expect(wrapper.find('.parquet-row-count').text()).toBe('Mostrando las primeras 101 de 25.000 filas')
+  it('marks a count the byte budget cut short as a lower bound', () => {
+    const wrapper = table({ loadedRows: 101, totalRows: 25000, totalExact: false })
+    expect(wrapper.find('.parquet-row-count').text()).toBe('Mostrando 101 de 25.000+ filas')
+    wrapper.unmount()
+  })
+
+  it('translates the note on an order that covers only the loaded rows', () => {
+    const wrapper = table({ sort: { column: 'id', dir: 'asc' }, sortedWithinLoaded: true })
+    const note = wrapper.find('.parquet-sort-note')
+    expect(note.text()).toBe('ordenado dentro de las filas cargadas')
+    expect(note.attributes('title'))
+      .toBe('La tabla contiene una parte del resultado, así que este orden abarca las filas cargadas y no toda la tabla.')
+    wrapper.unmount()
+  })
+
+  it('translates the footer count, pagination and zoom labels', () => {
+    const wrapper = table()
+    expect(wrapper.find('.parquet-row-count').text()).toBe('Mostrando 101 de 25.000 filas')
     expect(wrapper.find('.parquet-page-info').text()).toBe('Filas 1–100 de 101')
     expect(wrapper.find('.parquet-zoom-btn').attributes('title')).toBe('Acercar a la entidad')
     expect(wrapper.text()).not.toMatch(/rows|columns|First|Previous|Next|Last/)
@@ -114,7 +135,8 @@ describe('Spanish GeoParquet localization', () => {
     expect(wrapper.text()).toContain('Cargando metadatos...')
     metadata.resolve({ totalRows: 25000, columnNames: ['id'], file: {}, metadata: {} })
     await flushPromises()
-    expect(wrapper.text()).toContain('Cargando filas (10.000)...')
+    // The preview reads one page, DEFAULT_LIMIT rows, and not the whole file.
+    expect(wrapper.text()).toContain('Cargando filas (100)...')
     rows.resolve({ columns: ['id'], rows: [[1]], totalRows: 25000, loadedRows: 1 })
     await flushPromises()
     expect(wrapper.vm.loading).toBe(false)

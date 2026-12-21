@@ -127,6 +127,15 @@ function whereClause(where) {
   return condition ? ` WHERE (${condition})` : '';
 }
 
+// The ORDER BY part of a query. `order` is already a compiled expression, such
+// as `"name" ASC`, so it is interpolated as it stands: the caller that compiled
+// it owns the quoting. An empty order adds nothing, which leaves the scan in
+// manifest order.
+function orderClause(order) {
+  const expression = typeof order === 'string' ? order.trim() : '';
+  return expression ? ` ORDER BY ${expression}` : '';
+}
+
 // A column's type as text. A nested type (struct, list, map) is an object in
 // the metadata, so its kind stands in for it.
 function typeLabel(type) {
@@ -454,9 +463,13 @@ function toCell(value, isGeometry) {
  * has none, or when a position delete count is not known to be exact.
  *
  * Reads `maxRows` rows in table order, starting after the first `offset` rows,
- * so a caller can page through the whole table. The order is stable for one
- * metadata file, because the query has no `ORDER BY` and the scan walks the data
- * files in manifest order. Page one (`offset` 0) holds the same rows that
+ * so a caller can page through the whole table. Without `orderBy` the order is
+ * stable for one metadata file, because the scan walks the data files in
+ * manifest order. `orderBy` is an ORDER BY expression the caller has already
+ * compiled, such as `"name" ASC` from `orderByToSql`; it is interpolated as it
+ * stands. The engine then sorts the whole filtered table before the LIMIT, so
+ * paging stays stable across pages in the reader's own order. Page one
+ * (`offset` 0) holds the same rows that
  * `loadGeoJsonFromIceberg` reads for the map. `fields` lists every column of the
  * table in schema order, the geometry column included, with its type, for the
  * query tab. `totalKnown` says whether `totalRows` is exact. It is false
@@ -476,6 +489,7 @@ export async function loadIcebergRows(url, {
   maxRows = MAX_ICEBERG_PREVIEW_ROWS,
   offset = 0,
   where = '',
+  orderBy = '',
 } = {}) {
   const { tableUrl, resolver, metadata } = await openTable(url, signal);
   const snapshot = pinnedSnapshot(metadata, snapshotId);
@@ -487,7 +501,8 @@ export async function loadIcebergRows(url, {
   const columns = names.filter(name => name !== primary?.name);
 
   const source = await icebergDataSource({ tableUrl, metadata, snapshotId: snapshot, resolver });
-  const query = `SELECT ${names.map(quote).join(', ')} FROM t${whereClause(where)} LIMIT ${maxRows} OFFSET ${offset}`;
+  const query = `SELECT ${names.map(quote).join(', ')} FROM t${whereClause(where)}${orderClause(orderBy)}`
+    + ` LIMIT ${maxRows} OFFSET ${offset}`;
   const result = await icebergQuery({ tables: { t: source }, query, resolver, signal });
 
   const rows = [];
@@ -521,6 +536,53 @@ export async function loadIcebergRows(url, {
     // row. Null for any other CRS, where the code alone is enough.
     crsDefinition: primary ? projjsonDefinition(metadata, primary.crs) : null,
   };
+}
+
+/**
+ * Count the rows of an Iceberg table that a condition matches.
+ *
+ * Returns `{ count, exact }`. `exact` says whether the count is the real one:
+ * a count the engine computed always is, and a count read from the snapshot
+ * summary is only when the summary can account for every deleted row (see
+ * `liveRowCount`).
+ *
+ * Without a `where` the count comes from the snapshot summary and no query
+ * runs, so the whole call is one small metadata read. `count` is then null when
+ * the writer left `total-records` out, and `exact` is false.
+ *
+ * With a `where` the engine counts, through the same data source the row read
+ * uses. icebird's COUNT(*) has a fast path that prunes whole manifests, so a
+ * filtered count over a large table need not scan every data file.
+ *
+ * `snapshotId` counts the table as it was at that snapshot (time travel), like
+ * `loadIcebergRows`. An aborted `signal` rejects with an `AbortError`.
+ */
+export async function countIcebergRows(url, { signal, snapshotId, where = '' } = {}) {
+  const { tableUrl, resolver, metadata } = await openTable(url, signal);
+  const snapshot = pinnedSnapshot(metadata, snapshotId);
+
+  const condition = whereClause(where);
+  if (!condition) {
+    const { rows, known } = totalRecords(metadata, snapshot);
+    return { count: rows, exact: known };
+  }
+
+  const source = await icebergDataSource({ tableUrl, metadata, snapshotId: snapshot, resolver });
+  const query = `SELECT COUNT(*) AS n FROM t${condition}`;
+  const result = await icebergQuery({ tables: { t: source }, query, resolver, signal });
+
+  for await (const batch of streamRowBatches(result, { batchRows: 1 })) {
+    if (signal?.aborted) {throw abortError();}
+    const [row] = batch;
+    if (!row) {continue;}
+    // The engine may count in a 64-bit integer, which arrives as a BigInt.
+    // `Number` takes either, and a row count fits a JavaScript number long
+    // before it reaches the safe limit.
+    return { count: Number(row.n), exact: true };
+  }
+  // An aggregate always yields a row, but a source that yields none has counted
+  // nothing rather than failed.
+  return { count: 0, exact: true };
 }
 
 /**

@@ -74,6 +74,7 @@
           />
           <IcebergViewer
             v-model:showOnMap="showQueryOnMap" :showingQuery="mapShowsQuery" :assets="assets"
+            :mapApi="sceneMapApi"
             @zoom-to-bbox="zoomToBbox"
             @highlight-bbox="highlightBbox" @page-change="setIcebergView" @query-start="clearMapForQuery" @query-failed="restoreMapAfterQuery"
           />

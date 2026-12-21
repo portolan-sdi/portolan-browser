@@ -9,6 +9,7 @@ import es from '../../src/locales/es/texts.json'
 // Neither viewer needs data here. The titles come from the assets alone, so the
 // loaders stay pending and the viewers stay in their loading state.
 vi.mock('../../src/utils/parquet', () => ({
+  countMatchingRows: vi.fn(async () => ({ count: 0, exact: true })),
   createPartitionPlaceholder: vi.fn(),
   findParquetAssets: assets => assets.filter(a => /\.parquet/.test(a.href)),
   loadParquetMetadata: vi.fn(() => new Promise(() => {})),
@@ -24,6 +25,7 @@ vi.mock('../../src/utils/parquet', () => ({
   MAX_ROWS: 10000,
 }))
 vi.mock('../../src/utils/iceberg', () => ({
+  countIcebergRows: vi.fn(async () => ({ count: 0, exact: true })),
   loadIcebergRows: vi.fn(() => new Promise(() => {})),
   loadIcebergSnapshots: vi.fn(() => new Promise(() => {})),
 }))

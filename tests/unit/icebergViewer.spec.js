@@ -4,11 +4,16 @@ import { nextTick } from 'vue'
 import { createI18n } from 'vue-i18n'
 import IcebergViewer from '../../src/components/IcebergViewer.vue'
 import en from '../../src/locales/en/texts.json'
-import { loadIcebergRows, loadIcebergSnapshots } from '../../src/utils/iceberg'
+import { countIcebergRows, loadIcebergRows, loadIcebergSnapshots } from '../../src/utils/iceberg'
 
-vi.mock('../../src/utils/iceberg', () => ({ loadIcebergRows: vi.fn(), loadIcebergSnapshots: vi.fn() }))
+vi.mock('../../src/utils/iceberg', () => ({
+  countIcebergRows: vi.fn(), loadIcebergRows: vi.fn(), loadIcebergSnapshots: vi.fn(),
+}))
 
 const URL = 'https://example.com/wh/tbl/metadata/v1.metadata.json'
+
+// The page size is the query's row cap, not the preview's hard ceiling.
+const PAGE = 100
 
 const icebergAsset = (key = 'iceberg', extra = {}) => ({
   getKey: () => key,
@@ -36,28 +41,54 @@ const tableData = (extra = {}) => ({
   ...extra,
 })
 
-const viewer = (assets = [icebergAsset()]) => mount(IcebergViewer, {
-  props: { assets },
-  global: {
-    plugins: [createI18n({ legacy: true, locale: 'en', messages: { en } })],
-    stubs: {
-      BCollapse: { template: '<div><slot /></div>' },
-      BBadge: { template: '<span class="badge-stub"><slot /></span>' },
-      // Tabs render every pane, so a test can read the one it is not on.
-      BTabs: { template: '<div><slot /></div>' },
-      BTab: { props: ['title'], template: '<div class="tab-stub" :data-title="title"><slot /></div>' },
-      ParquetTable: {
-        name: 'ParquetTable',
-        props: ['columns', 'rows', 'totalRows', 'loadedRows', 'geometryColumn'],
-        template: '<div class="table-stub" />',
-      },
-    },
+const i18n = () => createI18n({ legacy: true, locale: 'en', messages: { en } })
+
+const stubs = () => ({
+  BCollapse: { template: '<div><slot /></div>' },
+  BBadge: { template: '<span class="badge-stub"><slot /></span>' },
+  // Tabs render every pane, so a test can read the one it is not on.
+  BTabs: { template: '<div><slot /></div>' },
+  BTab: { props: ['title'], template: '<div class="tab-stub" :data-title="title"><slot /></div>' },
+  ParquetTable: {
+    name: 'ParquetTable',
+    props: ['columns', 'rows', 'totalRows', 'loadedRows', 'geometryColumn', 'sort', 'totalExact', 'counting'],
+    template: '<div class="table-stub" />',
   },
 })
 
+const viewer = (assets = [icebergAsset()], props = {}) => mount(IcebergViewer, {
+  props: { assets, ...props },
+  global: {
+    plugins: [i18n()],
+    stubs: stubs(),
+  },
+})
 
-// The query builder holds conditions, so a test names the one it wants by the
-// text of the old SQL box and gets the same condition as a builder row.
+// The footer under the table is ParquetTable's own, so a test that reads it
+// mounts the real table rather than the stub.
+const tableViewer = async (assets = [icebergAsset()], props = {}) => {
+  const rest = stubs()
+  delete rest.ParquetTable
+  const wrapper = mount(IcebergViewer, {
+    props: { assets, ...props },
+    global: { plugins: [i18n()], stubs: rest },
+  })
+  // The table is an async component, so its module loads before it renders.
+  await flushPromises()
+  await vi.dynamicImportSettled()
+  await nextTick()
+  return wrapper
+}
+
+// A map that answers where it is looking. The extent chip reads the view
+// through it, so a preview with one starts with a query of its own.
+const VIEW = [-10, -5, 10, 5]
+const VIEW_SQL = 'ST_INTERSECTS("geom", ST_MAKEENVELOPE(-10, -5, 10, 5))'
+const mapApi = (bbox = VIEW) => ({ getBounds: () => bbox })
+const geomAsset = (extra = {}) => icebergAsset('iceberg', { 'table:primary_geometry': 'geom', ...extra })
+
+// The chip bar holds the conditions, so a test names the one it wants by the
+// text of the old SQL box and gets the same condition as a chip.
 const QUERIES = {
   "  name = 'a'  ": [['name', 'text', 'eq', 'a']],
   "name = 'a'": [['name', 'text', 'eq', 'a']],
@@ -68,14 +99,17 @@ const QUERIES = {
   'nosuch = 1': [['nosuch', 'number', 'eq', '1']],
   bad: [['id', 'number', 'eq', '1']],
 }
+const conditionsFor = text => (QUERIES[text] ?? []).map(([column, valueKind, op, value]) => ({
+  id: column, kind: 'attribute', enabled: true, column, valueKind, op, value,
+}))
+// There is no Run button: writing the conditions is the whole of applying them.
 const setConditions = async (wrapper, text) => {
-  wrapper.vm.conditions = (QUERIES[text] ?? []).map(([column, kind, op, value]) => ({ id: column, column, kind, op, value }))
+  wrapper.vm.conditions = conditionsFor(text)
   await nextTick()
 }
-
-// The query builder shows when the reader opens it with the button above the table.
-const openQuery = async (wrapper) => {
-  if (!wrapper.find('.iceberg-query').exists()) {await wrapper.find('.iceberg-query-toggle').trigger('click')}
+const run = async (wrapper, text) => {
+  await setConditions(wrapper, text)
+  await flushPromises()
 }
 
 const snapshot = (id, extra = {}) => ({
@@ -84,6 +118,7 @@ const snapshot = (id, extra = {}) => ({
 
 beforeEach(() => {
   loadIcebergSnapshots.mockResolvedValue({ snapshots: [], currentSnapshotId: null })
+  countIcebergRows.mockResolvedValue({ count: 205915, exact: true })
 })
 
 afterEach(() => vi.resetAllMocks())
@@ -110,7 +145,7 @@ describe('IcebergViewer', () => {
     expect(wrapper.findComponent({ name: 'ParquetTable' }).exists()).toBe(true)
   })
 
-  it('loads the table by its metadata URL with the declared geometry and snapshot', async () => {
+  it('loads the table by its metadata URL with the declared geometry, snapshot and row cap', async () => {
     loadIcebergRows.mockResolvedValue(tableData())
     viewer([icebergAsset('iceberg', {
       'table:primary_geometry': 'geom',
@@ -121,29 +156,31 @@ describe('IcebergViewer', () => {
     expect(loadIcebergRows).toHaveBeenCalledWith(URL, expect.objectContaining({
       geometryColumn: 'geom',
       snapshotId: '42',
+      maxRows: PAGE,
       signal: expect.any(AbortSignal),
     }))
   })
 
-  it('shows the rows in the table and counts them against the table size', async () => {
+  it('shows the rows in the table and counts them against the matching rows', async () => {
     // A full page: the table holds more rows than the page shows.
-    loadIcebergRows.mockResolvedValue(tableData({ loadedRows: 1000 }))
+    loadIcebergRows.mockResolvedValue(tableData({ loadedRows: PAGE }))
     const wrapper = viewer()
     await flushPromises()
 
     const table = wrapper.findComponent({ name: 'ParquetTable' })
-    // The table counts the rows on its page. The header counts against the table.
+    // The table counts the rows it holds against the rows the query matches.
     expect(table.props()).toMatchObject({
       columns: ['id', 'name'],
-      totalRows: 1000,
-      loadedRows: 1000,
+      totalRows: 205915,
+      loadedRows: PAGE,
       geometryColumn: 'geom',
     })
-    expect(wrapper.find('.iceberg-meta-info').text()).toBe('Rows 1–1,000 of 205,915')
+    expect(wrapper.find('.iceberg-meta-info').text()).toBe('Rows 1–100 of 205,915')
   })
 
   it('omits the outstanding count when the table fits in the preview', async () => {
     loadIcebergRows.mockResolvedValue(tableData({ loadedRows: 2, totalRows: 2 }))
+    countIcebergRows.mockResolvedValue({ count: 2, exact: true })
     const wrapper = viewer()
     await flushPromises()
 
@@ -237,6 +274,241 @@ describe('IcebergViewer', () => {
 
     expect(loadIcebergRows).toHaveBeenCalledTimes(2)
     expect(loadIcebergRows.mock.calls[1][0]).toBe('https://example.com/wh/other/metadata/v2.metadata.json')
+  })
+
+  // The preview answers before the reader asks. With a map on the page and a
+  // geometry column the collection names, the first read is already a query.
+  describe('the default query of a freshly opened preview', () => {
+    it('filters the first read by the map view', async () => {
+      loadIcebergRows.mockResolvedValue(tableData())
+      const wrapper = viewer([geomAsset()], { mapApi: mapApi() })
+      await flushPromises()
+
+      expect(loadIcebergRows.mock.calls[0][1].where).toBe(VIEW_SQL)
+      expect(wrapper.emitted('page-change')).toEqual([[{ offset: 0, where: VIEW_SQL, snapshotId: '', url: URL }]])
+    })
+
+    it('shows the map view as a chip the reader can switch off', async () => {
+      loadIcebergRows.mockResolvedValue(tableData())
+      const wrapper = viewer([geomAsset()], { mapApi: mapApi() })
+      await flushPromises()
+
+      const chip = wrapper.find('.iceberg-chips .chip-extent')
+      expect(chip.exists()).toBe(true)
+      expect(chip.find('.chip-label').text()).toBe('Map view')
+      expect(chip.find('.chip-toggle').element.checked).toBe(true)
+      // The map view is not one of the reader's own filters, so it carries no
+      // remove button and no Clear all.
+      expect(chip.find('.chip-remove').exists()).toBe(false)
+      expect(wrapper.find('.chip-clear').exists()).toBe(false)
+    })
+
+    it('reads the whole table when the page has no map', async () => {
+      loadIcebergRows.mockResolvedValue(tableData())
+      const wrapper = viewer([geomAsset()])
+      await flushPromises()
+
+      expect(loadIcebergRows.mock.calls[0][1].where).toBe('')
+      expect(wrapper.find('.chip-extent').exists()).toBe(false)
+    })
+
+    it('reads the whole table when the collection names no geometry column', async () => {
+      loadIcebergRows.mockResolvedValue(tableData())
+      const wrapper = viewer([icebergAsset()], { mapApi: mapApi() })
+      await flushPromises()
+
+      expect(loadIcebergRows.mock.calls[0][1].where).toBe('')
+      expect(wrapper.find('.chip-extent').exists()).toBe(false)
+    })
+
+    it('reads the whole table when the map cannot say where it is looking', async () => {
+      loadIcebergRows.mockResolvedValue(tableData())
+      const wrapper = viewer([geomAsset()], { mapApi: { getBounds: () => null } })
+      await flushPromises()
+
+      expect(loadIcebergRows.mock.calls[0][1].where).toBe('')
+      expect(wrapper.find('.chip-extent').exists()).toBe(false)
+    })
+  })
+
+  // The count runs beside the page read, so the footer can say how many rows
+  // the query matches and not only how many the page holds.
+  describe('counting the matching rows', () => {
+    it('counts the whole table from the snapshot summary and reads the page against it', async () => {
+      loadIcebergRows.mockResolvedValue(tableData({ loadedRows: PAGE }))
+      const wrapper = await tableViewer()
+
+      expect(countIcebergRows).toHaveBeenCalledWith(URL, {
+        signal: expect.any(AbortSignal), snapshotId: undefined, where: '',
+      })
+      expect(wrapper.find('.parquet-row-count').text()).toBe('Showing 100 of 205,915 rows')
+      expect(wrapper.find('.parquet-counting').exists()).toBe(false)
+    })
+
+    it('counts the rows of the filter, with the filter the rows were read with', async () => {
+      loadIcebergRows.mockResolvedValue(tableData({ loadedRows: PAGE }))
+      countIcebergRows.mockResolvedValue({ count: 412, exact: true })
+      const wrapper = await tableViewer()
+
+      await run(wrapper, "name = 'a'")
+
+      expect(countIcebergRows.mock.calls.at(-1)[1]).toMatchObject({ where: '"name" = \'a\'' })
+      expect(countIcebergRows.mock.calls.at(-1)[1].where).toBe(loadIcebergRows.mock.calls.at(-1)[1].where)
+      expect(wrapper.find('.parquet-row-count').text()).toBe('Showing 100 of 412 rows')
+    })
+
+    it('reads a count the engine could not finish as a lower bound', async () => {
+      loadIcebergRows.mockResolvedValue(tableData({ loadedRows: PAGE }))
+      countIcebergRows.mockResolvedValue({ count: 205915, exact: false })
+      const wrapper = await tableViewer()
+
+      expect(wrapper.find('.parquet-row-count').text()).toBe('Showing 100 of 205,915+ rows')
+      expect(wrapper.findComponent({ name: 'ParquetTable' }).props('totalExact')).toBe(false)
+    })
+
+    it('says that the count is running while it runs', async () => {
+      loadIcebergRows.mockResolvedValue(tableData({ loadedRows: PAGE }))
+      countIcebergRows.mockReturnValue(new Promise(() => {}))
+      const wrapper = await tableViewer()
+
+      expect(wrapper.findComponent({ name: 'ParquetTable' }).props('counting')).toBe(true)
+      expect(wrapper.find('.parquet-counting').exists()).toBe(true)
+    })
+
+    it('aborts the count of a query the reader has moved on from', async () => {
+      loadIcebergRows.mockResolvedValue(tableData({ loadedRows: PAGE }))
+      const signals = []
+      countIcebergRows.mockImplementation((url, options) => {
+        signals.push(options.signal)
+        return new Promise(() => {})
+      })
+      const wrapper = viewer()
+      await flushPromises()
+
+      await run(wrapper, "name = 'a'")
+
+      expect(signals).toHaveLength(2)
+      expect(signals[0].aborted).toBe(true)
+      expect(signals[1].aborted).toBe(false)
+    })
+
+    it('leaves the table alone when the count fails', async () => {
+      loadIcebergRows.mockResolvedValue(tableData({ loadedRows: PAGE }))
+      countIcebergRows.mockRejectedValue(new Error('count failed'))
+      vi.spyOn(console, 'warn').mockImplementation(() => {})
+      const wrapper = await tableViewer()
+
+      expect(wrapper.find('.iceberg-error').exists()).toBe(false)
+      // With no count of its own, the footer falls back to the page read.
+      expect(wrapper.find('.parquet-row-count').text()).toBe('Showing 100 of 205,915 rows')
+    })
+
+    it('aborts the count when the viewer unmounts', async () => {
+      loadIcebergRows.mockResolvedValue(tableData())
+      let signal
+      countIcebergRows.mockImplementation((url, options) => {
+        signal = options.signal
+        return new Promise(() => {})
+      })
+      const wrapper = viewer()
+      await flushPromises()
+      wrapper.unmount()
+
+      expect(signal.aborted).toBe(true)
+    })
+  })
+
+  // A header click is a re-query in that order, because an order over one page
+  // is not the order of the table.
+  describe('sorting from the table header', () => {
+    it('compiles the order into the next read and starts again at page one', async () => {
+      loadIcebergRows.mockResolvedValue(tableData({ loadedRows: PAGE }))
+      const wrapper = viewer()
+      await flushPromises()
+      await wrapper.find('.iceberg-next').trigger('click')
+      await flushPromises()
+      expect(loadIcebergRows.mock.calls.at(-1)[1].offset).toBe(PAGE)
+
+      wrapper.findComponent({ name: 'ParquetTable' }).vm.$emit('sort', { column: 'name', dir: 'desc' })
+      await flushPromises()
+
+      expect(loadIcebergRows.mock.calls.at(-1)[1]).toMatchObject({ orderBy: '"name" DESC', offset: 0 })
+    })
+
+    it('hands the order back to the table, and drops it again', async () => {
+      loadIcebergRows.mockResolvedValue(tableData({ loadedRows: PAGE }))
+      const wrapper = viewer()
+      await flushPromises()
+      const table = () => wrapper.findComponent({ name: 'ParquetTable' })
+
+      table().vm.$emit('sort', { column: 'id', dir: 'asc' })
+      await flushPromises()
+      expect(table().props('sort')).toEqual({ column: 'id', dir: 'asc' })
+
+      table().vm.$emit('sort', null)
+      await flushPromises()
+
+      expect(table().props('sort')).toBe(null)
+      expect(loadIcebergRows.mock.calls.at(-1)[1].orderBy).toBe('')
+    })
+
+    it('keeps the order when the reader pages', async () => {
+      loadIcebergRows.mockResolvedValue(tableData({ loadedRows: PAGE }))
+      const wrapper = viewer()
+      await flushPromises()
+      wrapper.findComponent({ name: 'ParquetTable' }).vm.$emit('sort', { column: 'name', dir: 'asc' })
+      await flushPromises()
+
+      await wrapper.find('.iceberg-next').trigger('click')
+      await flushPromises()
+
+      expect(loadIcebergRows.mock.calls.at(-1)[1]).toMatchObject({ orderBy: '"name" ASC', offset: PAGE })
+    })
+  })
+
+  describe('the SQL under the table', () => {
+    const sqlText = async (wrapper) => {
+      await wrapper.find('.query-sql-toggle').trigger('click')
+      return wrapper.find('.query-sql-text').text()
+    }
+
+    it('is shut until the reader opens it, and then holds the statement', async () => {
+      loadIcebergRows.mockResolvedValue(tableData())
+      const wrapper = viewer()
+      await flushPromises()
+      expect(wrapper.find('.query-sql-body').exists()).toBe(false)
+
+      expect(await sqlText(wrapper)).toBe([
+        'SELECT "id", "name"',
+        `FROM '${URL}'`,
+        `LIMIT ${PAGE}`,
+      ].join('\n'))
+    })
+
+    it('holds the WHERE and the ORDER BY the chips built', async () => {
+      loadIcebergRows.mockResolvedValue(tableData({ loadedRows: PAGE }))
+      const wrapper = viewer()
+      await flushPromises()
+      await run(wrapper, "name = 'a'")
+      wrapper.findComponent({ name: 'ParquetTable' }).vm.$emit('sort', { column: 'id', dir: 'desc' })
+      await flushPromises()
+
+      expect(await sqlText(wrapper)).toBe([
+        'SELECT "id", "name"',
+        `FROM '${URL}'`,
+        'WHERE "name" = \'a\'',
+        'ORDER BY "id" DESC',
+        `LIMIT ${PAGE}`,
+      ].join('\n'))
+    })
+
+    it('holds the map view of the default query', async () => {
+      loadIcebergRows.mockResolvedValue(tableData())
+      const wrapper = viewer([geomAsset()], { mapApi: mapApi() })
+      await flushPromises()
+
+      expect(await sqlText(wrapper)).toContain(`WHERE ${VIEW_SQL}`)
+    })
   })
 
   describe('snapshots tab', () => {
@@ -456,24 +728,24 @@ describe('IcebergViewer', () => {
 
   describe('paging through the table', () => {
     const page = (offset, extra = {}) => tableData({
-      offset, loadedRows: 1000, totalRows: 205915, rows: [[BigInt(offset), 'a']], bboxes: [null], ...extra,
+      offset, loadedRows: PAGE, totalRows: 205915, rows: [[BigInt(offset), 'a']], bboxes: [null], ...extra,
     })
     const button = (wrapper, name) => wrapper.find(`.iceberg-${name}`)
 
-    it('offers the next 1,000 rows and no previous page on page one', async () => {
+    it('offers the next 100 rows and no previous page on page one', async () => {
       loadIcebergRows.mockResolvedValue(page(0))
       const wrapper = viewer()
       await flushPromises()
 
-      expect(button(wrapper, 'next').text()).toBe('Next 1,000 rows')
+      expect(button(wrapper, 'next').text()).toBe('Next 100 rows')
       expect(button(wrapper, 'next').attributes('disabled')).toBeUndefined()
-      expect(button(wrapper, 'previous').text()).toBe('Previous 1,000 rows')
+      expect(button(wrapper, 'previous').text()).toBe('Previous 100 rows')
       expect(button(wrapper, 'previous').attributes('disabled')).toBeDefined()
-      expect(wrapper.find('.iceberg-pager-info').text()).toBe('Rows 1–1,000 of 205,915')
+      expect(wrapper.find('.iceberg-pager-info').text()).toBe('Rows 1–100 of 205,915')
     })
 
     it('loads the next page by offset, with the same snapshot and geometry options', async () => {
-      loadIcebergRows.mockResolvedValueOnce(page(0)).mockResolvedValueOnce(page(1000))
+      loadIcebergRows.mockResolvedValueOnce(page(0)).mockResolvedValueOnce(page(PAGE))
       const wrapper = viewer([icebergAsset('iceberg', {
         'table:primary_geometry': 'geom', 'iceberg:current_snapshot_id': '42',
       })])
@@ -484,14 +756,14 @@ describe('IcebergViewer', () => {
 
       expect(loadIcebergRows).toHaveBeenCalledTimes(2)
       expect(loadIcebergRows.mock.calls[1][1]).toMatchObject({
-        offset: 1000, geometryColumn: 'geom', snapshotId: '42',
+        offset: PAGE, geometryColumn: 'geom', snapshotId: '42', maxRows: PAGE,
       })
-      expect(wrapper.find('.iceberg-pager-info').text()).toBe('Rows 1,001–2,000 of 205,915')
-      expect(wrapper.find('.iceberg-meta-info').text()).toBe('Rows 1,001–2,000 of 205,915')
+      expect(wrapper.find('.iceberg-pager-info').text()).toBe('Rows 101–200 of 205,915')
+      expect(wrapper.find('.iceberg-meta-info').text()).toBe('Rows 101–200 of 205,915')
     })
 
     it('tells the map which page the table shows, once the rows are loaded', async () => {
-      loadIcebergRows.mockResolvedValueOnce(page(0)).mockResolvedValueOnce(page(1000)).mockResolvedValueOnce(page(0))
+      loadIcebergRows.mockResolvedValueOnce(page(0)).mockResolvedValueOnce(page(PAGE)).mockResolvedValueOnce(page(0))
       const wrapper = viewer()
       await flushPromises()
       expect(wrapper.emitted('page-change')).toEqual([[{ offset: 0, where: '', snapshotId: '', url: URL }]])
@@ -502,7 +774,9 @@ describe('IcebergViewer', () => {
       await flushPromises()
 
       expect(wrapper.emitted('page-change')).toEqual([
-        [{ offset: 0, where: '', snapshotId: '', url: URL }], [{ offset: 1000, where: '', snapshotId: '', url: URL }], [{ offset: 0, where: '', snapshotId: '', url: URL }],
+        [{ offset: 0, where: '', snapshotId: '', url: URL }],
+        [{ offset: PAGE, where: '', snapshotId: '', url: URL }],
+        [{ offset: 0, where: '', snapshotId: '', url: URL }],
       ])
     })
 
@@ -518,7 +792,7 @@ describe('IcebergViewer', () => {
     })
 
     it('goes back a page', async () => {
-      loadIcebergRows.mockResolvedValueOnce(page(0)).mockResolvedValueOnce(page(1000)).mockResolvedValueOnce(page(0))
+      loadIcebergRows.mockResolvedValueOnce(page(0)).mockResolvedValueOnce(page(PAGE)).mockResolvedValueOnce(page(0))
       const wrapper = viewer()
       await flushPromises()
       await button(wrapper, 'next').trigger('click')
@@ -527,21 +801,21 @@ describe('IcebergViewer', () => {
       await button(wrapper, 'previous').trigger('click')
       await flushPromises()
 
-      expect(loadIcebergRows.mock.calls.map(c => c[1].offset)).toEqual([0, 1000, 0])
+      expect(loadIcebergRows.mock.calls.map(c => c[1].offset)).toEqual([0, PAGE, 0])
     })
 
     it('shows the rows of the new page in the table', async () => {
-      loadIcebergRows.mockResolvedValueOnce(page(0)).mockResolvedValueOnce(page(1000, { rows: [[1000n, 'z']] }))
+      loadIcebergRows.mockResolvedValueOnce(page(0)).mockResolvedValueOnce(page(PAGE, { rows: [[100n, 'z']] }))
       const wrapper = viewer()
       await flushPromises()
       await button(wrapper, 'next').trigger('click')
       await flushPromises()
 
-      expect(wrapper.findComponent({ name: 'ParquetTable' }).props('rows')).toEqual([[1000n, 'z']])
+      expect(wrapper.findComponent({ name: 'ParquetTable' }).props('rows')).toEqual([[100n, 'z']])
     })
 
     it('stops offering next on the last page, a short page', async () => {
-      loadIcebergRows.mockResolvedValueOnce(page(0)).mockResolvedValueOnce(page(205000, { loadedRows: 915 }))
+      loadIcebergRows.mockResolvedValueOnce(page(0)).mockResolvedValueOnce(page(205900, { loadedRows: 15 }))
       const wrapper = viewer()
       await flushPromises()
       await button(wrapper, 'next').trigger('click')
@@ -549,12 +823,12 @@ describe('IcebergViewer', () => {
 
       expect(button(wrapper, 'next').attributes('disabled')).toBeDefined()
       expect(button(wrapper, 'previous').attributes('disabled')).toBeUndefined()
-      expect(wrapper.find('.iceberg-pager-info').text()).toBe('Rows 205,001–205,915 of 205,915')
+      expect(wrapper.find('.iceberg-pager-info').text()).toBe('Rows 205,901–205,915 of 205,915')
     })
 
     it('stops at the table size when a full page ends exactly on it', async () => {
-      loadIcebergRows.mockResolvedValueOnce(page(0, { totalRows: 2000 }))
-        .mockResolvedValueOnce(page(1000, { totalRows: 2000 }))
+      loadIcebergRows.mockResolvedValueOnce(page(0, { totalRows: 200 }))
+        .mockResolvedValueOnce(page(PAGE, { totalRows: 200 }))
       const wrapper = viewer()
       await flushPromises()
       await button(wrapper, 'next').trigger('click')
@@ -564,12 +838,12 @@ describe('IcebergViewer', () => {
     })
 
     it('offers next after a full page when the table size is unknown, and shows no total', async () => {
-      loadIcebergRows.mockResolvedValue(page(0, { totalKnown: false, totalRows: 1000 }))
+      loadIcebergRows.mockResolvedValue(page(0, { totalKnown: false, totalRows: PAGE }))
       const wrapper = viewer()
       await flushPromises()
 
       expect(button(wrapper, 'next').attributes('disabled')).toBeUndefined()
-      expect(wrapper.find('.iceberg-pager-info').text()).toBe('Rows 1–1,000')
+      expect(wrapper.find('.iceberg-pager-info').text()).toBe('Rows 1–100')
     })
 
     it('shows no pager for a table that fits on one page', async () => {
@@ -593,7 +867,7 @@ describe('IcebergViewer', () => {
     })
 
     it('retries the page that failed, not page one', async () => {
-      loadIcebergRows.mockResolvedValueOnce(page(0)).mockRejectedValueOnce(new Error('x')).mockResolvedValueOnce(page(1000))
+      loadIcebergRows.mockResolvedValueOnce(page(0)).mockRejectedValueOnce(new Error('x')).mockResolvedValueOnce(page(PAGE))
       vi.spyOn(console, 'error').mockImplementation(() => {})
       const wrapper = viewer()
       await flushPromises()
@@ -603,7 +877,7 @@ describe('IcebergViewer', () => {
       await wrapper.find('.iceberg-error button').trigger('click')
       await flushPromises()
 
-      expect(loadIcebergRows.mock.calls.map(c => c[1].offset)).toEqual([0, 1000, 1000])
+      expect(loadIcebergRows.mock.calls.map(c => c[1].offset)).toEqual([0, PAGE, PAGE])
     })
 
     it('starts the next table on its first page', async () => {
@@ -637,79 +911,75 @@ describe('IcebergViewer', () => {
     })
   })
 
-  describe('query builder above the table', () => {
-    const run = async (wrapper, text) => {
-      await openQuery(wrapper)
-      await setConditions(wrapper, text)
-      await wrapper.find('.query-run').trigger('click')
-      await flushPromises()
-    }
-    const firstPage = (extra = {}) => tableData({ loadedRows: 1000, totalRows: 205915, ...extra })
+  describe('the chip bar above the table', () => {
+    const firstPage = (extra = {}) => tableData({ loadedRows: PAGE, totalRows: 205915, ...extra })
 
-    it('is closed until the reader clicks the query button next to the snapshot drop-down', async () => {
+    it('is always there, above the table in the Data tab', async () => {
       loadIcebergRows.mockResolvedValue(tableData())
       const wrapper = viewer()
       await flushPromises()
-      const toggle = wrapper.find('.iceberg-toolbar .iceberg-query-toggle')
-      expect(wrapper.find('.iceberg-toolbar .iceberg-snapshot-select').exists()).toBe(true)
-      expect(toggle.attributes('aria-expanded')).toBe('false')
-      expect(wrapper.findComponent({ name: 'QueryBuilder' }).exists()).toBe(false)
 
-      await toggle.trigger('click')
-      expect(toggle.attributes('aria-expanded')).toBe('true')
-      expect(wrapper.findComponent({ name: 'QueryBuilder' }).exists()).toBe(true)
-
-      await toggle.trigger('click')
-      expect(wrapper.findComponent({ name: 'QueryBuilder' }).exists()).toBe(false)
+      expect(wrapper.findComponent({ name: 'ConditionChips' }).exists()).toBe(true)
+      const pane = wrapper.find('.tab-stub[data-title="Data"]').element
+      const order = [...pane.querySelectorAll('.iceberg-toolbar, .iceberg-chips, .table-stub')]
+        .map(el => el.className.split(' ')[0])
+      expect(order).toEqual(['iceberg-toolbar', 'iceberg-chips', 'table-stub'])
     })
 
-    it('sits above the table in the Data tab', async () => {
+    it('has no Run button, no Clear button and no query toggle', async () => {
       loadIcebergRows.mockResolvedValue(tableData())
       const wrapper = viewer()
       await flushPromises()
-      await openQuery(wrapper)
 
-      const pane = wrapper.find('.tab-stub[data-title="Data"]').element
-      const order = [...pane.querySelectorAll('.iceberg-toolbar, .iceberg-query, .table-stub')].map(el => el.className.split(' ')[0])
-      expect(order).toEqual(['iceberg-toolbar', 'iceberg-query', 'table-stub'])
+      expect(wrapper.find('.query-run').exists()).toBe(false)
+      expect(wrapper.find('.query-clear').exists()).toBe(false)
+      expect(wrapper.find('.iceberg-query-toggle').exists()).toBe(false)
     })
 
     it('offers the columns of the table, a lon/lat geometry among them', async () => {
       loadIcebergRows.mockResolvedValue(tableData())
       const wrapper = viewer()
       await flushPromises()
-      await openQuery(wrapper)
 
-      expect(wrapper.findComponent({ name: 'QueryBuilder' }).props('columns')).toEqual([
+      expect(wrapper.findComponent({ name: 'ConditionChips' }).props('columns')).toEqual([
         { name: 'geom', type: 'geometry', kind: 'geometry' },
         { name: 'id', type: 'long', kind: 'number' },
         { name: 'name', type: 'string', kind: 'text' },
       ])
     })
 
-    it('says in one line that a query renders at most one page of rows', async () => {
+    it('lets the reader draw an area only when there is a map and a geometry column', async () => {
       loadIcebergRows.mockResolvedValue(tableData())
-      const wrapper = viewer()
-      await flushPromises()
-      await openQuery(wrapper)
+      const chips = wrapper => wrapper.findComponent({ name: 'ConditionChips' })
 
-      expect(wrapper.find('.query-builder-help').text())
-        .toBe('Find rows that match all of these conditions and render at most 1,000')
-      expect(wrapper.find('.iceberg-query-limit').exists()).toBe(false)
+      const withMap = viewer([geomAsset()], { mapApi: mapApi() })
+      await flushPromises()
+      expect(chips(withMap).props('canDrawArea')).toBe(true)
+
+      const withoutMap = viewer([geomAsset()])
+      await flushPromises()
+      expect(chips(withoutMap).props('canDrawArea')).toBe(false)
+    })
+
+    it('passes the reader\'s wish to draw an area straight to the page', async () => {
+      loadIcebergRows.mockResolvedValue(tableData())
+      const wrapper = viewer([geomAsset()], { mapApi: mapApi() })
+      await flushPromises()
+
+      wrapper.findComponent({ name: 'ConditionChips' }).vm.$emit('draw-area')
+
+      expect(wrapper.emitted('draw-area')).toHaveLength(1)
     })
 
     it('does not run a number condition that is not a number', async () => {
       loadIcebergRows.mockResolvedValue(tableData())
       const wrapper = viewer()
       await flushPromises()
-      await openQuery(wrapper)
-      wrapper.vm.conditions = [{ id: 1, column: 'id', kind: 'number', op: 'gt', value: 'abc' }]
-      await nextTick()
 
-      await wrapper.find('.query-run').trigger('click')
+      wrapper.vm.conditions = [{ id: 1, kind: 'attribute', enabled: true, column: 'id', valueKind: 'number', op: 'gt', value: 'abc' }]
       await flushPromises()
 
-      expect(wrapper.find('.query-builder-error').text()).toBe('Condition 1 needs a number.')
+      expect(wrapper.find('.chip-error').text()).toBe('Condition 1 needs a number.')
       expect(loadIcebergRows).toHaveBeenCalledTimes(1)
     })
 
@@ -724,8 +994,7 @@ describe('IcebergViewer', () => {
       })
       const wrapper = viewer()
       await flushPromises()
-      await openQuery(wrapper)
-      const names = () => wrapper.findComponent({ name: 'QueryBuilder' }).props('columns').map(c => c.name)
+      const names = () => wrapper.findComponent({ name: 'ConditionChips' }).props('columns').map(c => c.name)
       expect(names()).toEqual(['id', 'added'])
 
       await wrapper.find('.iceberg-snapshot-select').setValue('1')
@@ -734,7 +1003,7 @@ describe('IcebergViewer', () => {
       expect(names()).toEqual(['id', 'dropped'])
     })
 
-    it('runs the conditions and reloads from the first page', async () => {
+    it('re-reads from the first page as soon as a condition changes', async () => {
       loadIcebergRows.mockResolvedValue(firstPage())
       const wrapper = viewer()
       await flushPromises()
@@ -755,19 +1024,6 @@ describe('IcebergViewer', () => {
       expect(wrapper.emitted('page-change').at(-1)).toEqual([{ offset: 0, where: '"name" = \'a\'', snapshotId: '', url: URL }])
     })
 
-    it('counts the conditions on the button, keeps the builder open, and shows no summary line', async () => {
-      loadIcebergRows.mockResolvedValueOnce(firstPage()).mockResolvedValueOnce(tableData({ loadedRows: 2, totalRows: 2, totalKnown: false }))
-      const wrapper = viewer()
-      await flushPromises()
-      expect(wrapper.find('.iceberg-query-count').exists()).toBe(false)
-
-      await run(wrapper, "name = 'a'")
-
-      expect(wrapper.text()).not.toContain('Filtered by')
-      expect(wrapper.find('.iceberg-query-count').text()).toBe('1')
-      expect(wrapper.find('.iceberg-query').exists()).toBe(true)
-    })
-
     it('keeps the filter when the reader pages', async () => {
       loadIcebergRows.mockResolvedValue(firstPage({ totalKnown: false }))
       const wrapper = viewer()
@@ -777,7 +1033,7 @@ describe('IcebergViewer', () => {
       await wrapper.find('.iceberg-next').trigger('click')
       await flushPromises()
 
-      expect(loadIcebergRows.mock.calls.at(-1)[1]).toMatchObject({ where: '"name" = \'a\'', offset: 1000 })
+      expect(loadIcebergRows.mock.calls.at(-1)[1]).toMatchObject({ where: '"name" = \'a\'', offset: PAGE })
     })
 
     it('goes back to the first page when the condition changes', async () => {
@@ -792,7 +1048,7 @@ describe('IcebergViewer', () => {
       expect(loadIcebergRows.mock.calls.at(-1)[1]).toMatchObject({ where: '"name" = \'b\'', offset: 0 })
     })
 
-    it('shows an invalid query\'s message in the builder once and keeps the map where it was', async () => {
+    it('shows an invalid query\'s message under the chips and keeps the map where it was', async () => {
       loadIcebergRows.mockResolvedValueOnce(firstPage()).mockRejectedValueOnce(new Error('Prepared source schema does not contain column "nosuch"'))
       vi.spyOn(console, 'error').mockImplementation(() => {})
       const wrapper = viewer()
@@ -800,22 +1056,10 @@ describe('IcebergViewer', () => {
 
       await run(wrapper, 'nosuch = 1')
 
-      expect(wrapper.find('.query-builder-error').text()).toContain('does not contain column "nosuch"')
+      expect(wrapper.find('.chip-error').text()).toContain('does not contain column "nosuch"')
       expect(wrapper.find('.iceberg-error').exists()).toBe(false)
       // The map was told about page one only. The failed query did not move it.
       expect(wrapper.emitted('page-change')).toHaveLength(1)
-    })
-
-    it('shows a failed filter above the table when the builder is closed', async () => {
-      loadIcebergRows.mockResolvedValueOnce(firstPage()).mockRejectedValueOnce(new Error('bad'))
-      vi.spyOn(console, 'error').mockImplementation(() => {})
-      const wrapper = viewer()
-      await flushPromises()
-      await run(wrapper, 'bad')
-
-      await wrapper.find('.iceberg-query-toggle').trigger('click')
-
-      expect(wrapper.find('.iceberg-error').text()).toContain('bad')
     })
 
     it('hides the query error once a query runs', async () => {
@@ -827,22 +1071,32 @@ describe('IcebergViewer', () => {
 
       await run(wrapper, 'id > 1')
 
-      expect(wrapper.find('.query-builder-error').exists()).toBe(false)
+      expect(wrapper.find('.chip-error').exists()).toBe(false)
     })
 
-    it('clears the filter and reloads the whole table', async () => {
+    it('reads the whole table again when the conditions go', async () => {
       loadIcebergRows.mockResolvedValue(firstPage())
       const wrapper = viewer()
       await flushPromises()
       await run(wrapper, "name = 'a'")
 
-      await wrapper.find('.query-clear').trigger('click')
-      await flushPromises()
+      await run(wrapper, '   ')
 
       expect(loadIcebergRows.mock.calls.at(-1)[1]).toMatchObject({ where: '', offset: 0 })
-      expect(wrapper.find('.iceberg-query-count').exists()).toBe(false)
       expect(wrapper.vm.conditions).toEqual([])
       expect(wrapper.emitted('page-change').at(-1)).toEqual([{ offset: 0, where: '', snapshotId: '', url: URL }])
+    })
+
+    it('leaves a chip the reader switched off out of the query', async () => {
+      loadIcebergRows.mockResolvedValue(firstPage())
+      const wrapper = viewer()
+      await flushPromises()
+      await run(wrapper, "name = 'a'")
+
+      wrapper.vm.conditions = conditionsFor("name = 'a'").map(c => ({ ...c, enabled: false }))
+      await flushPromises()
+
+      expect(loadIcebergRows.mock.calls.at(-1)[1].where).toBe('')
     })
 
     it('treats an empty condition as no filter', async () => {
@@ -853,7 +1107,6 @@ describe('IcebergViewer', () => {
       await run(wrapper, '   ')
 
       expect(loadIcebergRows.mock.calls[1][1].where).toBe('')
-      expect(wrapper.find('.iceberg-query-count').exists()).toBe(false)
     })
 
     it('says it loads rows before a query', async () => {
@@ -874,16 +1127,21 @@ describe('IcebergViewer', () => {
       expect(wrapper.find('.iceberg-loading .ms-2').text()).toBe('Running query...')
     })
 
-    it('does not run a second query while one is loading', async () => {
+    it('supersedes a query that is still loading', async () => {
       loadIcebergRows.mockResolvedValueOnce(firstPage())
       const wrapper = viewer()
       await flushPromises()
-      loadIcebergRows.mockImplementation(() => new Promise(() => {}))
+      const signals = []
+      loadIcebergRows.mockImplementation((url, options) => {
+        signals.push(options.signal)
+        return new Promise(() => {})
+      })
 
       await run(wrapper, 'id > 1')
       await run(wrapper, 'id > 2')
 
-      expect(loadIcebergRows).toHaveBeenCalledTimes(2)
+      expect(signals[0].aborted).toBe(true)
+      expect(loadIcebergRows.mock.calls.at(-1)[1].where).toBe('"id" > 2')
     })
 
     it('starts the next table with no filter and no conditions', async () => {
@@ -911,17 +1169,11 @@ describe('IcebergViewer', () => {
       ],
       currentSnapshotId: '3',
     })
-    const firstPage = (extra = {}) => tableData({ loadedRows: 1000, totalRows: 205915, ...extra })
+    const firstPage = (extra = {}) => tableData({ loadedRows: PAGE, totalRows: 205915, ...extra })
     const select = wrapper => wrapper.find('.iceberg-snapshot-select')
     const optionTexts = wrapper => select(wrapper).findAll('option').map(o => o.text())
     const pick = async (wrapper, snapshotId) => {
       await select(wrapper).setValue(snapshotId)
-      await flushPromises()
-    }
-    const run = async (wrapper, clause) => {
-      await openQuery(wrapper)
-      await setConditions(wrapper, clause)
-      await wrapper.find('.query-run').trigger('click')
       await flushPromises()
     }
 
@@ -1027,20 +1279,18 @@ describe('IcebergViewer', () => {
       })
       const wrapper = viewer()
       await flushPromises()
-      await openQuery(wrapper)
       wrapper.vm.conditions = [
-        { id: 1, column: 'id', kind: 'number', op: 'gt', value: '1' },
-        { id: 2, column: 'name', kind: 'text', op: 'eq', value: 'a' },
+        { id: 1, kind: 'attribute', enabled: true, column: 'id', valueKind: 'number', op: 'gt', value: '1' },
+        { id: 2, kind: 'attribute', enabled: true, column: 'name', valueKind: 'text', op: 'eq', value: 'a' },
       ]
-      await wrapper.find('.query-run').trigger('click')
       await flushPromises()
-      expect(wrapper.find('.iceberg-query-count').text()).toBe('2')
+      expect(wrapper.findAll('.chip-item .chip-remove')).toHaveLength(2)
 
       await pick(wrapper, '1')
 
       expect(loadIcebergRows.mock.calls.at(-1)[1]).toMatchObject({ snapshotId: '1', where: '"id" > 1' })
       expect(wrapper.vm.conditions.map(c => c.column)).toEqual(['id'])
-      expect(wrapper.find('.iceberg-query-count').text()).toBe('1')
+      expect(wrapper.findAll('.chip-item .chip-remove')).toHaveLength(1)
       expect(wrapper.find('.iceberg-dropped-note').text()).toContain('no column for 1 condition')
 
       await run(wrapper, 'id > 2')
@@ -1056,13 +1306,12 @@ describe('IcebergViewer', () => {
       loadIcebergSnapshots.mockResolvedValue({ snapshots: [], currentSnapshotId: null })
       const wrapper = viewer()
       await flushPromises()
-      await openQuery(wrapper)
 
       const note = wrapper.findAll('.iceberg-dropped-note').map(n => n.text()).join(' ')
       expect(note).toContain('geom')
       expect(note).toContain('SRID:4326')
-      // The builder offers the other column and not the geometry one.
-      expect(wrapper.findComponent({ name: 'QueryBuilder' }).props('columns').map(c => c.name))
+      // The bar offers the other column and not the geometry one.
+      expect(wrapper.findComponent({ name: 'ConditionChips' }).props('columns').map(c => c.name))
         .toEqual(['id'])
     })
 
@@ -1071,7 +1320,6 @@ describe('IcebergViewer', () => {
       loadIcebergSnapshots.mockResolvedValue({ snapshots: [], currentSnapshotId: null })
       const wrapper = viewer()
       await flushPromises()
-      await openQuery(wrapper)
 
       expect(wrapper.find('.iceberg-dropped-note').exists()).toBe(false)
     })
@@ -1141,7 +1389,7 @@ describe('IcebergViewer', () => {
       await wrapper.find('.iceberg-next').trigger('click')
       await flushPromises()
 
-      expect(loadIcebergRows.mock.calls.at(-1)[1]).toMatchObject({ snapshotId: '1', offset: 1000 })
+      expect(loadIcebergRows.mock.calls.at(-1)[1]).toMatchObject({ snapshotId: '1', offset: PAGE })
     })
 
     it('counts the pages against the snapshot\'s own size', async () => {
@@ -1152,7 +1400,7 @@ describe('IcebergViewer', () => {
 
       await pick(wrapper, '1')
 
-      expect(wrapper.find('.iceberg-pager-info').text()).toBe('Rows 1–1,000 of 4,000')
+      expect(wrapper.find('.iceberg-pager-info').text()).toBe('Rows 1–100 of 4,000')
     })
 
     it('keeps the snapshot when the filter is cleared', async () => {
@@ -1163,8 +1411,7 @@ describe('IcebergViewer', () => {
       await pick(wrapper, '1')
       await run(wrapper, "name = 'a'")
 
-      await wrapper.find('.query-clear').trigger('click')
-      await flushPromises()
+      await run(wrapper, '   ')
 
       expect(select(wrapper).element.value).toBe('1')
       expect(wrapper.vm.conditions).toEqual([])
@@ -1210,7 +1457,7 @@ describe('IcebergViewer', () => {
       attachTo: document.body,
       props: { assets },
       global: {
-        plugins: [createI18n({ legacy: true, locale: 'en', messages: { en } })],
+        plugins: [i18n()],
         stubs: {
           BCollapse: { template: '<div><slot /></div>' },
           ParquetTable: { name: 'ParquetTable', template: '<div class="table-stub" />' },
@@ -1252,14 +1499,14 @@ describe('IcebergViewer', () => {
   describe('the Show on map box', () => {
     const tiles = { getKey: () => 'tiles', href: 'https://example.com/a.pmtiles', type: 'application/vnd.pmtiles' }
 
-    it('shows to the right of the query button when the collection has tiles', async () => {
+    it('closes the toolbar when the collection has tiles', async () => {
       loadIcebergRows.mockResolvedValue(tableData())
       const wrapper = viewer([icebergAsset(), tiles])
       await flushPromises()
 
       const toolbar = wrapper.find('.iceberg-toolbar').element
       expect(toolbar.lastElementChild.classList.contains('show-on-map')).toBe(true)
-      expect(toolbar.lastElementChild.previousElementSibling.classList.contains('iceberg-query-toggle')).toBe(true)
+      expect(toolbar.lastElementChild.previousElementSibling.classList.contains('iceberg-snapshot-select')).toBe(true)
       expect(wrapper.find('.show-on-map input').element.checked).toBe(false)
       expect(wrapper.find('.show-on-map-state').text()).toBe('(Currently showing PMTiles)')
     })
@@ -1352,11 +1599,8 @@ describe('IcebergViewer', () => {
       const wrapper = viewer()
       await flushPromises()
       loadIcebergRows.mockImplementation(() => new Promise(() => {}))
-      await openQuery(wrapper)
-      wrapper.vm.conditions = [{ id: 1, column: 'id', kind: 'number', op: 'gt', value: '1' }]
-      await nextTick()
 
-      await wrapper.find('.query-run').trigger('click')
+      await setConditions(wrapper, 'id > 1')
 
       expect(wrapper.emitted('query-start')).toHaveLength(1)
       expect(wrapper.emitted('page-change')).toHaveLength(1)
@@ -1375,15 +1619,14 @@ describe('IcebergViewer', () => {
     })
 
     it('does not clear the map to page, or when a query is invalid', async () => {
-      loadIcebergRows.mockResolvedValue(tableData({ loadedRows: 1000 }))
+      loadIcebergRows.mockResolvedValue(tableData({ loadedRows: PAGE }))
       const wrapper = viewer()
       await flushPromises()
       await wrapper.find('.iceberg-next').trigger('click')
       await flushPromises()
-      await openQuery(wrapper)
-      wrapper.vm.conditions = [{ id: 1, column: 'id', kind: 'number', op: 'gt', value: 'abc' }]
-      await nextTick()
-      await wrapper.find('.query-run').trigger('click')
+
+      wrapper.vm.conditions = [{ id: 1, kind: 'attribute', enabled: true, column: 'id', valueKind: 'number', op: 'gt', value: 'abc' }]
+      await flushPromises()
 
       expect(wrapper.emitted('query-start')).toBeUndefined()
     })
@@ -1393,12 +1636,8 @@ describe('IcebergViewer', () => {
       vi.spyOn(console, 'error').mockImplementation(() => {})
       const wrapper = viewer()
       await flushPromises()
-      await openQuery(wrapper)
-      wrapper.vm.conditions = [{ id: 1, column: 'id', kind: 'number', op: 'gt', value: '1' }]
-      await nextTick()
 
-      await wrapper.find('.query-run').trigger('click')
-      await flushPromises()
+      await run(wrapper, 'id > 1')
 
       expect(wrapper.emitted('query-failed')).toHaveLength(1)
       expect(wrapper.emitted('page-change')).toHaveLength(1)
@@ -1419,9 +1658,11 @@ describe('IcebergViewer', () => {
       const wrapper = viewer()
       await flushPromises()
 
+      // One per snapshot that names a metadata file, plus the one the SQL
+      // disclosure offers for the statement itself.
       const buttons = wrapper.findAllComponents({ name: 'CopyButton' })
+        .filter(b => b.props('copyText') === URL)
       expect(buttons).toHaveLength(2)
-      expect(buttons.map(b => b.props('copyText'))).toEqual([URL, URL])
       expect(buttons[1].props('buttonProps').title).toContain('snapshot 1')
     })
   })

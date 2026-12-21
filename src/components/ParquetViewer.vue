@@ -9,7 +9,6 @@
         <BIconChevronDown class="chev" :class="{ shut: !open }" aria-hidden="true" />
       </button>
       <span class="parquet-title">{{ previewTitle }}</span>
-      <span v-if="rowInfo" class="parquet-meta-info">{{ rowInfo }}</span>
       <select
         v-if="parquetAssets.length > 1"
         :value="selectedAsset?.getKey()"
@@ -40,20 +39,6 @@
           <BIconImages />
           <span class="ms-1">{{ $t('sceneSearch.button') }}</span>
         </button>
-        <button
-          v-if="queryColumns.length > 0"
-          type="button"
-          class="btn btn-sm parquet-query-toggle"
-          :class="queryOpen ? 'btn-primary' : 'btn-outline-primary'"
-          :aria-expanded="queryOpen ? 'true' : 'false'"
-          aria-controls="parquet-query-panel"
-          :title="$t('query.toggle')"
-          @click="openQuery"
-        >
-          <BIconSearch />
-          <span class="ms-1">{{ $t('query.button') }}</span>
-          <span v-if="appliedConditions.length > 0" class="ms-1 parquet-query-count">{{ appliedConditions.length }}</span>
-        </button>
       </div>
     </div>
     <b-collapse id="parquet-drawer-body" v-model="open" class="drawer-body">
@@ -63,16 +48,14 @@
           :mapClick="sceneClick" :mapHover="sceneHover"
         />
       </div>
-      <div v-if="queryOpen && queryColumns.length > 0" id="parquet-query-panel" class="parquet-query">
-        <QueryBuilder
+      <div v-if="queryColumns.length > 0" class="parquet-chips">
+        <ConditionChips
           v-model="conditions"
           :columns="queryColumns"
           :disabled="loading"
-          :canClear="appliedConditions.length > 0 || conditions.length > 0"
+          :canDrawArea="canDrawArea"
           :error="validationError"
-          :help="$t('query.limitHelp', { limit: MAX_ROWS.toLocaleString($i18n.locale) })"
-          @run="runQuery"
-          @clear="clearQuery"
+          @draw-area="$emit('draw-area')"
         />
       </div>
       <div v-if="loading" class="parquet-loading">
@@ -94,9 +77,15 @@
           :loadedRows="tableData.loadedRows"
           :geometryColumn="geoInfo.geometryColumn"
           :bboxMapping="geoInfo.bboxMapping"
+          :sort="query.sort"
+          :totalExact="matchExact"
+          :counting="counting"
+          :sortedWithinLoaded="sortedWithinLoaded"
           @zoom-to-feature="onZoomToFeature"
           @select-row="onSelectRow"
+          @sort="setSort"
         />
+        <QuerySql :sql="sql" />
       </template>
     </b-collapse>
   </section>
@@ -106,16 +95,15 @@
 import { defineAsyncComponent } from 'vue';
 import { BCollapse } from 'bootstrap-vue-next';
 import BIconChevronDown from '~icons/bi/chevron-down';
-import BIconSearch from '~icons/bi/search';
 import BIconImages from '~icons/bi/images';
 import {
+  countMatchingRows,
   createPartitionPlaceholder,
   findParquetAssets,
   loadParquetMetadata,
   loadParquetRows,
   loadQueryGeometry,
   getBboxForRow,
-  MAX_ROWS,
   GLOB_UNRESOLVED,
   isLoadableParquetAsset,
   isParquetAsset,
@@ -130,11 +118,19 @@ import { formatBytes } from '../utils/format';
 import { readPartitionMetadata } from '../utils/partitionList';
 import { isLoadableIcebergAsset } from '../utils/icebergShared';
 import {
-  completeConditions, filterableColumns, validateConditions,
+  completeConditions, createExtentCondition, createQueryState, filterableColumns, queryToSql,
+  validateConditions,
 } from '../utils/queryBuilder';
 import { canSceneSearch } from '../utils/sceneSearch.js';
-import QueryBuilder from './QueryBuilder.vue';
+import ConditionChips from './ConditionChips.vue';
+import QuerySql from './QuerySql.vue';
 import ShowOnMapToggle from './ShowOnMapToggle.vue';
+
+// What the row count may read. A count scans the columns the conditions test
+// over every row group, and on a spatial filter that is the geometry column —
+// most of the bytes of a vector file. The footer shows what the scan reached
+// as "N+" rather than let a number beside the table cost the whole file.
+const COUNT_BYTE_BUDGET = 50 * 1024 * 1024;
 
 // The role is read both ways, because a plain STAC asset object carries
 // `roles` while a stac-js Asset answers hasRole.
@@ -160,8 +156,8 @@ export default {
     BCollapse,
     BIconChevronDown,
     BIconImages,
-    BIconSearch,
-    QueryBuilder,
+    ConditionChips,
+    QuerySql,
     // Loaded on demand: the scene search brings the @cngeo packages and the
     // parquet reader they drive with it, which a page that never opens it
     // must not pay for.
@@ -213,7 +209,7 @@ export default {
       default: () => []
     }
   },
-  emits: ['zoom-to-bbox', 'highlight-bbox', 'query-change', 'query-start', 'query-failed', 'update:showOnMap'],
+  emits: ['zoom-to-bbox', 'highlight-bbox', 'query-change', 'query-start', 'query-failed', 'update:showOnMap', 'draw-area'],
   data() {
     return {
       open: true,
@@ -235,18 +231,25 @@ export default {
       // selection the reader has left behind must not keep spending.
       loadAbort: null,
       tableData: null,
-      // The query. `conditions` is what the reader builds, and
-      // `appliedConditions` is what the table and the map show now.
       columnNames: [],
       columnFields: [],
       // The URL of the file the table reads, which the map queries too.
       fileUrl: null,
       // The map holds no data, because a query started and has not answered yet.
       mapCleared: false,
-      conditions: [],
+      // The query the chips build: its conditions, its order and its row cap.
+      // It applies itself, so there is no second "applied" copy of it — only
+      // `appliedConditions`, which is what the map was last told.
+      query: createQueryState(),
       appliedConditions: [],
-      // The query builder above the table shows.
-      queryOpen: false,
+      // Rows the current conditions match over the whole file, and whether the
+      // byte budget let the count reach the end of it. The count runs beside
+      // the first page rather than before it, so the table never waits.
+      matchCount: null,
+      matchExact: true,
+      counting: false,
+      countAbort: null,
+      countId: 0,
       // Scene mode shows. The two panels are two ways of asking about the
       // same collection, so one at a time.
       sceneOpen: false,
@@ -297,6 +300,37 @@ export default {
     queryColumns() {
       return filterableColumns(this.columnFields);
     },
+    // The chips edit the conditions of the query state, and every change
+    // re-queries. There is no Run button, so this setter is the whole of what
+    // applying a filter means.
+    conditions: {
+      get() {
+        return this.query.conditions;
+      },
+      set(conditions) {
+        this.query = { ...this.query, conditions };
+        this.runQuery();
+      }
+    },
+    // The reader can draw an area to filter by: there is a map to draw on and
+    // a geometry column to filter.
+    canDrawArea() {
+      return Boolean(this.mapApi && this.geoInfo.geometryColumn);
+    },
+    // The statement the disclosure under the table shows. It names the file
+    // the preview read, so it is one a reader can run elsewhere.
+    sql() {
+      return queryToSql(this.query, {
+        table: this.sqlSource(),
+        columns: this.tableData?.columns ?? null,
+      });
+    },
+    // The table holds a part of what the query matches, so the order it shows
+    // covers the loaded rows and not the whole result.
+    sortedWithinLoaded() {
+      return Boolean(this.query.sort) && Boolean(this.tableData)
+        && this.tableData.loadedRows < this.displayRows;
+    },
     // Whether this collection can be searched for scenes: imagery whose items
     // a mirror lists, with a map to show them on.
     sceneSearchable() {
@@ -311,57 +345,34 @@ export default {
       return this.selectedAsset.title || this.selectedAsset.getKey();
     },
     // Names the partition the table shows, so a row count that covers one file
-    // of many does not read as the whole collection.
+    // of many does not read as the whole collection. It says which file the
+    // preview read and how many files there are, which is true whatever the
+    // query filters, so no filter suppresses it — and the default query always
+    // filters, which would otherwise silence the note for good.
     partitionNote() {
-      if (!this.partition || this.isFiltered) {return null;}
+      if (!this.partition) {return null;}
       return this.$t('parquet.partitionPreview', {
         name: this.partition.title,
         count: this.partition.count.toLocaleString(this.$i18n.locale)
       }, this.partition.count);
     },
-    // Rows the reader can reach: the collection's count for a partitioned
-    // asset, the file's own count otherwise. The table shows fewer than this
-    // whenever it holds one partition of many, or the row cap cut the read.
+    // Rows the query matches, which the footer under the table counts against
+    // the rows it holds.
+    //
+    // An unfiltered read of one partition of many is the one case the count
+    // must not win: it counts this file, and the collection's own total is the
+    // bigger truth about what the reader is looking at. Under a filter there is
+    // no such total, because no one has counted the matches over every
+    // partition.
     displayRows() {
       if (!this.tableData) {return 0;}
+      if (!this.isFiltered && this.collectionRows) {return this.collectionRows;}
+      if (this.matchCount !== null) {return this.matchCount;}
       if (this.isFiltered) {return this.tableData.loadedRows;}
-      return this.collectionRows || this.tableData.totalRows;
+      return this.tableData.totalRows;
     },
     isFiltered() {
-      return Boolean(this.tableData?.rowIndexes);
-    },
-    rowInfo() {
-      if (!this.tableData) {return null;}
-      const loaded = this.tableData.loadedRows;
-      if (this.isFiltered) {
-        const count = loaded.toLocaleString(this.$i18n.locale);
-        return this.tableData.matchedAll
-          ? this.$t('query.matchingRows', { count }, loaded)
-          : this.$t('query.matchingRowsCapped', { count });
-      }
-      // One partition, and no count for the rest of them. Every number here
-      // is this file's, so every label says "in this partition" rather than
-      // let a partition's rows read as the whole collection.
-      if (this.partition && !this.collectionRows) {
-        if (loaded < this.tableData.totalRows) {
-          return this.$t('parquet.partitionLoadedRowCount', {
-            loaded: loaded.toLocaleString(this.$i18n.locale),
-            total: this.tableData.totalRows.toLocaleString(this.$i18n.locale)
-          }, this.tableData.totalRows);
-        }
-        return this.$t('parquet.partitionRowCount', {
-          count: loaded.toLocaleString(this.$i18n.locale)
-        }, loaded);
-      }
-      if (loaded < this.displayRows) {
-        return this.$t('parquet.loadedRowCount', {
-          loaded: loaded.toLocaleString(this.$i18n.locale),
-          total: this.displayRows.toLocaleString(this.$i18n.locale)
-        }, this.displayRows);
-      }
-      return this.$t('parquet.rowCount', {
-        count: this.displayRows.toLocaleString(this.$i18n.locale)
-      }, this.displayRows);
+      return completeConditions(this.query.conditions).length > 0;
     }
   },
   watch: {
@@ -374,24 +385,23 @@ export default {
       }
     }
   },
-  created() {
-    // Read by the template, for the row cap of a query.
-    this.MAX_ROWS = MAX_ROWS;
-  },
   beforeUnmount() {
-    // The reader has navigated away: a bucket listing still walking its pages
-    // has nothing left to answer.
+    // The reader has navigated away: a bucket listing still walking its pages,
+    // and a count still scanning the file, have nothing left to answer.
     this.loadAbort?.abort();
+    this.countAbort?.abort();
   },
   methods: {
-    openQuery() {
-      this.queryOpen = !this.queryOpen;
-      if (this.queryOpen) {this.sceneOpen = false;}
+    // The FROM of the statement the disclosure shows: the file itself, so the
+    // statement is one a reader can run in another tool. A quote in a URL is
+    // doubled, because the statement is text a reader may paste anywhere.
+    sqlSource() {
+      const url = this.fileUrl;
+      return url ? `'${String(url).replaceAll('\'', '\'\'')}'` : 'data';
     },
 
     openScenes() {
       this.sceneOpen = !this.sceneOpen;
-      if (this.sceneOpen) {this.queryOpen = false;}
     },
 
     async loadData() {
@@ -409,9 +419,13 @@ export default {
       this.partition = null;
       this.collectionRows = null;
       // Another file has other columns, so the query of the one before ends.
-      this.conditions = [];
+      this.query = createQueryState();
       this.validationError = null;
       this.columnFields = [];
+      this.matchCount = null;
+      this.matchExact = true;
+      this.countAbort?.abort();
+      this.counting = false;
       this.endQuery();
 
       try {
@@ -445,14 +459,25 @@ export default {
           crsDefinition: meta.crsDefinition,
         };
 
-        const count = Math.min(meta.totalRows, MAX_ROWS);
+        // The preview answers before the reader asks: the default query is the
+        // map view, when there is a map and a geometry column to apply it to,
+        // and no condition at all otherwise. Either way the first page renders
+        // with no input, so there is no empty "add a condition" state.
+        this.query = { ...createQueryState(), conditions: this.defaultConditions() };
+        const count = Math.min(meta.totalRows, this.query.limit);
         this.loadingMessage = this.$t('parquet.loadingRows', {
           count: count.toLocaleString(this.$i18n.locale)
         }, count);
+        const conditions = completeConditions(this.query.conditions);
+        this.startCount(conditions);
         const data = await loadParquetRows(
-          meta.file, meta.metadata, meta.columnNames, meta.geometryColumn
+          meta.file, meta.metadata, meta.columnNames, meta.geometryColumn,
+          { conditions, limit: this.query.limit, signal: abort.signal },
         );
         if (loadId !== this.loadId) {return;}
+        // The map is not told about this query. The default conditions are the
+        // preview's doing and not the reader's, so the map keeps showing what
+        // the collection publishes until the reader changes a chip.
         this.tableData = data;
       } catch (err) {
         if (loadId !== this.loadId) {return;}
@@ -525,50 +550,95 @@ export default {
         this.$emit('query-failed');
       }
     },
+    // The default query of a freshly opened preview: the map view, when the
+    // page has a map that knows where it is looking and the file has a
+    // geometry column to compare against. Without either there is no extent
+    // chip and the default query reads the first rows unconditioned.
+    defaultConditions() {
+      const column = this.geoInfo.geometryColumn;
+      const bbox = column ? this.mapApi?.getBounds?.() : null;
+      return bbox ? [createExtentCondition(column, bbox)] : [];
+    },
+
+    // A header click put a new order in the query state, which is a new read:
+    // the engine orders the rows the read collected, so the table cannot
+    // reorder what it already holds.
+    setSort(sort) {
+      this.query = { ...this.query, sort };
+      this.runQuery();
+    },
+
+    // Count the rows the conditions match over the whole file, beside the page
+    // the table shows rather than before it. A superseded query's count is
+    // aborted, so a slow scan of the file the reader has moved on from spends
+    // nothing more.
+    async startCount(conditions) {
+      const countId = ++this.countId;
+      this.countAbort?.abort();
+      const abort = new AbortController();
+      this.countAbort = abort;
+      this.counting = true;
+      try {
+        const { count, exact } = await countMatchingRows({
+          file: this.parquetFile,
+          metadata: this.parquetMetadata,
+          conditions,
+          maxBytes: COUNT_BYTE_BUDGET,
+          signal: abort.signal,
+          bbox: null,
+          bboxMapping: this.geoInfo.bboxMapping,
+        });
+        if (countId !== this.countId) {return;}
+        this.matchCount = count;
+        this.matchExact = exact;
+      } catch (err) {
+        if (countId !== this.countId || abort.signal.aborted) {return;}
+        // A count is a label on the table, so a failed one leaves the table
+        // alone: the footer then falls back to the rows it holds.
+        console.warn('ParquetViewer: failed to count the matching rows', err);
+        this.matchCount = null;
+        this.matchExact = true;
+      } finally {
+        if (countId === this.countId && !abort.signal.aborted) {
+          this.counting = false;
+        }
+      }
+    },
+
     async runQuery() {
-      if (this.loading || !this.parquetFile) {return;}
-      const problem = validateConditions(this.conditions);
+      if (!this.parquetFile) {return;}
+      const problem = validateConditions(this.query.conditions);
       if (problem) {
         this.validationError = this.$t(`query.errors.${problem.reason}`, { row: problem.index + 1 });
         return;
       }
       this.validationError = null;
-      const conditions = completeConditions(this.conditions);
-      if (conditions.length === 0) {
-        await this.clearQuery();
-        return;
-      }
-      await this.reloadRows(conditions);
+      await this.reloadRows(completeConditions(this.query.conditions));
     },
-    async clearQuery() {
-      this.conditions = [];
-      this.validationError = null;
-      if (this.appliedConditions.length === 0) {return;}
-      await this.reloadRows([]);
-    },
-    // Read the rows again with a query, from the file that is already open.
-    // The map redraws with the same query.
+    // Read the rows again with the query as it now stands, from the file that
+    // is already open. The map redraws with the same query.
     async reloadRows(conditions) {
       const loadId = ++this.loadId;
       this.loadAbort?.abort();
       const abort = new AbortController();
       this.loadAbort = abort;
       this.loading = true;
-      // A query searches the file for rows. A Clear reads the first rows again,
-      // as the first load does.
+      // A query searches the file for rows. With no condition left it reads
+      // the first rows again, as the first load does.
       if (conditions.length > 0) {
         this.loadingMessage = this.$t('query.running');
       } else {
-        const count = Math.min(Number(this.parquetMetadata?.num_rows) || 0, MAX_ROWS);
+        const count = Math.min(Number(this.parquetMetadata?.num_rows) || 0, this.query.limit);
         this.loadingMessage = this.$t('parquet.loadingRows', { count: count.toLocaleString(this.$i18n.locale) }, count);
       }
       // Take the old data off the map while the new rows load.
       this.mapCleared = true;
       this.$emit('query-start');
+      this.startCount(conditions);
       try {
         const data = await loadParquetRows(
           this.parquetFile, this.parquetMetadata, this.columnNames, this.geoInfo.geometryColumn,
-          { conditions, signal: abort.signal }
+          { conditions, sort: this.query.sort, limit: this.query.limit, signal: abort.signal }
         );
         if (loadId !== this.loadId) {return;}
         this.tableData = data;
@@ -596,10 +666,9 @@ export default {
         console.error('ParquetViewer: query failed', err);
         this.mapCleared = false;
         this.$emit('query-failed');
+        // The chip bar is always on screen, so the message shows beneath it.
         this.validationError = this.transportMessage(err)
           || this.$t('parquet.loadFailed', { message: err.message });
-        // The query builder shows the message, so it opens if it was closed.
-        this.queryOpen = true;
       } finally {
         if (loadId === this.loadId && !abort.signal.aborted) {
           this.loading = false;
@@ -703,6 +772,10 @@ export default {
 
 .parquet-error {
   font-size: 0.8125rem;
+}
+
+.parquet-chips {
+  padding: 8px 12px;
 }
 
 .parquet-query {
