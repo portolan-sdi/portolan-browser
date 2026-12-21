@@ -14,6 +14,7 @@
       v-if="open"
       :id="panelId"
       class="column-picker-panel"
+      :style="panelStyle"
       role="group"
       :aria-label="$t('parquet.columnsPanel')"
       @keydown.esc.stop="close"
@@ -68,6 +69,14 @@
 // Each picker needs ids of its own, because two previews can be on one page.
 let pickerCount = 0;
 
+// The space between the trigger and the panel. Also the least space between
+// the panel and the edge of the window.
+const GAP = 4;
+
+// The least room a panel is opened into. Below this the panel opens on the
+// other side of the trigger, where there is more room.
+const MIN_PANEL_HEIGHT = 160;
+
 // Which columns the table shows. The seed is the table's own guess — the
 // geometry and bbox columns are hidden, because the table shows a zoom button
 // for the geometry and the boxes are the map's business — and this is where a
@@ -98,6 +107,8 @@ export default {
       panelId: `column-picker-${pickerCount}`,
       open: false,
       search: '',
+      // Where the open panel sits, in window coordinates. See `placePanel`.
+      panelStyle: null,
     };
   },
   computed: {
@@ -127,7 +138,43 @@ export default {
       this.open = true;
       this.search = '';
       document.addEventListener('pointerdown', this.onOutside, true);
-      this.$nextTick(() => this.$refs.search?.focus());
+      // The drawer under the panel scrolls, and the window resizes. The panel
+      // sits in window coordinates, so it is placed again to follow the
+      // trigger. Capture, because a drawer scroll does not bubble.
+      window.addEventListener('scroll', this.placePanel, true);
+      window.addEventListener('resize', this.placePanel);
+      this.placePanel();
+      this.$nextTick(() => {
+        this.placePanel();
+        this.$refs.search?.focus();
+      });
+    },
+    /**
+     * Place the panel over everything, in window coordinates.
+     *
+     * The picker sits in the footer of a drawer that scrolls its own content.
+     * That drawer cuts off a panel laid out inside it. The rows above the
+     * drawer's edge are not painted. A click there reaches the drawer bar or
+     * the map behind it. A fixed position takes the panel out of the drawer's
+     * box. The z-index below puts the panel over the page.
+     *
+     * The panel opens upward by default. The footer is at the bottom of the
+     * drawer, and there is little room below it. It opens downward when that
+     * way has more room, so a short pane never squeezes it to nothing.
+     */
+    placePanel() {
+      const rect = this.$refs.trigger?.getBoundingClientRect?.();
+      if (!rect) {return;}
+      const above = rect.top - GAP * 2;
+      const below = window.innerHeight - rect.bottom - GAP * 2;
+      const up = above >= below || above >= MIN_PANEL_HEIGHT;
+      this.panelStyle = {
+        right: `${Math.max(GAP, Math.round(window.innerWidth - rect.right))}px`,
+        maxHeight: `${Math.max(MIN_PANEL_HEIGHT, Math.round(up ? above : below))}px`,
+        ...(up
+          ? { bottom: `${Math.round(window.innerHeight - rect.top) + GAP}px` }
+          : { top: `${Math.round(rect.bottom) + GAP}px` }),
+      };
     },
     close() {
       if (!this.open) {return;}
@@ -139,6 +186,8 @@ export default {
     },
     unbind() {
       document.removeEventListener('pointerdown', this.onOutside, true);
+      window.removeEventListener('scroll', this.placePanel, true);
+      window.removeEventListener('resize', this.placePanel);
     },
     onOutside(event) {
       if (this.$el && !this.$el.contains(event.target)) {
@@ -177,14 +226,14 @@ export default {
 }
 
 .column-picker-panel {
-  position: absolute;
-  right: 0;
-  // Above the trigger: the picker sits in the footer bar, at the bottom of the
-  // drawer, so a panel below it would open off the end of the page.
-  bottom: calc(100% + 4px);
-  z-index: 20;
+  // Fixed, and placed by `placePanel`. The drawer lays out an absolute panel
+  // inside itself and cuts it off. The panel goes over the app bar (1030) and
+  // the jump-to menu (1050), because the reader just opened it.
+  position: fixed;
+  z-index: 1070;
   width: 17rem;
   max-width: 80vw;
+  overflow: auto;
   padding: 0.5rem;
   background: var(--pb-surface, #fff);
   border: 1px solid var(--pb-line-2, rgba(0, 0, 0, 0.15));

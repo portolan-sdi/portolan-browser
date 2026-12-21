@@ -19,7 +19,7 @@ import { collect, executeSql } from 'squirreling';
 import {
   completeConditions, conditionColumns, conditionsKey, conditionsToSql,
 } from './queryBuilder.js';
-import { ROW_INDEX, sortRowValues } from './rowSort.js';
+import { ROW_INDEX, sortApplies, sortRowValues } from './rowSort.js';
 import {
   createPartitionPlaceholder,
   GLOB_UNRESOLVED,
@@ -1346,7 +1346,12 @@ export function createRowFeed({
       const batch = await cursor.next(size);
       return {
         rows: batch.rows.map(row => columns.map(name => row[name])),
-        indexes: filtered ? batch.indexes : null,
+        // The file position of every row, on a filtered read and on an
+        // unfiltered one alike. An unfiltered read hands out the rows in file
+        // order, so a caller that keeps that order can count instead; a caller
+        // that reorders them cannot, and only the positions say where a row
+        // came from.
+        indexes: batch.indexes ?? null,
         more: Boolean(batch.more),
         done: Boolean(batch.done),
         overBytes: batch.overBytes,
@@ -1375,7 +1380,8 @@ export function createRowFeed({
  * `sort` is `{ column, dir }`, with `dir` of `asc` or `desc`, and orders the
  * rows the read collected — see `sortCollectedRows` for why that is not the
  * same as ordering the file. A `sort` on a column the read does not hold is
- * ignored.
+ * ignored. A sorted read carries `rowIndexes` as well, because the rows no
+ * longer sit in file order and the map looks a row up by its file position.
  *
  * With `feed`, the result carries the `createRowFeed` the first batch came
  * from, so a caller that scrolls for more rows continues the same read instead
@@ -1414,6 +1420,11 @@ export async function loadParquetRows(file, metadata, columnNames, geometryColum
     }
     : {
       rows: ordered.rows,
+      // An order moves the rows out of file order, so the position of each has
+      // to come with them: "zoom to this row" reads the geometry of a row by
+      // its file position. Without an order row i is file row i, and no list
+      // is handed over.
+      ...(sortApplies(sort, rowFeed.columns) ? { rowIndexes: ordered.indexes } : {}),
       loadedRows: ordered.rows.length,
       totalRows,
       columns: rowFeed.columns,

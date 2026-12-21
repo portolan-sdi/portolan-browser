@@ -12,7 +12,20 @@ function createFakeMap() {
     canvas,
     sources,
     layers,
-    dragPan: { enabled: true, disable() {this.enabled = false;}, enable() {this.enabled = true;} },
+    dragPan: {
+      enabled: true,
+      isEnabled() {return this.enabled;},
+      disable() {this.enabled = false;},
+      enable() {this.enabled = true;},
+    },
+    // Shift and drag is the map's own zoom to a box, which the drawing mode
+    // has to take off: a drag there draws instead.
+    boxZoom: {
+      enabled: true,
+      isEnabled() {return this.enabled;},
+      disable() {this.enabled = false;},
+      enable() {this.enabled = true;},
+    },
     getCanvas: () => canvas,
     getSource: id => sources.get(id),
     getLayer: id => layers.get(id),
@@ -87,6 +100,22 @@ describe('BboxDrawInteraction', () => {
     })
   })
 
+  // A map whose panning the page had already switched off keeps it off. The
+  // mode gives back the state it found, not a state it assumed.
+  describe('a map that was not panning to begin with', () => {
+    it('is left as it was found', () => {
+      map.dragPan.disable()
+      map.boxZoom.disable()
+      draw = new BboxDrawInteraction(map, () => {}, { requireShift: false })
+
+      draw.destroy()
+      draw = null
+
+      expect(map.dragPan.enabled).toBe(false)
+      expect(map.boxZoom.enabled).toBe(false)
+    })
+  })
+
   describe('the drawing mode of a data preview', () => {
     let cancels
 
@@ -101,6 +130,27 @@ describe('BboxDrawInteraction', () => {
     it('says with the pointer that a drag draws, and takes panning off the drag', () => {
       expect(map.getCanvas().style.cursor).toBe('crosshair')
       expect(map.dragPan.enabled).toBe(false)
+      expect(map.boxZoom.enabled).toBe(false)
+    })
+
+    // The reader drags past the edge of the map and lets go over the page. The
+    // canvas never sees that mouseup, so without the window listener the drag
+    // stays armed and their next click finishes a rectangle they abandoned.
+    it('ends a drag the reader released outside the map', () => {
+      const canvas = map.getCanvas()
+      canvas.getBoundingClientRect = () => ({ left: 0, top: 0, width: 300, height: 300 })
+      const down = new MouseEvent('mousedown', { bubbles: true })
+      Object.defineProperty(down, 'offsetX', { value: 10 })
+      Object.defineProperty(down, 'offsetY', { value: 30 })
+      canvas.dispatchEvent(down)
+
+      const up = new MouseEvent('mouseup', { bubbles: true, clientX: 40, clientY: 10 })
+      document.body.dispatchEvent(up)
+
+      expect(extents).toEqual([[10, -30, 40, -10]])
+
+      drag(map, [50, 60], [52, 62])
+      expect(extents).toHaveLength(1)
     })
 
     it('draws the rectangle of a plain drag', () => {
@@ -169,6 +219,7 @@ describe('BboxDrawInteraction', () => {
 
       expect(map.getCanvas().style.cursor).toBe('')
       expect(map.dragPan.enabled).toBe(true)
+      expect(map.boxZoom.enabled).toBe(true)
       expect(map.getSource('bbox-draw-source')).toBeUndefined()
       expect(map.getLayer('bbox-draw-fill')).toBeUndefined()
       expect(removed).toHaveBeenCalledWith('keydown', expect.any(Function))

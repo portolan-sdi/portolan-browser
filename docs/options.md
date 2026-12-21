@@ -682,7 +682,7 @@ If set to `null` (default), the ol-stac default (16 megapixels) applies. Set to 
 ### maxTableRows
 <!-- vale Portolan-Mechanics.Headings = YES -->
 
-The maximum number of rows the data preview reads from a Parquet or GeoParquet file (`1000` by default).
+The maximum number of rows the data preview reads from a Parquet or GeoParquet file, or from an Iceberg table (`1000` by default).
 
 The preview reads every column of the file. Each row costs more here than on the map. A query reports whether more rows matched than this cap holds.
 
@@ -698,7 +698,9 @@ Above this count the map shows a notice instead of the features, because the dow
 
 Must be a positive whole number. Any other value falls back to the default.
 
+<!-- vale Portolan-Mechanics.Headings = NO -->
 ### extentSyncMode
+<!-- vale Portolan-Mechanics.Headings = YES -->
 
 How the "Map view" filter of a data preview follows the map (`"auto"` by default).
 
@@ -706,14 +708,16 @@ A data preview opens with a "Map view" chip that limits its query to the rows in
 This option says what happens to that chip when the reader moves the map.
 
 - `"auto"`: the query re-runs once the map comes to rest.
-  The preview waits for the movement to settle, so a drag costs one read and not one per frame.
+  The preview waits for the movement to settle. A drag then costs one read instead of one per frame.
 - `"manual"`: a "Search this area" button appears over the map, and the query re-runs when the reader presses it.
 
-Pick `"manual"` for a catalog of large files, where each read is expensive enough that the reader should choose when to pay for it.
+Pick `"manual"` for a catalog of large files.
+There each read costs enough that the reader should choose when to pay for it.
 Any value other than `"manual"` is read as `"auto"`.
 
 Moves the browser makes itself never re-run the query, in either mode.
-Zooming to the rows a query found is one of those, and in `"auto"` it would otherwise ask for the rows again.
+Zooming to the rows a query found is one of those moves.
+In `"auto"` it would otherwise ask for the rows again.
 
 ### crs
 

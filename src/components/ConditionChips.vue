@@ -294,11 +294,22 @@ export default {
       this.patch(condition.id, { enabled: !this.isEnabled(condition) });
     },
     remove(id) {
-      if (this.editing === id) {this.closeEditor();}
+      // Drop any pending draft without flushing it: the condition it belongs
+      // to is about to leave the list, so a second emit would only repeat
+      // this one with a stale value folded back in.
+      clearTimeout(this.draftTimer);
+      this.draft = null;
+      if (this.editing === id) {
+        this.editing = null;
+        this.focusChip = null;
+      }
       this.emit(this.modelValue.filter(condition => condition.id !== id));
     },
     clearAll() {
-      this.closeEditor();
+      clearTimeout(this.draftTimer);
+      this.draft = null;
+      this.editing = null;
+      this.focusChip = null;
       this.emit(userConditions(this.modelValue).length === this.modelValue.length
         ? []
         : this.modelValue.filter(condition => this.isExtent(condition)));
@@ -358,10 +369,15 @@ export default {
     setOperator(condition, op) {
       const operators = this.operatorsFor(condition);
       if (!operators.includes(op)) {return;}
-      this.flushDraft();
+      // Fold in whatever the reader just typed, cancelling the debounce, then
+      // apply the operator on top of that same list and emit once. Two emits
+      // here would race: the second would read `modelValue`, which is still
+      // the prop from before the first, so it would drop the typed value.
+      const list = this.draftedList();
       // An operator that takes no value drops the one that was typed, so the
       // chip does not read as filtering by a value it no longer uses.
-      this.patch(condition.id, needsValue(op) ? { op } : { op, value: '' });
+      const changes = needsValue(op) ? { op } : { op, value: '' };
+      this.emit(list.map(item => (item.id === condition.id ? { ...item, ...changes } : item)));
     },
     setValue(condition, value, now = false) {
       clearTimeout(this.draftTimer);
@@ -372,15 +388,22 @@ export default {
       }
       this.draftTimer = setTimeout(this.flushDraft, VALUE_DEBOUNCE_MS);
     },
-    flushDraft() {
+    // The model with any pending draft folded in, as one list. It does not
+    // emit, so a caller can add a further change to the same list and emit
+    // once, rather than flushing the draft and emitting a second time from
+    // the stale `modelValue` prop.
+    draftedList() {
       clearTimeout(this.draftTimer);
       const draft = this.draft;
-      if (!draft) {return;}
+      if (!draft) {return this.modelValue;}
       this.draft = null;
       const condition = this.modelValue.find(item => item.id === draft.id);
-      if (condition && condition.value !== draft.value) {
-        this.patch(draft.id, { value: draft.value });
-      }
+      if (!condition || condition.value === draft.value) {return this.modelValue;}
+      return this.modelValue.map(item => (item.id === draft.id ? { ...item, value: draft.value } : item));
+    },
+    flushDraft() {
+      const list = this.draftedList();
+      if (list !== this.modelValue) {this.emit(list);}
     },
     // A click anywhere else closes whichever popover is open, and applies the
     // value the reader had typed into it.

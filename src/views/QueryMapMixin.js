@@ -4,14 +4,17 @@
 // half is QueryChipsMixin, and the timing of the map view is utils/extentSync.
 //
 // The page is the only place that knows about both sides, so it is where the
-// loops are cut:
+// state that belongs to neither preview alone lives:
 //
-// - Zooming to a result moves the map, and the map-view chip follows the map,
-//   which would ask for the result again. `camera-move` suppresses the sync for
-//   the moves the page makes itself.
+// - "Show on map" is one box for the page, so the one automatic tick it gives
+//   is the page's to give. A preview asks with `request-show-on-map`, and the
+//   page answers once, and never again after the reader unticks the box.
 // - A preview reports its rows on every batch. The page forwards them; whether
 //   they go on the map is the layer's decision, which is where the "Show on
 //   map" opt-in lives (see StacMapLayer.setQueryRows).
+// - The map-view chip follows the map, whoever moved it. Nothing here keeps
+//   the page's own moves out of the sync. The loop that would make is cut at
+//   the other end: a result never moves the camera. See utils/extentSync.js.
 //
 // The host page provides `previewFor(format)` and `previewRefs()`, because the
 // previews are its own template refs and only it can name them.
@@ -26,6 +29,10 @@ export default {
       showQueryOnMap: false,
       // The map draws a query result now, in place of the tiles.
       mapShowsQuery: false,
+      // The page has given its one automatic tick of the box, or the reader has
+      // unticked it. Either way the box is theirs alone from then on.
+      autoShownOnMap: false,
+      showOnMapRefused: false,
       // The map is in its drawing mode for one of the previews: which preview
       // asked, and which of its chips is being drawn (null for a new one).
       drawing: false,
@@ -53,6 +60,13 @@ export default {
   beforeUnmount() {
     this.extentSync?.destroy();
   },
+  watch: {
+    // The box went off, and nothing here switches it off, so the reader did.
+    // They have said what they want to see, and the page does not argue.
+    showQueryOnMap(value) {
+      if (!value) {this.showOnMapRefused = true;}
+    },
+  },
   methods: {
     // --- The rows of a preview ---------------------------------------------
 
@@ -60,6 +74,14 @@ export default {
     // appended to the one already drawn.
     onRowsChange(format, payload) {
       this.$refs.mapView?.setQueryRows?.(format, payload);
+    },
+
+    // A preview says the reader has applied a filter of their own, so their
+    // own rows are what they want to see. The page gives that tick once.
+    onRequestShowOnMap() {
+      if (this.showQueryOnMap || this.autoShownOnMap || this.showOnMapRefused) {return;}
+      this.autoShownOnMap = true;
+      this.showQueryOnMap = true;
     },
 
     // --- The map view -------------------------------------------------------
@@ -70,9 +92,14 @@ export default {
       this.extentActive = { ...this.extentActive, [format]: Boolean(active) };
       this.extentSync?.setActive(Object.values(this.extentActive).some(Boolean));
     },
-    // The page is about to move the map itself.
-    onCameraMove() {
-      this.extentSync?.suppress();
+    // A preview is gone from the page. Its answer goes with it, or a closed
+    // preview keeps the sync running for a chip that is no longer there.
+    forgetExtentState(format) {
+      if (!(format in this.extentActive)) {return;}
+      const next = { ...this.extentActive };
+      delete next[format];
+      this.extentActive = next;
+      this.extentSync?.setActive(Object.values(next).some(Boolean));
     },
     // The map came to rest. In the automatic mode this starts the debounce; in
     // the manual one it raises the "Search this area" button.
@@ -92,7 +119,13 @@ export default {
       if (!applied.some(Boolean)) {return;}
       this.areaSearchBusy = true;
       try {
-        await this.$nextTick();
+        // A preview that reads answers when its read is done, so the button
+        // says "searching" for as long as the search runs.
+        // A preview that fails its read says so itself, under its own table.
+        // Here it only means that the button stops saying "searching".
+        await Promise.all(applied.map(result => (
+          result === true ? null : Promise.resolve(result).catch(() => null)
+        )));
       } finally {
         this.areaSearchBusy = false;
       }
@@ -111,22 +144,27 @@ export default {
       this.drawingFor = id ?? null;
       const bbox = id === null ? null : (this.previewFor(format)?.areaBbox?.(id) ?? null);
       this.drawing = true;
+      // The drag that draws the rectangle ends in a map event. The chip must
+      // take the rectangle the reader drew, not the view behind it.
+      this.extentSync?.setSuspended(true);
       this.$refs.mapView?.startAreaDraw?.(bbox);
     },
     cancelDraw() {
-      this.drawing = false;
-      this.drawingSource = null;
-      this.drawingFor = null;
+      this.endDraw();
       this.$refs.mapView?.stopAreaDraw?.();
     },
     onAreaDrawn(bbox) {
       const preview = this.previewFor(this.drawingSource);
       const id = this.drawingFor;
+      this.endDraw();
+      const ring = ringFromBbox(bbox);
+      if (ring) {preview?.setDrawnArea?.(ring, id);}
+    },
+    endDraw() {
       this.drawing = false;
       this.drawingSource = null;
       this.drawingFor = null;
-      const ring = ringFromBbox(bbox);
-      if (ring) {preview?.setDrawnArea?.(ring, id);}
+      this.extentSync?.setSuspended(false);
     },
 
     // --- Rows and shapes ----------------------------------------------------

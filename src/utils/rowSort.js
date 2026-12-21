@@ -34,6 +34,10 @@ export function sortApplies(sort, columns) {
  */
 export async function sortCollectedRows({ rows, indexes, columns, sort, signal }) {
   if (!sortApplies(sort, columns)) {return { rows, indexes };}
+  // A result of no rows carries no columns for the engine to read, so an ORDER
+  // BY over it answers "Unknown columns" and the viewer paints a failed read.
+  // No rows in order are still no rows, whatever the sort names.
+  if (!rows?.length) {return { rows, indexes };}
   const order = orderByToSql(sort);
   const tagged = indexes
     ? rows.map((row, i) => ({ ...row, [ROW_INDEX]: indexes[i] }))

@@ -84,6 +84,7 @@ import TextControl from './maps/TextControl.vue';
 import StylePicker from './maps/StylePicker.vue';
 import StacMapLayer from './maps/StacMapLayer.js';
 import BboxDrawInteraction from './maps/BboxDrawInteraction.js';
+import { normalizeBbox } from '../utils/queryBuilder.js';
 import { resolveStyles, loadStyleJson, extractLegend, extractStyleFields } from '../utils/portolanStyles.js';
 import {
   VECTOR_NOTICE_CRS_NONE, VECTOR_NOTICE_CRS_SRID,
@@ -183,7 +184,7 @@ export default {
   },
   emits: [
     'empty', 'changed', 'query-shown', 'mosaic', 'scene-hover', 'scene-click',
-    'camera-move', 'camera-idle', 'area-drawn', 'draw-cancel', 'feature-hover', 'search-area',
+    'camera-idle', 'area-drawn', 'draw-cancel', 'feature-hover', 'search-area',
   ],
   data() {
     return {
@@ -391,6 +392,8 @@ export default {
     this._draw = null;
     this._hoveredFeature = null;
     this._lastFeatureHover = 0;
+    // The view as it was when the camera last came to rest. See getBoundsArray.
+    this._settledBounds = null;
     this._resetFootprintInteraction();
   },
   async mounted() {
@@ -480,12 +483,6 @@ export default {
         },
         onLayersChanged: () => {
           this.layerRevision++;
-        },
-        // The layer is about to move the camera itself, to fit a query result
-        // for example. The extent chip follows the camera, so it has to know
-        // which moves were not the reader's.
-        onCameraMove: () => {
-          this.$emit('camera-move');
         },
       }));
       // Captured once: an asset load takes a while, and the component can be
@@ -832,11 +829,26 @@ export default {
     },
 
     // The view as `[west, south, east, north]`, which is what a scene search
-    // takes as its area.
+    // takes as its area, and what the map-view chip of a data preview holds.
+    //
+    // MapLibre counts longitude as it is panned, so two pans east report 190
+    // and a zoomed-out view reports a span over 360. Normalized here, at the
+    // one place the view leaves the map: a box of this shape is a box every
+    // reader of it can use. A box that crosses the antimeridian comes back
+    // with its west edge east of its east edge. See normalizeBbox.
+    // A camera in flight reports the frame it is on, not where it is going. A
+    // query built from such a frame answers about a view the reader never saw,
+    // and the page opens with an animated fit, so the last view that settled is
+    // the honest answer until the next one does.
     getBoundsArray() {
+      if (this._settledBounds && this.map?.isMoving?.()) {return this._settledBounds;}
+      return this.readBounds();
+    },
+
+    readBounds() {
       const bounds = this.map?.getBounds?.();
       if (!bounds) {return null;}
-      return [bounds.getWest(), bounds.getSouth(), bounds.getEast(), bounds.getNorth()];
+      return normalizeBbox([bounds.getWest(), bounds.getSouth(), bounds.getEast(), bounds.getNorth()]);
     },
 
     removeSceneLayer(id) {
@@ -1143,6 +1155,7 @@ export default {
 
     // The reader moved the map and it has come to rest.
     onMapSettled() {
+      this._settledBounds = this.readBounds();
       this.$emit('camera-idle');
     },
 
@@ -1160,7 +1173,9 @@ export default {
       this.drawing = true;
       this._draw = new BboxDrawInteraction(this.map, (extent) => {
         this.stopAreaDraw();
-        this.$emit('area-drawn', extent);
+        // Normalized like the view, so a rectangle drawn across the
+        // antimeridian is the strip the reader dragged and not its complement.
+        this.$emit('area-drawn', normalizeBbox(extent));
       }, {
         requireShift: false,
         onCancel: () => {

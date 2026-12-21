@@ -68,7 +68,29 @@ describe('loadParquetRows sort, unfiltered', () => {
     expect(data.columns).toEqual(columns)
     expect(data.loadedRows).toBe(5)
     expect(data.totalRows).toBe(5)
-    expect(data.rowIndexes).toBeUndefined()
+  })
+
+  // The order moves the rows out of file order, so "zoom to this row" can no
+  // longer take the row number for a file position. The read reports the real
+  // positions, and a viewer that fabricated them would read another row's
+  // geometry: row 0 of this result is file row 1.
+  it('reports the file position of every row', async () => {
+    const data = await loadParquetRows({}, metadata, columns, null, {
+      sort: { column: 'id', dir: 'asc' },
+    })
+
+    expect(data.rowIndexes).toEqual([1, 3, 0, 4, 2])
+    expect(valuesOf(data, 'id')).toEqual([1, 2, 3, 4, 5])
+  })
+
+  it('reports no positions without a sort, where row i is file row i', async () => {
+    const plain = await loadParquetRows({}, metadata, columns, null, {})
+    const unread = await loadParquetRows({}, metadata, columns, null, {
+      sort: { column: 'nope', dir: 'asc' },
+    })
+
+    expect(plain.rowIndexes).toBeUndefined()
+    expect(unread.rowIndexes).toBeUndefined()
   })
 
   it('orders the rows descending', async () => {
@@ -140,6 +162,22 @@ describe('loadParquetRows sort, filtered', () => {
     // The file position rides through the query on a column of its own, which
     // must not reach the table: every row is as wide as `columns`.
     expect(data.rows.every(row => row.length === columns.length)).toBe(true)
+  })
+
+  // The engine reads the column names off the rows it is given, so an ORDER BY
+  // over no rows answers "Unknown columns" and the viewer paints a failed read
+  // where "0 rows" is the answer. A filter that matches nothing is an ordinary
+  // result, not a failure.
+  it('sorts a result of no rows to a result of no rows', async () => {
+    const none = [{ id: 9, column: 'id', kind: 'number', op: 'gt', value: '100' }]
+    const data = await loadParquetRows({}, metadata, columns, null, {
+      conditions: none, sort: { column: 'id', dir: 'asc' },
+    })
+
+    expect(data.rows).toEqual([])
+    expect(data.rowIndexes).toEqual([])
+    expect(data.loadedRows).toBe(0)
+    expect(data.matchedAll).toBe(true)
   })
 
   it('leaves the match order alone with no sort', async () => {

@@ -2,10 +2,12 @@ import { describe, expect, it } from 'vitest'
 import { collect, executeSql } from 'squirreling'
 import {
   CONDITION_AREA, CONDITION_ATTRIBUTE, CONDITION_EXTENT, DEFAULT_LIMIT, QUERY_ERROR_AREA,
-  closedRing, columnKind, conditionValueKind, conditionsKey, conditionsToSql, conditionType,
-  createAreaCondition, createAttributeCondition, createExtentCondition, createQueryState,
-  filterableColumns, isCompleteCondition, isEnabledCondition, newConditionId, orderByToSql,
-  parseBbox, polygonWkt, queryToSql, sridGeometryColumns, userConditions, validateConditions,
+  bboxCrossesDateline, bboxFromRing, closedRing, columnKind, conditionValueKind, conditionsKey,
+  conditionsToSql, conditionType, createAreaCondition, createAttributeCondition,
+  createExtentCondition, createQueryState, filterableColumns, isCompleteCondition,
+  isEnabledCondition, newConditionId, normalizeBbox, normalizeLongitude, orderByToSql, parseBbox,
+  polygonWkt, queryToSql, ringFromBbox, splitBbox, sridGeometryColumns, userConditions,
+  validateConditions,
 } from '../../src/utils/queryBuilder'
 
 const c = (column, kind, op, value = '') => ({ column, kind, op, value })
@@ -171,6 +173,131 @@ describe('a geometry condition', () => {
   it('names a box that is not a box', () => {
     expect(validateConditions([c('geom', 'geometry', 'intersects', '1,2,3')]))
       .toEqual({ index: 0, reason: 'invalidBbox' })
+  })
+
+  // A reader types a box one number at a time, so "1,2" is a state the SQL
+  // disclosure renders on every keystroke. A compiler that threw on it took
+  // the whole view down.
+  it('compiles a half-typed box to no predicate and counts the chip unfinished', () => {
+    const half = attr('geom', 'geometry', 'intersects', '1,2')
+
+    expect(isCompleteCondition(half)).toBe(false)
+    expect(conditionsToSql([half])).toBe('')
+    expect(() => queryToSql({ conditions: [half] })).not.toThrow()
+    expect(queryToSql({ conditions: [half] })).toBe('SELECT *\nFROM data')
+    expect(conditionsToSql([half, attr('id', 'number', 'gte', '10')])).toBe('"id" >= 10')
+  })
+
+  it('still names the half-typed box, so the chip carries a reason', () => {
+    expect(validateConditions([attr('geom', 'geometry', 'intersects', '1,2')]))
+      .toEqual({ index: 0, reason: 'invalidBbox' })
+    expect(validateConditions([attr('geom', 'geometry', 'intersects', '')])).toBeNull()
+  })
+})
+
+// The map view has no bound on its longitudes: a reader can pan east without
+// end, and the map then reports a west edge of 190 or a span past a full turn.
+describe('longitudes that leave the map', () => {
+  it('folds a longitude into the bounds of the world', () => {
+    expect(normalizeLongitude(190)).toBe(-170)
+    expect(normalizeLongitude(-190)).toBe(170)
+    expect(normalizeLongitude(530)).toBe(170)
+    expect(normalizeLongitude(10)).toBe(10)
+    expect(normalizeLongitude(180)).toBe(180)
+    expect(normalizeLongitude(-180)).toBe(-180)
+    expect(normalizeLongitude('x')).toBeNull()
+  })
+
+  it('normalizes a box and clamps its latitudes to the poles', () => {
+    expect(normalizeBbox([10, -10, 20, 10])).toEqual([10, -10, 20, 10])
+    expect(normalizeBbox('10, -95, 20, 95')).toEqual([10, -90, 20, 90])
+    expect(normalizeBbox([185, 0, 190, 10])).toEqual([-175, 0, -170, 10])
+    expect(normalizeBbox('x')).toBeNull()
+    expect(normalizeBbox(null)).toBeNull()
+  })
+
+  // Two pans east and the west edge is 190, which names the same meridian as
+  // -170. The box then reads west of its east edge, and that is the only way a
+  // box of four numbers can say that it covers two sides of the map.
+  it('reads a box that crosses the antimeridian as a crossing box', () => {
+    expect(normalizeBbox([170, -10, 190, 10])).toEqual([170, -10, -170, 10])
+    expect(bboxCrossesDateline([170, -10, 190, 10])).toBe(true)
+    expect(bboxCrossesDateline([10, -10, 20, 10])).toBe(false)
+    expect(bboxCrossesDateline(null)).toBe(false)
+  })
+
+  // A reader who zooms out asks for everything, and the map reports a span of
+  // a full turn or more. Folding its edges alone would leave a box of nothing.
+  it('clamps a span of a full turn to the whole world', () => {
+    expect(normalizeBbox([-200, -90, 200, 90])).toEqual([-180, -90, 180, 90])
+    expect(normalizeBbox([0, -10, 360, 10])).toEqual([-180, -90, 180, 90])
+    expect(splitBbox([-200, -90, 200, 90])).toEqual([[-180, -90, 180, 90]])
+  })
+
+  it('splits a crossing box into two boxes that stop at the antimeridian', () => {
+    expect(splitBbox([170, -10, 190, 10]))
+      .toEqual([[170, -10, 180, 10], [-180, -10, -170, 10]])
+    expect(splitBbox([10, -10, 20, 10])).toEqual([[10, -10, 20, 10]])
+    expect(splitBbox(null)).toEqual([])
+  })
+})
+
+describe('a spatial condition over the antimeridian', () => {
+  // One envelope would cover the wrong half of the planet, so the condition is
+  // two envelopes. The conditions join with AND, which binds tighter than OR,
+  // so the pair carries its own brackets.
+  it('compiles the map view to two envelopes, OR-ed and bracketed', () => {
+    expect(conditionsToSql([extent('geom', [170, -10, 190, 10])])).toBe(
+      '(ST_INTERSECTS("geom", ST_MAKEENVELOPE(170, -10, 180, 10))'
+      + ' OR ST_INTERSECTS("geom", ST_MAKEENVELOPE(-180, -10, -170, 10)))',
+    )
+    expect(conditionsToSql([extent('geom', [170, -10, 190, 10]), attr('id', 'number', 'gte', '10')]))
+      .toBe(
+        '(ST_INTERSECTS("geom", ST_MAKEENVELOPE(170, -10, 180, 10))'
+        + ' OR ST_INTERSECTS("geom", ST_MAKEENVELOPE(-180, -10, -170, 10)))'
+        + ' AND "id" >= 10',
+      )
+  })
+
+  // Run on rows, because the complement of the box is what the old compiler
+  // asked for: every row but the two the reader can see.
+  it('finds the rows on both sides of the antimeridian and no others', async () => {
+    const rows = [
+      { id: 1n, geom: { type: 'Point', coordinates: [179, 0] } },
+      { id: 2n, geom: { type: 'Point', coordinates: [-179, 0] } },
+      { id: 3n, geom: { type: 'Point', coordinates: [0, 0] } },
+    ]
+    const where = conditionsToSql([extent('geom', [170, -10, 190, 10])])
+    const result = await collect(executeSql({
+      tables: { t: rows }, query: `SELECT id FROM t WHERE (${where})`,
+    }))
+
+    expect(result.map(row => Number(row.id))).toEqual([1, 2])
+  })
+
+  it('leaves a box that stays on one side as one envelope', () => {
+    expect(conditionsToSql([extent('geom', [170, -10, 175, 10])]))
+      .toBe('ST_INTERSECTS("geom", ST_MAKEENVELOPE(170, -10, 175, 10))')
+  })
+
+  // The chip holds the rectangle as the ring the reader drew, and the drawing
+  // tool re-opens it from the box this reads back. A ring whose east corners
+  // are numerically west of its west corners is a crossing box: the smallest
+  // and largest number in it describe the exact complement, which is all of
+  // the world but the strip the reader drew.
+  it('round-trips a crossing box through a ring', () => {
+    const ring = ringFromBbox([170, -10, 190, 10])
+
+    expect(bboxFromRing(ring)).toEqual([170, -10, -170, 10])
+    expect(bboxFromRing(ringFromBbox([1, 2, 3, 4]))).toEqual([1, 2, 3, 4])
+  })
+
+  it('compiles a drawn rectangle that crosses to two rectangles', () => {
+    expect(conditionsToSql([area('geom', ringFromBbox([170, -10, 190, 10]))])).toBe(
+      '(ST_INTERSECTS("geom", ST_GEOMFROMTEXT(\'POLYGON ((170 -10, 180 -10, 180 10, 170 10, 170 -10))\'))'
+      + ' OR ST_INTERSECTS("geom",'
+      + ' ST_GEOMFROMTEXT(\'POLYGON ((-180 -10, -170 -10, -170 10, -180 10, -180 -10))\')))',
+    )
   })
 })
 

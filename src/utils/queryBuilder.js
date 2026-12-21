@@ -142,6 +142,18 @@ function parseNumber(value) {
   return text !== '' && Number.isFinite(number) ? number : null;
 }
 
+// The four numbers of a box, in the order they were written, or null when the
+// value is not four numbers. `parseBbox` adds the rule that the corners run
+// south-west to north-east; the longitude helpers below do not, because a west
+// edge east of the east edge is how a box states that it crosses the
+// antimeridian.
+function bboxNumbers(value) {
+  const parts = Array.isArray(value) ? value : String(value).trim().split(/[\s,]+/);
+  if (parts.length !== 4) {return null;}
+  const box = parts.map(Number);
+  return box.every(Number.isFinite) ? box : null;
+}
+
 /**
  * A box from text: `xmin, ymin, xmax, ymax` in lon/lat, split by commas or
  * spaces. An array of four numbers, which is how the extent chip holds the map
@@ -149,12 +161,80 @@ function parseNumber(value) {
  * not a box.
  */
 export function parseBbox(value) {
-  const parts = Array.isArray(value) ? value : String(value).trim().split(/[\s,]+/);
-  if (parts.length !== 4) {return null;}
-  const box = parts.map(Number);
-  if (!box.every(Number.isFinite)) {return null;}
+  const box = bboxNumbers(value);
+  if (!box) {return null;}
   const [xmin, ymin, xmax, ymax] = box;
   return xmin <= xmax && ymin <= ymax ? box : null;
+}
+
+// Every longitude on the planet, and every latitude. A box of 360 degrees or
+// more covers all of it.
+const WORLD_BBOX = [-180, -90, 180, 90];
+const FULL_TURN = 360;
+const HALF_TURN = 180;
+
+/**
+ * A longitude folded into [-180, 180]. The map view has no such bound: a reader
+ * can pan east without end, and the map then reports a west edge of 190 or
+ * more. Every longitude the builder compiles goes through this. Null when the
+ * value is not a number. A value of exactly 180 or -180 is kept as it is, so
+ * the two edges of a box split at the antimeridian keep their sides.
+ */
+export function normalizeLongitude(lon) {
+  const value = Number(lon);
+  if (!Number.isFinite(value)) {return null;}
+  if (value >= -HALF_TURN && value <= HALF_TURN) {return value;}
+  return ((value + HALF_TURN) % FULL_TURN + FULL_TURN) % FULL_TURN - HALF_TURN;
+}
+
+function clampLatitude(lat) {
+  return Math.min(90, Math.max(-90, lat));
+}
+
+/**
+ * A box in the numbers the engine reads, as `[west, south, east, north]`, from
+ * a box in the numbers the map reports. Takes the same values `parseBbox` does.
+ * Latitudes are clamped to the poles and both longitudes are folded into
+ * [-180, 180].
+ *
+ * A west edge east of the east edge means the box crosses the antimeridian.
+ * That is one box over two sides of the map, and `splitBbox` turns it into the
+ * two boxes a query needs. A box that spans a full turn or more covers the
+ * whole world, which is what a reader who zoomed out asks for. Null when the
+ * value is not four numbers.
+ */
+export function normalizeBbox(value) {
+  const box = bboxNumbers(value);
+  if (!box) {return null;}
+  const [west, south, east, north] = box;
+  if (Math.abs(east - west) >= FULL_TURN) {return [...WORLD_BBOX];}
+  return [
+    normalizeLongitude(west),
+    clampLatitude(Math.min(south, north)),
+    normalizeLongitude(east),
+    clampLatitude(Math.max(south, north)),
+  ];
+}
+
+// Whether a box covers two sides of the map, which it states by putting its
+// west edge east of its east edge.
+export function bboxCrossesDateline(bbox) {
+  const box = normalizeBbox(bbox);
+  return Boolean(box) && box[0] > box[2];
+}
+
+/**
+ * A box as the boxes a query can read: one box, or the two halves of a box that
+ * crosses the antimeridian. Each half stops at the antimeridian, so neither
+ * crosses it and a filter can OR them. An empty list for a value that is not a
+ * box.
+ */
+export function splitBbox(bbox) {
+  const box = normalizeBbox(bbox);
+  if (!box) {return [];}
+  const [west, south, east, north] = box;
+  if (west <= east) {return [box];}
+  return [[west, south, HALF_TURN, north], [-HALF_TURN, south, east, north]];
 }
 
 // The SQL engine compares a date column against text only when the text starts
@@ -207,17 +287,37 @@ export function ringFromBbox(bbox) {
   return closedRing([[west, south], [east, south], [east, north], [west, north]]);
 }
 
+// Whether a closed ring is the rectangle `ringFromBbox` builds: five points
+// that run south-west, south-east, north-east, north-west, and back to the
+// first. The two west corners share a longitude, as do the two east corners.
+function rectangleRing(points) {
+  if (points.length !== 5) {return false;}
+  const [sw, se, ne, nw] = points;
+  return sw[0] === nw[0] && se[0] === ne[0] && sw[1] === se[1] && ne[1] === nw[1];
+}
+
 /**
- * The box around a ring, as `[west, south, east, north]`. The drawing tool
- * shows the area a chip holds through this, so clicking a drawn-area chip
- * re-opens the rectangle the reader drew. Null when the ring is not a ring.
+ * The box around a ring, as `[west, south, east, north]`, normalized. The
+ * drawing tool shows the area a chip holds through this, so clicking a
+ * drawn-area chip re-opens the rectangle the reader drew. Null when the ring is
+ * not a ring.
+ *
+ * A rectangle gives up its box by its own vertex order and not by the smallest
+ * and largest number in it. The two differ over the antimeridian: a rectangle
+ * whose east corners are numerically west of its west corners is a box that
+ * crosses, and the smallest and largest number in it describe the exact
+ * complement, which is all of the world but the strip the reader drew.
  */
 export function bboxFromRing(ring) {
   const points = closedRing(ring);
   if (!points) {return null;}
+  if (rectangleRing(points)) {
+    const [sw, se, ne] = points;
+    return normalizeBbox([sw[0], sw[1], se[0], ne[1]]);
+  }
   const xs = points.map(([x]) => x);
   const ys = points.map(([, y]) => y);
-  return [Math.min(...xs), Math.min(...ys), Math.max(...xs), Math.max(...ys)];
+  return normalizeBbox([Math.min(...xs), Math.min(...ys), Math.max(...xs), Math.max(...ys)]);
 }
 
 /**
@@ -321,7 +421,12 @@ export function isCompleteCondition(condition) {
     default:
       if (!condition?.column || !condition.op) {return false;}
       if (!needsValue(condition.op)) {return true;}
-      return String(condition.value ?? '').trim() !== '';
+      if (String(condition.value ?? '').trim() === '') {return false;}
+      // A box is finished only once it reads as a box. "1,2" is a reader half
+      // way through typing four numbers, so it is a chip in progress and no
+      // compiler reads it.
+      if (conditionValueKind(condition) === 'geometry') {return parseBbox(condition.value) !== null;}
+      return true;
   }
 }
 
@@ -369,18 +474,22 @@ export function validateConditions(conditions) {
       if (drawn && closedRing(condition.ring) === null) {return { index, reason: QUERY_ERROR_AREA };}
       continue;
     }
-    if (!isCompleteCondition(condition)) {continue;}
     const { op, value } = condition;
     const kind = conditionValueKind(condition);
+    // A typed box is checked ahead of the completeness gate, because a box the
+    // engine cannot read leaves the chip unfinished and the reader is still
+    // owed the reason. An empty box is a chip mid-edit and says nothing.
+    if (kind === 'geometry' && needsValue(op) && String(value ?? '').trim() !== '') {
+      if (parseBbox(value) === null) {return { index, reason: QUERY_ERROR_BBOX };}
+      continue;
+    }
+    if (!isCompleteCondition(condition)) {continue;}
     if (!needsValue(op)) {continue;}
     if (kind === 'number' && parseNumber(value) === null) {
       return { index, reason: QUERY_ERROR_NUMBER };
     }
     if (kind === 'date' && parseDate(value) === null) {
       return { index, reason: QUERY_ERROR_DATE };
-    }
-    if (kind === 'geometry' && parseBbox(value) === null) {
-      return { index, reason: QUERY_ERROR_BBOX };
     }
   }
   return null;
@@ -413,8 +522,35 @@ function sqlValue(condition) {
   return quoteText(String(value).trim());
 }
 
-function envelope(value) {
-  return `ST_MAKEENVELOPE(${parseBbox(value).join(', ')})`;
+function envelope(box) {
+  return `ST_MAKEENVELOPE(${box.join(', ')})`;
+}
+
+// The parts of one condition, as one condition. The conditions join with AND,
+// which binds tighter than OR, so a condition of several parts carries its own
+// brackets. Null when no part is left, which is what a condition with no shape
+// yet compiles to.
+function anyOf(parts) {
+  const kept = parts.filter(Boolean);
+  if (kept.length === 0) {return null;}
+  return kept.length === 1 ? kept[0] : `(${kept.join(' OR ')})`;
+}
+
+/**
+ * A spatial function over a box, such as `ST_INTERSECTS("geom",
+ * ST_MAKEENVELOPE(0, 1, 2, 3))`. A box that crosses the antimeridian is two
+ * boxes, so it compiles to the two tests OR-ed together. Null when the value is
+ * not a box: a reader half way through typing one has no predicate yet, and a
+ * throw here would take the SQL the viewer shows down with it.
+ */
+function spatialSql(fn, column, value) {
+  return anyOf(splitBbox(value).map(box => `${fn}(${column}, ${envelope(box)})`));
+}
+
+// A ring as the test for the rows it covers. Null when the ring is not a ring.
+function polygonSql(column, ring) {
+  const wkt = polygonWkt(ring);
+  return wkt ? `ST_INTERSECTS(${column}, ST_GEOMFROMTEXT(${quoteText(wkt)}))` : null;
 }
 
 const SQL_COMPARE = { eq: '=', ne: '<>', gt: '>', gte: '>=', lt: '<', lte: '<=' };
@@ -425,9 +561,16 @@ function sqlCondition(condition) {
     // The map view and a typed box take the same path, so one engine reads one
     // kind of statement for both.
     case CONDITION_EXTENT:
-      return `ST_INTERSECTS(${column}, ${envelope(condition.bbox)})`;
-    case CONDITION_AREA:
-      return `ST_INTERSECTS(${column}, ST_GEOMFROMTEXT(${quoteText(polygonWkt(condition.ring))}))`;
+      return spatialSql('ST_INTERSECTS', column, condition.bbox);
+    case CONDITION_AREA: {
+      // A rectangle the reader drew over the antimeridian is two rectangles.
+      // Every other ring compiles as the polygon it is.
+      const box = bboxFromRing(condition.ring);
+      if (box && bboxCrossesDateline(box)) {
+        return anyOf(splitBbox(box).map(part => polygonSql(column, ringFromBbox(part))));
+      }
+      return polygonSql(column, condition.ring);
+    }
     default:
       break;
   }
@@ -439,9 +582,9 @@ function sqlCondition(condition) {
       return `STRPOS(LOWER(${column}), LOWER(${quoteText(condition.value)})) > 0`;
     case OPERATORS.starts:
       return `STRPOS(LOWER(${column}), LOWER(${quoteText(condition.value)})) = 1`;
-    case OPERATORS.intersects: return `ST_INTERSECTS(${column}, ${envelope(condition.value)})`;
-    case OPERATORS.within: return `ST_WITHIN(${column}, ${envelope(condition.value)})`;
-    case OPERATORS.geoContains: return `ST_CONTAINS(${column}, ${envelope(condition.value)})`;
+    case OPERATORS.intersects: return spatialSql('ST_INTERSECTS', column, condition.value);
+    case OPERATORS.within: return spatialSql('ST_WITHIN', column, condition.value);
+    case OPERATORS.geoContains: return spatialSql('ST_CONTAINS', column, condition.value);
     default:
       return `${column} ${SQL_COMPARE[condition.op]} ${sqlValue(condition)}`;
   }
@@ -454,7 +597,9 @@ function sqlCondition(condition) {
  * empty string, which means no filter. Run `validateConditions` first.
  */
 export function conditionsToSql(conditions) {
-  return completeConditions(conditions).map(sqlCondition).join(' AND ');
+  // A condition that compiles to nothing is left out rather than joined in as
+  // an empty string, which would put two ANDs side by side.
+  return completeConditions(conditions).map(sqlCondition).filter(Boolean).join(' AND ');
 }
 
 /**
@@ -466,16 +611,19 @@ export function conditionsToSql(conditions) {
  * what makes the box usable for row-group pruning: a group whose covering
  * statistics miss it holds no matching row. `geoContains` is no exception — a
  * geometry that contains the box intersects it too.
+ *
+ * The box is normalized, so one that crosses the antimeridian states it as a
+ * west edge east of its east edge. A reader of the box must take it as two.
  */
 export function conditionBbox(condition) {
   switch (conditionType(condition)) {
     case CONDITION_EXTENT:
-      return parseBbox(condition.bbox);
+      return normalizeBbox(parseBbox(condition.bbox));
     case CONDITION_AREA:
       return bboxFromRing(condition.ring);
     default:
       return conditionValueKind(condition) === 'geometry' && needsValue(condition.op)
-        ? parseBbox(condition.value)
+        ? normalizeBbox(parseBbox(condition.value))
         : null;
   }
 }

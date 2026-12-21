@@ -212,6 +212,7 @@
       "dropped": "This snapshot has no column for {count} condition of the query, so the query no longer uses it. | This snapshot has no columns for {count} conditions of the query, so the query no longer uses them.",
       "snapshot": "Snapshot"
     },
+    "rowCap": "the preview stops at {count} rows",
     "rowRange": "Rows {from}–{to}",
     "snapshots": {
       "collection": "collection",
