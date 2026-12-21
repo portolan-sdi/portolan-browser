@@ -683,7 +683,7 @@ If set to `null` (default), the ol-stac default (16 megapixels) applies. Set to 
 
 The maximum number of rows the data preview reads from a Parquet or GeoParquet file (`1000` by default).
 
-The preview reads every column of the file. Each row therefore costs more here than on the map. A query reports whether more rows matched than this cap holds.
+The preview reads every column of the file. Each row costs more here than on the map. A query reports whether more rows matched than this cap holds.
 
 Must be a positive whole number. Any other value falls back to the default.
 
