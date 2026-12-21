@@ -90,6 +90,7 @@
             :bboxMapping="geoInfo.bboxMapping"
             :sort="query.sort"
             :totalExact="totalExact"
+            :rowsStale="rowsStale"
             :counting="counting"
             :sortedWithinLoaded="sortedWithinLoaded"
             :fetching="fetching"
@@ -472,6 +473,14 @@ export default {
     isFiltered() {
       return completeConditions(this.query.conditions).length > 0;
     },
+    // The rows on screen answer a query the reader has already changed. The
+    // table keeps them while the next read runs, so the footer must not count
+    // them against the query they do not answer. See ParquetTable.countText.
+    rowsStale() {
+      if (!this.loading || !this.tableData) {return false;}
+      return conditionsKey(this.appliedConditions)
+        !== conditionsKey(completeConditions(this.query.conditions));
+    },
     /**
      * Where each loaded row sits in the file. Null when nobody knows.
      *
@@ -728,6 +737,9 @@ export default {
     // rows' file positions ride through it — the map and "zoom to feature"
     // look a row up in the file by that position.
     async takeFirstBatch(data, abort, conditions) {
+      // The read these rows belong to. A newer read bumps it before it reaches
+      // its own first batch, so a read the reader has moved on from can tell.
+      const loadId = this.loadId;
       const { feed, ...table } = data;
       this.discardFeed();
       // The sort carries the positions along with the rows. Where the loader
@@ -740,6 +752,11 @@ export default {
         rows: table.rows, indexes, columns: table.columns,
         sort: this.query.sort, signal: abort?.signal,
       });
+      // Checked here, after the sort, and not only before it. A read the
+      // reader has moved on from can be inside that await when the next read
+      // starts. Writing its rows now would put the old query's rows, and its
+      // totals, under the new query's chips and the new query's count.
+      if (loadId !== this.loadId) {return;}
       this.feed = feed ?? null;
       this.hasMore = Boolean(feed) && !feed.done;
       this.tableData = {

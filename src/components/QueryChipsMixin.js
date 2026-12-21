@@ -49,7 +49,15 @@ export default {
     // The map view is in effect: the preview is open and the chip that holds it
     // is enabled. The page syncs the chip with the map only while this holds.
     extentActive() {
-      return Boolean(this.open) && (this.query?.conditions ?? []).some(extentOn);
+      if (!this.open) {return false;}
+      return (this.query?.conditions ?? []).some(extentOn) || this.canAdoptExtent;
+    },
+    // Whether this preview would take a map-view chip it does not have yet.
+    // A preview that learns its geometry column from its first read has no
+    // chip to follow the map with, and the page would stop watching the map
+    // before the preview could ask for one. Overridden by such a preview.
+    canAdoptExtent() {
+      return false;
     },
     // Whether the rows of the query running now came from the map moving.
     viewOnlyChange() {
@@ -149,7 +157,9 @@ export default {
       if (!box) {return false;}
       const conditions = this.query?.conditions ?? [];
       const index = conditions.findIndex(extentOn);
-      if (index === -1) {return false;}
+      // No chip to put the view in. A preview that is still waiting for one
+      // takes this view as its first. See `canAdoptExtent`.
+      if (index === -1) {return this.adoptExtent(box);}
       const current = parseBbox(conditions[index].bbox);
       if (current && current.every((value, i) => value === box[i])) {return false;}
       const next = conditions.map((c, i) => (i === index ? { ...c, bbox: box } : c));
@@ -175,6 +185,13 @@ export default {
         ? conditions.map(c => (c.id === id ? { ...c, column, ring, enabled: true } : c))
         : [...conditions, createAreaCondition(column, ring)]);
       return true;
+    },
+
+    // Take this view as the map-view chip this preview did not have. Answers
+    // false unless the preview overrides it, which only a preview that can
+    // learn its geometry column late does.
+    adoptExtent() {
+      return false;
     },
 
     // The box around the area one chip holds, so re-entering the drawing mode

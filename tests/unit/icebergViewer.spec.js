@@ -364,6 +364,45 @@ describe('IcebergViewer', () => {
       expect(wrapper.emitted('update:showOnMap')).toBeUndefined()
     })
 
+    // The map builds itself while the preview reads, so on a real collection
+    // the first read often lands before the map knows where it is looking.
+    // The chance to take the chip must survive that, or the reader of such a
+    // table gets no map-view chip at all. The page offers the view it settles
+    // on through applyExtent, which is the same call it makes on every move.
+    it('takes the chip from the first view the map settles on, when the read was first', async () => {
+      loadIcebergRows.mockResolvedValue(tableData())
+      let bounds = null
+      const wrapper = viewer([icebergAsset()], { mapApi: { getBounds: () => bounds } })
+      await flushPromises()
+
+      expect(loadIcebergRows).toHaveBeenCalledTimes(1)
+      expect(wrapper.find('.chip-extent').exists()).toBe(false)
+      // The page watches the map for this preview while a chip is still owed.
+      expect(wrapper.emitted('extent-state').at(-1)).toEqual([true])
+
+      bounds = VIEW
+      expect(wrapper.vm.applyExtent(VIEW)).toBe(true)
+      await flushPromises()
+
+      expect(loadIcebergRows.mock.calls.map(call => call[1].where)).toEqual(['', VIEW_SQL])
+      expect(wrapper.find('.iceberg-chips .chip-extent').exists()).toBe(true)
+      expect(wrapper.emitted('update:showOnMap')).toBeUndefined()
+    })
+
+    // And once it has one, a later view only moves its box.
+    it('takes the chip once, whatever the map does next', async () => {
+      loadIcebergRows.mockResolvedValue(tableData())
+      const wrapper = viewer([icebergAsset()], { mapApi: mapApi() })
+      await flushPromises()
+
+      wrapper.vm.applyExtent([1, 2, 3, 4])
+      await flushPromises()
+
+      expect(wrapper.findAll('.iceberg-chips .chip-extent')).toHaveLength(1)
+      expect(loadIcebergRows.mock.calls.at(-1)[1].where)
+        .toBe('ST_INTERSECTS("geom", ST_MAKEENVELOPE(1, 2, 3, 4))')
+    })
+
     it('reads the whole table once when the read names a column but there is no map', async () => {
       loadIcebergRows.mockResolvedValue(tableData())
       const wrapper = viewer([icebergAsset()])
@@ -386,13 +425,24 @@ describe('IcebergViewer', () => {
       expect(wrapper.find('.chip-extent').exists()).toBe(false)
     })
 
-    it('reads the whole table when the map cannot say where it is looking', async () => {
+    // A declared geometry column is no help while the map is still building
+    // itself: the default query has nothing to ask it. The chip is owed here
+    // too, and the first view the map settles on pays it.
+    it('reads the whole table when the map cannot say where it is looking, then takes the view', async () => {
       loadIcebergRows.mockResolvedValue(tableData())
-      const wrapper = viewer([geomAsset()], { mapApi: { getBounds: () => null } })
+      let bounds = null
+      const wrapper = viewer([geomAsset()], { mapApi: { getBounds: () => bounds } })
       await flushPromises()
 
       expect(loadIcebergRows.mock.calls[0][1].where).toBe('')
       expect(wrapper.find('.chip-extent').exists()).toBe(false)
+
+      bounds = VIEW
+      expect(wrapper.vm.applyExtent(VIEW)).toBe(true)
+      await flushPromises()
+
+      expect(loadIcebergRows.mock.calls.at(-1)[1].where).toBe(VIEW_SQL)
+      expect(wrapper.find('.iceberg-chips .chip-extent').exists()).toBe(true)
     })
   })
 
@@ -408,6 +458,33 @@ describe('IcebergViewer', () => {
       })
       expect(wrapper.find('.parquet-row-count').text()).toBe('Showing 100 of 205,915 rows')
       expect(wrapper.find('.parquet-counting').exists()).toBe(false)
+    })
+
+    // The map-view chip re-reads the table on every camera move, so the rows
+    // must stay on screen while a read runs or the reader loses their place on
+    // every pan. The footer then counts the rows it holds and claims no total,
+    // because those rows answer the read before this one.
+    it('keeps the rows of the last read on screen, and counts them alone', async () => {
+      loadIcebergRows.mockResolvedValue(tableData({ loadedRows: PAGE }))
+      let settle
+      const slow = new Promise((resolve) => { settle = resolve })
+      const wrapper = await tableViewer()
+      expect(wrapper.find('.parquet-row-count').text()).toBe('Showing 100 of 205,915 rows')
+
+      loadIcebergRows.mockReturnValueOnce(slow)
+      await run(wrapper, "name = 'a'")
+      await flushPromises()
+
+      expect(wrapper.findComponent({ name: 'ParquetTable' }).exists()).toBe(true)
+      expect(wrapper.vm.rowsStale).toBe(true)
+      expect(wrapper.find('.parquet-row-count').text()).toBe('100 rows')
+      expect(wrapper.find('.iceberg-loading-veil').exists()).toBe(true)
+
+      settle(tableData({ loadedRows: 42 }))
+      await flushPromises()
+
+      expect(wrapper.vm.rowsStale).toBe(false)
+      expect(wrapper.find('.iceberg-loading-veil').exists()).toBe(false)
     })
 
     it('counts the rows of the filter, with the filter the rows were read with', async () => {

@@ -172,6 +172,12 @@ export default {
     },
     // `totalRows` is a lower bound, because a byte budget stopped the count
     // before it reached the end of the file.
+    // The rows shown belong to a query the reader has already changed. See
+    // `countText`, which then counts them alone.
+    rowsStale: {
+      type: Boolean,
+      default: false,
+    },
     totalExact: {
       type: Boolean,
       default: true
@@ -313,6 +319,14 @@ export default {
     // reads as "M+".
     countText() {
       const format = n => n.toLocaleString(this.$i18n.locale);
+      // The rows on screen are not the rows of the query the footer would
+      // count them against. The table keeps the last result while the next
+      // read runs, so pairing the two would contradict itself, by more rows
+      // than the total or by a total that belongs to another filter. The
+      // footer counts the rows it holds and claims no total.
+      if (this.rowsStale || this.loadedRows > this.totalRows) {
+        return this.$t('parquet.rowCount', { count: format(this.loadedRows) }, this.loadedRows);
+      }
       if (this.loadedRows >= this.totalRows && this.totalExact) {
         return this.$t('parquet.rowCount', { count: format(this.totalRows) }, this.totalRows);
       }
