@@ -7,7 +7,7 @@
     <Sidebar v-if="sidebar !== null" v-model="sidebar" />
     <AppBar
       ref="appBar" :scrolled="scrolled" :colorMode="colorMode"
-      :backLink="refererLink" :backTitle="$t('goBack.refererDescription')"
+      :backLink="backLink" :backTitle="backTitle"
       @browse="sidebar = !sidebar" @log-in-out="logInOut" @toggle-color-mode="toggleColorMode"
     />
     <!-- Content -->
@@ -76,7 +76,6 @@ export default defineComponent({
       colorMode: null,
       sidebar: null,
       error: null,
-      onDataLoaded: null,
       isNavigatingLocale: false,
       scrolled: false,
       scrollListener: null
@@ -100,6 +99,42 @@ export default defineComponent({
     // their name as the page heading. Entity pages show it in their panel.
     showPageTitle() {
       return !this.loading && Boolean(this.title) && !['select', 'browse'].includes(this.$route.name);
+    },
+    // Validation and management pages link back to the entity they describe.
+    back() {
+      return this.$route.name === 'validation' || Boolean(this.$route.name?.startsWith('management'));
+    },
+    backLink() {
+      if (this.back) {
+        return this.selfBrowserLink;
+      }
+      return this.refererLink;
+    },
+    backTitle() {
+      if (this.back) {
+        return this.$t('goBack.description', { type: this.backType });
+      }
+      return this.$t('goBack.refererDescription');
+    },
+    selfBrowserLink() {
+      return this.toBrowserPath(this.url);
+    },
+    backType() {
+      if (this.data instanceof STAC) {
+        if (this.data.isItem) {
+          return this.$t('stacItem', 1);
+        }
+        else if (this.data.isCollection) {
+          return this.$t('stacCollection', 1);
+        }
+        else if (this.data.isCatalog) {
+          return this.$t('stacCatalog', 1);
+        }
+        else if (hasText(this.data.type)) {
+          return this.data.type;
+        }
+      }
+      return null;
     },
     // Set by the router guard in created() when navigating to external content
     refererLink() {
@@ -209,14 +244,6 @@ export default defineComponent({
         }
       }
     },
-    data(data) {
-      if (!this.onDataLoaded) {
-        return;
-      }
-      if (data instanceof STAC) {
-        this.onDataLoaded();
-      }
-    },
     enforcedColorModeFromVueX: {
       immediate: true,
       handler(value) {
@@ -234,13 +261,15 @@ export default defineComponent({
       this.$store.commit('setColorMode', value);
     },
     scrollListener(newValue, oldValue) {
+      // Capture phase: the split layout scrolls .panel, not the window,
+      // and scroll events do not bubble.
       if (newValue) {
-        window.addEventListener('scroll', newValue, { passive: true });
+        window.addEventListener('scroll', newValue, { passive: true, capture: true });
         // Initialize once, e.g. when the page is loaded already scrolled down.
         newValue();
       }
       else {
-        window.removeEventListener('scroll', oldValue);
+        window.removeEventListener('scroll', oldValue, { capture: true });
       }
     }
   },
@@ -285,10 +314,6 @@ export default defineComponent({
         return;
       }
 
-      // Reset the callback for updating the data locale
-      // see https://github.com/radiantearth/stac-browser/issues/683
-      this.onDataLoaded = null;
-
       // Handle catalog change: https://github.com/radiantearth/stac-browser/issues/250
       let resetOp = 'resetPage';
       if (this.allowSelectCatalog && to.path) {
@@ -327,9 +352,11 @@ export default defineComponent({
       }
     });
 
-    // Show the bar's shadow only when the page is scrolled.
+    // Show the bar's shadow only when the page is scrolled. On split-layout
+    // pages the panel is the scroller, not the window.
     this.scrollListener = () => {
-      const scrolled = window.scrollY > 0;
+      const panel = document.querySelector('.split-layout > .panel');
+      const scrolled = window.scrollY > 0 || (panel ? panel.scrollTop > 0 : false);
       if (scrolled !== this.scrolled) {
         this.scrolled = scrolled;
       }
@@ -339,7 +366,7 @@ export default defineComponent({
     this.scrollListener = null;
   },
   methods: {
-    ...mapActions(['switchLocale', 'switchDataLocale']),
+    ...mapActions(['switchLocale']),
     ...mapMutations('auth', ['addAction']),
     ...mapActions('auth', ['requestLogin', 'requestLogout']),
     toggleColorMode() {
@@ -362,6 +389,7 @@ export default defineComponent({
     },
     detectLocale() {
       let locale;
+      let detected = false;
       if (this.storeLocaleFromVueX) {
         const storage = new BrowserStorage();
         locale = storage.get('locale');
@@ -373,20 +401,13 @@ export default defineComponent({
           const best = getBest(supported, l, null);
           if (best) {
             locale = best;
+            detected = true;
             break;
           }
         }
       }
-      if (locale && this.supportedLocalesFromVueX.includes(locale)) {
-        // This may only change the UI language, but does not change the data language if the data is not loaded yet
-        this.switchLocale({locale});
-        if (!this.data) {
-          // Thus try switching the (data) language again once the data is loaded.
-          this.onDataLoaded = () => {
-            this.switchDataLocale({locale});
-            this.onDataLoaded = null;
-          };
-        }
+      if (locale) {
+        this.switchLocale({locale, userSelected: !detected, detected});
       }
     },
     parseQuery(route) {

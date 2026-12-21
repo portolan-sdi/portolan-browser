@@ -518,13 +518,12 @@ export async function openSourcePanel(page) {
 }
 
 /**
-* Open the browse tree from the More menu and return the sidebar locator.
+* The Search page is an entry of the More menu. Opens the menu and returns the
+* entry, a link to the search page.
 *
 * @param {import('@playwright/test').Page} page
-* @returns {Promise<import('@playwright/test').Locator>} sidebar
+* @returns {Promise<import('@playwright/test').Locator>} menu item
 */
-// The Search page is an entry of the More menu. Returns the menu entry, which
-// is a link to the search page.
 export async function searchMenuItem(page) {
   const menu = await openMoreMenu(page);
   return menu.getByRole('menuitem', { name: 'Search', exact: true });

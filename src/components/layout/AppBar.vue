@@ -17,6 +17,11 @@
     <StacSource
       v-if="showSource" v-model:sourceOpen="sourceOpen" :title="title || ''"
     />
+    <LanguageChooser
+      v-if="showLanguages" bar
+      :data="data" :currentLocale="locale" :uiLanguage="uiLanguage" :locales="supportedLocales"
+      @set-locale="setLocale"
+    />
     <MoreMenu
       :colorMode="colorMode"
       @open-source="sourceOpen = true"
@@ -43,6 +48,7 @@ import HeaderTitle from '../HeaderTitle.vue';
 import Breadcrumb from './Breadcrumb.vue';
 import JumpTo from './JumpTo.vue';
 import MoreMenu from './MoreMenu.vue';
+import { getDataLanguages } from '../../i18n';
 import { barTitle } from '../../utils/barTitle';
 
 export default {
@@ -53,6 +59,7 @@ export default {
     Breadcrumb,
     HeaderTitle,
     JumpTo,
+    LanguageChooser: defineAsyncComponent(() => import('../LanguageChooser.vue')),
     MoreMenu,
     RootStats: defineAsyncComponent(() => import('../RootStats.vue')),
     StacSource: defineAsyncComponent(() => import('../StacSource.vue'))
@@ -84,8 +91,13 @@ export default {
     };
   },
   computed: {
-    ...mapState(['allowSelectCatalog', 'data']),
+    ...mapState(['allowSelectCatalog', 'data', 'locale', 'supportedLocales', 'uiLanguage']),
     ...mapGetters(['root', 'title', 'toBrowserPath', 'getConformanceClasses']),
+    // The language button earns its bar spot only when the data itself is
+    // translated; UI-only language switching stays in the more menu.
+    showLanguages() {
+      return this.hasEntity && getDataLanguages(this.data).length > 1;
+    },
     isRegistry() {
       return this.$route.name === 'select';
     },
@@ -131,6 +143,9 @@ export default {
     }
   },
   methods: {
+    setLocale(locale) {
+      this.$store.dispatch('switchLocale', { locale, userSelected: true });
+    },
     updateUrl() {
       this.$refs.headerTitle?.updateUrl();
     }
@@ -252,6 +267,29 @@ export default {
     svg {
       width: 16px;
       height: 16px;
+    }
+  }
+
+  // The language button keeps a visible label: a translated catalog earns
+  // the space.
+  .lang-btn {
+    width: auto;
+    border-radius: 16px;
+    padding: 0 10px;
+  }
+
+  .lang-btn-content {
+    display: inline-flex;
+    align-items: center;
+    gap: 6px;
+    font-size: 0.8rem;
+    font-weight: 500;
+    white-space: nowrap;
+
+    .lang-current {
+      max-width: 180px;
+      overflow: hidden;
+      text-overflow: ellipsis;
     }
   }
 

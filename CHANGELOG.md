@@ -21,6 +21,16 @@ Portolan Browser 0.1.0 forked from upstream 5.1.0-dev.
 
 ### Added
 
+- The app bar shows a language button when the data of the current page is available in more than one
+  language. The button names the current language, or both languages when the interface and the data
+  differ, such as "English + Nederlands". Data in one language keeps the button out of the bar, and the
+  chooser in the "More" menu still switches the interface language.
+- Language negotiation from upstream STAC Browser [#1128](https://github.com/radiantearth/stac-browser/pull/1128):
+  data in several languages opens in the first supported language of the chosen language, the browser's
+  languages, the interface locale, and the fallback locale. The same list is sent as `Accept-Language`.
+  A chosen language that exists only for the data keeps the interface in the fallback locale, survives a
+  catalog switch, and is restored from storage on the next visit.
+
 - The map zooms to fit the rows of a GeoParquet or Iceberg query when it draws them. A page of the same query
   and a basemap switch do not move the map. A rerun of the query zooms again, and a failed rerun keeps the camera.
 - Links to a page show a preview card in chat and social apps: the title of the catalog, collection or item,

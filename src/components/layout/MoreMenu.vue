@@ -39,7 +39,7 @@
       </b-dropdown-item-button>
       <LanguageChooser
         v-if="languagesOpen" inline
-        :data="data" :currentLocale="locale" :locales="locales"
+        :data="data" :currentLocale="locale" :uiLanguage="uiLanguage" :locales="locales"
         @set-locale="setLocale"
       />
     </template>
@@ -103,7 +103,7 @@ export default {
     };
   },
   computed: {
-    ...mapState(['data', 'locale', 'supportedLocales', 'showFavorites', 'footerLinks', 'enforcedColorMode']),
+    ...mapState(['data', 'locale', 'supportedLocales', 'showFavorites', 'footerLinks', 'enforcedColorMode', 'uiLanguage']),
     ...mapGetters(['canSearch', 'root', 'searchBrowserLink', 'getConformanceClasses']),
     ...mapGetters('auth', { authMethod: 'method' }),
     ...mapGetters('auth', ['canAuthenticate', 'isLoggedIn']),
