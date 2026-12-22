@@ -308,11 +308,15 @@ export default {
      * The table holds exactly the rows the last run produced, so the footer has
      * only two things to say. The run read every matching row, and these are
      * all of them. Or it stopped at the target, and these are the first of
-     * more — with "M+" where the total is itself a lower bound.
+     * more, with "M+" where the total is itself a lower bound.
+     *
+     * A total that is only a lower bound never makes the count complete. The
+     * run says whether it read everything; a count that is still open, or that
+     * a budget cut short, cannot.
      */
     countText() {
       const format = n => n.toLocaleString(this.$i18n.locale);
-      if (this.complete || this.loadedRows >= this.totalRows) {
+      if (this.complete || (this.totalExact && this.loadedRows >= this.totalRows)) {
         return this.$t('query.footer.all', { count: format(this.loadedRows) }, this.loadedRows);
       }
       const total = this.totalExact

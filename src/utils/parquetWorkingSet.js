@@ -219,13 +219,23 @@ export async function readWorkingSet({
     const groups = metadata.row_groups ?? [];
     const bboxMapping = source.bboxMapping ?? null;
 
-    // Charge bytes to the one budget. False stops the whole read.
-    const charge = (bytes) => {
+    /**
+     * Charge bytes to the one budget, and say whether to read on.
+     *
+     * The budget never refuses the read that answers. A row group is the
+     * smallest thing this engine can read, so its bytes are what any answer
+     * costs. A budget that stops before the first group hands back an empty
+     * set, and an empty set is a dead end: the reader drew an area over data
+     * they can see and got a blank table. So the first group goes through
+     * whatever it costs. `stopped` is set either way, so the read ends after
+     * that group and `overBytes` tells the caller the set is short.
+     */
+    const afford = (bytes) => {
       if (!Number.isFinite(maxBytes)) {return true;}
       scanned.bytes += Number(bytes ?? 0);
       if (scanned.bytes <= maxBytes) {return true;}
       stopped = 'bytes';
-      return false;
+      return rows.length === 0;
     };
 
     let groupStart = 0;
@@ -236,7 +246,7 @@ export async function readWorkingSet({
       const end = start + Number(group.num_rows);
       groupStart = end;
       if (shaped.bbox && rowGroupMissesBbox(group, bboxMapping, shaped.bbox)) {continue;}
-      if (!charge(testedBytes ? testedBytes[index] : null)) {break;}
+      if (!afford(testedBytes ? testedBytes[index] : null)) {break;}
       progress(true);
 
       let positions;
@@ -254,7 +264,7 @@ export async function readWorkingSet({
         continue;
       }
 
-      if (!charge(spanBytes[index])) {break;}
+      if (!afford(spanBytes[index])) {break;}
       const first = positions ? positions[0] : start;
       const last = positions ? positions.at(-1) + 1 : end;
       // eslint-disable-next-line no-await-in-loop -- see above
@@ -279,13 +289,16 @@ export async function readWorkingSet({
       // is the whole result, and saying otherwise would make the caller offer
       // to fetch rows that do not exist.
       const more = index + 1 < groups.length || position + 1 < list.length;
-      /* eslint-disable require-atomic-updates -- one working set is read by
-         one loop: nothing else writes `stopped`, and the awaits above are the
-         reads this loop is waiting on. */
-      if (taken.length < groupRows.length) {stopped = 'rows';}
+       
+      // A budget stop keeps its reason. The group it paid for can carry the
+      // target past its mark, and "stopped at the target" would then hide the
+      // one thing the caller must say: the set is short of the result and
+      // "Fetch all" needs a larger allowance.
+      if (stopped) {/* keep the reason the read already has */}
+      else if (taken.length < groupRows.length) {stopped = 'rows';}
       else if (rows.length >= ceiling && more) {stopped = 'rows';}
       else if (rows.length >= target && more) {stopped = 'target';}
-      /* eslint-enable require-atomic-updates */
+       
       progress();
     }
     if (!stopped) {progress();}

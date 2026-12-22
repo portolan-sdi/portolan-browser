@@ -128,10 +128,7 @@
             <span>{{ $t('query.chips.currentExtent') }}</span>
             <span class="chip-field-type">{{ $t('query.chips.currentExtentHelp') }}</span>
           </button>
-          <button
-            v-if="canDrawArea" type="button" class="chip-field chip-draw-area"
-            @click="drawArea"
-          >
+          <button type="button" class="chip-field chip-draw-area" @click="drawArea">
             <span>{{ drawing ? $t('query.chips.cancelDraw') : $t('query.chips.drawArea') }}</span>
             <span v-if="!drawing" class="chip-field-type">{{ $t('query.chips.drawAreaHelp') }}</span>
           </button>
@@ -147,13 +144,16 @@
           type="button"
           class="btn btn-sm btn-primary chip-run"
           :class="{ 'chip-run-dirty': dirty }"
-          :disabled="running && !dirty"
+          :disabled="Boolean(warning) || (running && !dirty)"
           :title="dirty ? $t('query.run.edited') : $t('query.run.help')"
           @click="$emit('run')"
         >
           <span v-if="running" class="spinner-border spinner-border-sm me-1" aria-hidden="true" />
           {{ $t('query.run.button') }}
         </button>
+        <!-- A cost warning takes the button's place. The warning carries its
+             own "Run anyway", so this one would only raise the same warning
+             again. -->
         <!-- The chips say something the rows do not yet answer. Said beside the
              button rather than over the table: the rows on screen are still a
              real answer, to the query that ran before. -->
@@ -226,8 +226,10 @@ export default {
       type: Boolean,
       default: false
     },
-    // That column can be filtered by area. False with `geometryNote` saying
-    // why — a CRS the browser cannot build a transform for.
+    // That column can be filtered by area, and there is a map to take an area
+    // from. Both entries of the menu read the map, so one answer governs both.
+    // False with `geometryNote` saying why, such as a CRS the browser cannot
+    // build a transform for.
     canAddGeometry: {
       type: Boolean,
       default: false
@@ -235,12 +237,6 @@ export default {
     geometryNote: {
       type: String,
       default: null
-    },
-    // A map is on the page, so an area can be drawn on it. Without one the
-    // menu offers the current extent alone.
-    canDrawArea: {
-      type: Boolean,
-      default: false
     },
     // The map is in its drawing mode now, waiting for the reader to drag out a
     // rectangle. The menu then offers to leave the mode instead.

@@ -213,7 +213,6 @@
       "snapshot": "Snapshot"
     },
     "rowCap": "the preview stops at {count} rows",
-    "rowRange": "Rows {from}–{to}",
     "snapshots": {
       "collection": "collection",
       "committed": "Committed",

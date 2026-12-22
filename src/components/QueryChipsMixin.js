@@ -44,9 +44,15 @@ export default {
   },
   computed: {
     // The draft says something the rows do not answer.
+    //
+    // No run has landed yet when `appliedKey` is null, either because the
+    // preview just opened or because the first read failed. An empty bar is
+    // then not a draft to run, but a chip the reader wrote is: the button must
+    // offer them the run that answers it.
     queryDirty() {
-      if (this.appliedKey === null) {return false;}
-      return this.appliedKey !== conditionsKey(completeConditions(this.query?.conditions ?? []));
+      const key = conditionsKey(completeConditions(this.query?.conditions ?? []));
+      if (this.appliedKey === null) {return key !== conditionsKey([]);}
+      return this.appliedKey !== key;
     },
     // The area in effect, as a closed lon/lat ring, or null. One chip at a
     // time, so the first enabled spatial chip is the answer.
@@ -61,12 +67,19 @@ export default {
       // half the camera is nearer to, which is the half the reader drew.
       return ringFromBbox(splitBbox(box)[0]);
     },
+    // What the outline draws, as text. The ring itself is a new array whenever
+    // any chip changes, so watching it would redraw the outline on every
+    // keystroke in an unrelated filter. The area has changed when it says
+    // something else.
+    activeAreaKey() {
+      return this.activeAreaRing === null ? null : JSON.stringify(this.activeAreaRing);
+    },
   },
   watch: {
-    activeAreaRing: {
+    activeAreaKey: {
       immediate: true,
-      handler(ring) {
-        this.$emit('area-overlay', ring);
+      handler() {
+        this.$emit('area-overlay', this.activeAreaRing);
       },
     },
   },
@@ -134,10 +147,13 @@ export default {
       // the chip holds such a view as it is. See `isCompleteCondition`.
       const box = normalizeBbox(this.mapApi?.getBounds?.());
       if (!box) {return false;}
-      this.applyConditions([
-        ...(this.query?.conditions ?? []),
-        createExtentCondition(column, box),
-      ]);
+      // One "Current extent" chip, never a row of chips that all read the same.
+      // A second capture is the reader saying the area is this one now.
+      const conditions = this.query?.conditions ?? [];
+      const held = conditions.find(isExtent);
+      this.applyConditions(held
+        ? conditions.map(c => (c.id === held.id ? { ...c, column, bbox: box, enabled: true } : c))
+        : [...conditions, createExtentCondition(column, box)]);
       return true;
     },
 

@@ -656,6 +656,9 @@ export default {
       if (this.stacLayer) {
         await this.stacLayer.readdAfterStyleChange();
       }
+      // The new style carries no source of the old one's, and the chip that
+      // asked for the outline has not changed.
+      this.restoreQueryAreas();
     },
 
     _setupClickInteraction() {

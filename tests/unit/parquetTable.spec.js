@@ -100,12 +100,11 @@ describe('ParquetTable', () => {
     ])
   })
 
-  // Nothing to scroll past, nothing to fetch: no spacers, no sentinel.
-  it('renders no spacer and no sentinel when every loaded row fits the window', () => {
+  // Nothing to scroll past: no spacers.
+  it('renders no spacer when every row of the set fits the window', () => {
     const wrapper = factory(windowRowCap(2))
     expect(dataRows(wrapper)).toHaveLength(windowRowCap(2))
     expect(wrapper.find('.parquet-spacer').exists()).toBe(false)
-    expect(wrapper.find('.parquet-sentinel').exists()).toBe(false)
   })
 
   // The regression is a wide table, so the budget that matters is cells, not
@@ -202,8 +201,8 @@ describe('ParquetTable', () => {
   })
 
   describe('sorting', () => {
-    // The table reorders nothing of its own: the engine does, and a header
-    // click is a request to re-query in that order.
+    // The table reorders nothing of its own. The parent holds the whole
+    // working set and orders all of it, so a header click only asks.
     it('leaves the rows in the order they arrived', async () => {
       const wrapper = factory(3)
       await header(wrapper, 'id').trigger('click')
@@ -253,25 +252,36 @@ describe('ParquetTable', () => {
     })
   })
 
+  // The footer describes the working set and nothing else: the rows the table
+  // holds are the rows the last run produced.
   describe('the footer', () => {
-    it('counts the rows when the table holds every one of them', () => {
-      expect(countText(factory(3))).toBe('3 rows')
-      expect(countText(factory(1))).toBe('1 row')
+    it('counts the rows when the run read every one of them', () => {
+      expect(countText(factory(3))).toBe('Showing all 3 rows')
+      expect(countText(factory(1))).toBe('Showing all 1 row')
     })
 
-    it('says how much of the result the table holds', () => {
-      expect(countText(factory(100, { totalRows: 2500 }))).toBe('Showing 100 of 2,500 rows')
+    // The run itself says it is complete, so the count is the whole truth even
+    // where the total is a guess the table was handed.
+    it('trusts the run over the total it was given', () => {
+      expect(countText(factory(100, { totalRows: 9999, complete: true })))
+        .toBe('Showing all 100 rows')
     })
 
-    it('reads a count the byte budget cut short as a lower bound', () => {
+    it('says how much of the result the table holds when the run stopped short', () => {
+      expect(countText(factory(100, { totalRows: 2500 })))
+        .toBe('Showing the first 100 of 2,500 rows')
+    })
+
+    it('reads a total the count never finished as a lower bound', () => {
       expect(countText(factory(100, { totalRows: 2500, totalExact: false })))
-        .toBe('Showing 100 of 2,500+ rows')
+        .toBe('Showing the first 100 of 2,500+ rows')
     })
 
-    // Every row is loaded, but the count itself never reached the end of the
-    // file, so it is still a lower bound and not "N rows".
-    it('does not claim an exact count for a total the budget never finished', () => {
-      expect(countText(factory(100, { totalExact: false }))).toBe('Showing 100 of 100+ rows')
+    // The table holds as many rows as the total names, but the total is only a
+    // lower bound, so "all" would be a claim nothing supports.
+    it('does not claim every row for a total the count never finished', () => {
+      expect(countText(factory(100, { totalExact: false })))
+        .toBe('Showing the first 100 of 100+ rows')
     })
 
     it('spins while the count is outstanding', async () => {
@@ -281,14 +291,43 @@ describe('ParquetTable', () => {
       expect(wrapper.find('.parquet-counting').exists()).toBe(false)
     })
 
-    it('says when the order covers the loaded rows and not the table', async () => {
-      const wrapper = factory(3)
-      expect(wrapper.find('.parquet-sort-note').exists()).toBe(false)
+    // A sort runs over the whole working set at once, which takes a moment on a
+    // large one. The same spinner says so.
+    it('spins while the order is applied', () => {
+      expect(factory(3, { sorting: true }).find('.parquet-counting').exists()).toBe(true)
+    })
 
-      await wrapper.setProps({ sortedWithinLoaded: true })
-      const note = wrapper.find('.parquet-sort-note')
-      expect(note.text()).toBe('sorted within the loaded rows')
-      expect(note.attributes('title')).toBe(en.query.footer.sortedWithinLoadedHelp)
+    it('says which partitions the rows came from', async () => {
+      const wrapper = factory(3)
+      expect(wrapper.find('.parquet-partition-note').exists()).toBe(false)
+
+      await wrapper.setProps({ partitionNote: 'from 3 of 58 partitions' })
+      expect(wrapper.find('.parquet-partition-note').text()).toBe('from 3 of 58 partitions')
+    })
+
+    it('says beside the count why the run stopped short', () => {
+      const wrapper = factory(100, { totalRows: 2500, budgetNote: 'The read stopped at 52.4 MB.' })
+
+      expect(wrapper.find('.parquet-budget-note').text()).toBe('The read stopped at 52.4 MB.')
+    })
+
+    // The reader can have the rest of the result. The offer sits where the
+    // shortfall is stated, because that is where they notice it.
+    describe('fetch all', () => {
+      it('offers nothing while the table holds the whole result', () => {
+        expect(factory(3).find('.parquet-fetch-all').exists()).toBe(false)
+      })
+
+      it('asks the parent for every matching row', async () => {
+        const wrapper = factory(100, { totalRows: 2500, canFetchAll: true })
+        const button = wrapper.find('.parquet-fetch-all')
+
+        expect(button.text()).toBe('Fetch all')
+        expect(button.attributes('title')).toBe(en.query.footer.fetchAllHelp)
+
+        await button.trigger('click')
+        expect(wrapper.emitted('fetch-all')).toHaveLength(1)
+      })
     })
 
     it('carries the column picker, counting what the table shows', () => {

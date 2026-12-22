@@ -69,9 +69,8 @@
           :dirty="queryDirty"
           :running="running"
           :showGeometry="Boolean(geoInfo.geometryColumn)"
-          :canAddGeometry="geometryQueryGate.ok"
+          :canAddGeometry="canDrawArea && geometryQueryGate.ok"
           :geometryNote="geometryNote"
-          :canDrawArea="canDrawArea"
           :drawing="drawing"
           :warning="warning"
           :progress="progress"
@@ -429,8 +428,10 @@ export default {
     hoveredRow() {
       return this.rowForFeature(this.hoveredFeature);
     },
-    // The reader can draw an area to filter by: there is a map to draw on and
-    // a geometry column to filter.
+    // The reader can filter by an area: there is a map to take one from and a
+    // geometry column to compare it against. Both entries of "Add geometry"
+    // read the map, the current extent as much as a drawn rectangle, so this
+    // governs the whole menu.
     canDrawArea() {
       return Boolean(this.mapApi && this.geometryColumnForQuery);
     },
@@ -786,7 +787,10 @@ export default {
       if (!options.initial) {
         this.$emit('query-start');
       }
-      this.startCount(conditions, sources, files.length);
+      // The collection's own partition count, not the files this run opened: a
+      // default run over the first of fifty-four partitions must not report
+      // that one partition's footer as the collection's total.
+      this.startCount(conditions, sources, this.partitionCount);
       try {
         const result = await readWorkingSet({
           files: sources,

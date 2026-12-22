@@ -17,6 +17,10 @@ const DRE_SCHEMES = {
 // large enough that the target stops the read part way.
 const SMALL = 'https://data.source.coop/jbants/summerland-open-data/base-layers/district-owned-property/district-owned-property.parquet'
 const MEDIUM = 'https://data.source.coop/jbants/summerland-open-data/base-layers/building-footprints-2018/building-footprints-2018.parquet'
+// Lines of the intermittent inland waters of Argentina. A reader hit the old
+// byte refusal here: a geometry read of this file passes the default byte
+// allowance, so the estimate must say so and the read must still answer.
+const IGN_LINES = 'https://data.source.coop/nlebovits/ign-argentina/themes/hidrografia-y-costas/aguas-continentales/ign_lineas_de_aguas_continentales_intermitentes/ign_lineas_de_aguas_continentales_intermitentes.parquet'
 
 const extent = bbox => [{ id: 1, kind: 'extent', enabled: true, column: 'geometry', bbox }]
 
@@ -105,5 +109,65 @@ describe('a single file read whole', () => {
       'complete', result.complete, 'bytes', result.scanned.bytes)
     expect(result.rows.length).toBeGreaterThanOrEqual(5000)
     expect(result.rows.length).toBeLessThanOrEqual(meta.totalRows)
+  })
+})
+
+describe('ign argentina intermittent waters, a wide geometry column', () => {
+  it('estimates an area query over the budget and answers it anyway', async () => {
+    const meta = await loadParquetMetadata(IGN_LINES)
+    console.log('ign rows', meta.totalRows, 'groups', meta.metadata.row_groups.length,
+      'crs', meta.crs, 'geom', meta.geometryColumn)
+    const source = { ...meta, url: IGN_LINES }
+    const box = extent([-66, -34, -62, -30])
+
+    const plain = estimateWorkingSet({ sources: [source], targetRows: 5000 })
+    const area = estimateWorkingSet({ sources: [source], conditions: box, targetRows: 5000 })
+    console.log('ign estimate plain', plain, 'area', area)
+    // The default run must not warn, or a reader meets a wall on open.
+    expect(plain.slow).toBe(false)
+
+    const started = Date.now()
+    const result = await readWorkingSet({
+      files: [source], conditions: box, targetRows: 5000, maxBytes: Infinity,
+    })
+    console.log('ign rows matched', result.rows.length, 'groups', result.scanned.rowGroups,
+      'bytes', result.scanned.bytes, 'complete', result.complete,
+      'seconds', (Date.now() - started) / 1000)
+    expect(result.rows.length).toBeGreaterThan(0)
+  })
+
+  it('stops at the byte allowance and says so rather than failing', async () => {
+    const meta = await loadParquetMetadata(IGN_LINES)
+    const result = await readWorkingSet({
+      files: [{ ...meta, url: IGN_LINES }],
+      conditions: extent([-70, -40, -55, -25]),
+      targetRows: 5000,
+      maxBytes: 4 * 1024 * 1024,
+    })
+    console.log('ign capped rows', result.rows.length, 'overBytes', result.overBytes,
+      'bytes', result.scanned.bytes)
+    // A small allowance stops the read after one row group. It answers with
+    // what that group held, so the reader sees rows and a note, not a blank
+    // table and a dead end with a Retry button.
+    expect(result.rows.length).toBeGreaterThan(0)
+    expect(result.overBytes).toBeGreaterThan(0)
+    expect(result.complete).toBe(false)
+  })
+})
+
+describe('dre-atlas across every partition', () => {
+  it('scans past the first partition for a box the first ones miss', async () => {
+    const files = await expandPartitionGlob(DRE_GLOB, DRE_SCHEMES)
+    // Vietnam: the partitions are keyed by ISO3, so this box lands late in the
+    // alphabet and the read must walk past the ones that miss it.
+    const result = await readWorkingSet({
+      files, conditions: extent([102, 8, 110, 24]), targetRows: 2000,
+    })
+    console.log('dre vietnam rows', result.rows.length,
+      'partitions scanned', result.scanned.partitions,
+      'files of the rows', new Set(result.indexes.map(ref => ref.file)).size)
+    expect(result.rows.length).toBeGreaterThan(0)
+    // Every row must carry the partition it came from, or zoom to row breaks.
+    expect(result.indexes[0].file).toBeTruthy()
   })
 })

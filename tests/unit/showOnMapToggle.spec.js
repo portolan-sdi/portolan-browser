@@ -35,6 +35,29 @@ describe('ShowOnMapToggle', () => {
     expect(wrapper.find('.show-on-map-state').text()).toBe('(Showing query)')
   })
 
+  // The map used to claim the PMTiles while the layer held a query with
+  // nothing in it, which read as the box having done nothing at all.
+  it('says the rows are reading while the run is in flight', () => {
+    const wrapper = toggle({
+      assets: [table, pmtiles], modelValue: true, showingQuery: false, drawnRows: -1,
+    })
+    expect(wrapper.find('.show-on-map-state').text()).toBe('(Loading rows)')
+  })
+
+  it('says there is nothing to show when the query matched no row', () => {
+    const wrapper = toggle({
+      assets: [table, pmtiles], modelValue: true, showingQuery: true, drawnRows: 0,
+    })
+    expect(wrapper.find('.show-on-map-state').text()).toBe('(Nothing to show)')
+  })
+
+  it('says the tiles again once the reader clears the box, rows or not', () => {
+    const wrapper = toggle({
+      assets: [table, pmtiles], modelValue: false, showingQuery: false, drawnRows: -1,
+    })
+    expect(wrapper.find('.show-on-map-state').text()).toBe('(Currently showing PMTiles)')
+  })
+
   it('says the PMTiles when the box is clear, whatever the map drew before', () => {
     const wrapper = toggle({ assets: [table, pmtiles], modelValue: false, showingQuery: true })
     expect(wrapper.find('.show-on-map-state').text()).toBe('(Currently showing PMTiles)')
