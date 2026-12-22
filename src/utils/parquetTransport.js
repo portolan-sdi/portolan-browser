@@ -60,7 +60,14 @@ export const MAX_CONCURRENT_RANGES = 16;
 /** Merge two queued ranges when the gap between them is at most this. */
 export const MAX_RANGE_GAP = 64 * 1024;
 
-/** Never let a merged range grow past this size. */
+/**
+ * Never let one fetch cover more than this many bytes.
+ *
+ * It caps a merged range and a single large one alike: a column chunk of 13 MB
+ * is read as sequential sub-ranges under the cap and joined. A 13 MB range on
+ * one request is what the Source Cooperative gateway answered with 0 bytes part
+ * way through a 58-partition scan of vida/dre-atlas.
+ */
 export const MAX_MERGED_RANGE = 8 * 1024 * 1024;
 
 /**
@@ -163,25 +170,91 @@ export function rangeCheckedFetch(baseFetch = globalThis.fetch) {
  * `limitConcurrency` is one file on a limiter of its own, which is what a
  * single-file read wants and what every earlier caller got.
  *
+ * A wrapped file may carry the `AbortSignal` of the run that opened it. Once
+ * that signal aborts, the file's queued ranges are rejected with its abort
+ * reason and never fetched, and the file is dropped from the limiter — so a
+ * superseded run cannot spend the shared budget on reads nobody awaits, and a
+ * long scan over many partitions does not grow the limiter without bound. An
+ * abort by one file never touches another: each file has its own queue, and
+ * ranges are only ever merged within a file.
+ *
  * @param options.max Most fetches in flight over every wrapped file.
  * @param options.gap Merge ranges this far apart. Defaults to MAX_RANGE_GAP.
- * @param options.maxMerged Cap on one merged fetch. Defaults to MAX_MERGED_RANGE.
- * @returns `{ wrap(file) }`, which returns an AsyncBuffer with file's contract.
+ * @param options.maxMerged Cap on one fetch. Defaults to MAX_MERGED_RANGE.
+ * @returns `{ wrap(file, options), release(handle), size() }`. `wrap` returns
+ *   an AsyncBuffer with file's contract.
  */
 export function createRangeLimiter({
   max = MAX_CONCURRENT_RANGES, gap = MAX_RANGE_GAP, maxMerged = MAX_MERGED_RANGE,
 } = {}) {
   let active = 0;
-  // One entry per wrapped file: its own queue and its own slice. A file whose
-  // queue drains stays in the list; the list is as long as the number of open
-  // files, which the caller bounds.
+  // One entry per wrapped file: its own queue and its own slice. A file is
+  // dropped when the caller releases it or its signal aborts, so the list is
+  // as long as the number of files still being read.
   const sources = [];
+  // The AsyncBuffer handed back by `wrap`, mapped to its entry, so a caller can
+  // release a file without holding the internals.
+  const handles = new WeakMap();
   let turn = 0;
   // Declared before `pump`, which calls it once a fetch settles.
   let next;
 
+  const abortError = (signal) => signal?.reason
+    ?? new DOMException('The read was aborted.', 'AbortError');
+
+  const drop = (source) => {
+    const at = sources.indexOf(source);
+    if (at !== -1) {sources.splice(at, 1);}
+  };
+
+  // Reject everything this file still has queued, without fetching any of it.
+  const flushAborted = (source) => {
+    const err = abortError(source.signal);
+    for (const r of source.queue.splice(0)) {r.reject(err);}
+  };
+
+  // One fetch of `[from, to)`, in sub-ranges of at most `maxMerged` bytes.
+  //
+  // A single range over the cap used to go out whole, because the cap was
+  // checked only when merging. Reading it in sequential pieces keeps every
+  // request inside a size the host is known to serve, and a piece that comes
+  // back short is an error rather than bytes read at the wrong offset.
+  const readRange = async (source, from, to) => {
+    const total = to - from;
+    if (total <= 0) {return new ArrayBuffer(0);}
+    const expect = (buffer, start, end) => {
+      if (buffer.byteLength < end - start) {
+        throw new ParquetTransportError(
+          PARQUET_RANGE_MISMATCH,
+          `The server answered a ${end - start} byte range with ${buffer.byteLength} bytes.`,
+          { bytes: buffer.byteLength, expected: end - start },
+        );
+      }
+      return buffer;
+    };
+    if (total <= maxMerged) {return expect(await source.slice(from, to), from, to);}
+    const out = new Uint8Array(total);
+    for (let at = from; at < to; at += maxMerged) {
+      // An abort part way through stops the rest of the pieces, rather than
+      // fetching bytes for a read whose caller has already gone.
+      if (source.signal?.aborted || source.released) {throw abortError(source.signal);}
+      const stop = Math.min(at + maxMerged, to);
+      // Sequential on purpose: the pieces of one range share the slot the
+      // limiter already granted, so they must not fan out past the budget.
+      // eslint-disable-next-line no-await-in-loop
+      const part = expect(await source.slice(at, stop), at, stop);
+      out.set(new Uint8Array(part, 0, stop - at), at - from);
+    }
+    return out.buffer;
+  };
+
   // Start one merged fetch from `source`, if it has a range waiting.
   const pump = (source) => {
+    if (source.signal?.aborted) {
+      flushAborted(source);
+      drop(source);
+      return false;
+    }
     const { queue } = source;
     if (queue.length === 0) {return false;}
     active++;
@@ -196,19 +269,8 @@ export function createRangeLimiter({
       to = Math.max(to, r.end);
     }
     Promise.resolve()
-      .then(() => source.slice(from, to))
+      .then(() => readRange(source, from, to))
       .then(buffer => {
-        // A host that answers a range with fewer bytes than it covers would
-        // otherwise have its answer sliced at the wrong offsets.
-        if (buffer.byteLength < to - from) {
-          const err = new ParquetTransportError(
-            PARQUET_RANGE_MISMATCH,
-            `The server answered a ${to - from} byte range with ${buffer.byteLength} bytes.`,
-            { bytes: buffer.byteLength, expected: to - from },
-          );
-          for (const r of batch) {r.reject(err);}
-          return;
-        }
         for (const r of batch) {r.resolve(buffer.slice(r.start - from, r.end - from));}
       }, err => {
         for (const r of batch) {r.reject(err);}
@@ -224,9 +286,10 @@ export function createRangeLimiter({
   // partition cannot starve another.
   next = () => {
     if (active >= max || sources.length === 0) {return;}
-    for (let tried = 0; tried < sources.length; tried++) {
+    for (let tried = 0, seen = sources.length; tried < seen; tried++) {
+      if (sources.length === 0) {return;}
       const source = sources[turn % sources.length];
-      turn = (turn + 1) % Math.max(sources.length, 1);
+      turn = (turn + 1) % sources.length;
       if (pump(source)) {return;}
     }
   };
@@ -244,18 +307,65 @@ export function createRangeLimiter({
   };
 
   return {
-    wrap(file) {
-      const source = { queue: [], slice: (start, end) => file.slice(start, end) };
+    /** How many files the limiter is still holding a queue for. */
+    size: () => sources.length,
+
+    /**
+     * Forget a wrapped file: its queue is dropped and it stops taking turns.
+     * Ranges still queued for it are rejected, since nothing will fetch them.
+     *
+     * Called with no handle, it releases every file the limiter holds, which is
+     * what a caller wants when it moves on to a different asset.
+     *
+     * @param handle The AsyncBuffer `wrap` returned. Anything else is ignored.
+     */
+    release(handle = null) {
+      if (handle === null) {
+        for (const source of sources.splice(0)) {
+          source.released = true;
+          flushAborted(source);
+        }
+        return;
+      }
+      const source = handles.get(handle);
+      if (!source) {return;}
+      handles.delete(handle);
+      source.released = true;
+      flushAborted(source);
+      drop(source);
+    },
+
+    /**
+     * @param file The AsyncBuffer to read through.
+     * @param options.signal The run's signal. Its abort drops this file.
+     */
+    wrap(file, { signal = null } = {}) {
+      const source = {
+        queue: [], signal, released: false, slice: (start, end) => file.slice(start, end),
+      };
       sources.push(source);
-      return {
+      const handle = {
         byteLength: file.byteLength,
         slice(start, end = file.byteLength) {
           return new Promise((resolve, reject) => {
+            if (signal?.aborted || source.released) {
+              reject(abortError(signal));
+              return;
+            }
             source.queue.push({ start, end: Math.min(end, file.byteLength), resolve, reject });
             schedule();
           });
         },
       };
+      handles.set(handle, source);
+      // Drop the file as soon as its run is superseded, rather than leaving its
+      // queue to be pumped and its entry to take a turn for the rest of the
+      // session. `once` lets the listener go with the signal.
+      signal?.addEventListener('abort', () => {
+        flushAborted(source);
+        drop(source);
+      }, { once: true });
+      return handle;
     },
   };
 }
@@ -274,11 +384,12 @@ export function createRangeLimiter({
  * @param file The AsyncBuffer to read through.
  * @param options.max Most fetches in flight. Defaults to MAX_CONCURRENT_RANGES.
  * @param options.gap Merge ranges this far apart. Defaults to MAX_RANGE_GAP.
- * @param options.maxMerged Cap on one merged fetch. Defaults to MAX_MERGED_RANGE.
+ * @param options.maxMerged Cap on one fetch. Defaults to MAX_MERGED_RANGE.
+ * @param options.signal The run's signal, whose abort drops the queue.
  * @returns An AsyncBuffer with the same contract.
  */
-export function limitConcurrency(file, options = {}) {
-  return createRangeLimiter(options).wrap(file);
+export function limitConcurrency(file, { signal = null, ...options } = {}) {
+  return createRangeLimiter(options).wrap(file, { signal });
 }
 
 // The last 8 bytes of a Parquet file: a 4-byte little-endian footer length and
@@ -341,7 +452,10 @@ export async function openParquetFile(url, {
     fetch: rangeCheckedFetch(baseFetch),
     ...(signal ? { requestInit: { signal } } : {}),
   });
-  const file = limiter ? limiter.wrap(raw) : limitConcurrency(raw);
+  // The signal goes to the limiter as well as to fetch: a superseded run's
+  // queued ranges are then dropped instead of fetched, and the file stops
+  // taking a turn in a limiter other runs are still sharing.
+  const file = limiter ? limiter.wrap(raw, { signal }) : limitConcurrency(raw, { signal });
   // A file no larger than the budget cannot hold a footer over it, so the
   // common case costs no extra round trip. Larger files are probed through the
   // limiter, so the probe counts against the same budget as every other read.
