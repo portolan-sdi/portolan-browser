@@ -1,6 +1,8 @@
 import { describe, it, expect, vi } from 'vitest'
 import Collection from 'stac-js/src/collection.js'
-import { resolveStyles, extractLegend, extractStyleFields, loadStyleJson } from '../../src/utils/portolanStyles.js'
+import {
+  resolveStyles, extractLegend, extractStyleFields, loadStyleJson, acceptMultiGeometries,
+} from '../../src/utils/portolanStyles.js'
 
 const COLLECTION_URL = 'https://example.com/boundaries/nl/collection.json'
 
@@ -946,4 +948,64 @@ describe('portolanStyles', () => {
         .rejects.toThrow('Invalid Mapbox GL style (version !== 8)')
     })
   })
+
+  // A vector tile reports `Polygon` for a multipolygon; GeoJSON reports
+  // `MultiPolygon`. A style filtered on the type would otherwise draw nothing
+  // once the same data arrives as a working set.
+  describe('acceptMultiGeometries', () => {
+    it('accepts the Multi* partner of an equality test', () => {
+      expect(acceptMultiGeometries(['==', ['geometry-type'], 'Polygon'])).toEqual([
+        'any',
+        ['==', ['geometry-type'], 'Polygon'],
+        ['==', ['geometry-type'], 'MultiPolygon'],
+      ])
+    })
+
+    it('accepts the simple partner of a Multi* test', () => {
+      expect(acceptMultiGeometries(['==', ['geometry-type'], 'MultiLineString'])).toEqual([
+        'any',
+        ['==', ['geometry-type'], 'MultiLineString'],
+        ['==', ['geometry-type'], 'LineString'],
+      ])
+    })
+
+    it('rewrites the legacy $type operand too', () => {
+      expect(acceptMultiGeometries(['==', '$type', 'Point'])).toEqual([
+        'any',
+        ['==', '$type', 'Point'],
+        ['==', '$type', 'MultiPoint'],
+      ])
+    })
+
+    it('excludes both members of the pair for a negated test', () => {
+      expect(acceptMultiGeometries(['!=', ['geometry-type'], 'Polygon'])).toEqual([
+        'all',
+        ['!=', ['geometry-type'], 'Polygon'],
+        ['!=', ['geometry-type'], 'MultiPolygon'],
+      ])
+    })
+
+    it('widens a list of types', () => {
+      expect(acceptMultiGeometries(['in', ['geometry-type'], 'Polygon', 'Point']))
+        .toEqual(['in', ['geometry-type'], 'Polygon', 'Point', 'MultiPolygon', 'MultiPoint'])
+    })
+
+    it('walks into a combinator and leaves every other filter alone', () => {
+      expect(acceptMultiGeometries(['all',
+        ['==', ['geometry-type'], 'Polygon'],
+        ['==', ['get', 'kind'], 'park'],
+      ])).toEqual(['all',
+        ['any', ['==', ['geometry-type'], 'Polygon'], ['==', ['geometry-type'], 'MultiPolygon']],
+        ['==', ['get', 'kind'], 'park'],
+      ])
+    })
+
+    it('leaves an attribute filter and a non-filter untouched', () => {
+      expect(acceptMultiGeometries(['==', ['get', 'type'], 'Polygon']))
+        .toEqual(['==', ['get', 'type'], 'Polygon'])
+      expect(acceptMultiGeometries(undefined)).toBe(undefined)
+      expect(acceptMultiGeometries(['has', 'naam'])).toEqual(['has', 'naam'])
+    })
+  })
+
 })
