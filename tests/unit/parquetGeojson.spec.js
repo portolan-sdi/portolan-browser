@@ -1008,15 +1008,18 @@ describe('reprojection domain guard', () => {
   it('rejects Web Mercator input past the world extent instead of wrapping it', async () => {
     // proj4 wraps an easting past the extent back across the antimeridian, so
     // a line that runs off the edge would otherwise be drawn as a streak most
-    // of the way around the globe.
+    // of the way around the globe. The position is rejected; what is left of
+    // the line stops at the edge, which is the ground the file does describe.
     mockParquetFile({
       numRows: 1,
       rows: [{ geometry: { type: 'LineString', coordinates: [[19000000, 0], [20037508, 0], [20500000, 0]] } }],
       crs: { id: { authority: 'EPSG', code: 3857 } },
     })
     const result = await loadGeoJsonFromParquet('https://example.com/webmerc.parquet')
-    expect(result.featureCollection.features).toHaveLength(0)
-    expect(result.droppedFeatures).toBe(1)
+    const [feature] = result.featureCollection.features
+    expect(feature.geometry.coordinates).toHaveLength(2)
+    expect(feature.geometry.coordinates.at(-1)[0]).toBeCloseTo(180, 4)
+    expect(result.droppedFeatures).toBe(0)
   })
 
   it('still renders legitimate data close to the antimeridian', async () => {

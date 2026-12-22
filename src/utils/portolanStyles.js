@@ -308,6 +308,77 @@ export function extractStyleFields(glStyle) {
   return [...fields].sort();
 }
 
+// The Multi* partner of each simple geometry type. A vector tile reports
+// `Polygon` for a multipolygon, because MVT has no multi geometries: a
+// multipart feature is one feature with several rings. GeoJSON reports
+// `MultiPolygon`. So a style layer authored against the collection's tiles,
+// and filtered on the geometry type, matches nothing at all once the same data
+// arrives as a working set of GeoJSON features.
+const MULTI_GEOMETRY_TYPE = {
+  Point: 'MultiPoint',
+  LineString: 'MultiLineString',
+  Polygon: 'MultiPolygon',
+};
+
+// The partner of a Multi* type, so a filter written either way accepts both.
+const SIMPLE_GEOMETRY_TYPE = Object.fromEntries(
+  Object.entries(MULTI_GEOMETRY_TYPE).map(([simple, multi]) => [multi, simple]),
+);
+
+const GEOMETRY_TYPE_PARTNER = { ...MULTI_GEOMETRY_TYPE, ...SIMPLE_GEOMETRY_TYPE };
+
+// Whether an expression reads the geometry type: `["geometry-type"]`, or the
+// legacy `$type` operand a filter may still use.
+function readsGeometryType(node) {
+  if (Array.isArray(node)) {return node.length === 1 && node[0] === 'geometry-type';}
+  return node === '$type';
+}
+
+/**
+ * A style filter rewritten so every geometry-type test accepts the Multi*
+ * partner of the type it names, and the simple partner of a Multi* type.
+ *
+ * Applied when a style authored against a collection's vector tiles is bound to
+ * the same data as GeoJSON — see StacMapLayer.applyGlStyle. Both equality forms
+ * are rewritten, `["==", ["geometry-type"], "Polygon"]` and the legacy
+ * `["==", "$type", "Polygon"]`, and so is `["in", ...]` over a list of types.
+ * `!=` is rewritten to exclude both members of the pair, because a filter that
+ * keeps everything but polygons must keep everything but multipolygons too.
+ * Anything else passes through untouched: a filter this cannot read is a filter
+ * it must not change.
+ *
+ * Returns a new filter; the input is never mutated.
+ */
+export function acceptMultiGeometries(filter) {
+  if (!Array.isArray(filter) || filter.length === 0) {return filter;}
+  const [op, ...rest] = filter;
+
+  if ((op === '==' || op === '!=') && rest.length === 2 && readsGeometryType(rest[0])) {
+    const partner = GEOMETRY_TYPE_PARTNER[rest[1]];
+    if (!partner) {return filter;}
+    const match = type => [op, rest[0], type];
+    // `==` becomes "either of the pair"; `!=` becomes "neither of the pair".
+    return [op === '==' ? 'any' : 'all', match(rest[1]), match(partner)];
+  }
+
+  if (op === 'in' && rest.length >= 2 && readsGeometryType(rest[0])) {
+    const types = new Set(rest.slice(1));
+    for (const type of rest.slice(1)) {
+      const partner = GEOMETRY_TYPE_PARTNER[type];
+      if (partner) {types.add(partner);}
+    }
+    return ['in', rest[0], ...types];
+  }
+
+  // A combinator ('any', 'all', '!') carries filters of its own. Every other
+  // array is an expression whose members are values, and walking into those
+  // would rewrite an operand that only looks like a filter.
+  if (op === 'any' || op === 'all' || op === '!') {
+    return [op, ...rest.map(acceptMultiGeometries)];
+  }
+  return filter;
+}
+
 // The paint property each layer type colours its features with. A symbol layer
 // is left out: its colour paints a label, not a class of features.
 const LEGEND_COLOR_PROPERTIES = {
