@@ -283,8 +283,38 @@ describe('ParquetViewer: one run, one working set', () => {
       await runQuery(wrapper, [{ ...condition, value: '3' }])
       await flushPromises()
 
-      expect(wrapper.find('.chip-error').text()).toContain('boom')
+      expect(wrapper.find('.parquet-error').text()).toContain('boom')
+    })
+
+    // A run that cannot finish answers nothing, and the rows of the run that
+    // did answer are still the rows of the last query that did. They stay: on
+    // the table, in the footer, and on the map.
+    it('keeps the working set a failed run could not replace', async () => {
+      const wrapper = viewer()
+      await flushPromises()
+      const stood = wrapper.vm.workingSet.rows
+
+      readWorkingSet.mockRejectedValueOnce(new Error('boom'))
+      await runQuery(wrapper, [{ ...condition, value: '3' }])
+      await flushPromises()
+
+      expect(wrapper.vm.workingSet.rows).toBe(stood)
+      // The map is not sent back to the tiles: it is sent the set that stands.
+      expect(wrapper.emitted('query-failed')).toBeUndefined()
+      expect(wrapper.emitted('rows-change').at(-1)[0].featureCollection).not.toBeNull()
+      wrapper.unmount()
+    })
+
+    // With nothing to fall back to there is no set to put back, so the map
+    // returns to what it drew before the query.
+    it('tells the map a first failed run drew nothing', async () => {
+      readWorkingSet.mockRejectedValueOnce(new Error('boom'))
+      const wrapper = viewer()
+      await flushPromises()
+
+      expect(wrapper.vm.workingSet).toBeNull()
       expect(wrapper.emitted('query-failed')).toHaveLength(1)
+      wrapper.unmount()
     })
 
     // The engine reports what it has read while it reads it. One row group of a
@@ -598,18 +628,32 @@ describe('ParquetViewer: one run, one working set', () => {
     })
 
     // Filter B's rows beside filter A's count is the one thing the footer must
-    // never show, so the count goes as the new run starts.
-    it('forgets the count of the query the reader has left behind', async () => {
+    // never show. The count belongs to one run, so a set the next run has not
+    // replaced yet keeps being counted by its own, and the new run's partial
+    // numbers reach the footer only with the new run's rows.
+    it('counts each working set by the count of its own run', async () => {
       readWorkingSet.mockResolvedValue(workingSet({ complete: false }))
       const wrapper = viewer()
       await flushPromises()
-      expect(wrapper.vm.matchCount).toBe(2)
+      expect(wrapper.vm.countedRows).toBe(2)
 
+      const slowRows = deferred()
+      readWorkingSet.mockReturnValueOnce(slowRows.promise)
       countWorkingSet.mockReturnValueOnce(deferred().promise)
       await runQuery(wrapper)
 
-      expect(wrapper.vm.matchCount).toBeNull()
+      // The run is in flight. The set on screen is still the one before it, so
+      // it keeps the count it was labelled with.
+      expect(wrapper.vm.countedRows).toBe(2)
+
+      slowRows.resolve(workingSet({ complete: false }))
+      await flushPromises()
+
+      // The new set has landed and its own count has not, so the footer claims
+      // no total for it rather than borrow the last one.
+      expect(wrapper.vm.countedRows).toBeNull()
       expect(wrapper.vm.totalExact).toBe(false)
+      wrapper.unmount()
     })
   })
 
@@ -647,9 +691,28 @@ describe('ParquetViewer: one run, one working set', () => {
       await flushPromises()
       wrapper.vm.captureExtent()
       await nextTick()
+      await wrapper.find('.chip-run').trigger('click')
+      await flushPromises()
 
       expect(await sqlText(wrapper))
         .toContain('WHERE ST_INTERSECTS("geometry", ST_MAKEENVELOPE(-10, -5, 10, 5))')
+    })
+
+    // The statement describes the rows under it. A chip the reader has written
+    // and not run is a question, and a statement that answers it would say the
+    // table had answered it too.
+    it('holds the applied query while the draft says something else', async () => {
+      const wrapper = viewer({ mapApi: { getBounds: () => VIEW } })
+      await flushPromises()
+      await runQuery(wrapper)
+      await flushPromises()
+      expect(await sqlText(wrapper)).toContain('WHERE "id" > 1')
+
+      wrapper.vm.captureExtent()
+      await nextTick()
+
+      expect(wrapper.find('.query-sql-text').text()).toContain('WHERE "id" > 1')
+      expect(wrapper.find('.query-sql-text').text()).not.toContain('ST_INTERSECTS')
     })
 
     it('adds the ORDER BY once the reader sorts a column', async () => {

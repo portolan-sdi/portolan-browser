@@ -144,7 +144,7 @@
           type="button"
           class="btn btn-sm btn-primary chip-run"
           :class="{ 'chip-run-dirty': dirty }"
-          :disabled="Boolean(warning) || (running && !dirty)"
+          :disabled="(Boolean(warning) || running) && !dirty"
           :title="dirty ? $t('query.run.edited') : $t('query.run.help')"
           @click="$emit('run')"
         >

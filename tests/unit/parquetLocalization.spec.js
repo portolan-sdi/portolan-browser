@@ -114,7 +114,9 @@ describe('Spanish GeoParquet localization', () => {
 
   // The working set is the whole result, so the footer counts it and claims
   // nothing further.
-  it.each([[0, 'Mostrando las 0 filas'], [1, 'Mostrando la única fila'], [2, 'Mostrando las 2 filas']])(
+  // Zero is not a count the "Showing all" wording bends around: in Spanish it
+  // reads "las 0 filas". A query that matched nothing says so.
+  it.each([[0, 'Ninguna fila coincidió'], [1, 'Mostrando la única fila'], [2, 'Mostrando las 2 filas']])(
     'translates the footer count when the working set is the whole result, for %i rows',
     (count, label) => {
       const wrapper = table({
@@ -167,8 +169,9 @@ describe('Spanish GeoParquet localization', () => {
     wrapper.unmount()
   })
 
-  // Two loaders, two messages. The footer pass is metadata; what follows is the
-  // rows of a run, and calling those metadata told the reader the wrong thing.
+  // Two loaders, two messages. The footer pass reads the file's own details;
+  // what follows is the rows of a run. Calling the row read "metadata" left a
+  // reader watching a ten-second loader for something else entirely.
   it('tells the metadata pass and the row read apart', async () => {
     const metadata = deferred()
     const rows = deferred()
@@ -176,12 +179,12 @@ describe('Spanish GeoParquet localization', () => {
     readWorkingSet.mockReturnValueOnce(rows.promise)
     const wrapper = viewer([asset])
     expect(wrapper.text()).toContain('Tabla')
-    expect(wrapper.text()).toContain('Cargando metadatos...')
+    expect(wrapper.text()).toContain('Cargando los detalles del archivo...')
 
     metadata.resolve(metadataOf())
     await flushPromises()
 
-    expect(wrapper.text()).not.toContain('Cargando metadatos...')
+    expect(wrapper.text()).not.toContain('Cargando los detalles del archivo...')
     expect(wrapper.find('.chip-progress').text()).toContain('Cargando datos...')
 
     rows.resolve(workingSetOf())

@@ -46,8 +46,15 @@ export default {
     stateText() {
       if (this.modelValue) {
         if (this.drawnRows === -1) {return this.$t('query.loadingRows');}
-        if (this.drawnRows === 0) {return this.$t('query.nothingToShow');}
+        // A result on the map with no shape in it is the map's own notice to
+        // give, and it gives it with the numbers behind it (see
+        // MapView.vectorNoticeText). Two messages about one empty map, one of
+        // them countless, is one too many.
         if (this.showingQuery) {return this.$t('query.showingQuery');}
+        // Nothing of the read reached the map at all, which is what a failed
+        // read leaves behind. The map has no notice for that, so the box says
+        // it.
+        if (this.drawnRows === 0) {return this.$t('query.nothingToShow');}
       }
       return this.$t(this.allPmtiles ? 'query.showingPmtiles' : 'query.showingTiles');
     },

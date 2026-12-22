@@ -316,6 +316,12 @@ export default {
      */
     countText() {
       const format = n => n.toLocaleString(this.$i18n.locale);
+      // A query that matched nothing. "Showing all 0 rows" is grammar bent
+      // around a count, and in Spanish it reads "las 0 filas"; the plain
+      // statement is what a reader who drew over empty ground needs.
+      if (this.loadedRows === 0) {
+        return this.$t('query.footer.matched', { count: format(0) }, 0);
+      }
       if (this.complete || (this.totalExact && this.loadedRows >= this.totalRows)) {
         return this.$t('query.footer.all', { count: format(this.loadedRows) }, this.loadedRows);
       }

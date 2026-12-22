@@ -85,7 +85,14 @@
         <p class="mb-1">{{ error }}</p>
         <button class="btn btn-sm btn-outline-primary" @click="loadData">{{ $t('parquet.retry') }}</button>
       </div>
-      <template v-else-if="workingSet">
+      <!-- A run that could not finish. The rows of the last run that did are
+           still on the table and on the map, so this says what went wrong
+           without taking them away. -->
+      <div v-if="queryError && !error" class="parquet-error alert alert-warning m-2" role="alert">
+        <span>{{ queryError }}</span>
+        <button class="btn btn-sm btn-outline-primary ms-2" @click="onRun">{{ $t('parquet.retry') }}</button>
+      </div>
+      <template v-if="workingSet && !error">
         <!-- The table stays mounted while the next run reads. An unmount would
              lose the scroll position and shut an open column picker. -->
         <div class="parquet-table-area">
@@ -103,8 +110,8 @@
             :sort="query.sort"
             :sorting="sorting"
             :partitionNote="partitionNote"
-            :budgetNote="budgetNote"
-            :canFetchAll="!workingSet.complete"
+            :budgetNote="footerNote"
+            :canFetchAll="canFetchAll"
             :queryKey="queryKey"
             :storageKey="columnStorageKey"
             :hoveredIndex="hoveredRow"
@@ -115,23 +122,27 @@
             @fetch-all="fetchAll"
           />
         </div>
-        <QuerySql :sql="sql" />
+        <QuerySql :sql="sql" :reprojected="sqlReprojected" />
       </template>
       <!-- Before the first working set there is no table to put a loader over.
            The chip bar carries the progress of a run, so this covers the footer
            pass alone. -->
-      <div v-else-if="loadingMeta" class="parquet-loading">
+      <div v-else-if="loadingMeta && !error" class="parquet-loading">
         <div class="spinner-border spinner-border-sm text-primary" role="status">
           <span class="visually-hidden">{{ $t('loading') }}</span>
         </div>
-        <span class="ms-2">{{ $t('parquet.loadingMetadata') }}</span>
+        <!-- Reading the footer is reading the file's own details. The rows
+             come after it, and the chip bar carries their progress. Saying
+             "Loading metadata" over the row read made a reader wait ten
+             seconds for something that was not happening. -->
+        <span class="ms-2">{{ running ? $t('parquet.loadingData') : $t('parquet.loadingFileDetails') }}</span>
       </div>
     </b-collapse>
   </section>
 </template>
 
 <script>
-import { defineAsyncComponent } from 'vue';
+import { defineAsyncComponent, markRaw } from 'vue';
 import { BCollapse } from 'bootstrap-vue-next';
 import BIconChevronDown from '~icons/bi/chevron-down';
 import BIconImages from '~icons/bi/images';
@@ -159,12 +170,15 @@ import { createRangeLimiter } from '../utils/parquetTransport';
 import { sortRowValues } from '../utils/rowSort';
 import { formatBytes } from '../utils/format';
 import { readPartitionMetadata } from '../utils/partitionList';
+import { prunePartitions } from '../utils/partitionPrune';
 import { isLoadableIcebergAsset } from '../utils/icebergShared';
 import {
   attributeColumns, completeConditions, createQueryState,
   queryToSql, validateConditions,
 } from '../utils/queryBuilder';
-import { canQueryGeometry, GEOMETRY_CRS_UNKNOWN } from '../utils/queryShape.js';
+import {
+  canQueryGeometry, GEOMETRY_CRS_UNKNOWN, GEOMETRY_SHAPE_UNPROJECTABLE, projectConditions,
+} from '../utils/queryShape.js';
 import {
   createDomainGuard, createLonLatTransform, MAP_RENDERABLE_CRS, reprojectGeometry,
 } from '../utils/crs';
@@ -174,6 +188,36 @@ import QueryChipsMixin from './QueryChipsMixin';
 import ConditionChips from './ConditionChips.vue';
 import QuerySql from './QuerySql.vue';
 import ShowOnMapToggle from './ShowOnMapToggle.vue';
+
+// The least of a run's byte allowance the geometry read may have, as a
+// fraction of it. See takeWorkingSet.
+const GEOMETRY_FLOOR_FRACTION = 0.25;
+
+/**
+ * One attribute of a row, as a map feature's property.
+ *
+ * A Parquet BIGINT column reads as a JS BigInt, which a MapLibre data-driven
+ * expression cannot compare, interpolate or step over: the expression fails
+ * silently and the layer paints its fallback, so a circle sized by population
+ * comes out at radius zero and the map looks empty. A BigInt past the safe
+ * integer range is clamped rather than dropped, because the styles that read
+ * such a column read it for its size.
+ *
+ * `undefined` becomes null: a property MapLibre is given as undefined reads as
+ * absent, and `["has", name]` then disagrees with the table.
+ */
+function mapPropertyValue(value) {
+  if (typeof value === 'bigint') {
+    if (value > BigInt(Number.MAX_SAFE_INTEGER)) {return Number.MAX_SAFE_INTEGER;}
+    if (value < BigInt(-Number.MAX_SAFE_INTEGER)) {return -Number.MAX_SAFE_INTEGER;}
+    return Number(value);
+  }
+  if (value === undefined) {return null;}
+  // A Date, a Uint8Array or any other object reaches the style as a string it
+  // can compare. MapLibre accepts a string, a number, a boolean or null.
+  if (value !== null && typeof value === 'object') {return String(value);}
+  return value;
+}
 
 // The role is read both ways, because a plain STAC asset object carries
 // `roles` while a stac-js Asset answers hasRole.
@@ -335,7 +379,15 @@ export default {
       heldRun: null,
       // Why the set stopped short of the result: the byte budget.
       budgetNote: null,
+      // How much of the set reached the map, when that is less than all of it.
+      drawNote: null,
+      // Features the map was handed for the current set. Null before a set is
+      // published, which is not the same as a set that drew nothing.
+      drawnFeatures: null,
       validationError: null,
+      // A run that could not complete. The set it failed to replace still
+      // stands, so this says why rather than take the rows away.
+      queryError: null,
       // Rows the conditions match over every partition. Runs beside the read
       // rather than before it, so the table never waits for it.
       matchCount: null,
@@ -343,6 +395,18 @@ export default {
       counting: false,
       countAbort: null,
       countId: 0,
+      // The applied conditions as the engine compiled them, for the statement
+      // under the table. Not reactive-deep: it holds whole rings.
+      appliedShape: null,
+      // The run each of the two numbers belongs to. A count is a label on one
+      // working set, and the set of the run before must never be labelled with
+      // the partial count of the run in flight.
+      countRunId: null,
+      shownRunId: null,
+      // The partitions the last run covered, and the partitions a key
+      // condition ruled out before it opened any of them.
+      runPartitions: null,
+      prunedPartitions: 0,
       // Scene mode shows. The two panels are two ways of asking about the
       // same collection, so one at a time.
       sceneOpen: false,
@@ -444,15 +508,39 @@ export default {
     drawnRows() {
       if (!this.mapWantsRows) {return null;}
       if (this.running || !this.workingSet) {return -1;}
-      return this.workingSet.rows.length;
+      // The shapes the map was handed, not the rows the table holds. A row
+      // whose geometry is null, or outside the CRS's own domain, is a row the
+      // map cannot draw, and counting it here would make the note claim a map
+      // full of rows over an empty one.
+      return this.drawnFeatures ?? -1;
     },
     // The statement the disclosure under the table shows. It names the file
     // the preview read, so it is one a reader can run elsewhere.
     sql() {
-      return queryToSql(this.query, {
+      // The query the rows answer, never the draft. A chip the reader edited
+      // and has not run yet is a question, and disclosing it as the statement
+      // behind the table said the table had answered it.
+      const applied = {
+        conditions: this.workingSet?.conditions ?? [],
+        // The order is applied the moment the reader clicks a header: no file
+        // is read for it, so it belongs to the rows on screen.
+        sort: this.query.sort,
+        limit: this.query.limit,
+      };
+      return queryToSql(applied, {
         table: this.sqlSource(),
         columns: this.workingSet?.columns ?? null,
+        // The predicate the run actually executes. For a column in metres the
+        // draft compares a lon/lat ring against a column of eastings, which
+        // matches no row in any other engine, so disclosing it would hand the
+        // reader a statement that cannot work.
+        projectedConditions: this.appliedShape?.conditions ?? null,
       });
+    },
+    // The CRS the applied shapes were reprojected into, for the note beside
+    // the statement. Null when the column is already lon/lat.
+    sqlReprojected() {
+      return this.appliedShape?.reprojected ?? null;
     },
     // Whether this collection can be searched for scenes: imagery whose items
     // a mirror lists, with a map to show them on.
@@ -472,7 +560,10 @@ export default {
     // it. Null for a collection of one file, or for a set that covers all of
     // them: there is then nothing to qualify.
     partitionNote() {
-      const total = this.partitionCount;
+      // What the run covered, not what the collection holds: a key condition
+      // that ruled out fifty-seven partitions did not leave the answer short,
+      // and "from 1 of 58" would say it did.
+      const total = this.runPartitions ?? this.partitionCount;
       const scanned = this.workingSet?.scanned?.partitions ?? 0;
       if (total < 2 || scanned === 0 || scanned >= total) {return null;}
       return this.$t('parquet.fromPartitions', {
@@ -480,19 +571,60 @@ export default {
         count: total.toLocaleString(this.$i18n.locale),
       }, total);
     },
+    // The count, when it is the count of the set on screen. A count runs beside
+    // its read, so the run in flight has one of its own, and labelling the
+    // standing set with a partial number of another query is the one thing the
+    // footer must never do.
+    countedRows() {
+      if (this.matchCount === null) {return null;}
+      return this.countRunId === this.shownRunId ? this.matchCount : null;
+    },
     // Rows the query matches, which the footer counts the working set against.
+    //
+    // Never fewer than the rows in hand: a count stopped by its own budget is a
+    // lower bound, and "the first 29,808 of 12,000" is not a thing to say.
     displayRows() {
-      if (!this.workingSet) {return 0;}
-      if (this.workingSet.complete) {return this.workingSet.rows.length;}
-      if (this.matchCount !== null) {return this.matchCount;}
-      if (!this.workingSet.filtered && this.collectionRows) {return this.collectionRows;}
-      return this.workingSet.rows.length;
+      const rows = this.workingSet?.rows?.length ?? 0;
+      if (!this.workingSet || this.workingSet.complete) {return rows;}
+      if (this.countedRows !== null) {return Math.max(this.countedRows, rows);}
+      // The collection states its own row total in its metadata, and an
+      // unfiltered set is a prefix of it.
+      if (!this.workingSet.filtered && this.collectionRows) {
+        return Math.max(this.collectionRows, rows);
+      }
+      return rows;
     },
     // Whether the number beside the table is the whole truth.
     totalExact() {
-      if (this.workingSet?.complete) {return true;}
-      if (this.matchCount !== null) {return this.matchExact && !this.counting;}
-      return false;
+      if (!this.workingSet) {return false;}
+      if (this.workingSet.complete) {return true;}
+      if (this.countedRows !== null) {return this.matchExact && !this.counting;}
+      // `table:row_count` is a statement, not an estimate. An unfiltered set
+      // counted against it needs no "at least".
+      return Boolean(!this.workingSet.filtered && this.collectionRows);
+    },
+    // Whether the reader can have the rest of the result.
+    //
+    // Not for a set that is already the whole result, and not at the hard
+    // ceiling, where pressing it would read the same rows again and change
+    // nothing. The ceiling says so itself, in `fetchAllNote`.
+    canFetchAll() {
+      if (!this.workingSet || this.workingSet.complete) {return false;}
+      return this.workingSet.rows.length < MAX_QUERY_ROWS;
+    },
+    // What the footer says about the set beyond its count: why it is short of
+    // the result, how much of it the map could draw, and why there is no
+    // "Fetch all". At most one of the three is usually true at once.
+    footerNote() {
+      return [this.budgetNote, this.drawNote, this.fetchAllNote].filter(Boolean).join(' · ') || null;
+    },
+    // Why "Fetch all" is not on offer: the browser's own ceiling.
+    fetchAllNote() {
+      if (!this.workingSet || this.workingSet.complete) {return null;}
+      if (this.workingSet.rows.length < MAX_QUERY_ROWS) {return null;}
+      return this.$t('query.footer.atCeiling', {
+        count: MAX_QUERY_ROWS.toLocaleString(this.$i18n.locale),
+      });
     },
     // Names the result set the table shows. A change means the rows that follow
     // replace the ones on screen, so the table scrolls back to the top.
@@ -552,6 +684,14 @@ export default {
       this.sceneOpen = !this.sceneOpen;
     },
 
+    // See QueryChipsMixin.clearRunNotices.
+    clearRunNotices() {
+      this.warning = null;
+      this.heldRun = null;
+      this.queryError = null;
+      this.validationError = null;
+    },
+
     /**
      * Open the selected asset: resolve its partitions, read the footer of the
      * first, and run the default query.
@@ -568,6 +708,16 @@ export default {
       // The files the preview is leaving have nothing left to answer either.
       this.fileAbort?.abort();
       this.runAbort?.abort();
+      this.countAbort?.abort();
+      // An abort is not enough on its own. A run already past its last await
+      // writes its rows without ever reading the signal, and they would land
+      // on the asset the reader selected since, under the new asset's URL.
+      // Every write checks the id, so bumping both ends that run here.
+      this.runId++;
+      this.countId++;
+      // The limiter holds the files of the asset being left. Nothing reads
+      // them again, and a scan of fifty partitions leaves fifty handles.
+      this.limiter?.release?.();
       const abort = new AbortController();
       this.loadAbort = abort;
       const fileAbort = new AbortController();
@@ -590,10 +740,17 @@ export default {
       // Another file has other columns, so the query of the one before ends.
       this.query = createQueryState({ limit: QUERY_TARGET_ROWS });
       this.validationError = null;
+      this.queryError = null;
+      this.drawNote = null;
+      this.drawnFeatures = null;
       this.columnFields = [];
       this.matchCount = null;
       this.matchExact = true;
-      this.countAbort?.abort();
+      this.countRunId = null;
+      this.shownRunId = null;
+      this.runPartitions = null;
+      this.prunedPartitions = 0;
+      this.appliedShape = null;
       this.counting = false;
       this.endQuery();
 
@@ -701,9 +858,10 @@ export default {
 
     // The reader pressed Run, or chose "Run anyway" under the warning.
     onRun(options = {}) {
-      this.warning = null;
       const held = this.heldRun;
+      this.warning = null;
       this.heldRun = null;
+      this.queryError = null;
       return this.runRequested(options.force ? { ...held, force: true } : {});
     },
 
@@ -725,6 +883,17 @@ export default {
       }
       this.validationError = null;
       const conditions = completeConditions(this.query.conditions);
+      // A shape the data's CRS cannot hold. Running the attribute filters
+      // alone would answer over the whole collection and look like an answer
+      // to the area the reader drew, so the run does not start.
+      const shaped = projectConditions(conditions, this.geoInfo);
+      if (!shaped.ok) {
+        const key = shaped.reason === GEOMETRY_SHAPE_UNPROJECTABLE
+          ? 'query.chips.geometryOutsideCrs'
+          : 'query.chips.geometryCrsUnknown';
+        this.validationError = this.$t(key, { crs: this.geoInfo.crs || '?' });
+        return;
+      }
       const targetRows = options.all ? MAX_QUERY_ROWS : QUERY_TARGET_ROWS;
       const maxBytes = options.all
         ? MAX_WORKING_SET_BYTES * FETCH_ALL_BYTE_FACTOR
@@ -747,6 +916,22 @@ export default {
           }
         }
       }
+      // A condition on a partition key answers from the partitions whose path
+      // states a matching value, and the rest cannot hold a matching row. On a
+      // collection keyed by country this is the difference between opening one
+      // partition and opening fifty-eight.
+      const { files: kept, pruned } = prunePartitions(
+        files, conditions, readPartitionMetadata(this.partitionContext)?.keyNames,
+      );
+      files = kept;
+      // The partitions this run covers, which is what its set is complete
+      // against. Pruning takes partitions out because they cannot hold a
+      // matching row, so a scan of the one that survives is the whole answer.
+      // Without pruning the collection's own count stands, because a legacy
+      // partitioned collection declares more partitions than the preview could
+      // list and a scan of the one it opened is not the whole result.
+      this.runPartitions = pruned > 0 ? files.length : this.partitionCount;
+      this.prunedPartitions = pruned;
       // The partition that is already open goes in as it is, so the scan does
       // not read its footer twice.
       const sources = files.map(url => (url === this.openSource.url ? this.openSource : url));
@@ -761,6 +946,11 @@ export default {
           partitions: files.length,
         });
         if (estimate.slow || estimate.bytes > maxBytes) {
+          // The run the reader asked for replaces the one still reading,
+          // whether or not they then accept the cost. Without the abort the
+          // bar says nothing is running while a scan goes on spending.
+          this.runAbort?.abort();
+          this.runId++;
           this.running = false;
           this.progress = null;
           this.heldRun = options;
@@ -778,10 +968,11 @@ export default {
       const abort = new AbortController();
       this.runAbort = abort;
       this.running = true;
-      this.budgetNote = null;
-      // Filter B's rows must never sit beside filter A's count.
-      this.matchCount = null;
-      this.matchExact = true;
+      this.queryError = null;
+      // Filter B's rows must never sit beside filter A's count. The count of
+      // the set on screen stands until this run's own set replaces it, because
+      // the set on screen is still the set on screen: `countRunId` is what
+      // keeps the two apart, not a number thrown away here.
       this.progress = this.progressText({ rows: 0, partitionsScanned: 0, partitionsTotal: files.length, bytes: 0 });
       // Take the old data off the map while the new rows read. The default run
       // is the preview's own, so it leaves the map as it found it.
@@ -791,7 +982,9 @@ export default {
       // The collection's own partition count, not the files this run opened: a
       // default run over the first of fifty-four partitions must not report
       // that one partition's footer as the collection's total.
-      this.startCount(conditions, sources, this.partitionCount);
+      // The run's own allowance, so a count of a "Fetch all" is not stopped by
+      // the allowance of the ordinary run it replaced.
+      this.startCount(conditions, sources, this.runPartitions ?? this.partitionCount, maxBytes, runId);
       try {
         const result = await readWorkingSet({
           files: sources,
@@ -806,16 +999,28 @@ export default {
           },
         });
         if (runId !== this.runId) {return;}
-        await this.takeWorkingSet(result, conditions, abort);
+        await this.takeWorkingSet(result, conditions, abort, maxBytes);
         if (runId !== this.runId) {return;}
         this.error = null;
       } catch (err) {
         if (runId !== this.runId || abort.signal.aborted || err?.name === 'AbortError') {return;}
         console.error('ParquetViewer: the query failed', err);
-        this.$emit('query-failed');
-        // The chip bar is always on screen, so the message shows beneath it.
-        this.validationError = this.transportMessage(err)
-          || this.$t('parquet.loadFailed', { message: err.message });
+        // The rows of the run before are still the rows of the last query that
+        // answered, so they stay: on the table, in the footer and on the map.
+        // This says why the reader did not get the ones they asked for.
+        this.queryError = this.transportMessage(err)
+          || this.$t('query.run.failed', { message: err.message });
+        if (this.workingSet) {
+          // The map was emptied for this run. The set that still stands goes
+          // back on it, as a result of its own: the map keys a result off the
+          // generation, so drawing the same set again is a new draw.
+          this.generation += 1;
+          await this.publishRows(abort, maxBytes);
+        } else {
+          // Nothing to fall back to, so the map returns to what it drew before
+          // the query ran.
+          this.$emit('query-failed');
+        }
       } finally {
         if (runId === this.runId && !abort.signal.aborted) {
           this.running = false;
@@ -839,7 +1044,11 @@ export default {
      */
     estimateWarning(estimate, partitions) {
       const seconds = Math.max(1, Math.round(estimate.seconds)).toLocaleString(this.$i18n.locale);
-      if (estimate.bytes < 1024 * 1024 && partitions > 1) {
+      // The data bytes, not the footers. A walk over two thousand footers is a
+      // wait made of round trips, and "reads about 130 MB" describes it less
+      // well than the number of partitions it opens.
+      const dataBytes = estimate.bytes - (estimate.footerBytes ?? 0);
+      if (dataBytes < 1024 * 1024 && partitions > 1) {
         return this.$t('query.run.estimateScan', {
           partitions: partitions.toLocaleString(this.$i18n.locale), seconds,
         });
@@ -872,8 +1081,9 @@ export default {
      * group would interleave the groups, and the set is in hand whole, so one
      * pass over it is both correct and instant.
      */
-    async takeWorkingSet(result, conditions, abort) {
+    async takeWorkingSet(result, conditions, abort, maxBytes = MAX_WORKING_SET_BYTES) {
       const runId = this.runId;
+      const loadId = this.loadId;
       const columns = result.columns;
       const geometryColumn = result.geometryColumn ?? this.geoInfo.geometryColumn;
       const values = result.rows.map(row => columns.map(name => row[name]));
@@ -884,22 +1094,34 @@ export default {
         rows: values, indexes: values.map((_, i) => i), columns, sort: this.query.sort, signal: abort?.signal,
       });
       // Checked after the sort as well as before it: a run the reader has moved
-      // on from can be inside that await when the next one starts.
-      if (runId !== this.runId) {return;}
+      // on from can be inside that await when the next one starts, and a
+      // selection the reader has left behind takes its rows with it.
+      if (runId !== this.runId || loadId !== this.loadId) {return;}
       this.sources = result.sources;
-      this.workingSet = {
+      // A legacy partitioned collection declares more partitions than the
+      // preview could list, and a scan of the one it opened is not the whole
+      // result however the engine's own file list ended.
+      const everyPartition = result.scanned.partitions >= (this.runPartitions ?? this.partitionCount);
+      this.workingSet = markRaw({
         columns,
         rows: ordered.rows,
         ordinals: ordered.indexes,
         refs: result.indexes,
+        // Raw on purpose, and the reason the whole set is: a reactive proxy
+        // over tens of thousands of geometries costs a walk of every
+        // coordinate on every read, and nothing here is edited in place for a
+        // template to watch.
         geometries,
-        complete: result.complete,
+        complete: result.complete && everyPartition,
         scanned: result.scanned,
         // What the run asked, so the footer describes the set and not the
         // draft the reader has moved on to.
         filtered: conditions.length > 0,
-      };
+        conditions,
+      });
       this.generation += 1;
+      this.shownRunId = runId;
+      this.appliedShape = markRaw(projectConditions(conditions, this.geoInfo));
       this.markApplied(conditions);
       this.budgetNote = result.overBytes === undefined
         ? null
@@ -910,7 +1132,21 @@ export default {
       // map, and the reader is already reading.
       this.running = false;
       this.progress = null;
-      await this.publishRows(abort, conditions);
+      this.drawNote = null;
+      this.drawnFeatures = null;
+      // The geometry read spends what is left of this run's allowance, and not
+      // a budget of its own: the shapes of a working set are part of what the
+      // query costs, and charging them separately turns a read the reader
+      // agreed to into twice that.
+      //
+      // The floor is why there is a `Math.max` here. A run stopped by the
+      // budget has nothing left, and a geometry read with nothing to spend
+      // hands the map an empty collection — a blank map over a table full of
+      // rows, which is the one answer worse than a slow one. The floor buys
+      // the first few row groups of shapes, and `drawNote` says the rest are
+      // missing.
+      const spent = Number(result.scanned?.bytes ?? 0);
+      await this.publishRows(abort, Math.max(maxBytes - spent, maxBytes * GEOMETRY_FLOOR_FRACTION));
     },
 
     /**
@@ -922,9 +1158,13 @@ export default {
      * query, so it happens only when the rows are bound for the map. With tiles
      * and the box clear, they are not.
      */
-    async publishRows(abort = this.runAbort, conditions = completeConditions(this.query.conditions)) {
+    async publishRows(abort = this.runAbort, maxBytes = MAX_WORKING_SET_BYTES) {
       const set = this.workingSet;
       if (!set) {return;}
+      // The conditions the SET answers, never the draft. The reader may have
+      // edited a chip since the run landed, and the map would then be told
+      // that these rows answer a query they do not.
+      const conditions = set.conditions ?? [];
       if (!this.mapWantsRows) {
         this.endQuery();
         return;
@@ -932,10 +1172,15 @@ export default {
       if (this.geoInfo.geometryColumn && set.geometries.some(geometry => geometry === null)) {
         try {
           const missing = set.refs.filter((_, i) => set.geometries[i] === null);
-          const { geometries } = await readRowGeometries({
+          const { geometries, overBytes } = await readRowGeometries({
             sources: this.sources ?? [this.openSource],
             indexes: missing,
             geometryColumn: this.geoInfo.geometryColumn,
+            // The run's own remaining allowance, not a third budget of its
+            // own: the geometry of a working set is part of what the query
+            // cost, and charging it separately is how a read the reader was
+            // warned about becomes three times the size they agreed to.
+            maxBytes,
             signal: abort?.signal,
           });
           if (this.workingSet !== set) {return;}
@@ -943,6 +1188,9 @@ export default {
             if (set.geometries[i] === null) {
               set.geometries[i] = geometries.get(rowRefKey(ref)) ?? null;
             }
+          });
+          this.drawNote = overBytes === undefined ? null : this.$t('parquet.shapesOverBudget', {
+            size: formatBytes(overBytes, this.$i18n.locale),
           });
         } catch (err) {
           if (abort?.signal?.aborted || err?.name === 'AbortError') {return;}
@@ -952,11 +1200,13 @@ export default {
       // The geometry read is an await of its own. Another run has started
       // since, so the map must not draw these rows.
       if (abort?.signal?.aborted || this.workingSet !== set) {return;}
+      const featureCollection = this.featureCollection(set);
+      this.drawnFeatures = featureCollection.features.length;
       this.$emit('rows-change', {
         url: this.fileUrl,
         generation: this.generation,
         conditions,
-        featureCollection: this.featureCollection(set),
+        featureCollection,
         loadedRows: set.rows.length,
       });
     },
@@ -984,9 +1234,15 @@ export default {
       const features = [];
       for (let ordinal = 0; ordinal < set.geometries.length; ordinal++) {
         const geometry = project(set.geometries[ordinal]);
-        if (!geometry) {continue;}
+        // A geometry with no coordinates is not a shape. MapLibre reads the
+        // member without checking, and one null member of a feature
+        // collection throws inside its own render loop, once per frame, for
+        // as long as the source is on the map.
+        if (!geometry?.type || !(geometry.coordinates || geometry.geometries)) {continue;}
         const properties = {};
-        fields.forEach((name, i) => { properties[name] = byOrdinal[ordinal]?.[positions[i]] ?? null; });
+        fields.forEach((name, i) => {
+          properties[name] = mapPropertyValue(byOrdinal[ordinal]?.[positions[i]]);
+        });
         features.push({ type: 'Feature', id: ordinal, geometry, properties });
       }
       return { type: 'FeatureCollection', features };
@@ -1028,7 +1284,7 @@ export default {
           rows: set.rows, indexes: set.ordinals, columns: set.columns, sort,
         });
         if (this.workingSet !== set) {return;}
-        this.workingSet = { ...set, rows: ordered.rows, ordinals: ordered.indexes };
+        this.workingSet = markRaw({ ...set, rows: ordered.rows, ordinals: ordered.indexes });
       } catch (err) {
         console.warn('ParquetViewer: failed to sort the working set', err);
       } finally {
@@ -1039,8 +1295,9 @@ export default {
     // Count the rows the conditions match over every partition, beside the run
     // rather than before it. A superseded count is aborted, so a slow scan of a
     // query the reader has moved on from spends nothing more.
-    async startCount(conditions, sources, partitions) {
+    async startCount(conditions, sources, partitions, maxBytes = MAX_WORKING_SET_BYTES, runId = this.runId) {
       const countId = ++this.countId;
+      const loadId = this.loadId;
       this.countAbort?.abort();
       // An unconditioned query over one file needs no count: the footer states
       // the file's row total, and the collection's own total labels a
@@ -1048,6 +1305,7 @@ export default {
       if (conditions.length === 0) {
         this.matchCount = partitions > 1 ? null : Number(this.openSource?.metadata?.num_rows) || 0;
         this.matchExact = partitions <= 1;
+        this.countRunId = runId;
         this.counting = false;
         return;
       }
@@ -1056,18 +1314,20 @@ export default {
       this.counting = true;
       try {
         const { count, exact } = await countWorkingSet({
-          files: sources, conditions, limiter: this.limiter, signal: abort.signal,
+          files: sources, conditions, limiter: this.limiter, signal: abort.signal, maxBytes,
         });
-        if (countId !== this.countId) {return;}
+        if (countId !== this.countId || loadId !== this.loadId) {return;}
         this.matchCount = count;
         this.matchExact = exact;
+        this.countRunId = runId;
       } catch (err) {
-        if (countId !== this.countId || abort.signal.aborted) {return;}
+        if (countId !== this.countId || loadId !== this.loadId || abort.signal.aborted) {return;}
         // A count is a label on the table, so a failed one leaves the table
         // alone: the footer then counts the rows it holds and claims no total.
         console.warn('ParquetViewer: failed to count the matching rows', err);
         this.matchCount = null;
         this.matchExact = false;
+        this.countRunId = runId;
       } finally {
         if (countId === this.countId && !abort.signal.aborted) {
           this.counting = false;

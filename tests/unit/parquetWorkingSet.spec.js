@@ -20,6 +20,7 @@ vi.mock('hyparquet-compressors', () => ({ compressors: {} }))
 
 import { parquetRead } from 'hyparquet'
 import { countWorkingSet, estimateWorkingSet, readRowGeometries, readWorkingSet } from '../../src/utils/parquetWorkingSet.js'
+import { FOOTER_FETCH_BYTES } from '../../src/utils/parquet.js'
 
 // Two partitions of twelve rows in three row groups of four. In partition A
 // rows 1, 2, 6 and 9 are named 'hit'; in partition B rows 0 and 11 are.
@@ -241,10 +242,12 @@ describe('estimateWorkingSet', () => {
       sources: [source('a.parquet', bytes), source('b.parquet', bytes)],
     })
 
-    // Two partitions of three groups, each group 10 MB over the two columns.
+    // Two partitions of three groups, each group 10 MB over the two columns,
+    // plus the footer the one partition the unfiltered scan opens costs.
     // 60 MB at 5 MB/s is 12 seconds, and one partition opens before it.
-    expect(estimate.bytes).toBe(60 * 1024 * 1024)
-    expect(estimate.seconds).toBeCloseTo(12.3, 5)
+    expect(estimate.bytes).toBe(60 * 1024 * 1024 + FOOTER_FETCH_BYTES)
+    expect(estimate.footerBytes).toBe(FOOTER_FETCH_BYTES)
+    expect(estimate.seconds).toBeCloseTo(12.31, 2)
     expect(estimate.slow).toBe(false)
     expect(estimate.rows).toBe(24)
   })
@@ -258,7 +261,9 @@ describe('estimateWorkingSet', () => {
       sources: [source('a.parquet', { name: 100, id: 100 })], conditions: box, partitions: 60,
     })
 
-    expect(estimate.bytes).toBeLessThan(1024)
+    // No data bytes at all: the whole figure is the sixty footers.
+    expect(estimate.footerBytes).toBe(60 * FOOTER_FETCH_BYTES)
+    expect(estimate.bytes - estimate.footerBytes).toBeLessThan(1024)
     expect(estimate.slow).toBe(true)
   })
 
@@ -278,7 +283,7 @@ describe('estimateWorkingSet', () => {
 
     // Three of twelve rows, and no filter, so the scan never leaves the first
     // partition however many there are.
-    expect(estimate.bytes).toBe(30 * 1024 * 1024 * 0.25)
+    expect(estimate.bytes).toBe(30 * 1024 * 1024 * 0.25 + FOOTER_FETCH_BYTES)
   })
 
   it('charges a filter for the tested column of every partition it scans', () => {
@@ -291,7 +296,7 @@ describe('estimateWorkingSet', () => {
 
     // Three groups of 1 MB of `name`, over ten partitions, plus `id` for the
     // rows that come back.
-    expect(estimate.bytes).toBe(33 * 1024 * 1024)
+    expect(estimate.bytes).toBe(33 * 1024 * 1024 + 10 * FOOTER_FETCH_BYTES)
   })
 })
 
@@ -312,5 +317,31 @@ describe('readRowGeometries', () => {
 
     expect(geometries.get('a.parquet\n1')).toEqual({ type: 'Point', coordinates: [1, 0] })
     expect(geometries.get('b.parquet\n5')).toEqual({ type: 'Point', coordinates: [5, 0] })
+  })
+
+  // The caller owns the one transform from the file's CRS to lon/lat. A
+  // reprojection here would be the second one, and a working set half in
+  // metres and half in degrees draws half of itself at the equator.
+  it('returns the column values of a projected file untouched', async () => {
+    const utm = {
+      ...source('utm.parquet'),
+      geometryColumn: 'geom',
+      columnNames: ['name', 'id', 'geom'],
+      crs: 'EPSG:32610',
+      crsDefinition: null,
+    }
+    parquetRead.mockImplementation(async (opts) => {
+      opts.onComplete([{ geom: { type: 'Point', coordinates: [525000, 5040000] } }])
+    })
+
+    const { geometries } = await readRowGeometries({
+      sources: [utm],
+      indexes: [{ file: 'utm.parquet', index: 0 }],
+      geometryColumn: 'geom',
+    })
+
+    expect(geometries.get('utm.parquet\n0')).toEqual({
+      type: 'Point', coordinates: [525000, 5040000],
+    })
   })
 })

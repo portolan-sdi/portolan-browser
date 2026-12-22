@@ -44,9 +44,21 @@ describe('ShowOnMapToggle', () => {
     expect(wrapper.find('.show-on-map-state').text()).toBe('(Loading rows)')
   })
 
-  it('says there is nothing to show when the query matched no row', () => {
+  // A result on the map with no shape in it is the map's own notice to give,
+  // and it gives it with the numbers behind it (see MapView.vectorNoticeText).
+  // Two messages about one empty map is one too many.
+  it('leaves an empty result on the map to the map notice', () => {
     const wrapper = toggle({
       assets: [table, pmtiles], modelValue: true, showingQuery: true, drawnRows: 0,
+    })
+    expect(wrapper.find('.show-on-map-state').text()).toBe('(Showing query)')
+  })
+
+  // Nothing of the read reached the map at all, which is what a failed read
+  // leaves behind. The map posts no notice for that, so the box says it.
+  it('says there is nothing to show when nothing reached the map', () => {
+    const wrapper = toggle({
+      assets: [table, pmtiles], modelValue: true, showingQuery: false, drawnRows: 0,
     })
     expect(wrapper.find('.show-on-map-state').text()).toBe('(Nothing to show)')
   })

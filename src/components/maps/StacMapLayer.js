@@ -20,6 +20,7 @@ import {
   withAssetEmptiness,
 } from '../../utils/renders.js';
 import { orderedRenderLayers } from '../../utils/renderOrder.js';
+import { acceptMultiGeometries } from '../../utils/portolanStyles.js';
 import { isHttpZarrHref, isZarrAsset } from '../../utils/zarrSource.js';
 import { fetchableAssetHref } from '../../utils/fetchableHref.js';
 import { registerGeostationary } from '../../utils/projGeostationary.js';
@@ -585,6 +586,14 @@ export default class StacMapLayer {
     this._icebergOffset = 0;
     this._icebergWhere = '';
     this._icebergSnapshotId = '';
+    // The ORDER BY the preview read the table with, already compiled. The map
+    // and the table are two reads of one engine, so an incomplete set ordered
+    // one way and drawn the other shows different rows in the two places.
+    this._icebergOrderBy = '';
+    // The rows the preview holds now, which says whether the map draws a
+    // query at all. Recorded whether or not the box is set, so the box can
+    // draw the set the preview already has (see setQueryRows).
+    this._icebergResult = null;
     // Rows of the table the map draws. The preview scrolls, and the map grows
     // with it, so this follows the rows the preview holds rather than staying
     // at one page. Capped by MAX_ICEBERG_MAP_ROWS, as every read of the table
@@ -996,6 +1005,7 @@ export default class StacMapLayer {
     const offset = this._icebergOffset;
     const maxRows = this._icebergMaxRows;
     const where = this._icebergWhere;
+    const orderBy = this._icebergOrderBy;
     const snapshotOverride = this._icebergSnapshotId;
     const conditions = this._parquetConditions;
     // `kind` picks the loader. Both resolve to the same result shape, so the
@@ -1010,6 +1020,7 @@ export default class StacMapLayer {
         offset,
         maxRows,
         where,
+        orderBy,
       }))
       : this._loadParquetDeps().then(deps => deps.loadGeoJsonFromParquet(url, {
         signal: controller.signal,
@@ -1314,8 +1325,15 @@ export default class StacMapLayer {
     this._addOverlaySource(sourceId, { type: 'geojson', data: collection });
     this._addDefaultVectorLayers(sourceId, [], { useSourceLayer: false });
     this._drawnQueryCollection = collection;
-    if (collection.features.length === 0) {
-      this._postNotice({ format: 'geoparquet', reason: VECTOR_NOTICE_NO_GEOMETRY_IN_ROWS });
+    // Fewer shapes than rows: the reader ran a query, got rows, and the map
+    // shows less than the table. It has to say so, and with the numbers — a
+    // map that is blank or thin under a full table reads as a broken map.
+    const drawn = collection.features.length;
+    const rows = Number(this._parquetResult.loadedRows ?? drawn);
+    if (drawn < rows || drawn === 0) {
+      this._postNotice({
+        format: 'geoparquet', reason: VECTOR_NOTICE_NO_GEOMETRY_IN_ROWS, drawn, rows,
+      });
     }
     this._fitQueryResult('parquet', collection, this._queryResultKey());
     return true;
@@ -1326,7 +1344,10 @@ export default class StacMapLayer {
   // that may hold anything. It comes last, and the separators come before it,
   // so two views cannot share a key.
   _icebergViewKey() {
-    return `${this._icebergOffset}|${this._icebergMaxRows}|${this._icebergSnapshotId}|${this._icebergWhere}`;
+    return [
+      this._icebergOffset, this._icebergMaxRows, this._icebergSnapshotId,
+      this._icebergOrderBy, this._icebergWhere,
+    ].join('|');
   }
 
   // The format of the query that the map draws in place of its usual order,
@@ -1335,7 +1356,10 @@ export default class StacMapLayer {
   _queryFormat() {
     if (!this._queriesShown()) {return null;}
     if (this._lastQueried === 'iceberg') {
-      return this._icebergWhere || this._icebergSnapshotId ? 'iceberg' : null;
+      // A set the reader asked for is a query whether or not a condition
+      // narrowed it, exactly as a GeoParquet working set is. Keying off the
+      // filter alone meant an unconditioned Iceberg set could never draw.
+      return this._icebergResult || this._icebergWhere || this._icebergSnapshotId ? 'iceberg' : null;
     }
     if (this._lastQueried === 'parquet') {
       // A working set is a query whether or not a condition narrowed it: the
@@ -1350,7 +1374,10 @@ export default class StacMapLayer {
   _queryResultKey() {
     const format = this._queryFormat();
     if (format === 'iceberg') {
-      return `iceberg|${this._icebergTarget ?? ''}|${this._icebergSnapshotId}|${this._icebergWhere}`;
+      return [
+        'iceberg', this._icebergTarget ?? '', this._icebergSnapshotId,
+        this._icebergOrderBy, this._icebergWhere,
+      ].join('|');
     }
     if (format === 'parquet') {
       return `parquet|${this._parquetResult?.generation ?? ''}`;
@@ -1507,27 +1534,33 @@ export default class StacMapLayer {
   //
   // `url` is the metadata URL of the table that the preview shows. When the
   // collection has more than one table, the map draws the same one.
-  setIcebergView({ offset = 0, where = '', snapshotId = '', url = null } = {}) {
+  setIcebergView({ offset = 0, where = '', snapshotId = '', orderBy = '', url = null } = {}) {
     const nextOffset = Math.max(0, Number(offset) || 0);
     const nextWhere = typeof where === 'string' ? where.trim() : '';
     const nextSnapshot = snapshotId ? String(snapshotId) : '';
+    const nextOrderBy = typeof orderBy === 'string' ? orderBy.trim() : '';
     const nextTarget = url || this._icebergTarget;
     const retarget = nextTarget !== this._icebergTarget;
     const rerun = this._takeRerun();
-    // A new filter or snapshot is a query, and the map draws its result. A page
-    // is not a query, so it does not change what the map draws.
+    // A new filter, snapshot or order is a query, and the map draws its
+    // result. A page is not a query, so it does not change what the map draws.
+    // The order counts because it runs before the LIMIT: over a set that is
+    // part of the result, ordering it another way picks other rows.
     // A query run that the map cleared for is a query too, even with the same
     // filter, so a rerun draws this table again after a GeoParquet query.
-    if (this._clearedForQuery || rerun || nextWhere !== this._icebergWhere || nextSnapshot !== this._icebergSnapshotId) {
+    const sameQuery = nextWhere === this._icebergWhere
+      && nextSnapshot === this._icebergSnapshotId
+      && nextOrderBy === this._icebergOrderBy;
+    if (this._clearedForQuery || rerun || !sameQuery || this._icebergResult) {
       this._queried('iceberg');
     }
-    if (!this._clearedForQuery && !rerun && !retarget && nextOffset === this._icebergOffset && nextWhere === this._icebergWhere
-      && nextSnapshot === this._icebergSnapshotId) {
+    if (!this._clearedForQuery && !rerun && !retarget && sameQuery && nextOffset === this._icebergOffset) {
       return Promise.resolve();
     }
     this._icebergOffset = nextOffset;
     this._icebergWhere = nextWhere;
     this._icebergSnapshotId = nextSnapshot;
+    this._icebergOrderBy = nextOrderBy;
     this._icebergTarget = nextTarget;
     // The result of a rerun zooms the map again.
     if (rerun) {this._refitQuery = this._queryFormat() === 'iceberg';}
@@ -1578,12 +1611,20 @@ export default class StacMapLayer {
    */
   setQueryRows(format, payload = {}) {
     if (format === 'iceberg') {
+      // Recorded before the box is consulted. The set the preview holds is a
+      // set whether or not the map is drawing it, so ticking the box later can
+      // draw the set that is already there instead of waiting for a new run.
+      this._icebergResult = payload.loadedRows === undefined ? this._icebergResult : payload;
       if (!this._queriesShown()) {return Promise.resolve();}
       const rows = Math.min(Math.max(0, Number(payload.loadedRows) || 0) || MAX_ICEBERG_MAP_ROWS, MAX_ICEBERG_MAP_ROWS);
       const grew = rows !== this._icebergMaxRows;
       this._icebergMaxRows = rows;
       const view = this.setIcebergView({
-        offset: 0, where: payload.where ?? '', snapshotId: payload.snapshotId ?? '', url: payload.url ?? null,
+        offset: 0,
+        where: payload.where ?? '',
+        snapshotId: payload.snapshotId ?? '',
+        orderBy: payload.orderBy ?? '',
+        url: payload.url ?? null,
       });
       // The same query with more rows is not a new view to setIcebergView —
       // only the row cap moved, and it refreshes the page in place.
@@ -1597,6 +1638,9 @@ export default class StacMapLayer {
       featureCollection: payload.featureCollection,
       url: payload.url ?? null,
       conditions: payload.conditions ?? [],
+      // The rows the preview holds, which may be more than the shapes it could
+      // hand over. See _drawParquetResult.
+      loadedRows: Number(payload.loadedRows ?? 0) || payload.featureCollection.features.length,
     });
   }
 
@@ -3760,6 +3804,13 @@ export default class StacMapLayer {
         layerSpec = { ...layer, source: mappedSource };
         if (isGeojsonSource(mappedSource)) {
           delete layerSpec['source-layer'];
+          // A vector tile has no multi geometries, so a style authored against
+          // the collection's tiles tests for `Polygon` and means multipolygons
+          // too. The same data as GeoJSON reports `MultiPolygon`, and the
+          // layer would then draw nothing at all.
+          if (layerSpec.filter !== undefined) {
+            layerSpec.filter = acceptMultiGeometries(layerSpec.filter);
+          }
         }
       }
 

@@ -1784,7 +1784,9 @@ describe('IcebergViewer', () => {
 
       expect(loadIcebergRows.mock.calls.at(-1)[1]).toMatchObject({ snapshotId: '1', orderBy: '' })
       expect(parquetTable(wrapper).props('sort')).toBe(null)
-      expect(wrapper.find('.iceberg-dropped-note').text()).toContain('no column for 1 condition')
+      // A dropped sort is not a dropped condition, and it names the column.
+      expect(wrapper.find('.iceberg-dropped-note').text())
+        .toContain('This snapshot has no column name, so the table is no longer sorted by it.')
     })
 
     it('keeps a sort on a column the chosen snapshot still has', async () => {
@@ -1828,7 +1830,10 @@ describe('IcebergViewer', () => {
       await pick(wrapper, '1')
 
       expect(loadIcebergRows.mock.calls.at(-1)[1]).toMatchObject({ snapshotId: '1', where: '', orderBy: '' })
-      expect(wrapper.find('.iceberg-dropped-note').text()).toContain('no columns for 2 conditions')
+      // One sentence for the condition, one for the sort.
+      const note = wrapper.find('.iceberg-dropped-note').text()
+      expect(note).toContain('no column for 1 condition')
+      expect(note).toContain('no longer sorted by it')
     })
 
     it('warns that it cannot filter a geometry column that declares an srid CRS', async () => {

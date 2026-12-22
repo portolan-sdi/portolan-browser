@@ -808,11 +808,20 @@ export default {
       };
       if (sortDropped) {this.orderBy = '';}
       const kept = this.appliedList.filter(fits);
-      const dropped = this.appliedList.length - kept.length + (sortDropped ? 1 : 0);
-      if (dropped === 0) {return;}
+      const dropped = this.appliedList.length - kept.length;
+      if (dropped === 0 && !sortDropped) {return;}
       this.appliedList = kept;
       this.where = conditionsToSql(kept);
-      this.droppedNote = this.$t('iceberg.query.dropped', { count: dropped }, dropped);
+      // Two sentences, because a dropped sort is not a dropped filter and the
+      // one wording for both called the order a condition.
+      const notes = [];
+      if (dropped > 0) {
+        notes.push(this.$t('iceberg.query.dropped', { count: dropped }, dropped));
+      }
+      if (sortDropped) {
+        notes.push(this.$t('iceberg.query.droppedSort', { column: sortColumn }));
+      }
+      this.droppedNote = notes.join(' ');
     },
     // The Load button of a snapshot: show the Data tab with the table read at
     // that snapshot.
@@ -910,7 +919,7 @@ export default {
         // table out for a Retry box: the reader was reading those rows when the
         // next page failed.
         this.fetchFailed = true;
-        this.validationError = this.$t('iceberg.loadFailed', { message: err.message });
+        this.validationError = this.$t('iceberg.fetchAllFailed', { message: err.message });
       } finally {
         if (loadId === this.loadId) {
           this.loading = false;

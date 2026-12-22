@@ -3181,7 +3181,7 @@ describe('StacMapLayer', () => {
         expect(calls.opts.map(o => o.offset)).toEqual([0, 1000])
         expect(setData).toHaveBeenCalledTimes(1)
         expect(setData).toHaveBeenCalledWith(pageOf(1000))
-        expect(layer._icebergDrawnView).toBe(`1000|${layer._icebergMaxRows}||`)
+        expect(layer._icebergDrawnView).toBe(`1000|${layer._icebergMaxRows}|||`)
       })
 
       it('starts a later draw on the page the reader chose', async () => {
