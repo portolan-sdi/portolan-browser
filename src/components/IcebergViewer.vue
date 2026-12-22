@@ -9,7 +9,6 @@
         <BIconChevronDown class="chev" :class="{ shut: !open }" aria-hidden="true" />
       </button>
       <span class="iceberg-title">{{ previewTitle }}</span>
-      <span v-if="rowInfo" class="iceberg-meta-info">{{ rowInfo }}</span>
       <select
         v-if="icebergAssets.length > 1"
         :value="selectedAsset?.getKey()"
@@ -37,7 +36,10 @@
                 {{ snapshotLabel(snapshot) }}
               </option>
             </select>
-            <ShowOnMapToggle :modelValue="showOnMap" :showingQuery="showingQuery" :assets="assets" @update:model-value="setShowOnMap" />
+            <ShowOnMapToggle
+              :modelValue="showOnMap" :showingQuery="showingQuery" :drawnRows="drawnRows" :assets="assets"
+              @update:model-value="setShowOnMap"
+            />
             <button
               v-if="showingQuery"
               type="button"
@@ -54,10 +56,16 @@
             <ConditionChips
               v-model="conditions"
               :columns="queryColumns"
-              :disabled="loading"
+              :dirty="queryDirty"
+              :running="loading"
+              :showGeometry="Boolean(geometryColumn)"
+              :canAddGeometry="Boolean(geometryColumn)"
               :canDrawArea="canDrawArea"
               :drawing="drawing"
+              :progress="progress"
               :error="queryError || validationError"
+              @run="runRequested"
+              @use-extent="captureExtent"
               @draw-area="$emit('draw-area', $event)"
             />
           </div>
@@ -66,9 +74,9 @@
             <button class="btn btn-sm btn-outline-primary" @click="loadData">{{ $t('parquet.retry') }}</button>
           </div>
           <template v-else-if="tableData">
-            <!-- The table stays mounted while the next read runs. The map-view
-                 chip re-reads the table on every camera move. An unmount would
-                 lose the scroll position and shut an open column picker. -->
+            <!-- The table stays mounted while the next run reads. An unmount
+                 would lose the scroll position and shut an open column
+                 picker. -->
             <div class="iceberg-table-area">
               <ParquetTable
                 :columns="tableData.columns"
@@ -76,14 +84,13 @@
                 :fields="shownFields"
                 :totalRows="displayRows"
                 :loadedRows="tableData.loadedRows"
+                :complete="setComplete"
                 :geometryColumn="tableData.geometryColumn"
                 :sort="query.sort"
                 :totalExact="matchExact"
-                :rowsStale="rowsStale"
                 :budgetNote="rowCapNote"
                 :counting="counting"
-                :fetching="fetching"
-                :hasMore="hasMore"
+                :canFetchAll="!setComplete && !atRowCap"
                 :queryKey="queryKey"
                 :storageKey="columnStorageKey"
                 :hoveredIndex="hoveredRow"
@@ -91,25 +98,18 @@
                 @select-row="onSelectRow"
                 @hover-row="onHoverRow"
                 @sort="setSort"
-                @fetch-more="fetchMore"
+                @fetch-all="fetchAll"
               />
-              <!-- The spinner covers the rows and does not replace them. It
-                 takes no clicks, so the footer controls under it stay live. -->
-              <div v-if="loading" class="iceberg-loading iceberg-loading-veil" aria-live="polite">
-                <div class="spinner-border spinner-border-sm text-primary" role="status">
-                  <span class="visually-hidden">{{ $t('loading') }}</span>
-                </div>
-                <span class="ms-2">{{ where ? $t('query.running') : $t('iceberg.loadingRows') }}</span>
-              </div>
             </div>
             <QuerySql :sql="sql" />
           </template>
-          <!-- The first read of a table has no rows to overlay yet. -->
+          <!-- The first read of a table has no rows to overlay yet. The chip
+               bar carries the progress of a run. -->
           <div v-else-if="loading" class="iceberg-loading">
             <div class="spinner-border spinner-border-sm text-primary" role="status">
               <span class="visually-hidden">{{ $t('loading') }}</span>
             </div>
-            <span class="ms-2">{{ where ? $t('query.running') : $t('iceberg.loadingRows') }}</span>
+            <span class="ms-2">{{ $t('parquet.loadingData') }}</span>
           </div>
         </b-tab>
         <b-tab :id="TAB_SNAPSHOTS" :title="$t('iceberg.tabs.snapshots')">
@@ -191,9 +191,9 @@ import { BCollapse, BBadge, BTabs, BTab } from 'bootstrap-vue-next';
 import BIconChevronDown from '~icons/bi/chevron-down';
 import { countIcebergRows, loadIcebergRows, loadIcebergSnapshots } from '../utils/iceberg';
 import { icebergField, icebergMetadataUrl, isLoadableIcebergAsset } from '../utils/icebergShared';
-import { isParquetAsset, MAX_ROWS } from '../utils/parquetShared';
+import { isParquetAsset, MAX_QUERY_ROWS, QUERY_TARGET_ROWS } from '../utils/parquetShared';
 import {
-  completeConditions, conditionsToSql, createExtentCondition, createQueryState, filterableColumns,
+  attributeColumns, completeConditions, conditionsToSql, createQueryState,
   orderByToSql, queryToSql, sridGeometryColumns, validateConditions,
 } from '../utils/queryBuilder';
 import QueryChipsMixin from './QueryChipsMixin';
@@ -287,9 +287,8 @@ export default {
       // The map holds no data, because a query started and has not answered yet.
       mapCleared: false,
       tableData: null,
-      // A page is being appended to the rows on screen. Unlike `loading`, this
-      // leaves the table where it is: the reader is reading it.
-      fetching: false,
+      // How far the run in flight has got, for the loader in the chip bar.
+      progress: null,
       // Rows the last page returned. A short page is the end of the table when
       // the snapshot summary gives no total to compare against.
       lastPage: 0,
@@ -300,9 +299,9 @@ export default {
       // The SQL condition the table and the map are filtered by. `where` is what
       // the last run applied.
       where: '',
-      // The query the chips build: its conditions, its order and its row cap.
-      // `where` and `orderBy` are what the last read compiled it to.
-      query: createQueryState(),
+      // The query the chips draft. Nothing reads the table until Run.
+      // `where` and `orderBy` are what the last run compiled it to.
+      query: createQueryState({ limit: QUERY_TARGET_ROWS }),
       orderBy: '',
       // Rows the current filter matches over the whole table, and whether that
       // number is exact. The count runs beside the page rather than before it.
@@ -323,10 +322,6 @@ export default {
       // The columns of the table and their types, for the query builder. They outlive
       // a failed query, which leaves no rows to read them from.
       columnInfo: [],
-      // The first read of this table has had its chance to name a geometry
-      // column the collection does not declare. Once is enough: a reader who
-      // then clears every chip must not get the map view back.
-      triedReadExtent: false,
       // The reader set the "Show on map" box from this preview's own toolbar,
       // and the flip that follows has not landed yet. The page shares one box
       // between both previews, so this is how this one tells its own doing
@@ -376,7 +371,7 @@ export default {
     // snapshots and the STAC metadata lists one schema only. Until the
     // snapshots load, the columns of the rows already read stand in.
     queryColumns() {
-      return filterableColumns(this.shownFields);
+      return attributeColumns(this.shownFields);
     },
     // The fields of the snapshot the reader picked, because a table can change
     // its columns between snapshots and the STAC metadata lists one schema
@@ -401,9 +396,8 @@ export default {
         recommend: first.recommend,
       }, columns.length);
     },
-    // The chips edit the conditions of the query state, and every change
-    // re-reads the table. There is no Run button, so this setter is the whole
-    // of what applying a filter means.
+    // The chips draft the query. Editing one changes this and nothing else:
+    // the table holds the rows of the last run until the reader presses Run.
     conditions: {
       get() {
         return this.query.conditions;
@@ -412,7 +406,7 @@ export default {
         this.applyConditions(conditions);
       }
     },
-    // The column a drawn area and the map view filter. See QueryChipsMixin.
+    // The column an area filters. See QueryChipsMixin.
     geometryColumnForQuery() {
       return this.geometryColumn;
     },
@@ -434,31 +428,17 @@ export default {
     canDrawArea() {
       return Boolean(this.mapApi && this.geometryColumn);
     },
-    // The rows on screen answer the read before this one. Every read of a
-    // table replaces all of its rows, so while one runs the rows below are the
-    // last read's. See ParquetTable.countText.
-    rowsStale() {
-      return Boolean(this.loading && this.tableData);
-    },
-    // Whether a map-view chip is still owed to this table. A geometry column
-    // is known, there is a map to read a view from, and the reader has no
-    // chips of their own.
-    //
-    // Two tables arrive here. One declares no geometry column, so the default
-    // query could not name one and the first read did. The other declares one,
-    // but the map was still building itself when the default query asked it
-    // where it was looking. Both are owed the chip they could not have.
-    canAdoptExtent() {
-      return !this.triedReadExtent
-        && Boolean(this.mapApi)
-        && Boolean(this.geometryColumn)
-        && Boolean(this.tableData)
-        && this.query.conditions.length === 0;
+    // How many rows the map draws for this preview now, so the "Show on map"
+    // note does not claim tiles while the layer shows nothing. -1 means the
+    // rows are on their way.
+    drawnRows() {
+      if (!this.showOnMap) {return null;}
+      if (this.loading || !this.tableData) {return -1;}
+      return this.tableData.loadedRows;
     },
     // The geometry column the collection names. This is the only statement of
     // one the preview has before its first read, because the snapshot schemas
-    // load beside the rows rather than before them. See `adoptReadExtent` for
-    // the collection that names none.
+    // load beside the rows rather than before them.
     declaredGeometryColumn() {
       return this.selectedAsset ? icebergField(this.selectedAsset, 'table:primary_geometry') : null;
     },
@@ -502,55 +482,30 @@ export default {
     },
     // Rows of this result are still unread. A page that filled its ask is the
     // sign of that, unless the snapshot summary gives the table size and the
-    // rows loaded have reached it. That test keeps the scroll from asking for a
-    // page past the end.
+    // rows loaded have reached it.
     moreRowsRemain() {
       const data = this.tableData;
       if (!data || this.lastPage < this.lastAsk) {return false;}
       return !data.totalKnown || data.loadedRows < data.totalRows;
     },
-    // The preview holds every row the `maxTableRows` cap allows, and the result
-    // holds more. The scroll stops here, however many rows the filter matches.
-    atRowCap() {
-      return this.moreRowsRemain && (this.tableData?.loadedRows ?? 0) >= MAX_ROWS;
+    // The working set is the whole result: the run read every matching row.
+    setComplete() {
+      return Boolean(this.tableData) && !this.moreRowsRemain;
     },
-    // Says what the cap stopped, where the footer counts the rows. Without it
-    // the rows on screen read as the whole result.
+    // The set holds every row the hard ceiling allows, and the result holds
+    // more. "Fetch all" stops here, however many rows the filter matches.
+    atRowCap() {
+      return this.moreRowsRemain && (this.tableData?.loadedRows ?? 0) >= MAX_QUERY_ROWS;
+    },
+    // Says what the ceiling stopped, where the footer counts the rows.
     rowCapNote() {
       if (!this.atRowCap) {return null;}
-      return this.$t('iceberg.rowCap', { count: MAX_ROWS.toLocaleString(this.$i18n.locale) });
-    },
-    // Another page follows: rows remain and the cap allows them.
-    hasMore() {
-      return this.moreRowsRemain && !this.atRowCap;
+      return this.$t('iceberg.rowCap', { count: MAX_QUERY_ROWS.toLocaleString(this.$i18n.locale) });
     },
     // A sort is in effect over the whole table. The map reads the same table
     // without one, so the two views hold the rows in different orders.
     sorted() {
       return Boolean(this.orderBy);
-    },
-    // The rows loaded, against the table size when the summary gives it.
-    rowInfo() {
-      if (!this.tableData) {return null;}
-      const { loadedRows, totalRows, totalKnown } = this.tableData;
-      const format = n => n.toLocaleString(this.$i18n.locale);
-      const count = n => this.$t('parquet.rowCount', { count: format(n) }, n);
-      if (loadedRows === 0) {return count(totalRows);}
-      // Without a total from the snapshot summary, the rows loaded are all the
-      // preview can say about the table's size.
-      if (!totalKnown) {
-        return this.moreRowsRemain
-          ? this.$t('iceberg.rowRange', { from: format(1), to: format(loadedRows) })
-          : count(loadedRows);
-      }
-      // The whole table is loaded, so the range says nothing the count does not.
-      // A read that stopped short of the total keeps the range, whether it
-      // stopped because the reader has not scrolled further or because a filter
-      // matched fewer rows than the summary counts.
-      if (loadedRows >= totalRows) {return count(totalRows);}
-      return this.$t('parquet.pageRows', {
-        from: format(1), to: format(loadedRows), total: format(totalRows),
-      }, totalRows);
     },
     // Names the result set the table shows. A change means the rows that follow
     // replace the ones on screen rather than extend them.
@@ -575,22 +530,20 @@ export default {
           this.orderBy = '';
           this.matchCount = null;
           this.matchExact = false;
-          this.triedReadExtent = false;
+          this.appliedKey = null;
+          this.askedShowOnMap = false;
           this.countAbort?.abort();
           this.counting = false;
           this.validationError = null;
           this.snapshotId = '';
           this.droppedNote = null;
           this.columnInfo = [];
-          // The preview answers before the reader asks: the default query is
-          // the map view, when the page has a map and the collection names a
-          // geometry column to compare against. `appliedList` records it, so a
-          // snapshot that lacks that geometry column drops the chip and says
-          // so, rather than leave the read carrying a condition the bar no
-          // longer shows.
-          this.query = { ...createQueryState(), conditions: this.defaultConditions() };
-          this.where = conditionsToSql(this.query.conditions);
-          this.appliedList = completeConditions(this.query.conditions);
+          // The default run of a freshly opened table: no conditions, so the
+          // reader sees the table's own first rows and gets a sense of it
+          // before they ask it anything. Every run after it is theirs.
+          this.query = createQueryState({ limit: QUERY_TARGET_ROWS });
+          this.where = '';
+          this.appliedList = [];
           this.loadData();
           this.loadSnapshots();
         }
@@ -642,15 +595,13 @@ export default {
       const abort = new AbortController();
       this.loadAbort = abort;
       this.loading = true;
-      this.fetching = false;
+      this.progress = this.$t('parquet.loadingData');
       this.error = null;
       // A failed scroll put its message in the chip bar. This read replaces the
       // rows it failed to extend, so the message goes with them.
       this.validationError = null;
-      // The rows of the last read stay on screen under the spinner. The
-      // map-view chip re-reads the table on every camera move, and a reader
-      // who loses their place on every pan cannot read a table at all. The
-      // footer stops counting them against this read. See `rowsStale`.
+      // The rows of the run before stay on screen while this one reads: a
+      // draft is not a reason to take away an answer.
       this.lastPage = 0;
       // The filter and snapshot this load runs. A later run may change them before it ends.
       const where = this.where;
@@ -674,10 +625,7 @@ export default {
         this.lastPage = data.loadedRows;
         this.lastAsk = this.query.limit;
         this.columnInfo = data.fields;
-        // The read named a geometry column the collection does not declare, so
-        // the map view can filter this table after all. The read it starts is
-        // the one the reader sees.
-        if (this.adoptReadExtent()) {return;}
+        this.markApplied(this.query.conditions);
         // The map draws the geometries of the rows the table now shows.
         this.mapCleared = false;
         // `url` names the table, so the map draws the one the preview shows.
@@ -700,52 +648,13 @@ export default {
       } finally {
         if (loadId === this.loadId && !abort.signal.aborted) {
           this.loading = false;
+          this.progress = null;
         }
       }
     },
-    // The default query of a freshly opened preview: the map view, when the
-    // page has a map that knows where it is looking and the collection names a
-    // geometry column. Without either there is no extent chip and the default
-    // query reads the first page unconditioned.
-    defaultConditions() {
-      const column = this.declaredGeometryColumn;
-      const bbox = column ? this.mapApi?.getBounds?.() : null;
-      return bbox ? [createExtentCondition(column, bbox)] : [];
-    },
-
-    // Most collections declare no geometry column, so the preview opens with no
-    // map-view chip and the reader cannot filter by the view at all. The first
-    // read names the column it drew the boxes from, which is that statement
-    // arriving late. Put it in the chip bar and read again, as a declared
-    // column does before the first read. Returns whether a read started.
-    adoptReadExtent() {
-      if (!this.canAdoptExtent) {return false;}
-      // The map may still be building itself, and then it knows no view to
-      // take. The latch stays open for the page to try again with the first
-      // view the map settles on. See `canAdoptExtent` and `adoptExtent`.
-      const bbox = this.mapApi?.getBounds?.();
-      return bbox ? this.adoptExtent(bbox) : false;
-    },
-
-    // Put this view in a map-view chip of its own and read the table again.
-    //
-    // Once per table: the latch closes here and not before, so a read that
-    // lands before the map has a view leaves the chance open. An empty chip
-    // bar after that is the reader clearing it, and their bar is theirs.
-    adoptExtent(bbox) {
-      if (!this.canAdoptExtent || !bbox) {return false;}
-      this.triedReadExtent = true;
-      // Not through `applyConditions`: this is the preview's own doing, so it
-      // must not switch "Show on map" on for the reader.
-      this.query = { ...this.query, conditions: [createExtentCondition(this.geometryColumn, bbox)] };
-      this.where = conditionsToSql(this.query.conditions);
-      this.appliedList = completeConditions(this.query.conditions);
-      this.loadData();
-      return true;
-    },
 
     // Read the table again with the query as it now stands, at the snapshot the
-    // table shows. The map shows the same rows. A read always starts at the
+    // table shows. The map shows the same rows. A run always starts at the
     // first page: a filter or an order makes a page number mean something else.
     runQuery() {
       const problem = validateConditions(this.query.conditions);
@@ -762,9 +671,15 @@ export default {
       this.loadData();
     },
 
-    // A header click puts a new order in the query state. Unlike the GeoParquet
-    // preview, the order goes into the SQL, so it covers the whole table and
-    // the pages stay in one order.
+    /**
+     * A header click puts a new order in the query state and runs the query.
+     *
+     * The order goes into the SQL, unlike the GeoParquet preview's, which
+     * orders the set it holds. A working set of an Iceberg table can be a part
+     * of the result, and an ORDER BY over the part is not the order of the
+     * table: the engine orders the whole table and hands back the first rows of
+     * it, which is the honest answer and worth one more read.
+     */
     setSort(sort) {
       this.query = { ...this.query, sort };
       this.runQuery();
@@ -866,68 +781,88 @@ export default {
       const suffix = notes.length > 0 ? ` (${notes.join(', ')})` : '';
       return `${this.formatCommitted(snapshot.timestamp)} · ${snapshot.id}${suffix}`;
     },
-    // The table has scrolled to the end of the rows it holds, so the next page
-    // is appended to them. A page is one query with an OFFSET, and the ORDER BY
-    // is in the SQL, so the pages of one read stay in one order and a page
-    // needs none of the pages before it.
-    //
-    // `loadId` is the generation: a read of another snapshot, filter or table
-    // bumps it, and the page in flight for the old one then lands nowhere.
-    async fetchMore() {
-      if (this.loading || this.fetching || !this.hasMore || !this.selectedAsset) {return;}
+    /**
+     * "Fetch all": read every remaining matching row into the working set.
+     *
+     * One page at a time, by OFFSET, up to MAX_QUERY_ROWS. The ORDER BY is in
+     * the SQL, so the pages of one run stay in one order and a page needs none
+     * of the pages before it. The rows land as each page arrives, so a long
+     * fetch is something the reader can watch rather than wait out.
+     *
+     * `loadId` is the generation: a run of another snapshot, filter or table
+     * bumps it, and the page in flight for the old one then lands nowhere.
+     */
+    async fetchAll() {
+      if (this.loading || !this.selectedAsset) {return;}
       const loadId = this.loadId;
-      const data = this.tableData;
-      const offset = data.loadedRows;
+      this.loading = true;
       const where = this.where;
       const snapshotId = this.snapshotId;
-      this.fetching = true;
-      // The signal this page carries. A read that replaces this result swaps
-      // the controller, so the catch must test the one the page was given.
+      // The signal this fetch carries. A run that replaces this result swaps
+      // the controller, so the catch must test the one the fetch was given.
       const signal = this.loadAbort?.signal;
-      // The cap is on the rows the preview holds, so the last page reads only
-      // the room that is left under it.
-      const ask = Math.min(this.query.limit, MAX_ROWS - offset);
       try {
         const url = icebergMetadataUrl(this.selectedAsset);
-        const page = await loadIcebergRows(url, {
-          signal,
-          geometryColumn: this.geometryColumn,
-          snapshotId: snapshotId || icebergField(this.selectedAsset, 'iceberg:current_snapshot_id'),
-          offset,
-          maxRows: ask,
-          where,
-          orderBy: this.orderBy,
-        });
-        if (loadId !== this.loadId) {return;}
-        this.lastPage = page.loadedRows;
-        this.lastAsk = ask;
-        this.tableData = {
-          ...data,
-          rows: [...data.rows, ...page.rows],
-          bboxes: [...(data.bboxes ?? []), ...(page.bboxes ?? [])],
-          loadedRows: data.loadedRows + page.loadedRows,
-          // The summary's total stands; without one, the rows seen are all the
-          // table can say about its size.
-          totalRows: data.totalKnown ? data.totalRows : data.loadedRows + page.loadedRows,
-        };
-        this.emitRowsChange(url, where, snapshotId);
+        while (loadId === this.loadId && this.moreRowsRemain && !this.atRowCap) {
+          const data = this.tableData;
+          const offset = data.loadedRows;
+          // The ceiling is on the rows the set holds, so the last page reads
+          // only the room that is left under it.
+          const ask = Math.min(this.query.limit, MAX_QUERY_ROWS - offset);
+          this.progress = this.progressText(offset);
+          // eslint-disable-next-line no-await-in-loop -- one page at a time, and each page is the unit of work
+          const page = await loadIcebergRows(url, {
+            signal,
+            geometryColumn: this.geometryColumn,
+            snapshotId: snapshotId || icebergField(this.selectedAsset, 'iceberg:current_snapshot_id'),
+            offset,
+            maxRows: ask,
+            where,
+            orderBy: this.orderBy,
+          });
+          if (loadId !== this.loadId) {return;}
+          this.lastPage = page.loadedRows;
+          this.lastAsk = ask;
+          this.tableData = {
+            ...data,
+            rows: [...data.rows, ...page.rows],
+            bboxes: [...(data.bboxes ?? []), ...(page.bboxes ?? [])],
+            loadedRows: data.loadedRows + page.loadedRows,
+            // The summary's total stands; without one, the rows seen are all
+            // the table can say about its size.
+            totalRows: data.totalKnown ? data.totalRows : data.loadedRows + page.loadedRows,
+          };
+          this.emitRowsChange(url, where, snapshotId);
+        }
       } catch (err) {
         if (loadId !== this.loadId || isAbort(err, signal)) {return;}
         console.warn('IcebergViewer: failed to read more rows', err);
-        // The rows on screen stand; the scroll stops, because the next offset
+        // The rows on screen stand; the fetch stops, because the next offset
         // is no longer something to trust. The message goes to the chip bar
         // rather than to `error`, which swaps the table out for a Retry box:
         // the reader was reading those rows when the next page failed.
         this.lastPage = 0;
         this.validationError = this.$t('iceberg.loadFailed', { message: err.message });
       } finally {
-        if (loadId === this.loadId) {this.fetching = false;}
+        if (loadId === this.loadId) {
+          this.loading = false;
+          this.progress = null;
+        }
       }
     },
 
-    // The loaded result set has changed: a first page landed, or a scroll
-    // appended one. The map draws these rows when the reader asks it to, so it
-    // needs to hear about every change to them and not only about a new query.
+    // How far a fetch has got.
+    progressText(rows) {
+      const count = Number(rows || 0);
+      return [
+        this.$t('parquet.loadingData'),
+        this.$t('parquet.rowCount', { count: count.toLocaleString(this.$i18n.locale) }, count),
+      ].join(' \u00b7 ');
+    },
+
+    // The working set has changed: a run landed, or "Fetch all" added a page
+    // to it. The map draws these rows when the reader asks it to, so it needs
+    // to hear about every change to them and not only about a new query.
     emitRowsChange(url, where, snapshotId) {
       const data = this.tableData;
       if (!data) {return;}
@@ -941,10 +876,7 @@ export default {
         loadedRows: data.loadedRows,
         totalRows: this.displayRows,
         totalExact: this.matchExact,
-        done: !this.hasMore,
-        // The map moved and these are the rows for where it is now, so drawing
-        // them must not move it again.
-        viewOnly: this.viewOnlyChange,
+        done: this.setComplete,
         geometryColumn: data.geometryColumn,
         crs: data.crs,
         crsDefinition: data.crsDefinition ?? null,

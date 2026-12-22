@@ -20,15 +20,15 @@
       "generic": "Download",
       "withSource": "Download from {source}"
     },
+    "formatHelp": "Learn about format conversion",
     "inItems": "Asset in Items | Assets in Items",
     "role": {
       "data": "Data",
       "metadata": "Metadata"
     },
-    "showOnMap": "Show on map",
-    "showThumbnail": "Show thumbnail",
     "shown": "shown",
-    "formatHelp": "Learn about format conversion"
+    "showOnMap": "Show on map",
+    "showThumbnail": "Show thumbnail"
   },
   "authentication": {
     "button": {
@@ -144,9 +144,9 @@
     "unauthorized": "The request lacks credentials, e.g. an API token. Please provide your credentials and try again."
   },
   "exampleCode": {
-    "title": "Example Code",
+    "installDependencies": "Install dependencies:",
     "storeAs": "Store code as:",
-    "installDependencies": "Install dependencies:"
+    "title": "Example Code"
   },
   "externalInfo": "This {type} is provided by an external data source.",
   "externalRecovery": {
@@ -169,8 +169,8 @@
     },
     "import": "Import",
     "importDescription": "Import favorites from a file that was exported before.",
-    "importInvalid": "The selected file does not contain favorites.",
     "imported": "{count} new favorites were imported.",
+    "importInvalid": "The selected file does not contain favorites.",
     "label": "Favorite",
     "localOnly": "Favorites are stored only locally in this web browser. They are not synchronized across devices or browsers.",
     "remove": "Remove from favorites",
@@ -277,24 +277,24 @@
     "filter": "Filters",
     "filterChangesNotApplied": "The filters were changed, but the changes have not been applied yet.",
     "hideFilter": "Hide Filters",
-    "noTime": "No time given",
     "noneAvailableForCollection": "No items available for this collection.",
+    "noTime": "No time given",
     "showFilter": "Show Filters"
   },
   "loading": "Loading...",
   "manage": {
     "addCollection": "Add Collection",
     "addItem": "Add Item",
-    "confirmDeleteTitle": "Confirm Deletion",
     "confirmDeleteMessage": "Are you sure you want to delete this STAC resource?",
+    "confirmDeleteTitle": "Confirm Deletion",
     "create": "Create",
     "delete": "Delete",
     "discardDraft": "Discard restored changes",
     "draftRestored": "Unsaved changes from a previous session were restored.",
     "edit": "Edit",
     "leavePage": "Leave page",
-    "save": "Save",
     "noUndo": "This action cannot be undone.",
+    "save": "Save",
     "unsavedChangesLeave": "You have unsaved changes. Do you really want to leave this page?",
     "unsavedChangesTitle": "Unsaved Changes",
     "validate": "Validate"
@@ -353,6 +353,8 @@
     "location": {
       "description": "Go to your location"
     },
+    "nobasemap": "No basemaps available.",
+    "nodata": "No spatial information available in the metadata.",
     "noTiles": {
       "geoparquet": "Showing {count} features from the GeoParquet file. Add a PMTiles asset for better visualization.",
       "iceberg": "Showing the first {count} rows of the Iceberg table. Add a PMTiles asset for better visualization.",
@@ -361,8 +363,6 @@
       "imageryIceberg": "Showing the first {count} scene footprints of the Iceberg table. Open a scene to see its imagery. The map draws the whole collection where the tile server serves a mosaic of it.",
       "imageryIcebergPage": "Showing scene footprints {from}–{to} of the Iceberg table. Open a scene to see its imagery. The map draws the whole collection where the tile server serves a mosaic of it."
     },
-    "nobasemap": "No basemaps available.",
-    "nodata": "No spatial information available in the metadata.",
     "raster": {
       "zoomIn": "Zoom in to level {zoom} to see these tiles. The tile server renders this layer from that level up."
     },
@@ -371,11 +371,12 @@
       "select": "Select map style"
     },
     "terrain": {
-      "enable": "Show the terrain in 3D",
-      "disable": "Show the map in 2D"
+      "disable": "Show the map in 2D",
+      "enable": "Show the terrain in 3D"
     },
     "vectorFallback": {
       "loadError": "Could not load the GeoParquet data for display.",
+      "noGeometryInRows": "The query found rows, and none of them has a shape to draw.",
       "reprojectionFailed": "None of the features could be placed on the map. The file declares {crs}, but its coordinates fall outside that system — the declared CRS may not match the data.",
       "tileServer": "The tile server does not serve this layer, and direct file access is switched off, so it is not on the map.",
       "tooBig": "GeoParquet file is too large to load on the map ({size} MB, limit {maxSize} MB).",
@@ -415,10 +416,17 @@
     "deselectLabel": "Press enter to remove",
     "keywordsPlaceholder": "Select keywords",
     "placeholder": "Select option",
-    "selectLabel": "Press enter to select",
-    "selectedLabel": "Selected"
+    "selectedLabel": "Selected",
+    "selectLabel": "Press enter to select"
   },
   "open": "Open",
+  "pager": {
+    "label": "Pages",
+    "next": "Next page",
+    "page": "Page {page}",
+    "previous": "Previous page",
+    "range": "{from}–{to} of {total}"
+  },
   "pagination": {
     "first": "« First",
     "last": "Last »",
@@ -501,24 +509,23 @@
     "columnsSearch": "Search columns",
     "columnsShowAll": "Show all",
     "dataPreview": "Table",
-    "fetchingMore": "Fetching more rows...",
     "footerTooLarge": "Unable to preview: the file's metadata alone is {size}, more than this browser reads for a preview.",
+    "fromPartitions": "from {scanned} of {count} partition | from {scanned} of {count} partitions",
     "globUnresolved": "Unable to preview: the href is a pattern over many files, and the collection's item metadata does not name a file for it.",
     "hideTable": "Hide the table",
+    "listingPartitions": "Listing the partitions...",
     "loadFailed": "Failed to load parquet data: {message}",
+    "loadingData": "Loading data...",
     "loadingMetadata": "Loading metadata...",
-    "loadingRows": "Loading row ({count})... | Loading rows ({count})...",
     "networkError": "Unable to preview: cross-origin access not allowed or network error.",
-    "pageRows": "Row {from}–{to} of {total} | Rows {from}–{to} of {total}",
     "parquetDataPreview": "Parquet table",
     "partitionedData": "Partitioned data | Partitioned data ({count} file) | Partitioned data ({count} files)",
-    "partitionPreview": "Preview of the only partition: {name}. | Preview of the first of {count} partitions: {name}.",
-    "queryTooLarge": "This query reads too much of the file: {size} of the columns it filters on, over the {max} limit. Query a smaller file, or filter on a narrower column.",
     "rangeIgnored": "Unable to preview: the server sent the whole file instead of the part the preview asked for, so the preview stopped rather than download it.",
     "retry": "Retry",
     "rowCount": "{count} row | {count} rows",
     "rowsRegion": "Table rows",
     "showTable": "Show the table",
+    "stoppedAtBudget": "The read stopped at {size}, which is as much of the files as this browser reads at once.",
     "zoomToFeature": "Zoom to feature"
   },
   "poweredBy": "Powered by {link}",
@@ -554,6 +561,90 @@
     },
     "title": "Provider | Providers"
   },
+  "query": {
+    "chips": {
+      "addFilter": "Add filter",
+      "addGeometry": "Add geometry",
+      "cancelDraw": "Stop drawing",
+      "clearAll": "Clear all",
+      "currentExtent": "Current extent",
+      "currentExtentChip": "The area taken from the map. The map may have moved since; these rows answer for this area.",
+      "currentExtentHelp": "The area the map shows now",
+      "disable": "Stop using the filter {label}",
+      "done": "Done",
+      "drawArea": "Draw an area",
+      "drawAreaHelp": "Drag a rectangle on the map",
+      "drawnArea": "Drawn area",
+      "drawnAreaHelp": "Draw this area again on the map.",
+      "edit": "Edit the filter {label}",
+      "enable": "Use the filter {label}",
+      "geometryCrsUnknown": "The geometry is in {crs}. Filter by area is unavailable.",
+      "noFields": "No field matches \"{text}\".",
+      "remove": "Remove the filter {label}",
+      "searchFields": "Search fields"
+    },
+    "datePlaceholder": "2024-01-31",
+    "draw": {
+      "hint": "Drag a rectangle on the map. Press Escape to stop."
+    },
+    "errors": {
+      "invalidArea": "Condition {row} needs an area of at least three points.",
+      "invalidBbox": "Condition {row} needs a box as four numbers: west, south, east, north.",
+      "invalidDate": "Condition {row} needs a date, such as 2024-01-31.",
+      "invalidNumber": "Condition {row} needs a number."
+    },
+    "false": "false",
+    "footer": {
+      "all": "Showing all {count} row | Showing all {count} rows",
+      "atLeast": "{count}+",
+      "fetchAll": "Fetch all",
+      "fetchAllHelp": "Read every matching row. A large result takes longer.",
+      "first": "Showing the first {loaded} of {total} rows"
+    },
+    "loadingRows": "(Loading rows)",
+    "noColumns": "This table has no columns that a query can filter.",
+    "nothingToShow": "(Nothing to show)",
+    "numberPlaceholder": "10",
+    "operator": "Operator",
+    "operators": {
+      "contains": "contains",
+      "eq": "is",
+      "geoContains": "contains the box",
+      "gt": "is greater than",
+      "gte": "is at least",
+      "intersects": "intersects the box",
+      "isNull": "is empty",
+      "lt": "is less than",
+      "lte": "is at most",
+      "ne": "is not",
+      "notNull": "is not empty",
+      "starts": "starts with",
+      "within": "is within the box"
+    },
+    "run": {
+      "anyway": "Run anyway",
+      "button": "Run query",
+      "cancel": "Cancel",
+      "edited": "Edited since the last run",
+      "estimate": "This query reads about {size} and can take about {seconds} seconds.",
+      "help": "Read the rows this query asks for."
+    },
+    "showingPmtiles": "(Currently showing PMTiles)",
+    "showingQuery": "(Showing query)",
+    "showingTiles": "(Currently showing tiles)",
+    "showOnMap": "Show on map",
+    "sql": {
+      "copy": "Copy the SQL",
+      "note": "The statement this preview ran. The engine reads the file itself, so another tool may need its own path to it.",
+      "title": "SQL"
+    },
+    "sridColumn": "The browser cannot filter the geometry column {columns}, because it declares {crs}. | The browser cannot filter the geometry columns {columns}, because they declare {crs}.",
+    "textPlaceholder": "text",
+    "true": "true",
+    "value": "Value",
+    "zoomToResults": "Zoom to results",
+    "zoomToResultsHelp": "Move the map to show every row the query found."
+  },
   "read": {
     "less": "Read less",
     "more": "Read more"
@@ -563,8 +654,8 @@
     "add": "Add the scene {scene} to the map",
     "addAll": "Add all {count}",
     "addFailed": "This scene could not be drawn.",
-    "addTop": "Add the top {count}",
     "addingAll": "Adding {done} of {total}",
+    "addTop": "Add the top {count}",
     "any": "Any",
     "anyValue": "Any",
     "button": "Scenes",
@@ -602,19 +693,19 @@
     "addCollections": "Press enter to add a collection",
     "addDate": "Add date",
     "addFilter": "Add filter",
-    "additionalFilters": "Additional filters",
     "addItemIds": "Press enter to add an Item ID",
+    "additionalFilters": "Additional filters",
     "addSearchTerm": "Press enter to add a search term",
+    "arrayContainedBy": "Is subset of",
+    "arrayContainedByDescription": "Array is a subset of the specified values",
+    "arrayContains": "Contains all",
+    "arrayContainsDescription": "Array contains all of the specified values",
+    "arrayEquals": "Exactly matches",
+    "arrayEqualsDescription": "Array exactly matches the specified values (same items, any order)",
     "arrayInput": {
       "addValue": "Press enter to add a value",
       "helpText": "Enter value(s)"
     },
-    "arrayContains": "Contains all",
-    "arrayContainsDescription": "Array contains all of the specified values",
-    "arrayContainedBy": "Is subset of",
-    "arrayContainedByDescription": "Array is a subset of the specified values",
-    "arrayEquals": "Exactly matches",
-    "arrayEqualsDescription": "Array exactly matches the specified values (same items, any order)",
     "arrayOverlaps": "Contains any",
     "arrayOverlapsDescription": "Array contains at least one of the specified values",
     "between": "between",
@@ -643,8 +734,8 @@
     "likeOperatorDescription": "You can use wildcard characters. `_` matches a single character, `%` matches any number of characters. To search for a wildcard character specifically, you need to add a `\\` in front of the character.",
     "logical": {
       "and": "Match all filters (and)",
-      "or": "Match any filters (or)",
-      "not": "Negate filter"
+      "not": "Negate filter",
+      "or": "Match any filters (or)"
     },
     "matches": "matches",
     "metaDescription": "Search through the data offering of {title}.",
@@ -783,85 +874,5 @@
   },
   "widgets": {
     "featured": "Featured"
-  },
-  "query": {
-    "bboxPlaceholder": "west, south, east, north (lon/lat)",
-    "chips": {
-      "addFilter": "Add filter",
-      "cancelDraw": "Stop drawing",
-      "clearAll": "Clear all",
-      "disable": "Stop using the filter {label}",
-      "done": "Done",
-      "drawArea": "Draw an area",
-      "drawnArea": "Drawn area",
-      "drawnAreaHelp": "Draw this area again on the map.",
-      "edit": "Edit the filter {label}",
-      "enable": "Use the filter {label}",
-      "mapView": "Map view",
-      "mapViewHelp": "Limits the query to the rows in the map view.",
-      "mapViewReplaced": "A drawn area filters the query instead of the map view. Remove the area to use the map view again.",
-      "noFields": "No field matches \"{text}\".",
-      "remove": "Remove the filter {label}",
-      "searchFields": "Search fields"
-    },
-    "datePlaceholder": "2024-01-31",
-    "draw": {
-      "hint": "Drag a rectangle on the map. Press Escape to stop."
-    },
-    "errors": {
-      "invalidArea": "Condition {row} needs an area of at least three points.",
-      "invalidBbox": "Condition {row} needs a box as four numbers: west, south, east, north.",
-      "invalidDate": "Condition {row} needs a date, such as 2024-01-31.",
-      "invalidNumber": "Condition {row} needs a number."
-    },
-    "false": "false",
-    "footer": {
-      "atLeast": "{count}+",
-      "showing": "Showing {loaded} of {total} row | Showing {loaded} of {total} rows",
-      "sortedWithinLoaded": "sorted within the loaded rows",
-      "sortedWithinLoadedHelp": "The table holds a part of the result, so this order covers the rows it loaded and not the whole table."
-    },
-    "noColumns": "This table has no columns that a query can filter.",
-    "numberPlaceholder": "10",
-    "operator": "Operator",
-    "operators": {
-      "contains": "contains",
-      "eq": "is",
-      "geoContains": "contains the box",
-      "gt": "is greater than",
-      "gte": "is at least",
-      "intersects": "intersects the box",
-      "isNull": "is empty",
-      "lt": "is less than",
-      "lte": "is at most",
-      "ne": "is not",
-      "notNull": "is not empty",
-      "starts": "starts with",
-      "within": "is within the box"
-    },
-    "running": "Running query...",
-    "searchThisArea": "Search this area",
-    "showOnMap": "Show on map",
-    "showingPmtiles": "(Currently showing PMTiles)",
-    "showingQuery": "(Showing query)",
-    "showingTiles": "(Currently showing tiles)",
-    "sql": {
-      "copy": "Copy the SQL",
-      "note": "The statement this preview ran. The engine reads the file itself, so another tool may need its own path to it.",
-      "title": "SQL"
-    },
-    "sridColumn": "The browser cannot filter the geometry column {columns}, because it declares {crs}. | The browser cannot filter the geometry columns {columns}, because they declare {crs}.",
-    "textPlaceholder": "text",
-    "true": "true",
-    "value": "Value",
-    "zoomToResults": "Zoom to results",
-    "zoomToResultsHelp": "Move the map to show every row the query found."
-  },
-  "pager": {
-    "label": "Pages",
-    "next": "Next page",
-    "page": "Page {page}",
-    "previous": "Previous page",
-    "range": "{from}–{to} of {total}"
   }
 }
