@@ -326,7 +326,7 @@ describe('IcebergViewer', () => {
 
       expect(loadIcebergRows).toHaveBeenCalledTimes(1)
       expect(loadIcebergRows.mock.calls[0][1].where).toBe('')
-      expect(wrapper.emitted('page-change')).toEqual([[{ offset: 0, where: '', snapshotId: '', url: URL }]])
+      expect(wrapper.emitted('page-change')).toEqual([[{ offset: 0, where: '', snapshotId: '', orderBy: '', url: URL }]])
     })
 
     it('takes no chip from the map view', async () => {
@@ -404,7 +404,7 @@ describe('IcebergViewer', () => {
       expect(loadIcebergRows).toHaveBeenCalledTimes(2)
       expect(loadIcebergRows.mock.calls[1][1]).toMatchObject({ where: '"name" = \'a\'', offset: 0 })
       expect(wrapper.vm.queryDirty).toBe(false)
-      expect(wrapper.emitted('page-change').at(-1)).toEqual([{ offset: 0, where: '"name" = \'a\'', snapshotId: '', url: URL }])
+      expect(wrapper.emitted('page-change').at(-1)).toEqual([{ offset: 0, where: '"name" = \'a\'', snapshotId: '', orderBy: '', url: URL }])
     })
 
     it('runs the query when the reader presses Enter in a chip', async () => {
@@ -918,8 +918,34 @@ describe('IcebergViewer', () => {
       expect(wrapper.find('.iceberg-error').exists()).toBe(false)
       expect(wrapper.find('.chip-error').text()).toContain('page failed')
       expect(parquetTable(wrapper).props('rows')).toEqual([[0n, 'a']])
-      // The fetch stops: the next offset is no longer something to trust.
-      expect(parquetTable(wrapper).props('canFetchAll')).toBe(false)
+      // The fetch stops, because the next offset is no longer something to
+      // trust. The set is not the whole result, and the footer says so: the
+      // rest is still out there, and pressing the button again is the retry.
+      expect(parquetTable(wrapper).props('complete')).toBe(false)
+      expect(parquetTable(wrapper).props('canFetchAll')).toBe(true)
+    })
+
+    // A failed page must not pass the set off as the whole result. The rows
+    // that landed stand, the reader is told why the rest did not, and the
+    // footer keeps the offer open.
+    it('retries the rest of the result when the reader asks again', async () => {
+      loadIcebergRows
+        .mockResolvedValueOnce(page(0, { totalRows: 12000 }))
+        .mockRejectedValueOnce(new Error('page failed'))
+        .mockResolvedValueOnce(page(PAGE, { totalRows: 12000, rows: [[100n, 'z']], loadedRows: 10 }))
+      vi.spyOn(console, 'warn').mockImplementation(() => {})
+      const wrapper = viewer()
+      await flushPromises()
+      await fetchAll(wrapper)
+
+      await fetchAll(wrapper)
+
+      // The retry starts at the offset the failed page asked for, so no row of
+      // the set is read twice and none is skipped.
+      expect(loadIcebergRows.mock.calls.map(c => c[1].offset)).toEqual([0, PAGE, PAGE])
+      expect(parquetTable(wrapper).props('rows')).toEqual([[0n, 'a'], [100n, 'z']])
+      expect(parquetTable(wrapper).props('complete')).toBe(true)
+      expect(wrapper.find('.chip-error').exists()).toBe(false)
     })
 
     it('drops the message about a failed page when the next query runs', async () => {
@@ -952,9 +978,11 @@ describe('IcebergViewer', () => {
       expect(parquetTable(wrapper).props('loadedRows')).toBe(PAGE)
     })
 
-    // The map draws the rows the table holds, so it hears about every change to
-    // them: the run, and each page the fetch adds.
-    it('tells the map about the run and about every page the fetch adds', async () => {
+    // The map draws the rows the table holds, so it hears when the set changes:
+    // once for the run, and once for the whole fetch. Never per page — the map
+    // re-reads the table for a new row cap, and a per-page tell would make it
+    // read the table over and over while the fetch ran.
+    it('tells the map about the run and once more when the fetch finishes', async () => {
       loadIcebergRows.mockResolvedValueOnce(page(0, { totalRows: 12000 }))
         .mockResolvedValueOnce(page(PAGE, { totalRows: 12000, rows: [[100n, 'z']], loadedRows: 10 }))
       const wrapper = viewer()
@@ -965,6 +993,7 @@ describe('IcebergViewer', () => {
         url: URL,
         where: '',
         snapshotId: '',
+        orderBy: '',
         columns: ['id', 'name'],
         rows: [[0n, 'a']],
         bboxes: [[0, 0, 0, 1]],
@@ -988,12 +1017,34 @@ describe('IcebergViewer', () => {
       })
     })
 
+    // Each tell moves the map's row cap, which is a whole re-read of the table
+    // for it. Twenty pages would be twenty re-reads, each one blanking what the
+    // one before drew. The map hears when the fetch is done.
+    it('tells the map once for a fetch of many pages', async () => {
+      loadIcebergRows
+        .mockResolvedValueOnce(page(0, { totalRows: 4 * PAGE }))
+        .mockResolvedValueOnce(page(PAGE, { totalRows: 4 * PAGE }))
+        .mockResolvedValueOnce(page(2 * PAGE, { totalRows: 4 * PAGE }))
+        .mockResolvedValueOnce(page(3 * PAGE, { totalRows: 4 * PAGE }))
+      const wrapper = viewer()
+      await flushPromises()
+      const toldBefore = wrapper.emitted('rows-change').length
+
+      await fetchAll(wrapper)
+
+      expect(loadIcebergRows).toHaveBeenCalledTimes(4)
+      expect(wrapper.emitted('rows-change')).toHaveLength(toldBefore + 1)
+      expect(wrapper.emitted('rows-change').at(-1)[0]).toMatchObject({
+        loadedRows: 4 * PAGE, done: true,
+      })
+    })
+
     it('leaves the page the map draws alone when a fetch adds rows', async () => {
       loadIcebergRows.mockResolvedValueOnce(page(0, { totalRows: 12000 }))
         .mockResolvedValueOnce(page(PAGE, { totalRows: 12000, loadedRows: 10 }))
       const wrapper = viewer()
       await flushPromises()
-      expect(wrapper.emitted('page-change')).toEqual([[{ offset: 0, where: '', snapshotId: '', url: URL }]])
+      expect(wrapper.emitted('page-change')).toEqual([[{ offset: 0, where: '', snapshotId: '', orderBy: '', url: URL }]])
 
       await fetchAll(wrapper)
 
@@ -1232,6 +1283,75 @@ describe('IcebergViewer', () => {
       expect(loadIcebergRows.mock.calls.at(-1)[1]).toMatchObject({ orderBy: '"name" ASC', offset: PAGE })
     })
 
+    // The map reads the table itself, and an ORDER BY runs before the LIMIT.
+    // Without the order the map's read picks other rows for the same offset,
+    // so a sorted table and the map would show different rows.
+    it('tells the map the order the set was read in', async () => {
+      loadIcebergRows.mockResolvedValue(firstPage())
+      const wrapper = viewer()
+      await flushPromises()
+
+      parquetTable(wrapper).vm.$emit('sort', { column: 'name', dir: 'desc' })
+      await flushPromises()
+
+      expect(wrapper.emitted('page-change').at(-1)[0]).toMatchObject({ orderBy: '"name" DESC', offset: 0 })
+      expect(wrapper.emitted('rows-change').at(-1)[0]).toMatchObject({ orderBy: '"name" DESC' })
+    })
+
+    // A sort of an incomplete set does change which rows are in it: the engine
+    // orders the whole result and hands back the first page of it. The map has
+    // to read again, so it blanks first, the way any query does.
+    it('re-reads the map when the set is a part of the result', async () => {
+      loadIcebergRows.mockResolvedValue(firstPage())
+      const wrapper = viewer()
+      await flushPromises()
+      expect(parquetTable(wrapper).props('complete')).toBe(false)
+
+      parquetTable(wrapper).vm.$emit('sort', { column: 'name', dir: 'asc' })
+      await flushPromises()
+
+      expect(wrapper.emitted('query-start')).toHaveLength(1)
+      expect(wrapper.emitted('page-change')).toHaveLength(2)
+    })
+
+    // A sort of a complete set reorders rows the map already draws. The
+    // membership cannot change, so blanking the map and reading the table again
+    // for it would cost a read and a flicker to arrive back where it started.
+    it('leaves the map alone when the set is already the whole result', async () => {
+      loadIcebergRows.mockResolvedValue(tableData({ loadedRows: 2, totalRows: 2 }))
+      countIcebergRows.mockResolvedValue({ count: 2, exact: true })
+      const wrapper = viewer()
+      await flushPromises()
+      expect(parquetTable(wrapper).props('complete')).toBe(true)
+      const toldBefore = wrapper.emitted('rows-change').length
+
+      parquetTable(wrapper).vm.$emit('sort', { column: 'name', dir: 'asc' })
+      await flushPromises()
+
+      // The table itself did re-read, in the engine's order.
+      expect(loadIcebergRows.mock.calls.at(-1)[1].orderBy).toBe('"name" ASC')
+      expect(wrapper.emitted('query-start')).toBeUndefined()
+      expect(wrapper.emitted('page-change')).toHaveLength(1)
+      expect(wrapper.emitted('rows-change')).toHaveLength(toldBefore)
+    })
+
+    // "Show on map" is asked for once, when the reader first asks a question
+    // about the data. Reordering an answer they are already reading is not
+    // such a question, so it must not take the collection's tiles away.
+    it('does not ask the page for the map', async () => {
+      loadIcebergRows.mockResolvedValue(firstPage())
+      const wrapper = viewer()
+      await flushPromises()
+
+      parquetTable(wrapper).vm.$emit('sort', { column: 'name', dir: 'asc' })
+      await flushPromises()
+
+      expect(wrapper.emitted('request-show-on-map')).toBeUndefined()
+      // The reader's own first run still asks.
+      await run(wrapper, "name = 'a'")
+      expect(wrapper.emitted('request-show-on-map')).toHaveLength(1)
+    })
+
     it('leaves the chips alone, so a sort does not read as an unanswered draft', async () => {
       loadIcebergRows.mockResolvedValue(firstPage())
       const wrapper = viewer()
@@ -1410,7 +1530,7 @@ describe('IcebergViewer', () => {
       expect(wrapper.vm.activeTab).toBe('iceberg-tab-data')
       expect(wrapper.find('.iceberg-snapshot-select').element.value).toBe('1')
       expect(loadIcebergRows.mock.calls.at(-1)[1]).toMatchObject({ snapshotId: '1', offset: 0 })
-      expect(wrapper.emitted('page-change').at(-1)).toEqual([{ offset: 0, where: '', snapshotId: '1', url: URL }])
+      expect(wrapper.emitted('page-change').at(-1)).toEqual([{ offset: 0, where: '', snapshotId: '1', orderBy: '', url: URL }])
     })
 
     it('reads nothing when the snapshot is the one the table shows', async () => {
@@ -1598,7 +1718,7 @@ describe('IcebergViewer', () => {
 
       expect(loadIcebergRows).toHaveBeenCalledTimes(2)
       expect(loadIcebergRows.mock.calls.at(-1)[1]).toMatchObject({ snapshotId: '1', offset: 0, where: '' })
-      expect(wrapper.emitted('page-change').at(-1)).toEqual([{ offset: 0, where: '', snapshotId: '1', url: URL }])
+      expect(wrapper.emitted('page-change').at(-1)).toEqual([{ offset: 0, where: '', snapshotId: '1', orderBy: '', url: URL }])
     })
 
     it('keeps the filter when the snapshot changes', async () => {
@@ -1611,7 +1731,7 @@ describe('IcebergViewer', () => {
       await pick(wrapper, '2')
 
       expect(loadIcebergRows.mock.calls.at(-1)[1]).toMatchObject({ snapshotId: '2', where: '"name" = \'a\'' })
-      expect(wrapper.emitted('page-change').at(-1)).toEqual([{ offset: 0, where: '"name" = \'a\'', snapshotId: '2', url: URL }])
+      expect(wrapper.emitted('page-change').at(-1)).toEqual([{ offset: 0, where: '"name" = \'a\'', snapshotId: '2', orderBy: '', url: URL }])
     })
 
     it('removes the conditions on a column the chosen snapshot does not have, and says so', async () => {
@@ -1641,6 +1761,74 @@ describe('IcebergViewer', () => {
 
       await run(wrapper, 'id > 2')
       expect(wrapper.find('.iceberg-dropped-note').exists()).toBe(false)
+    })
+
+    // An ORDER BY on a column the snapshot dropped fails the read the same way
+    // a WHERE on one does, so the sort goes with the conditions.
+    it('drops a sort on a column the chosen snapshot does not have, and says so', async () => {
+      loadIcebergRows.mockResolvedValue(firstPage())
+      loadIcebergSnapshots.mockResolvedValue({
+        snapshots: [
+          snap('2', Date.UTC(2026, 9, 8), { current: true, fields: [{ name: 'id', type: 'long' }, { name: 'name', type: 'string' }] }),
+          snap('1', Date.UTC(2026, 9, 7), { fields: [{ name: 'id', type: 'long' }] }),
+        ],
+        currentSnapshotId: '2',
+      })
+      const wrapper = viewer()
+      await flushPromises()
+      parquetTable(wrapper).vm.$emit('sort', { column: 'name', dir: 'desc' })
+      await flushPromises()
+      expect(parquetTable(wrapper).props('sort')).toEqual({ column: 'name', dir: 'desc' })
+
+      await pick(wrapper, '1')
+
+      expect(loadIcebergRows.mock.calls.at(-1)[1]).toMatchObject({ snapshotId: '1', orderBy: '' })
+      expect(parquetTable(wrapper).props('sort')).toBe(null)
+      expect(wrapper.find('.iceberg-dropped-note').text()).toContain('no column for 1 condition')
+    })
+
+    it('keeps a sort on a column the chosen snapshot still has', async () => {
+      loadIcebergRows.mockResolvedValue(firstPage())
+      loadIcebergSnapshots.mockResolvedValue({
+        snapshots: [
+          snap('2', Date.UTC(2026, 9, 8), { current: true, fields: [{ name: 'name', type: 'string' }] }),
+          snap('1', Date.UTC(2026, 9, 7), { fields: [{ name: 'name', type: 'string' }] }),
+        ],
+        currentSnapshotId: '2',
+      })
+      const wrapper = viewer()
+      await flushPromises()
+      parquetTable(wrapper).vm.$emit('sort', { column: 'name', dir: 'desc' })
+      await flushPromises()
+
+      await pick(wrapper, '1')
+
+      expect(loadIcebergRows.mock.calls.at(-1)[1]).toMatchObject({ snapshotId: '1', orderBy: '"name" DESC' })
+      expect(parquetTable(wrapper).props('sort')).toEqual({ column: 'name', dir: 'desc' })
+      expect(wrapper.find('.iceberg-dropped-note').exists()).toBe(false)
+    })
+
+    // Both the condition and the sort name the missing column, so the note
+    // counts two things gone and not one.
+    it('counts a dropped sort beside the dropped conditions', async () => {
+      loadIcebergRows.mockResolvedValue(firstPage())
+      loadIcebergSnapshots.mockResolvedValue({
+        snapshots: [
+          snap('2', Date.UTC(2026, 9, 8), { current: true, fields: [{ name: 'id', type: 'long' }, { name: 'name', type: 'string' }] }),
+          snap('1', Date.UTC(2026, 9, 7), { fields: [{ name: 'id', type: 'long' }] }),
+        ],
+        currentSnapshotId: '2',
+      })
+      const wrapper = viewer()
+      await flushPromises()
+      await run(wrapper, "name = 'a'")
+      parquetTable(wrapper).vm.$emit('sort', { column: 'name', dir: 'asc' })
+      await flushPromises()
+
+      await pick(wrapper, '1')
+
+      expect(loadIcebergRows.mock.calls.at(-1)[1]).toMatchObject({ snapshotId: '1', where: '', orderBy: '' })
+      expect(wrapper.find('.iceberg-dropped-note').text()).toContain('no columns for 2 conditions')
     })
 
     it('warns that it cannot filter a geometry column that declares an srid CRS', async () => {
@@ -1709,7 +1897,7 @@ describe('IcebergViewer', () => {
       await run(wrapper, 'id > 1')
 
       expect(loadIcebergRows.mock.calls.at(-1)[1].snapshotId).toBe('2')
-      expect(wrapper.emitted('page-change').at(-1)).toEqual([{ offset: 0, where: '"id" > 1', snapshotId: '', url: URL }])
+      expect(wrapper.emitted('page-change').at(-1)).toEqual([{ offset: 0, where: '"id" > 1', snapshotId: '', orderBy: '', url: URL }])
     })
 
     it('stores the default snapshot as empty when the reader picks it again', async () => {
@@ -1721,7 +1909,7 @@ describe('IcebergViewer', () => {
 
       await pick(wrapper, '3')
 
-      expect(wrapper.emitted('page-change').at(-1)).toEqual([{ offset: 0, where: '', snapshotId: '', url: URL }])
+      expect(wrapper.emitted('page-change').at(-1)).toEqual([{ offset: 0, where: '', snapshotId: '', orderBy: '', url: URL }])
     })
 
     it('keeps the snapshot on the pages a fetch adds', async () => {
@@ -1765,7 +1953,7 @@ describe('IcebergViewer', () => {
 
       expect(select(wrapper).element.value).toBe('1')
       expect(wrapper.vm.conditions).toEqual([])
-      expect(wrapper.emitted('page-change').at(-1)).toEqual([{ offset: 0, where: '', snapshotId: '1', url: URL }])
+      expect(wrapper.emitted('page-change').at(-1)).toEqual([{ offset: 0, where: '', snapshotId: '1', orderBy: '', url: URL }])
     })
 
     it('starts the next table on its own default snapshot', async () => {
@@ -1978,7 +2166,7 @@ describe('IcebergViewer', () => {
       await flushPromises()
 
       expect(loadIcebergRows.mock.calls.at(-1)[1]).toMatchObject({ snapshotId: '1', where: '', offset: 0 })
-      expect(wrapper.emitted('page-change').at(-1)).toEqual([{ offset: 0, where: '', snapshotId: '1', url: URL }])
+      expect(wrapper.emitted('page-change').at(-1)).toEqual([{ offset: 0, where: '', snapshotId: '1', orderBy: '', url: URL }])
     })
 
     it('leaves the default snapshot to the loader when the reader picks it again', async () => {
@@ -1992,7 +2180,7 @@ describe('IcebergViewer', () => {
       wrapper.vm.selectSnapshot('2')
       await flushPromises()
 
-      expect(wrapper.emitted('page-change').at(-1)).toEqual([{ offset: 0, where: '', snapshotId: '', url: URL }])
+      expect(wrapper.emitted('page-change').at(-1)).toEqual([{ offset: 0, where: '', snapshotId: '', orderBy: '', url: URL }])
     })
 
     it('names the table it reads, so the map draws the same one', async () => {

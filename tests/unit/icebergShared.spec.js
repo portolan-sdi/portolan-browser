@@ -3,8 +3,11 @@ import {
   icebergMetadataUrl,
   isIcebergAsset,
   isLoadableIcebergAsset,
+  MAX_ICEBERG_MAP_ROWS,
+  MAX_ICEBERG_PREVIEW_ROWS,
   splitMetadataUrl,
 } from '../../src/utils/icebergShared.js'
+import { MAX_MAP_FEATURES, MAX_QUERY_ROWS, QUERY_TARGET_ROWS } from '../../src/utils/parquetShared.js'
 import { isMapRenderableAsset } from '../../src/utils/mapAssets.js'
 
 const HREF = 'https://example.com/wh/tbl/metadata/v1.metadata.json'
@@ -114,5 +117,19 @@ describe('splitMetadataUrl', () => {
     expect(splitMetadataUrl('https://x/t/v1.metadata.json')).toBe(null)
     expect(splitMetadataUrl('https://x/t/metadata/v1.metadata.json?sig=1')).toBe(null)
     expect(splitMetadataUrl('https://x/t/metadata/readme.txt')).toBe(null)
+  })
+})
+
+// "Fetch all" grows an Iceberg working set to MAX_QUERY_ROWS. A map ceiling at
+// the working-set target would then draw a fraction of the rows the table
+// lists, while the toolbar claimed it drew the set.
+describe('the Iceberg row ceilings', () => {
+  it('starts a run at the working-set target', () => {
+    expect(MAX_ICEBERG_PREVIEW_ROWS).toBe(QUERY_TARGET_ROWS)
+  })
+
+  it('lets the map draw a whole fetched set, up to what the map can paint', () => {
+    expect(MAX_ICEBERG_MAP_ROWS).toBe(Math.min(MAX_QUERY_ROWS, MAX_MAP_FEATURES))
+    expect(MAX_ICEBERG_MAP_ROWS).toBeGreaterThan(MAX_ICEBERG_PREVIEW_ROWS)
   })
 })

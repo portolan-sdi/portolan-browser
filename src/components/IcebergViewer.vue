@@ -89,7 +89,7 @@
                 :totalExact="matchExact"
                 :budgetNote="rowCapNote"
                 :counting="counting"
-                :canFetchAll="!setComplete && !atRowCap"
+                :canFetchAll="canFetchAll"
                 :queryKey="queryKey"
                 :storageKey="columnStorageKey"
                 :hoveredIndex="hoveredRow"
@@ -295,6 +295,10 @@ export default {
       // is the end of the result. The row cap can shrink an ask below the page
       // size, so the ask and not the page size is what a short page is short of.
       lastAsk: 0,
+      // A "Fetch all" stopped on a failed page. The set is the pages that did
+      // land, and the rest of the result is still out there, so the footer
+      // keeps offering the fetch: pressing it again is the retry.
+      fetchFailed: false,
       // The SQL condition the table and the map are filtered by. `where` is what
       // the last run applied.
       where: '',
@@ -500,13 +504,19 @@ export default {
     atRowCap() {
       return this.moreRowsRemain && (this.tableData?.loadedRows ?? 0) >= MAX_QUERY_ROWS;
     },
+    // The footer offers to read the rest of the result. A failed fetch left
+    // rows unread, so it still offers it: that button is the retry.
+    canFetchAll() {
+      return this.fetchFailed || (!this.setComplete && !this.atRowCap);
+    },
     // Says what the ceiling stopped, where the footer counts the rows.
     rowCapNote() {
       if (!this.atRowCap) {return null;}
       return this.$t('iceberg.rowCap', { count: MAX_QUERY_ROWS.toLocaleString(this.$i18n.locale) });
     },
-    // A sort is in effect over the whole table. The map reads the same table
-    // without one, so the two views hold the rows in different orders.
+    // A sort is in effect over the whole table. The map reads the table in the
+    // same order, so it holds the same rows, but two runs of one ORDER BY need
+    // not break ties the same way: see `featureIdForRow`.
     sorted() {
       return Boolean(this.orderBy);
     },
@@ -530,6 +540,7 @@ export default {
           // columns of the one before, so nothing of the old query carries
           // over.
           this.lastPage = 0;
+          this.fetchFailed = false;
           this.orderBy = '';
           this.matchCount = null;
           this.matchExact = false;
@@ -568,7 +579,7 @@ export default {
       const setHere = this.boxSetHere;
       this.boxSetHere = false;
       if (!value || !setHere || !this.open || !this.tableData || !this.selectedAsset) {return;}
-      this.emitRowsChange(icebergMetadataUrl(this.selectedAsset), this.where, this.snapshotId);
+      this.emitRowsChange(icebergMetadataUrl(this.selectedAsset), this.where, this.snapshotId, this.orderBy);
     }
   },
   created() {
@@ -590,8 +601,18 @@ export default {
       return url ? `'${String(url).replaceAll('\'', '\'\'')}'` : 'data';
     },
 
-    async loadData() {
+    /**
+     * Read one working set: the rows of the query as it now stands.
+     *
+     * `options.tellMap` is false for a run that cannot change which rows the
+     * map holds — a sort over a set that is already the whole result. The map
+     * then hears nothing, and so neither blanks nor re-reads the table for an
+     * answer it is already drawing. Bound to the Retry button as well, which
+     * calls it with a MouseEvent, so the flag reads as "not false".
+     */
+    async loadData(options = {}) {
       if (!this.selectedAsset) {return;}
+      const tellMap = options.tellMap !== false;
 
       const loadId = ++this.loadId;
       this.loadAbort?.abort();
@@ -606,6 +627,8 @@ export default {
       // The rows of the run before stay on screen while this one reads: a
       // draft is not a reason to take away an answer.
       this.lastPage = 0;
+      // This read replaces the set a failed fetch stopped short of filling.
+      this.fetchFailed = false;
       // The filter and snapshot this load runs. A later run may change them before it ends.
       const where = this.where;
       const snapshotId = this.snapshotId;
@@ -631,9 +654,11 @@ export default {
         this.markApplied(this.query.conditions);
         // The map draws the geometries of the rows the table now shows.
         this.mapCleared = false;
-        // `url` names the table, so the map draws the one the preview shows.
-        this.$emit('page-change', { offset: data.offset, where, snapshotId, url });
-        this.emitRowsChange(url, where, snapshotId);
+        if (tellMap) {
+          // `url` names the table, so the map draws the one the preview shows.
+          this.$emit('page-change', { offset: data.offset, where, snapshotId, orderBy, url });
+          this.emitRowsChange(url, where, snapshotId, orderBy);
+        }
       } catch (err) {
         // A superseded or unmounted load is not a failure the reader should see.
         if (loadId !== this.loadId || isAbort(err, abort.signal)) {return;}
@@ -656,10 +681,16 @@ export default {
       }
     },
 
-    // Read the table again with the query as it now stands, at the snapshot the
-    // table shows. The map shows the same rows. A run always starts at the
-    // first page: a filter or an order makes a page number mean something else.
-    runQuery() {
+    /**
+     * Read the table again with the query as it now stands, at the snapshot the
+     * table shows. The map shows the same rows. A run always starts at the
+     * first page: a filter or an order makes a page number mean something else.
+     *
+     * `options.sortOnly` marks a run that only reorders: a header click, not a
+     * question about the data. The reader is looking at an answer and asked for
+     * it the other way up, so nothing prompts them about the map.
+     */
+    runQuery(options = {}) {
       const problem = validateConditions(this.query.conditions);
       if (problem) {
         this.validationError = this.$t(`query.errors.${problem.reason}`, { row: problem.index + 1 });
@@ -667,14 +698,20 @@ export default {
       }
       this.validationError = null;
       this.droppedNote = null;
+      // A sort over a set that is already the whole result cannot change which
+      // rows are in it, so the map keeps drawing the rows it holds: no blank,
+      // and no re-read. An incomplete set is the other case. There the ORDER BY
+      // runs before the LIMIT, so another order hands back other rows, and the
+      // map has to follow or it draws rows the table no longer lists.
+      const reorderOnly = Boolean(options.sortOnly) && this.setComplete;
       // The run reads from here on, so this is where the map is worth asking
-      // for.
-      this.askShowOnMap();
-      this.startMapQuery();
+      // for — for a question about the data, which a sort is not.
+      if (!options.sortOnly) {this.askShowOnMap();}
+      if (!reorderOnly) {this.startMapQuery();}
       this.where = conditionsToSql(this.query.conditions);
       this.orderBy = orderByToSql(this.query.sort);
       this.appliedList = completeConditions(this.query.conditions);
-      this.loadData();
+      this.loadData({ tellMap: !reorderOnly });
     },
 
     /**
@@ -688,7 +725,9 @@ export default {
      */
     setSort(sort) {
       this.query = { ...this.query, sort };
-      this.runQuery();
+      // `sortOnly` says what kind of run this is: the reader reordered an
+      // answer rather than asked a new question. See `runQuery`.
+      this.runQuery({ sortOnly: true });
     },
 
     // Count the rows the filter matches over the whole table, beside the page
@@ -746,19 +785,30 @@ export default {
       this.startMapQuery();
       this.loadData();
     },
-    // A snapshot can lack a column of the filter, because a table can drop or
-    // rename a column. A read with that filter fails, so the conditions on
-    // missing columns go before the read. The rest of the filter stays.
+    // A snapshot can lack a column of the query, because a table can drop or
+    // rename a column. A read that names that column fails, so everything that
+    // names one goes before the read: the conditions on it, and the sort if it
+    // orders by it. The rest of the query stays.
     keepConditionsFor(snapshot) {
       if (!snapshot?.fields) {return;}
       const names = new Set(snapshot.fields.map(field => field.name));
       const fits = condition => !condition.column || names.has(condition.column);
+      // An ORDER BY on a column the snapshot does not have is the same failure
+      // as a WHERE on one, so the sort goes too and the table reads in the
+      // snapshot's own order.
+      const sortColumn = this.query.sort?.column;
+      const sortDropped = Boolean(sortColumn) && !names.has(sortColumn);
       // Set on the state and not through the `conditions` setter: this runs
       // just before a read of the new snapshot, which the setter would make a
       // second read of.
-      this.query = { ...this.query, conditions: this.query.conditions.filter(fits) };
+      this.query = {
+        ...this.query,
+        conditions: this.query.conditions.filter(fits),
+        sort: sortDropped ? null : this.query.sort,
+      };
+      if (sortDropped) {this.orderBy = '';}
       const kept = this.appliedList.filter(fits);
-      const dropped = this.appliedList.length - kept.length;
+      const dropped = this.appliedList.length - kept.length + (sortDropped ? 1 : 0);
       if (dropped === 0) {return;}
       this.appliedList = kept;
       this.where = conditionsToSql(kept);
@@ -795,13 +845,23 @@ export default {
      * of the pages before it. The rows land as each page arrives, so a long
      * fetch is something the reader can watch rather than wait out.
      *
+     * The map hears once, when the fetch stops. Each page is a row cap it
+     * would re-read the whole table for, so telling it per page would read the
+     * table twenty times over and blank it in between. The set the map draws is
+     * the set the fetch finished with.
+     *
      * `loadId` is the generation: a run of another snapshot, filter or table
      * bumps it, and the page in flight for the old one then lands nowhere.
      */
     async fetchAll() {
-      if (this.loading || !this.selectedAsset) {return;}
+      // Nothing left to read is nothing to do, and the map hears nothing: the
+      // set it draws has not moved.
+      if (this.loading || !this.selectedAsset || this.setComplete || this.atRowCap) {return;}
       const loadId = this.loadId;
       this.loading = true;
+      // A retry of a fetch that failed. It stands or falls on its own.
+      this.fetchFailed = false;
+      this.validationError = null;
       const where = this.where;
       const snapshotId = this.snapshotId;
       // The signal this fetch carries. A run that replaces this result swaps
@@ -838,21 +898,28 @@ export default {
             // the table can say about its size.
             totalRows: data.totalKnown ? data.totalRows : data.loadedRows + page.loadedRows,
           };
-          this.emitRowsChange(url, where, snapshotId);
         }
       } catch (err) {
         if (loadId !== this.loadId || isAbort(err, signal)) {return;}
         console.warn('IcebergViewer: failed to read more rows', err);
-        // The rows on screen stand; the fetch stops, because the next offset
-        // is no longer something to trust. The message goes to the chip bar
-        // rather than to `error`, which swaps the table out for a Retry box:
-        // the reader was reading those rows when the next page failed.
-        this.lastPage = 0;
+        // The rows on screen stand, and the set stays what it was: the pages
+        // that landed, with the rest of the result still unread. The fetch
+        // stops, because the next offset is no longer something to trust, but
+        // the footer keeps offering it so the reader can press it again. The
+        // message goes to the chip bar rather than to `error`, which swaps the
+        // table out for a Retry box: the reader was reading those rows when the
+        // next page failed.
+        this.fetchFailed = true;
         this.validationError = this.$t('iceberg.loadFailed', { message: err.message });
       } finally {
         if (loadId === this.loadId) {
           this.loading = false;
           this.progress = null;
+          // One re-read of the map, over the set the fetch leaves behind,
+          // whether it ran out of rows or stopped on a failure.
+          this.emitRowsChange(
+            icebergMetadataUrl(this.selectedAsset), this.where, this.snapshotId, this.orderBy
+          );
         }
       }
     },
@@ -866,16 +933,21 @@ export default {
       ].join(' \u00b7 ');
     },
 
-    // The working set has changed: a run landed, or "Fetch all" added a page
-    // to it. The map draws these rows when the reader asks it to, so it needs
-    // to hear about every change to them and not only about a new query.
-    emitRowsChange(url, where, snapshotId) {
+    // The working set has changed: a run landed, or a "Fetch all" finished.
+    // The map draws these rows when the reader asks it to, so it needs to hear
+    // about every change to the set and not only about a new query. Once per
+    // run, never per page: see `fetchAll`.
+    emitRowsChange(url, where, snapshotId, orderBy = '') {
       const data = this.tableData;
       if (!data) {return;}
       this.$emit('rows-change', {
         url,
         where,
         snapshotId,
+        // The order the set was read in. The map reads the table itself, and
+        // an ORDER BY runs before the LIMIT, so without this the map's own
+        // read would pick other rows whenever the set is a part of the result.
+        orderBy,
         columns: data.columns,
         rows: data.rows,
         bboxes: data.bboxes ?? null,
@@ -939,9 +1011,11 @@ export default {
       this.$emit('highlight-feature', index === null ? null : this.featureIdForRow(index));
     },
     // Which feature of the map a row is, and which row a feature is. See
-    // QueryChipsMixin. The map reads this table itself, in manifest order and
-    // with no ORDER BY, so under a sort the table's third row is not the map's
-    // third feature. There is no honest linkage then, and a wrong row marked on
+    // QueryChipsMixin. The map reads this table itself, with the same filter
+    // and the same ORDER BY, so a feature id is a position in the same ordered
+    // result as a row index. Withheld under a sort all the same: an ORDER BY
+    // does not say how to break ties, and the two reads are two runs of the
+    // engine, so tied rows can come back in either order. A wrong row marked on
     // the map is worse than none.
     featureIdForRow(index) {
       return this.sorted ? null : index;
@@ -1019,6 +1093,10 @@ export default {
 .iceberg-toolbar {
   display: flex;
   align-items: center;
+  // A snapshot label, a drop-down of 64-bit ids, the "Show on map" box and
+  // "Zoom to results" do not fit one line in a narrow drawer. They wrap rather
+  // than squeeze the drop-down down to its arrow.
+  flex-wrap: wrap;
   gap: 0.5rem;
   padding: 0.5rem 0.75rem;
 
@@ -1028,8 +1106,11 @@ export default {
     color: $secondary;
   }
 
+  // Takes the room that is left and gives it up first: the drop-down is the
+  // one control here that reads well at any width, and the only one that can
+  // grow to show a long snapshot id.
   .iceberg-snapshot-select {
-    flex: 0 1 28rem;
+    flex: 1 1 18rem;
     min-width: 0;
     font-family: $font-family-monospace;
   }

@@ -8,22 +8,27 @@
 // the `iceberg:` prefix:
 // https://github.com/portolan-sdi/stac-iceberg-extension
 
-import { hasGlobPattern, QUERY_TARGET_ROWS } from './parquetShared.js';
+import { hasGlobPattern, MAX_MAP_FEATURES, MAX_QUERY_ROWS, QUERY_TARGET_ROWS } from './parquetShared.js';
 import { fetchableAssetHref } from './fetchableHref.js';
 
 export const ICEBERG_MEDIA_TYPE = 'application/vnd.apache.iceberg+json';
 
-// Row cap for one read of an Iceberg table, for the preview and for the map.
-//
-// One number for both, because the rows the table shows and the rows the map
-// draws must be the same rows. It is the working-set target: a run of the
-// preview asks for that many, and a map that draws the table itself, for want
-// of a tiled asset, stops at the same place. An Iceberg table can hold far
+// Rows one run of the Iceberg preview asks for: the working-set target, the
+// same one the GeoParquet preview starts from. An Iceberg table can hold far
 // more rows than the browser can draw, so the loader stops here and reports a
 // truncated result. It does not refuse the table.
 export const MAX_ICEBERG_PREVIEW_ROWS = QUERY_TARGET_ROWS;
 
-export const MAX_ICEBERG_MAP_ROWS = MAX_ICEBERG_PREVIEW_ROWS;
+// The most rows the map will draw for one Iceberg working set.
+//
+// Not the target: "Fetch all" grows the set to MAX_QUERY_ROWS, and a map held
+// at the target would then draw a fraction of the rows the table lists while
+// claiming to draw the set. So the ceiling is the whole set, bounded by what
+// the map can paint at all (`maxMapFeatures`, see docs/options.md). The rows
+// the map draws are still the rows the table shows, because both come from one
+// read with the same filter, order and offset — the map just stops sooner when
+// the set is larger than the canvas can take.
+export const MAX_ICEBERG_MAP_ROWS = Math.min(MAX_QUERY_ROWS, MAX_MAP_FEATURES);
 
 // Read an `iceberg:` field from the asset first, then from its parent
 // Collection or Item. The extension allows the field at both levels.

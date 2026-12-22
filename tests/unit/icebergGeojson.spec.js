@@ -16,7 +16,7 @@ import {
 import { rebasedResolver } from '../../src/utils/icebirdPatches/rebaseLocation.js'
 import { verifiedResolver } from '../../src/utils/icebirdPatches/shortReads.js'
 import { clearReadCache } from '../../src/utils/icebergReadCache.js'
-import { MAX_ICEBERG_PREVIEW_ROWS } from '../../src/utils/icebergShared.js'
+import { MAX_ICEBERG_MAP_ROWS, MAX_ICEBERG_PREVIEW_ROWS } from '../../src/utils/icebergShared.js'
 
 const URL = 'https://example.com/wh/tbl/metadata/v1.metadata.json'
 
@@ -174,15 +174,47 @@ describe('loadGeoJsonFromIceberg', () => {
     expect(tables).toEqual({ t: { source: true } })
   })
 
-  // One default for both reads. The rows the table shows and the rows the map
-  // draws have to be the same rows, so the two share the working-set target.
-  it('reads the working-set target by default, the same rows as the preview table', async () => {
+  // A run of the preview asks for the working-set target. The map's own
+  // ceiling is higher, because "Fetch all" grows the set past the target and a
+  // map held at the target would draw a fraction of the rows the table lists.
+  // The caller passes the size of the set it holds, so the two draw the same
+  // rows; the ceiling only says where the map gives up.
+  it('reads up to the map ceiling by default, and the preview up to the working-set target', async () => {
     rowsAre([])
     await loadGeoJsonFromIceberg(URL)
     await loadIcebergRows(URL)
 
-    expect(icebird.icebergQuery.mock.calls[0][0].query).toContain(` FROM t LIMIT ${MAX_ICEBERG_PREVIEW_ROWS} OFFSET 0`)
+    expect(icebird.icebergQuery.mock.calls[0][0].query).toContain(` FROM t LIMIT ${MAX_ICEBERG_MAP_ROWS} OFFSET 0`)
     expect(icebird.icebergQuery.mock.calls[1][0].query).toContain(` FROM t LIMIT ${MAX_ICEBERG_PREVIEW_ROWS} OFFSET 0`)
+    expect(MAX_ICEBERG_MAP_ROWS).toBeGreaterThanOrEqual(MAX_ICEBERG_PREVIEW_ROWS)
+  })
+
+  // The engine sorts the whole filtered table before the LIMIT, so the order
+  // picks the rows. A map read without the preview's order would hand back
+  // other rows for the same offset and draw shapes the table does not list.
+  it('orders the map read the way the preview ordered the set', async () => {
+    rowsAre([])
+    await loadGeoJsonFromIceberg(URL, { orderBy: '"name" DESC' })
+
+    expect(icebird.icebergQuery.mock.calls[0][0].query)
+      .toBe(`SELECT "object_geometry" FROM t ORDER BY "name" DESC LIMIT ${MAX_ICEBERG_MAP_ROWS} OFFSET 0`)
+  })
+
+  it('puts the order after the filter and before the LIMIT, as the preview read does', async () => {
+    rowsAre([])
+    await loadGeoJsonFromIceberg(URL, { where: "name = 'a'", orderBy: '"id" ASC', offset: 10 })
+    await loadIcebergRows(URL, { where: "name = 'a'", orderBy: '"id" ASC', offset: 10 })
+
+    const [map, table] = icebird.icebergQuery.mock.calls.map(call => call[0].query)
+    expect(map).toContain(` FROM t WHERE (name = 'a') ORDER BY "id" ASC LIMIT ${MAX_ICEBERG_MAP_ROWS} OFFSET 10`)
+    expect(table).toContain(` FROM t WHERE (name = 'a') ORDER BY "id" ASC LIMIT ${MAX_ICEBERG_PREVIEW_ROWS} OFFSET 10`)
+  })
+
+  it('adds no order when the caller passes none or a blank one', async () => {
+    rowsAre([])
+    await loadGeoJsonFromIceberg(URL, { orderBy: '   ' })
+
+    expect(icebird.icebergQuery.mock.calls[0][0].query).not.toContain('ORDER BY')
   })
 
   it('does not filter on the geometry, so row order matches the preview table', async () => {
@@ -233,13 +265,13 @@ describe('loadGeoJsonFromIceberg', () => {
       .toBe('SELECT "object_geometry" FROM t LIMIT 1000 OFFSET 3000')
   })
 
-  it('asks for the same page as the preview table for the same offset', async () => {
+  it('asks from the same offset as the preview table', async () => {
     rowsAre([])
     await loadGeoJsonFromIceberg(URL, { offset: 2000 })
     await loadIcebergRows(URL, { offset: 2000 })
 
     const [map, table] = icebird.icebergQuery.mock.calls.map(call => call[0].query)
-    expect(map).toContain(` FROM t LIMIT ${MAX_ICEBERG_PREVIEW_ROWS} OFFSET 2000`)
+    expect(map).toContain(` FROM t LIMIT ${MAX_ICEBERG_MAP_ROWS} OFFSET 2000`)
     expect(table).toContain(` FROM t LIMIT ${MAX_ICEBERG_PREVIEW_ROWS} OFFSET 2000`)
   })
 
@@ -909,7 +941,7 @@ describe('filtering with a SQL condition', () => {
     await loadGeoJsonFromIceberg(URL, { where: "name = 'a'", offset: 1000 })
 
     expect(icebird.icebergQuery.mock.calls[0][0].query)
-      .toBe(`SELECT "object_geometry" FROM t WHERE (name = 'a') LIMIT ${MAX_ICEBERG_PREVIEW_ROWS} OFFSET 1000`)
+      .toBe(`SELECT "object_geometry" FROM t WHERE (name = 'a') LIMIT ${MAX_ICEBERG_MAP_ROWS} OFFSET 1000`)
   })
 
   it('trims the condition and adds nothing for an empty one', async () => {

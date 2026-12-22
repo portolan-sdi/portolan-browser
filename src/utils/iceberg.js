@@ -275,7 +275,12 @@ function totalRecords(metadata, snapshotId) {
  * draws the page of the preview table on screen. A row with a null geometry
  * counts toward `maxRows` and draws nothing, so a sparse table can yield fewer
  * features than rows. `where` is a SQL condition that filters the rows first.
- * An aborted `signal` rejects with an `AbortError`.
+ * `orderBy` is an ORDER BY expression the caller has already compiled, such as
+ * `"name" ASC` from `orderByToSql`, and it is interpolated as it stands. It
+ * must be the order the preview ran, because the engine sorts the whole
+ * filtered table before the LIMIT: with another order, or with none, the same
+ * `offset` and `maxRows` select other rows and the map would draw rows the
+ * table does not list. An aborted `signal` rejects with an `AbortError`.
  *
  * Throws when the table has no geometry column (the error carries
  * `noticeReason`), when its CRS cannot be shown, or on a fetch or parse error.
@@ -292,6 +297,7 @@ export async function loadGeoJsonFromIceberg(url, {
   maxRows = MAX_ICEBERG_MAP_ROWS,
   offset = 0,
   where = '',
+  orderBy = '',
 } = {}) {
   const { tableUrl, resolver, metadata } = await openTable(url, signal);
   const snapshot = pinnedSnapshot(metadata, snapshotId);
@@ -345,9 +351,10 @@ export async function loadGeoJsonFromIceberg(url, {
 
   const source = await icebergDataSource({ tableUrl, metadata, snapshotId: snapshot, resolver });
   // There is no filter on the geometry: the rows must be the same rows the
-  // preview table shows for this page.
+  // preview table shows for this page. The order is the preview's too, because
+  // the engine sorts before the LIMIT and so the order picks the rows.
   const query = `SELECT ${[geometry.name, ...attributeColumns].map(quote).join(', ')} `
-    + `FROM t${whereClause(where)} LIMIT ${maxRows} OFFSET ${offset}`;
+    + `FROM t${whereClause(where)}${orderClause(orderBy)} LIMIT ${maxRows} OFFSET ${offset}`;
   const result = await icebergQuery({ tables: { t: source }, query, resolver, signal });
 
   const features = [];
