@@ -53,6 +53,13 @@ export const ESTIMATED_BYTES_PER_SECOND = 5 * 1024 * 1024;
 // A read the reader should be warned about before it starts.
 export const SLOW_QUERY_SECONDS = 15;
 
+// What opening one partition costs in time, whatever it then reads. A scan
+// over a partitioned collection pays this for every partition: two ranged
+// requests to find and read the footer, and the round trips dominate them.
+// A collection of 58 partitions therefore costs about 17 seconds before a
+// single row is read, which is a wait worth warning about.
+export const PARTITION_OPEN_SECONDS = 0.3;
+
 // What "Fetch all" may spend, against the ordinary budget of one working set.
 // A reader who asks for every matching row has said that the wait is worth it;
 // the multiple is what still stands between that and a tab the browser kills.
@@ -63,16 +70,28 @@ export const FETCH_ALL_BYTE_FACTOR = 4;
  *
  * `bytes` is the compressed size of the columns the query tests and selects,
  * over the row groups it will read, which is what the caller totals from the
- * file footers. `seconds` is that at ESTIMATED_BYTES_PER_SECOND, and `slow`
- * says the wait passes SLOW_QUERY_SECONDS.
+ * file footers. `seconds` is that at ESTIMATED_BYTES_PER_SECOND plus the time
+ * to open `partitions` of them, and `slow` says the wait passes
+ * SLOW_QUERY_SECONDS.
+ *
+ * The partition term is what makes a wide scan honest. Pruning can take every
+ * row group of a collection out of a query and leave almost no bytes to read,
+ * and the browser still opens every partition to find that out. Bytes alone
+ * would then call a minute of round trips instant.
  *
  * Dependency-free on purpose, so a component can warn before it loads a reader.
  */
-export function estimateRead({ bytes, bytesPerSecond = ESTIMATED_BYTES_PER_SECOND } = {}) {
+export function estimateRead({
+  bytes, partitions = 1, bytesPerSecond = ESTIMATED_BYTES_PER_SECOND,
+} = {}) {
   const total = Number(bytes);
   const rate = Number(bytesPerSecond) > 0 ? Number(bytesPerSecond) : ESTIMATED_BYTES_PER_SECOND;
-  if (!Number.isFinite(total) || total < 0) {return { bytes: 0, seconds: 0, slow: false };}
-  const seconds = total / rate;
+  const opens = Number.isFinite(Number(partitions)) ? Math.max(1, Number(partitions)) : 1;
+  const overhead = opens * PARTITION_OPEN_SECONDS;
+  if (!Number.isFinite(total) || total < 0) {
+    return { bytes: 0, seconds: overhead, slow: overhead > SLOW_QUERY_SECONDS };
+  }
+  const seconds = total / rate + overhead;
   return { bytes: total, seconds, slow: seconds > SLOW_QUERY_SECONDS };
 }
 

@@ -667,6 +667,9 @@ export default {
       }
       this.validationError = null;
       this.droppedNote = null;
+      // The run reads from here on, so this is where the map is worth asking
+      // for.
+      this.askShowOnMap();
       this.startMapQuery();
       this.where = conditionsToSql(this.query.conditions);
       this.orderBy = orderByToSql(this.query.sort);

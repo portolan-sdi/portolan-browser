@@ -149,18 +149,21 @@ describe('editing the chips', () => {
 // page and the once-per-page latch cannot live in a component there are two of.
 // See QueryMapMixin.onRequestShowOnMap.
 describe('asking the page to show the rows', () => {
-  it('says nothing for the default load, which the preview ran and not the reader', () => {
-    const wrapper = host([])
+  // The host calls this when a run starts reading, not when the reader
+  // presses Run. A run the cost warning holds reads nothing, and ticking the
+  // box for it would take the collection's tiles away for no rows.
+  it('says nothing until a run reads', () => {
+    const wrapper = host([attribute()])
 
-    wrapper.vm.runQuery({ initial: true })
+    wrapper.vm.runRequested()
 
     expect(wrapper.emitted('request-show-on-map')).toBeUndefined()
   })
 
-  it('asks on the first run the reader presses', () => {
+  it('asks on the first run that reads', () => {
     const wrapper = host([attribute()])
 
-    wrapper.vm.runRequested()
+    wrapper.vm.askShowOnMap()
 
     expect(wrapper.emitted('request-show-on-map')).toHaveLength(1)
   })
@@ -168,8 +171,8 @@ describe('asking the page to show the rows', () => {
   it('asks once and then leaves the box to the reader', () => {
     const wrapper = host([attribute()])
 
-    wrapper.vm.runRequested()
-    wrapper.vm.runRequested()
+    wrapper.vm.askShowOnMap()
+    wrapper.vm.askShowOnMap()
 
     expect(wrapper.emitted('request-show-on-map')).toHaveLength(1)
   })
@@ -177,7 +180,7 @@ describe('asking the page to show the rows', () => {
   it('says nothing when the box is already set', () => {
     const wrapper = host([attribute()], { showOnMap: true })
 
-    wrapper.vm.runRequested()
+    wrapper.vm.askShowOnMap()
 
     expect(wrapper.emitted('request-show-on-map')).toBeUndefined()
   })

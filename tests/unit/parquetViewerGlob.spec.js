@@ -1,5 +1,6 @@
 import { afterEach, beforeEach, describe, expect, it, vi } from 'vitest'
 import { flushPromises, mount } from '@vue/test-utils'
+import { nextTick } from 'vue'
 import { createI18n } from 'vue-i18n'
 import ParquetViewer from '../../src/components/ParquetViewer.vue'
 import en from '../../src/locales/en/texts.json'
@@ -249,6 +250,26 @@ describe('ParquetViewer glob resolution', () => {
     expect(tableTotal(wrapper)).toBe(133102683)
     expect(tableProps(wrapper).loadedRows).toBe(5000)
     expect(readMirrorRowTotal).not.toHaveBeenCalled()
+    wrapper.unmount()
+  })
+
+  it('keeps the collection total while the reader drafts a filter', async () => {
+    // The footer describes the set the last run found. A chip the reader is
+    // still writing has read nothing, so it must not take the collection's
+    // own total off the footer.
+    resolveParquetGlob.mockResolvedValue(resolved({
+      partition: partitionOf({ totalRows: 133102683 }),
+    }))
+    tableLoads(7335)
+    const wrapper = viewer([globAsset])
+    await flushPromises()
+
+    wrapper.vm.applyConditions([{
+      id: 1, kind: 'attribute', enabled: true, column: 'id', valueKind: 'number', op: 'gt', value: '1',
+    }])
+    await nextTick()
+
+    expect(tableTotal(wrapper)).toBe(133102683)
     wrapper.unmount()
   })
 

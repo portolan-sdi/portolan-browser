@@ -626,6 +626,7 @@
       "cancel": "Cancelar",
       "edited": "Editada desde la última ejecución",
       "estimate": "Esta consulta lee unos {size} y puede tardar unos {seconds} segundos.",
+      "estimateScan": "Esta consulta abre {partitions} particiones y puede tardar unos {seconds} segundos.",
       "help": "Lee las filas que pide esta consulta."
     },
     "showingPmtiles": "(Mostrando actualmente PMTiles)",

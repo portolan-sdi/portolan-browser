@@ -242,10 +242,24 @@ describe('estimateWorkingSet', () => {
     })
 
     // Two partitions of three groups, each group 10 MB over the two columns.
+    // 60 MB at 5 MB/s is 12 seconds, and one partition opens before it.
     expect(estimate.bytes).toBe(60 * 1024 * 1024)
-    expect(estimate.seconds).toBeCloseTo(12, 5)
+    expect(estimate.seconds).toBeCloseTo(12.3, 5)
     expect(estimate.slow).toBe(false)
     expect(estimate.rows).toBe(24)
+  })
+
+  it('warns about a wide scan that reads almost nothing', () => {
+    // A box the first partition misses prunes every row group of the sample,
+    // so there are no bytes to charge. The browser still opens all sixty
+    // partitions to find that out, and that wait is the thing to warn about.
+    const box = [{ id: 1, kind: 'extent', enabled: true, column: 'geometry', bbox: [10, 10, 11, 11] }]
+    const estimate = estimateWorkingSet({
+      sources: [source('a.parquet', { name: 100, id: 100 })], conditions: box, partitions: 60,
+    })
+
+    expect(estimate.bytes).toBeLessThan(1024)
+    expect(estimate.slow).toBe(true)
   })
 
   it('warns once the read passes fifteen seconds', () => {
