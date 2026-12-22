@@ -457,9 +457,17 @@ describe('ConditionChips', () => {
     it('hands the run to the warning while the warning stands', () => {
       // Pressing the ordinary Run button would raise the same warning again.
       // "Run anyway" is the only way past it, and it is right there.
-      const wrapper = chips({ modelValue: [attribute()], warning, dirty: true })
+      const wrapper = chips({ modelValue: [attribute()], warning })
 
       expect(wrapper.find('.chip-run').attributes('disabled')).toBeDefined()
+    })
+
+    // The warning is about a query the reader has since edited, so it is about
+    // nothing. Run must offer the run that answers what the bar now says.
+    it('frees the run button once the draft moves past the warning', () => {
+      const wrapper = chips({ modelValue: [attribute()], warning, dirty: true })
+
+      expect(wrapper.find('.chip-run').attributes('disabled')).toBeUndefined()
     })
 
     it('says nothing when the parent reports no cost worth saying', () => {

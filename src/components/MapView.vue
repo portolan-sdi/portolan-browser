@@ -208,9 +208,21 @@ export default {
       }
       if (this.vectorNotice.reason === VECTOR_NOTICE_NO_TILES) {return this.noTilesText;}
       if (this.vectorNotice.format === 'iceberg') {return this.icebergNoticeText;}
-      // The query found rows and none of them has a shape to draw.
+      // The map drew fewer shapes than the table holds rows, so it says which
+      // numbers those are. A reader looking at a thin map over a full table has
+      // to be able to tell "no shape in the data" from "the map is broken".
       if (this.vectorNotice.reason === VECTOR_NOTICE_NO_GEOMETRY_IN_ROWS) {
-        return this.$t('mapping.vectorFallback.noGeometryInRows');
+        const { drawn, rows } = this.vectorNotice;
+        if (typeof rows !== 'number' || rows === 0) {
+          return this.$t('mapping.vectorFallback.noGeometryInRows');
+        }
+        const count = n => n.toLocaleString(this.$i18n.locale);
+        if (drawn > 0) {
+          return this.$t('mapping.vectorFallback.someGeometryInRows', {
+            drawn: count(drawn), rows: count(rows),
+          });
+        }
+        return this.$t('mapping.vectorFallback.noneOfRows', { rows: count(rows) });
       }
       if (this.vectorNotice.reason === VECTOR_NOTICE_TOO_LARGE) {
         return this.$t('mapping.vectorFallback.tooLarge', {

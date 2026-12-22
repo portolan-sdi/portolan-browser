@@ -90,7 +90,19 @@ export default {
      */
     applyConditions(conditions) {
       this.query = { ...this.query, conditions: this.reconcileAreas(conditions) };
+      this.clearRunNotices();
     },
+
+    /**
+     * Forget what the last run said about itself.
+     *
+     * A cost warning and an error belong to the query that raised them. Once
+     * the draft says something else neither describes anything: a warning left
+     * standing offers "Run anyway" for a run nobody asked for, and an error
+     * left standing reports the failure of a query the reader has moved on
+     * from. The host overrides this with the notices it actually keeps.
+     */
+    clearRunNotices() {},
 
     /**
      * At most one area is in effect. Enabling a second switches the first off,

@@ -30,6 +30,7 @@ import {
   abortError,
   conditionsQuery,
   countMatchingRows,
+  FOOTER_FETCH_BYTES,
   loadParquetMetadata,
   matchIndexesInGroup,
   rowGroupMissesBbox,
@@ -43,7 +44,6 @@ import {
   QUERY_TARGET_ROWS,
 } from './parquetShared.js';
 import { createRangeLimiter } from './parquetTransport.js';
-import { createLonLatTransform, createDomainGuard, MAP_RENDERABLE_CRS, reprojectGeometry } from './crs.js';
 
 export { canQueryGeometry };
 
@@ -369,7 +369,10 @@ export async function countWorkingSet({
       bboxMapping: source.bboxMapping ?? null,
     });
     count += result.count;
-    bytes += Number(result.overBytes ?? 0);
+    // What the partition charged, not only what it overspent. A count that
+    // read nothing back from each partition spent one whole budget per
+    // partition and then called the answer exact.
+    bytes += Number(result.bytes ?? result.overBytes ?? 0);
     partitions++;
     if (!result.exact) {
       exact = false;
@@ -438,13 +441,21 @@ export function estimateWorkingSet({
   // target, so it pays for one partition's worth whatever the count.
   const lanes = filtered ? Math.max(1, Number(partitions) || sources.length || 1) : 1;
   const fraction = targetRows && rows > 0 ? Math.min(1, targetRows / rows) : 1;
-  const bytes = testedBytes * lanes + selectedBytes * fraction;
+  // Opening a partition costs a footer read, whatever the pruning then leaves.
+  // On a collection of thousands of small partitions that is the whole cost of
+  // a drawn box, and an estimate that leaves it out reports "about 0 B" for a
+  // read of hundreds of megabytes.
+  const footers = lanes * FOOTER_FETCH_BYTES;
+  const bytes = footers + testedBytes * lanes + selectedBytes * fraction;
   // The sample is one partition, and pruning can empty it. A box over Asia
   // takes every row group of the first partition of an atlas keyed by country
   // out of the estimate, which says nothing about the partitions that hold the
   // answer. So a filtered scan is charged for opening every partition even
   // when it is charged for no bytes at all.
-  return { ...estimateRead({ bytes, partitions: lanes }), rows: rows * lanes };
+  // `footerBytes` is reported apart from the total so a caller can tell a read
+  // of data from a walk over footers. The two want different words: "reads
+  // about 2 GB" and "opens 2,510 partitions" describe very different waits.
+  return { ...estimateRead({ bytes, partitions: lanes }), rows: rows * lanes, footerBytes: footers };
 }
 
 /**
@@ -457,10 +468,11 @@ export function estimateWorkingSet({
  * by `rowRefKey`. Over the budget the map holds what was read before it ran
  * out, and `overBytes` says so.
  *
- * Geometry in a projected CRS comes back in lon/lat, because the map is the
- * only consumer and a map is lon/lat. A row whose geometry falls outside the
- * transform's domain is absent from the map rather than drawn in the wrong
- * place.
+ * The geometry comes back in the file's own CRS, exactly as the column holds
+ * it. The caller reprojects, because a spatial filter already hands a row's
+ * shape along with the row and that shape is raw: two sources of geometry that
+ * disagree about their units would send half a working set to the wrong place.
+ * One transform, owned by the one consumer, is the whole rule here.
  */
 export async function readRowGeometries({
   sources, indexes, geometryColumn = null, maxBytes = MAX_WORKING_SET_BYTES, signal,
@@ -480,10 +492,6 @@ export async function readRowGeometries({
     if (!source || !column) {continue;}
     const { file, metadata } = source;
     const groupBytes = bytesByGroup(metadata, [column]);
-    const transform = MAP_RENDERABLE_CRS.includes(source.crs)
-      ? null
-      : createLonLatTransform(source.crs, source.crsDefinition);
-    const guard = transform ? createDomainGuard(source.crs, source.crsDefinition) : null;
 
     // The positions of the wanted rows, by row group, in file order.
     const groups = new Map();
@@ -512,8 +520,7 @@ export async function readRowGeometries({
         file, metadata, compressors, columns: [column], rowStart: first, rowEnd: inGroup.at(-1) + 1,
       });
       for (const index of inGroup) {
-        const raw = span[index - first]?.[column] ?? null;
-        const geometry = raw && transform ? reprojectGeometry(raw, transform, guard) : raw;
+        const geometry = span[index - first]?.[column] ?? null;
         if (geometry) {geometries.set(rowRefKey(rowRef(url, index)), geometry);}
       }
     }

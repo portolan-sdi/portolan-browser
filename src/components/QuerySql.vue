@@ -19,6 +19,12 @@
         {{ $t('query.sql.copy') }}
       </CopyButton>
       <p class="query-sql-note">{{ $t('query.sql.note') }}</p>
+      <!-- The column holds metres, and the shape the reader drew is in
+           degrees. The statement compares the data's own numbers, so the note
+           says where they came from. -->
+      <p v-if="reprojected" class="query-sql-note query-sql-reprojected">
+        {{ $t('query.sql.reprojected', { crs: reprojected }) }}
+      </p>
     </div>
   </div>
 </template>
@@ -45,6 +51,12 @@ export default {
     sql: {
       type: String,
       required: true
+    },
+    // The CRS the statement's shapes were reprojected into, or null when the
+    // geometry column already holds lon/lat.
+    reprojected: {
+      type: String,
+      default: null
     }
   },
   data() {

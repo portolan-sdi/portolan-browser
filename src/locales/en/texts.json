@@ -206,10 +206,12 @@
   },
   "iceberg": {
     "dataPreview": "Iceberg table",
+    "fetchAllFailed": "Could not read the rest of the result: {message}. The rows below are the ones that loaded. Press \"Fetch all\" to try again.",
     "loadFailed": "Failed to load Iceberg data: {message}",
     "loadingRows": "Loading rows...",
     "query": {
       "dropped": "This snapshot has no column for {count} condition of the query, so the query no longer uses it. | This snapshot has no columns for {count} conditions of the query, so the query no longer uses them.",
+      "droppedSort": "This snapshot has no column {column}, so the table is no longer sorted by it.",
       "snapshot": "Snapshot"
     },
     "rowCap": "the preview stops at {count} rows",
@@ -376,7 +378,9 @@
     "vectorFallback": {
       "loadError": "Could not load the GeoParquet data for display.",
       "noGeometryInRows": "The query found rows, and none of them has a shape to draw.",
+      "noneOfRows": "The query found {rows} rows, and none of them has a shape to draw.",
       "reprojectionFailed": "None of the features could be placed on the map. The file declares {crs}, but its coordinates fall outside that system — the declared CRS may not match the data.",
+      "someGeometryInRows": "The map draws {drawn} of {rows} rows. The rest have no shape to draw.",
       "tileServer": "The tile server does not serve this layer, and direct file access is switched off, so it is not on the map.",
       "tooBig": "GeoParquet file is too large to load on the map ({size} MB, limit {maxSize} MB).",
       "tooLarge": "GeoParquet data has {count} features — too many to show on the map directly (limit: {max})."
@@ -515,6 +519,7 @@
     "listingPartitions": "Listing the partitions...",
     "loadFailed": "Failed to load parquet data: {message}",
     "loadingData": "Loading data...",
+    "loadingFileDetails": "Loading file details...",
     "loadingMetadata": "Loading metadata...",
     "networkError": "Unable to preview: cross-origin access not allowed or network error.",
     "parquetDataPreview": "Parquet table",
@@ -523,6 +528,7 @@
     "retry": "Retry",
     "rowCount": "{count} row | {count} rows",
     "rowsRegion": "Table rows",
+    "shapesOverBudget": "The shapes stopped at {size}, so the map draws part of the set.",
     "showTable": "Show the table",
     "stoppedAtBudget": "The read stopped at {size}, which is as much of the files as this browser reads at once.",
     "zoomToFeature": "Zoom to feature"
@@ -578,6 +584,7 @@
       "edit": "Edit the filter {label}",
       "enable": "Use the filter {label}",
       "geometryCrsUnknown": "The geometry is in {crs}. Filter by area is unavailable.",
+      "geometryOutsideCrs": "The area you drew is outside the ground {crs} covers, so it cannot filter this data.",
       "noFields": "No field matches \"{text}\".",
       "remove": "Remove the filter {label}",
       "searchFields": "Search fields"
@@ -595,10 +602,12 @@
     "false": "false",
     "footer": {
       "all": "Showing all {count} row | Showing all {count} rows",
+      "atCeiling": "This is the first {count} rows, which is as many as this browser holds. Raise maxQueryRows in the configuration for more.",
       "atLeast": "{count}+",
       "fetchAll": "Fetch all",
       "fetchAllHelp": "Read every matching row. A large result takes longer.",
-      "first": "Showing the first {loaded} of {total} rows"
+      "first": "Showing the first {loaded} of {total} rows",
+      "matched": "No row matched | {count} row matched | {count} rows matched"
     },
     "loadingRows": "(Loading rows)",
     "noColumns": "This table has no columns that a query can filter.",
@@ -627,6 +636,7 @@
       "edited": "Edited since the last run",
       "estimate": "This query reads about {size} and can take about {seconds} seconds.",
       "estimateScan": "This query opens {partitions} partitions and can take about {seconds} seconds.",
+      "failed": "The query could not finish: {message}. The rows below are from the last query that did.",
       "help": "Read the rows this query asks for."
     },
     "showingPmtiles": "(Currently showing PMTiles)",
@@ -636,6 +646,7 @@
     "sql": {
       "copy": "Copy the SQL",
       "note": "The statement this preview ran. The engine reads the file itself, so another tool may need its own path to it.",
+      "reprojected": "The area was reprojected into {crs}, the coordinate system the file holds, so the statement compares the data’s own numbers.",
       "title": "SQL"
     },
     "sridColumn": "The browser cannot filter the geometry column {columns}, because it declares {crs}. | The browser cannot filter the geometry columns {columns}, because they declare {crs}.",

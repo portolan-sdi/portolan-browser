@@ -206,10 +206,12 @@
   },
   "iceberg": {
     "dataPreview": "Tabla Iceberg",
+    "fetchAllFailed": "No se pudo leer el resto del resultado: {message}. Las filas de abajo son las que se cargaron. Pulsa «Obtener todo» para volver a intentarlo.",
     "loadFailed": "No se pudieron cargar los datos Iceberg: {message}",
     "loadingRows": "Cargando filas...",
     "query": {
       "dropped": "Esta instantánea no tiene la columna de {count} condición de la consulta, así que la consulta ya no la usa. | Esta instantánea no tiene las columnas de {count} condiciones de la consulta, así que la consulta ya no las usa.",
+      "droppedSort": "Esta instantánea no tiene la columna {column}, así que la tabla ya no se ordena por ella.",
       "snapshot": "Instantánea"
     },
     "rowCap": "la vista previa se detiene en {count} filas",
@@ -376,7 +378,9 @@
     "vectorFallback": {
       "loadError": "No se pudieron cargar los datos GeoParquet para mostrarlos.",
       "noGeometryInRows": "La consulta encontró filas y ninguna tiene una forma que dibujar.",
+      "noneOfRows": "La consulta encontró {rows} filas y ninguna tiene una forma que dibujar.",
       "reprojectionFailed": "No se pudo colocar ninguna entidad en el mapa. El archivo declara {crs}, pero sus coordenadas están fuera de ese sistema; el CRS declarado puede no corresponder a los datos.",
+      "someGeometryInRows": "El mapa dibuja {drawn} de {rows} filas. Las demás no tienen una forma que dibujar.",
       "tileServer": "El servidor de teselas no sirve esta capa y el acceso directo al archivo está desactivado, por lo que no aparece en el mapa.",
       "tooBig": "El archivo GeoParquet es demasiado grande para cargarlo en el mapa ({size} MB, límite {maxSize} MB).",
       "tooLarge": "Los datos GeoParquet tienen {count} entidades, demasiadas para mostrarlas directamente en el mapa (límite: {max})."
@@ -515,6 +519,7 @@
     "listingPartitions": "Listando las particiones...",
     "loadFailed": "No se pudieron cargar los datos parquet: {message}",
     "loadingData": "Cargando datos...",
+    "loadingFileDetails": "Cargando los detalles del archivo...",
     "loadingMetadata": "Cargando metadatos...",
     "networkError": "No se puede mostrar la vista previa: el acceso entre orígenes no está permitido o hay un error de red.",
     "parquetDataPreview": "Tabla Parquet",
@@ -523,6 +528,7 @@
     "retry": "Reintentar",
     "rowCount": "{count} fila | {count} filas",
     "rowsRegion": "Filas de la tabla",
+    "shapesOverBudget": "Las formas se detuvieron en {size}, por lo que el mapa dibuja parte del conjunto.",
     "showTable": "Mostrar la tabla",
     "stoppedAtBudget": "La lectura se detuvo en {size}, que es cuanto lee este navegador de los archivos de una vez.",
     "zoomToFeature": "Acercar a la entidad"
@@ -578,6 +584,7 @@
       "edit": "Editar el filtro {label}",
       "enable": "Usar el filtro {label}",
       "geometryCrsUnknown": "La geometría está en {crs}. No se puede filtrar por área.",
+      "geometryOutsideCrs": "El área que dibujó está fuera del territorio que cubre {crs}, por lo que no puede filtrar estos datos.",
       "noFields": "Ningún campo coincide con «{text}».",
       "remove": "Quitar el filtro {label}",
       "searchFields": "Buscar campos"
@@ -595,10 +602,12 @@
     "false": "falso",
     "footer": {
       "all": "Mostrando la única fila | Mostrando las {count} filas",
+      "atCeiling": "Estas son las primeras {count} filas, que es el máximo que guarda este navegador. Aumenta maxQueryRows en la configuración para obtener más.",
       "atLeast": "{count}+",
       "fetchAll": "Traer todas",
       "fetchAllHelp": "Lee todas las filas que coinciden. Un resultado grande tarda más.",
-      "first": "Mostrando las primeras {loaded} de {total} filas"
+      "first": "Mostrando las primeras {loaded} de {total} filas",
+      "matched": "Ninguna fila coincidió | {count} fila coincidió | {count} filas coincidieron"
     },
     "loadingRows": "(Cargando filas)",
     "noColumns": "Esta tabla no tiene columnas que una consulta pueda filtrar.",
@@ -627,6 +636,7 @@
       "edited": "Editada desde la última ejecución",
       "estimate": "Esta consulta lee unos {size} y puede tardar unos {seconds} segundos.",
       "estimateScan": "Esta consulta abre {partitions} particiones y puede tardar unos {seconds} segundos.",
+      "failed": "La consulta no pudo terminar: {message}. Las filas de abajo son de la última consulta que sí terminó.",
       "help": "Lee las filas que pide esta consulta."
     },
     "showingPmtiles": "(Mostrando actualmente PMTiles)",
@@ -636,6 +646,7 @@
     "sql": {
       "copy": "Copiar el SQL",
       "note": "La consulta que ejecutó esta vista previa. El motor lee el archivo directamente, así que otra herramienta puede necesitar su propia ruta.",
+      "reprojected": "El área se reproyectó a {crs}, el sistema de coordenadas del archivo, por lo que la sentencia compara los números propios de los datos.",
       "title": "SQL"
     },
     "sridColumn": "El navegador no puede filtrar la columna de geometría {columns}, porque declara {crs}. | El navegador no puede filtrar las columnas de geometría {columns}, porque declaran {crs}.",
