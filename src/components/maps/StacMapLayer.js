@@ -20,7 +20,7 @@ import {
   withAssetEmptiness,
 } from '../../utils/renders.js';
 import { orderedRenderLayers } from '../../utils/renderOrder.js';
-import { acceptMultiGeometries } from '../../utils/portolanStyles.js';
+import { acceptMultiGeometries, unbandGeojsonLayer } from '../../utils/portolanStyles.js';
 import { isHttpZarrHref, isZarrAsset } from '../../utils/zarrSource.js';
 import { fetchableAssetHref } from '../../utils/fetchableHref.js';
 import { registerGeostationary } from '../../utils/projGeostationary.js';
@@ -1349,7 +1349,60 @@ export default class StacMapLayer {
       });
     }
     this._fitQueryResult('parquet', collection, this._queryResultKey());
+    this._unbandGeojsonSource(sourceId, collection);
     return true;
+  }
+
+  /**
+   * Free the zoom bands of a collection's own style over a GeoJSON source.
+   *
+   * The style is applied before any row lands, so `applyGlStyle` cannot see
+   * what geometry the set holds and leaves every band alone. The bands exist
+   * for the collection's tile pyramid, which generalizes a polygon to a point
+   * at a low zoom, and GeoJSON holds the real geometry at every zoom. Once the
+   * rows are on the source the bands can be judged, and the ones that would
+   * leave a zoom blank are freed.
+   *
+   * Each layer's own band is kept, so a later set with both halves of a
+   * handoff gets the style back as its author wrote it.
+   *
+   * @param {string} sourceId the GeoJSON source the working set is on
+   * @param {object} collection the set itself, which names the geometry types
+   */
+  _unbandGeojsonSource(sourceId, collection) {
+    if (!this.map?.getStyle || !this.map.setLayerZoomRange) {return;}
+    const present = new Set();
+    for (const feature of collection?.features ?? []) {
+      if (feature?.geometry?.type) {present.add(feature.geometry.type);}
+    }
+
+    // The band each layer was authored with. A layer the style re-adds comes
+    // back with its own band, which is the one to judge, so the record is
+    // refreshed whenever the live band is not one this method set.
+    this._styleBands ??= new Map();
+    const mine = this.map.getStyle().layers.filter(one => one.source === sourceId);
+    const authored = mine.map((one) => {
+      const kept = this._styleBands.get(one.id);
+      const freedEarlier = kept
+        && (one.minzoom ?? 0) === 0 && (one.maxzoom ?? 24) === 24
+        && (kept.minzoom !== undefined || kept.maxzoom !== undefined);
+      if (!freedEarlier) {
+        this._styleBands.set(one.id, { minzoom: one.minzoom, maxzoom: one.maxzoom });
+      }
+      return { ...one, ...this._styleBands.get(one.id) };
+    });
+
+    for (const layer of authored) {
+      const freed = unbandGeojsonLayer(layer, authored, present);
+      const live = this.map.getLayer?.(layer.id);
+      if (!live) {continue;}
+      // setLayerZoomRange takes the whole range, so the authored band is what
+      // restores a layer this freed for an earlier set.
+      const min = freed.minzoom ?? 0;
+      const max = freed.maxzoom ?? 24;
+      if (live.minzoom === min && live.maxzoom === max) {continue;}
+      this.map.setLayerZoomRange?.(layer.id, min, max);
+    }
   }
 
   // The one string that names a view: a page, of a snapshot, under a filter.
@@ -3873,6 +3926,15 @@ export default class StacMapLayer {
       const layerNames = this._overlayAssetMeta.find(m => m.sourceId === sourceId)?.layerNames;
       if (layerNames) {
         this._addDefaultVectorLayers(sourceId, layerNames);
+      }
+    }
+
+    // The style's own zoom bands come back with the style, so the working set
+    // the map already draws has to free them again. A collection's style is
+    // applied after the rows land, not before.
+    for (const sourceId of styledSourceIds) {
+      if (isGeojsonSource(sourceId)) {
+        this._unbandGeojsonSource(sourceId, this._drawnQueryCollection);
       }
     }
 

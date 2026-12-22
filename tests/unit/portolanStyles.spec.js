@@ -1,7 +1,7 @@
 import { describe, it, expect, vi } from 'vitest'
 import Collection from 'stac-js/src/collection.js'
 import {
-  resolveStyles, extractLegend, extractStyleFields, loadStyleJson, acceptMultiGeometries,
+  resolveStyles, extractLegend, extractStyleFields, loadStyleJson, acceptMultiGeometries, geometryTypesOf, unbandGeojsonLayer,
 } from '../../src/utils/portolanStyles.js'
 
 const COLLECTION_URL = 'https://example.com/boundaries/nl/collection.json'
@@ -1008,4 +1008,85 @@ describe('portolanStyles', () => {
     })
   })
 
+})
+
+// A collection's style bands its layers by zoom when its tiles generalize the
+// data: points below the cut, polygons above it. GeoJSON carries the real
+// geometry at every zoom, so a band whose other side is empty only hides it.
+describe('unbandGeojsonLayer', () => {
+  const points = { id: 'p', filter: ['==', ['geometry-type'], 'Point'], maxzoom: 7 }
+  const polys = { id: 'g', filter: ['==', ['geometry-type'], 'Polygon'], minzoom: 7 }
+
+  it('frees the layer whose type the set holds when the other side is empty', () => {
+    const freed = unbandGeojsonLayer(polys, [points, polys], new Set(['Polygon']))
+
+    expect(freed.minzoom).toBeUndefined()
+    expect(freed.maxzoom).toBeUndefined()
+    expect(freed.filter).toEqual(polys.filter)
+    expect(polys.minzoom).toBe(7)
+  })
+
+  it('frees a maxzoom band the same way', () => {
+    expect(unbandGeojsonLayer(points, [points, polys], new Set(['Point'])).maxzoom)
+      .toBeUndefined()
+  })
+
+  // Both sides draw, so the band is a real choice between two things the data
+  // has. Removing it would paint both at once.
+  it('keeps the band when the set holds both sides', () => {
+    expect(unbandGeojsonLayer(polys, [points, polys], new Set(['Point', 'Polygon'])))
+      .toBe(polys)
+  })
+
+  it('keeps the band beside an unbanded layer that draws the set anyway', () => {
+    const any = { id: 'a', filter: ['==', ['get', 'kind'], 'town'] }
+    expect(unbandGeojsonLayer(polys, [any, polys], new Set(['Polygon']))).toBe(polys)
+  })
+
+  // Every layer that can paint this set is banded above the cut, so the low
+  // zooms draw nothing at all. This is the case the vida settlements hit: an
+  // outline layer above zoom 11 is no cover for a blank map at zoom 5.
+  it('frees the band when every layer that paints the set sits above the cut', () => {
+    const outlines = { id: 'o', filter: polys.filter, minzoom: 11 }
+    const freed = unbandGeojsonLayer(polys, [points, polys, outlines], new Set(['Polygon']))
+
+    expect(freed.minzoom).toBeUndefined()
+    expect(unbandGeojsonLayer(outlines, [points, polys, outlines], new Set(['Polygon'])).minzoom)
+      .toBeUndefined()
+  })
+
+  it('leaves a layer with no band, and one whose type the set lacks', () => {
+    const plain = { id: 'n', filter: polys.filter }
+    expect(unbandGeojsonLayer(plain, [plain], new Set(['Polygon']))).toBe(plain)
+    expect(unbandGeojsonLayer(polys, [points, polys], new Set(['Point']))).toBe(polys)
+    expect(unbandGeojsonLayer(polys, [points, polys], new Set())).toBe(polys)
+  })
+})
+
+describe('geometryTypesOf', () => {
+  it('reads the forms a rewritten filter takes', () => {
+    expect(geometryTypesOf(['==', ['geometry-type'], 'Point'])).toEqual(new Set(['Point']))
+    expect(geometryTypesOf(['==', '$type', 'Polygon'])).toEqual(new Set(['Polygon']))
+    expect(geometryTypesOf(['in', ['geometry-type'], 'Point', 'MultiPoint']))
+      .toEqual(new Set(['Point', 'MultiPoint']))
+    expect(geometryTypesOf([
+      'any', ['==', ['geometry-type'], 'Polygon'], ['==', ['geometry-type'], 'MultiPolygon'],
+    ])).toEqual(new Set(['Polygon', 'MultiPolygon']))
+  })
+
+  it('narrows an "all" to the types every branch accepts', () => {
+    expect(geometryTypesOf([
+      'all',
+      ['in', ['geometry-type'], 'Point', 'Polygon'],
+      ['==', ['geometry-type'], 'Polygon'],
+    ])).toEqual(new Set(['Polygon']))
+  })
+
+  it('says nothing about a filter that tests no geometry type', () => {
+    expect(geometryTypesOf(['==', ['get', 'kind'], 'town'])).toBeNull()
+    expect(geometryTypesOf(undefined)).toBeNull()
+    // One branch of an "any" lets everything through, so the union is open.
+    expect(geometryTypesOf(['any', ['==', ['geometry-type'], 'Point'], ['has', 'name']]))
+      .toBeNull()
+  })
 })
