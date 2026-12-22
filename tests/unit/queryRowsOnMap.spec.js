@@ -54,6 +54,10 @@ function createFakeMap() {
       const layer = layers.get(id)
       if (layer) {layer.layout = { ...layer.layout, [name]: value };}
     },
+    setLayerZoomRange(id, minzoom, maxzoom) {
+      const layer = layers.get(id)
+      if (layer) {Object.assign(layer, { minzoom, maxzoom });}
+    },
     fitBounds(bounds, options) {fits.push({ bounds, options });},
     setFeatureState(target, state) {states.push(['set', target.source, target.id, state]);},
     removeFeatureState(target, key) {states.push(['remove', target.source, target.id, key]);},
@@ -205,6 +209,100 @@ describe('the rows of a data preview on the map', () => {
 
       expect(layer.isShowingQuery()).toBe(true)
       expect(map.getSource('stac-parquet-0').data).toEqual(collectionOf(4))
+    })
+
+    // A collection's tiles generalize a polygon to a point below the cut, so
+    // its style bands the two layers by zoom. GeoJSON holds the real polygon
+    // at every zoom, and the vida settlements drew nothing at all at zoom 5:
+    // the point layer filtered the polygons out, and the polygon layer sat
+    // above the cut.
+    it('frees a zoom band that would leave the set undrawn', async () => {
+      injectParquet(layer, () => ({ exceeded: false, featureCollection: collectionOf(1), totalRows: 1 }))
+      await layer.setAssets([parquetAsset()])
+      map.addLayer({
+        id: 'settlement-points',
+        source: 'stac-parquet-0',
+        type: 'circle',
+        filter: ['==', ['geometry-type'], 'Point'],
+        maxzoom: 7,
+      })
+      map.addLayer({
+        id: 'settlement-polygons',
+        source: 'stac-parquet-0',
+        type: 'fill',
+        filter: ['==', ['geometry-type'], 'Polygon'],
+        minzoom: 7,
+      })
+
+      const squares = {
+        type: 'FeatureCollection',
+        features: [{
+          type: 'Feature',
+          id: 0,
+          properties: {},
+          geometry: { type: 'Polygon', coordinates: [[[0, 0], [1, 0], [1, 1], [0, 1], [0, 0]]] },
+        }],
+      }
+      await layer.setQueryRows('parquet', workingSet(squares))
+      // A collection with a style of its own gets no default layers. A
+      // default layer carries no band, so it draws the set at every zoom and
+      // no band of a sibling can leave a zoom blank.
+      for (const one of [...map.layers.values()]) {
+        if (one.id.includes('-default-')) {
+          map.removeLayer(one.id)
+        }
+      }
+      layer._unbandGeojsonSource('stac-parquet-0', squares)
+
+      // The polygon layer paints the set, and nothing else does, so its band
+      // goes. The point layer paints none of it and keeps the band it has.
+      expect(map.getLayer('settlement-polygons')).toBeTruthy()
+      expect(map.getLayer('settlement-polygons').minzoom).toBe(0)
+      expect(map.getLayer('settlement-points').maxzoom).toBe(7)
+    })
+
+    // Both halves of the handoff are in the set, so the band is a real choice
+    // the style's author made and the map keeps it.
+    it('keeps a band the set gives both sides of', async () => {
+      injectParquet(layer, () => ({ exceeded: false, featureCollection: collectionOf(1), totalRows: 1 }))
+      await layer.setAssets([parquetAsset()])
+      map.addLayer({
+        id: 'mixed-points',
+        source: 'stac-parquet-0',
+        type: 'circle',
+        filter: ['==', ['geometry-type'], 'Point'],
+        maxzoom: 7,
+      })
+      map.addLayer({
+        id: 'mixed-polygons',
+        source: 'stac-parquet-0',
+        type: 'fill',
+        filter: ['==', ['geometry-type'], 'Polygon'],
+        minzoom: 7,
+      })
+
+      const both = {
+        type: 'FeatureCollection',
+        features: [
+          collectionOf(1).features[0],
+          {
+            type: 'Feature',
+            id: 1,
+            properties: {},
+            geometry: { type: 'Polygon', coordinates: [[[0, 0], [1, 0], [1, 1], [0, 1], [0, 0]]] },
+          },
+        ],
+      }
+      await layer.setQueryRows('parquet', workingSet(both))
+      for (const one of [...map.layers.values()]) {
+        if (one.id.includes('-default-')) {
+          map.removeLayer(one.id)
+        }
+      }
+      layer._unbandGeojsonSource('stac-parquet-0', both)
+
+      expect(map.getLayer('mixed-polygons').minzoom).toBe(7)
+      expect(map.getLayer('mixed-points').maxzoom).toBe(7)
     })
 
     it('carries the conditions of the run, so the map can say what it draws', async () => {

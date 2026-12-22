@@ -379,6 +379,91 @@ export function acceptMultiGeometries(filter) {
   return filter;
 }
 
+/**
+ * The geometry types a filter can accept, or null when it tests none.
+ *
+ * Reads only the forms `acceptMultiGeometries` writes and the ones it reads.
+ * A filter it cannot follow returns null, which the caller reads as "this
+ * layer may draw anything".
+ */
+export function geometryTypesOf(filter) {
+  if (!Array.isArray(filter) || filter.length === 0) {return null;}
+  const [op, ...rest] = filter;
+
+  if (op === '==' && rest.length === 2 && readsGeometryType(rest[0])) {
+    return new Set([rest[1]]);
+  }
+  if (op === 'in' && rest.length >= 2 && readsGeometryType(rest[0])) {
+    return new Set(rest.slice(1));
+  }
+  if (op === 'any' || op === 'all') {
+    const parts = rest.map(geometryTypesOf);
+    // Under `any` a layer draws a type if some branch accepts it. Under `all`
+    // every branch must, and a branch that tests no type constrains nothing.
+    const tested = parts.filter(Boolean);
+    if (tested.length === 0) {return null;}
+    if (op === 'any') {
+      // A branch that tests no type lets anything through, so the union is
+      // unbounded.
+      if (tested.length < parts.length) {return null;}
+      return new Set(tested.flatMap(set => [...set]));
+    }
+    return tested.reduce((kept, set) => new Set([...kept].filter(t => set.has(t))));
+  }
+  return null;
+}
+
+// The zoom range MapLibre itself allows a layer.
+const MIN_STYLE_ZOOM = 0;
+const MAX_STYLE_ZOOM = 24;
+
+/**
+ * The zoom band to give a layer bound to GeoJSON in place of vector tiles.
+ *
+ * A collection's style bands its layers by zoom when its tiles generalize the
+ * data: points below the cut, polygons above it, because a tile at a low zoom
+ * carries no polygon worth drawing. GeoJSON carries the real geometry at every
+ * zoom, so the band is the pyramid's and not the data's.
+ *
+ * The band is freed only when the layers that can paint the set leave a zoom
+ * with nothing drawn at all. A style whose bands already cover every zoom is a
+ * real choice between things the data has, and it is left alone.
+ *
+ * Returns the layer itself when nothing changes.
+ *
+ * @param {object} layer a style layer, already mapped to the GeoJSON source
+ * @param {object[]} siblings every layer of that same source, this one included
+ * @param {Set<string>} present the geometry types the set actually holds
+ */
+export function unbandGeojsonLayer(layer, siblings, present) {
+  const banded = layer.minzoom !== undefined || layer.maxzoom !== undefined;
+  if (!banded || !(present?.size > 0)) {return layer;}
+
+  // A layer that tests no geometry type can draw anything, so it counts as
+  // painting the set.
+  const paintsTheSet = (one) => {
+    const types = geometryTypesOf(one.filter);
+    return types === null || [...types].some(type => present.has(type));
+  };
+  if (!paintsTheSet(layer)) {return layer;}
+
+  // The zooms that at least one of those layers covers.
+  const bands = siblings.filter(paintsTheSet)
+    .map(one => [one.minzoom ?? MIN_STYLE_ZOOM, one.maxzoom ?? MAX_STYLE_ZOOM])
+    .sort((a, b) => a[0] - b[0]);
+  let reached = MIN_STYLE_ZOOM;
+  for (const [from, to] of bands) {
+    if (from > reached) {break;}
+    reached = Math.max(reached, to);
+  }
+  if (reached >= MAX_STYLE_ZOOM) {return layer;}
+
+  const freed = { ...layer };
+  delete freed.minzoom;
+  delete freed.maxzoom;
+  return freed;
+}
+
 // The paint property each layer type colours its features with. A symbol layer
 // is left out: its colour paints a label, not a class of features.
 const LEGEND_COLOR_PROPERTIES = {
