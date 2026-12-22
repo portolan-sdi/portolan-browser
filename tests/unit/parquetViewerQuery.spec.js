@@ -8,6 +8,7 @@ import {
   countMatchingRows, getBboxForRow, loadParquetMetadata, loadParquetRows, loadQueryGeometry,
   resolveParquetGlob,
 } from '../../src/utils/parquet'
+import { MAX_ROWS } from '../../src/utils/parquetShared'
 
 vi.mock('../../src/utils/parquet', () => ({
   countMatchingRows: vi.fn(),
@@ -581,7 +582,7 @@ describe('ParquetViewer query and the map', () => {
       expect(wrapper.vm.query.sort).toEqual({ column: 'id', dir: 'asc' })
       expect(loadParquetRows).toHaveBeenCalledTimes(2)
       expect(rowOptions()).toEqual(expect.objectContaining({
-        conditions: [], limit: 100, ceiling: 1000, feed: true,
+        conditions: [], limit: 100, ceiling: MAX_ROWS, feed: true,
       }))
       expect(rowOptions().sort).toBeUndefined()
       expect(wrapper.findComponent({ name: 'ParquetTable' }).props('sort'))

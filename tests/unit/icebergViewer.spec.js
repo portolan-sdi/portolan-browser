@@ -1080,7 +1080,7 @@ describe('IcebergViewer', () => {
 
       expect(parquetTable(wrapper).props('loadedRows')).toBe(MAX_ROWS)
       expect(parquetTable(wrapper).props('hasMore')).toBe(false)
-      expect(rowInfo(wrapper)).toBe('Rows 1–1,000 of 205,915')
+      expect(rowInfo(wrapper)).toBe(`Rows 1–${MAX_ROWS.toLocaleString('en')} of 205,915`)
 
       // The table asks once more all the same: the viewer refuses.
       await scrollToEnd(wrapper)
@@ -1094,7 +1094,8 @@ describe('IcebergViewer', () => {
 
       await scrollToCap(wrapper)
 
-      expect(wrapper.find('.parquet-budget-note').text()).toBe('the preview stops at 1,000 rows')
+      expect(wrapper.find('.parquet-budget-note').text())
+        .toBe(`the preview stops at ${MAX_ROWS.toLocaleString('en')} rows`)
     })
 
     it('says nothing about the cap while the rows are under it', async () => {

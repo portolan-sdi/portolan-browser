@@ -24,11 +24,52 @@ function configuredCap(value, fallback) {
   return Number.isInteger(number) && number > 0 ? number : fallback;
 }
 
-// Row cap for the table preview in ParquetViewer: ten pages of the table.
-// The table reads every column, so on a wide file each row costs far more
-// than on the map, which reads only the geometry and the styled fields.
+// How many matching rows one query run aims to bring back. The reader asks for
+// a query, the query answers with a working set, and the table and the map both
+// show that one set of rows. This is a target and not a cap: the read stops
+// once it has this many, but it finishes the row group it is in, because the
+// bytes of that group are already paid for.
+// Configurable as `queryTargetRows` (see docs/options.md).
+export const QUERY_TARGET_ROWS = configuredCap(CONFIG.queryTargetRows, 5000);
+
+// The hard ceiling on one working set, "Fetch all" included. Past this the
+// browser holds more rows than it can sort and draw, so the read stops even in
+// the middle of a row group.
+// Configurable as `maxQueryRows` (see docs/options.md).
+export const MAX_QUERY_ROWS = configuredCap(CONFIG.maxQueryRows, 100000);
+
+// Row cap for the table preview in ParquetViewer and the Iceberg viewer.
+// An alias of `queryTargetRows`: one query run brings back one working set, and
+// the table shows exactly the rows that set holds. `maxTableRows` stays as the
+// older spelling and still wins when a deployment sets it.
 // Configurable as `maxTableRows` (see docs/options.md).
-export const MAX_ROWS = configuredCap(CONFIG.maxTableRows, 1000);
+export const MAX_ROWS = configuredCap(CONFIG.maxTableRows, QUERY_TARGET_ROWS);
+
+// How fast a query reads, for the estimate a warning is built on. Deliberately
+// pessimistic: a parquet read is many ranged requests over a CDN, and the
+// number exists to warn before a long wait, not to predict one.
+export const ESTIMATED_BYTES_PER_SECOND = 5 * 1024 * 1024;
+
+// A read the reader should be warned about before it starts.
+export const SLOW_QUERY_SECONDS = 15;
+
+/**
+ * Roughly what a read of `bytes` costs: `{ bytes, seconds, slow }`.
+ *
+ * `bytes` is the compressed size of the columns the query tests and selects,
+ * over the row groups it will read, which is what the caller totals from the
+ * file footers. `seconds` is that at ESTIMATED_BYTES_PER_SECOND, and `slow`
+ * says the wait passes SLOW_QUERY_SECONDS.
+ *
+ * Dependency-free on purpose, so a component can warn before it loads a reader.
+ */
+export function estimateRead({ bytes, bytesPerSecond = ESTIMATED_BYTES_PER_SECOND } = {}) {
+  const total = Number(bytes);
+  const rate = Number(bytesPerSecond) > 0 ? Number(bytesPerSecond) : ESTIMATED_BYTES_PER_SECOND;
+  if (!Number.isFinite(total) || total < 0) {return { bytes: 0, seconds: 0, slow: false };}
+  const seconds = total / rate;
+  return { bytes: total, seconds, slow: seconds > SLOW_QUERY_SECONDS };
+}
 
 // Feature-count cap for rendering a GeoParquet directly on the map. Beyond
 // this the whole-file download and main-thread decode get expensive; MapLibre
