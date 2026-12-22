@@ -344,4 +344,34 @@ describe('readRowGeometries', () => {
       type: 'Point', coordinates: [525000, 5040000],
     })
   })
+
+  // A collection of long lines can hold one row group bigger than the whole
+  // geometry allowance. Drawing nothing tells the reader less than a part of
+  // the set does, so the first group is always read.
+  it('reads the first group even when it alone passes the budget', async () => {
+    const big = {
+      ...source('big.parquet', { geom: 500 }),
+      geometryColumn: 'geom',
+      columnNames: ['name', 'id', 'geom'],
+    }
+    parquetRead.mockImplementation(async (opts) => {
+      opts.onComplete(Array.from({ length: opts.rowEnd - opts.rowStart }, (_, i) => ({
+        geom: { type: 'Point', coordinates: [opts.rowStart + i, 0] },
+      })))
+    })
+
+    const { geometries, bytes, overBytes } = await readRowGeometries({
+      sources: [big],
+      indexes: [0, 4, 8].map(index => ({ file: 'big.parquet', index })),
+      geometryColumn: 'geom',
+      maxBytes: 10,
+    })
+
+    // One group read, and the two that follow refused with the size it would
+    // have taken to read the next.
+    expect(geometries.size).toBe(1)
+    expect(geometries.get('big.parquet\n0')).toEqual({ type: 'Point', coordinates: [0, 0] })
+    expect(bytes).toBe(500)
+    expect(overBytes).toBe(1000)
+  })
 })

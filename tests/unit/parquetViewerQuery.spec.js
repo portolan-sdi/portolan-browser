@@ -9,7 +9,7 @@ import {
   countWorkingSet, estimateWorkingSet, readRowGeometries, readWorkingSet, MAX_WORKING_SET_BYTES,
 } from '../../src/utils/parquetWorkingSet'
 import {
-  FETCH_ALL_BYTE_FACTOR, MAX_QUERY_ROWS, QUERY_TARGET_ROWS,
+  FETCH_ALL_BYTE_FACTOR, MAX_MAP_FEATURES, MAX_QUERY_ROWS, QUERY_TARGET_ROWS,
 } from '../../src/utils/parquetShared'
 
 vi.mock('../../src/utils/parquet', () => ({
@@ -985,6 +985,41 @@ describe('ParquetViewer handing the working set to the map', () => {
 
     expect(readRowGeometries).toHaveBeenCalledTimes(1)
     expect(lastRows(wrapper).featureCollection).not.toBeNull()
+  })
+
+  // The map draws at most MAX_MAP_FEATURES. A set of 100,000 long lines used
+  // to ask for every shape, spend the whole byte budget before the first row
+  // group landed, and draw nothing at all.
+  it('asks for no more shapes than the map can draw', async () => {
+    const rows = Array.from({ length: MAX_MAP_FEATURES + 500 }, (_, id) => ({ id }))
+    readWorkingSet.mockImplementation(async () => workingSet({ rows }))
+    viewer({ mapApi })
+    await flushPromises()
+
+    expect(readRowGeometries).toHaveBeenCalledTimes(1)
+    const { indexes } = readRowGeometries.mock.calls[0][0]
+    expect(indexes).toHaveLength(MAX_MAP_FEATURES)
+    expect(indexes.at(-1)).toEqual({ file: A, index: MAX_MAP_FEATURES - 1 })
+  })
+
+  // Past the cap the browser never read the shape. Telling the map that those
+  // rows reached it would make it report them as rows with no shape at all.
+  it('tells the map only about the rows it drew, and says so in the footer', async () => {
+    const rows = Array.from({ length: MAX_MAP_FEATURES + 500 }, (_, id) => ({ id }))
+    readWorkingSet.mockImplementation(async () => workingSet({ rows }))
+    readRowGeometries.mockImplementation(async ({ indexes }) => ({
+      geometries: new Map(indexes.map(ref => [
+        `${ref.file}\n${ref.index}`, { type: 'Point', coordinates: [0, 0] },
+      ])),
+    }))
+    const wrapper = viewer({ mapApi })
+    await flushPromises()
+
+    const payload = lastRows(wrapper)
+    expect(payload.featureCollection.features).toHaveLength(MAX_MAP_FEATURES)
+    expect(payload.loadedRows).toBe(MAX_MAP_FEATURES)
+    expect(wrapper.vm.drawNote).toContain('The map draws the first')
+    expect(wrapper.vm.footerNote).toContain('The map draws the first')
   })
 
   // Without tiles there is nothing else for the map to draw, so the rows of the

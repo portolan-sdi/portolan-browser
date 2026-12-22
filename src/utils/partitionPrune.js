@@ -83,12 +83,19 @@ function filePath(entry) {
  * kept whatever the filter says, the second is compared like any other value.
  */
 export function partitionValueOf(entry, key) {
-  for (const segment of filePath(entry).split('/')) {
-    const at = segment.indexOf('=');
-    // `at === 0` is a segment that starts with `=`, which names no key.
-    if (at < 1) {continue;}
-    if (decodeSegment(segment.slice(0, at)) !== key) {continue;}
-    return decodeSegment(segment.slice(at + 1));
+  for (const raw of filePath(entry).split('/')) {
+    // The segment is decoded first. A glob resolves to an encoded URL, where
+    // `country_iso3=AGO` reaches this function as `country_iso3%3DAGO`, and a
+    // split on a literal `=` finds nothing in it.
+    //
+    // Every `=` of the decoded segment is tried, because the key itself may
+    // hold one. The first split whose left side is the key wins, so a key of
+    // `city` and a key of `city=state` each read their own value out of the
+    // same text.
+    const segment = decodeSegment(raw);
+    for (let at = segment.indexOf('='); at > 0; at = segment.indexOf('=', at + 1)) {
+      if (segment.slice(0, at) === key) {return segment.slice(at + 1);}
+    }
   }
   return null;
 }

@@ -510,7 +510,12 @@ export async function readRowGeometries({
 
     for (const [at, inGroup] of groups) {
       if (signal?.aborted) {throw abortError();}
-      if (Number.isFinite(maxBytes) && bytes + groupBytes[at] > maxBytes) {
+      // The budget never refuses the first group. A collection of long lines
+      // can hold one group bigger than the whole allowance, and stopping
+      // before the first read draws nothing at all, which tells the reader
+      // less than a part of the set does.
+      const drawnSomething = geometries.size > 0;
+      if (drawnSomething && Number.isFinite(maxBytes) && bytes + groupBytes[at] > maxBytes) {
         return { geometries, bytes, overBytes: bytes + groupBytes[at] };
       }
       bytes += groupBytes[at];

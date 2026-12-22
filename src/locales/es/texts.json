@@ -521,6 +521,7 @@
     "loadingData": "Cargando datos...",
     "loadingFileDetails": "Cargando los detalles del archivo...",
     "loadingMetadata": "Cargando metadatos...",
+    "mapFeatureCap": "El mapa dibuja las primeras {count} filas del conjunto.",
     "networkError": "No se puede mostrar la vista previa: el acceso entre orígenes no está permitido o hay un error de red.",
     "parquetDataPreview": "Tabla Parquet",
     "partitionedData": "Datos particionados | Datos particionados ({count} archivo) | Datos particionados ({count} archivos)",
@@ -603,7 +604,7 @@
     "false": "falso",
     "footer": {
       "all": "Mostrando la única fila | Mostrando las {count} filas",
-      "atCeiling": "Estas son las primeras {count} filas, que es el máximo que guarda este navegador. Aumenta maxQueryRows en la configuración para obtener más.",
+      "atCeiling": "Este es el máximo de filas que guarda este navegador. Aumenta maxQueryRows en la configuración para obtener más.",
       "atLeast": "{count}+",
       "fetchAll": "Traer todas",
       "fetchAllHelp": "Lee todas las filas que coinciden. Un resultado grande tarda más.",

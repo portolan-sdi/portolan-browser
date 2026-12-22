@@ -521,6 +521,7 @@
     "loadingData": "Loading data...",
     "loadingFileDetails": "Loading file details...",
     "loadingMetadata": "Loading metadata...",
+    "mapFeatureCap": "The map draws the first {count} rows of the set.",
     "networkError": "Unable to preview: cross-origin access not allowed or network error.",
     "parquetDataPreview": "Parquet table",
     "partitionedData": "Partitioned data | Partitioned data ({count} file) | Partitioned data ({count} files)",
@@ -603,7 +604,7 @@
     "false": "false",
     "footer": {
       "all": "Showing all {count} row | Showing all {count} rows",
-      "atCeiling": "This is the first {count} rows, which is as many as this browser holds. Raise maxQueryRows in the configuration for more.",
+      "atCeiling": "This is as many rows as this browser holds. Raise maxQueryRows in the configuration for more.",
       "atLeast": "{count}+",
       "fetchAll": "Fetch all",
       "fetchAllHelp": "Read every matching row. A large result takes longer.",

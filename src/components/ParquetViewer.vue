@@ -175,7 +175,7 @@ import {
   MAX_WORKING_SET_BYTES,
 } from '../utils/parquetWorkingSet';
 import {
-  FETCH_ALL_BYTE_FACTOR, MAX_QUERY_ROWS, QUERY_TARGET_ROWS,
+  FETCH_ALL_BYTE_FACTOR, MAX_MAP_FEATURES, MAX_QUERY_ROWS, QUERY_TARGET_ROWS,
   PARQUET_FOOTER_TOO_LARGE, PARQUET_RANGE_IGNORED,
 } from '../utils/parquetShared';
 import { createRangeLimiter } from '../utils/parquetTransport';
@@ -646,9 +646,9 @@ export default {
     fetchAllNote() {
       if (!this.workingSet || this.workingSet.complete) {return null;}
       if (this.workingSet.rows.length < MAX_QUERY_ROWS) {return null;}
-      return this.$t('query.footer.atCeiling', {
-        count: MAX_QUERY_ROWS.toLocaleString(this.$i18n.locale),
-      });
+      // The count is left out. The line above the note already states it, and
+      // a reader does not need "100,000" twice in two sentences.
+      return this.$t('query.footer.atCeiling');
     },
     // Names the result set the table shows. A change means the rows that follow
     // replace the ones on screen, so the table scrolls back to the top.
@@ -1208,9 +1208,16 @@ export default {
       // data-driven expression in the style would paint its fallback.
       await this.mapApi?.awaitStyleFields?.();
       if (this.workingSet !== set) {return;}
+      // Whether the map's own feature cap, not the budget, held the read back.
+      let mapCapped = false;
       if (this.geoInfo.geometryColumn && set.geometries.some(geometry => geometry === null)) {
         try {
-          const missing = set.refs.filter((_, i) => set.geometries[i] === null);
+          // The map draws at most MAX_MAP_FEATURES, so the read stops there
+          // too. A set of 100,000 long lines asked for every shape, spent the
+          // whole budget before the first group landed, and drew nothing.
+          const want = set.refs.filter((_, i) => set.geometries[i] === null);
+          const missing = want.slice(0, MAX_MAP_FEATURES);
+          mapCapped = missing.length < want.length;
           const { geometries, overBytes } = await readRowGeometries({
             sources: this.sources ?? [this.openSource],
             indexes: missing,
@@ -1228,9 +1235,19 @@ export default {
               set.geometries[i] = geometries.get(rowRefKey(ref)) ?? null;
             }
           });
-          this.drawNote = overBytes === undefined ? null : this.$t('parquet.shapesOverBudget', {
-            size: formatBytes(overBytes, this.$i18n.locale),
-          });
+          // The cap is the honest reason when it is the one that applied, and
+          // it is not a fault of the rows. The map's own notice would say the
+          // rest have no shape, which is not true of a row whose shape the
+          // browser chose not to read.
+          if (mapCapped) {
+            this.drawNote = this.$t('parquet.mapFeatureCap', {
+              count: MAX_MAP_FEATURES.toLocaleString(this.$i18n.locale),
+            });
+          } else {
+            this.drawNote = overBytes === undefined ? null : this.$t('parquet.shapesOverBudget', {
+              size: formatBytes(overBytes, this.$i18n.locale),
+            });
+          }
         } catch (err) {
           if (abort?.signal?.aborted || err?.name === 'AbortError') {return;}
           console.warn('ParquetViewer: failed to read the geometry of the working set', err);
@@ -1246,7 +1263,10 @@ export default {
         generation: this.generation,
         conditions,
         featureCollection,
-        loadedRows: set.rows.length,
+        // The rows the map was asked to draw. Past the cap the browser never
+        // read the shape, so counting those rows here would make the map say
+        // they have none.
+        loadedRows: mapCapped ? featureCollection.features.length : set.rows.length,
       });
     },
 
