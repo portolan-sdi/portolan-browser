@@ -39,6 +39,17 @@ describe('partitionKeyNames', () => {
 })
 
 describe('partitionValueOf', () => {
+
+  // A glob resolves to an encoded URL, so the separator arrives as `%3D`.
+  it('reads a key whose separator the URL encoded', () => {
+    const url = 'https://example.com/d/country_iso3%3DAGO/AGO.parquet'
+    expect(partitionValueOf(url, 'country_iso3')).toBe('AGO')
+  })
+
+  it('reads a key whose whole segment the URL encoded', () => {
+    const url = 'https://example.com/d/state%3DNew%20York/part-0.parquet'
+    expect(partitionValueOf(url, 'state')).toBe('New York')
+  })
   it('reads the value a hive segment states', () => {
     expect(partitionValueOf(DRE_FILES.at(-4), 'country_iso3')).toBe('ZWE')
     expect(partitionValueOf({ url: DRE_FILES[0] }, 'country_iso3')).toBe('AGO')
