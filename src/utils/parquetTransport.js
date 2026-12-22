@@ -102,6 +102,50 @@ function respondedRange(response) {
 }
 
 /**
+ * How many times one range is read again after a short answer.
+ *
+ * Two: the same range once more, then the range in halves. A gateway that
+ * answers a large range with an empty body has answered the same range in full
+ * on the next attempt every time it was observed, and the split covers the case
+ * where the size of the range is what the host cannot serve.
+ */
+export const SHORT_BODY_RETRIES = 2;
+
+/** How long to wait before reading a short range again. Doubles per retry. */
+export const SHORT_BODY_BACKOFF_MS = 150;
+
+const abortReason = (signal) => signal?.reason
+  ?? new DOMException('The read was aborted.', 'AbortError');
+
+// A pause the read's own signal cuts short, so a superseded run does not sit in
+// a backoff with nothing left to answer.
+function delay(ms, signal) {
+  return new Promise((resolve, reject) => {
+    if (signal?.aborted) {
+      reject(abortReason(signal));
+      return;
+    }
+    let onAbort = null;
+    const timer = setTimeout(() => {
+      if (onAbort) {signal?.removeEventListener('abort', onAbort);}
+      resolve();
+    }, ms);
+    onAbort = () => {
+      clearTimeout(timer);
+      reject(abortReason(signal));
+    };
+    signal?.addEventListener('abort', onAbort, { once: true });
+  });
+}
+
+// The `Range` header of `init`, with a window of its own.
+function withRange(init, start, end) {
+  const headers = new Headers(init?.headers ?? undefined);
+  headers.set('Range', `bytes=${start}-${end}`);
+  return { ...init, headers };
+}
+
+/**
  * Wrap `fetch` so that a ranged response is checked before it is consumed.
  *
  * A 200 to a ranged GET means the host ignored `Range` and sent the whole
@@ -111,13 +155,23 @@ function respondedRange(response) {
  * starts where the request asked and ends no later, so a host that answers with
  * a different window cannot have its bytes read as the requested ones.
  *
+ * The body is checked too, and this is the one check that is retried. Under the
+ * load of a scan over many partitions, the Source Cooperative gateway answers
+ * the occasional 8 MiB range with a correct 206 and an empty body. The same
+ * range read on its own always answers in full, so the read is tried again:
+ * once as it stands, then as two halves. Only when those are spent does the
+ * short answer become a PARQUET_RANGE_MISMATCH. An abort ends the attempts
+ * where they are.
+ *
  * Requests without a `Range` header (the byte-length HEAD) pass through.
  *
  * @param baseFetch The fetch to call. Defaults to the global one.
  * @returns A fetch with the same contract.
  */
 export function rangeCheckedFetch(baseFetch = globalThis.fetch) {
-  return async function checkedFetch(url, init) {
+  // The checks on one answer: a host that ignored `Range`, a status that is not
+  // 206, and a window other than the one that was asked for.
+  async function checkOne(url, init) {
     const asked = requestedRange(init);
     const response = await baseFetch(url, init);
     if (!asked) {return response;}
@@ -154,7 +208,68 @@ export function rangeCheckedFetch(baseFetch = globalThis.fetch) {
       );
     }
     return response;
-  };
+  }
+
+  // One attempt at one window: the checks above, then the bytes.
+  async function readRange(url, init, start, end) {
+    const response = await checkOne(url, init);
+    const buffer = await response.arrayBuffer();
+    const want = end === null ? buffer.byteLength : end - start + 1;
+    return { buffer, short: buffer.byteLength < want, want };
+  }
+
+  async function checkedFetch(url, init) {
+    const asked = requestedRange(init);
+    if (!asked) {return baseFetch(url, init);}
+    const { signal } = init ?? {};
+    const { start, end } = asked;
+    let attempt = 0;
+    let last = await readRange(url, init, start, end);
+    while (last.short && attempt < SHORT_BODY_RETRIES) {
+      if (signal?.aborted) {throw abortReason(signal);}
+      // eslint-disable-next-line no-await-in-loop -- the retries are a sequence by definition
+      await delay(SHORT_BODY_BACKOFF_MS * 2 ** attempt, signal);
+      attempt++;
+      const half = end === null ? null : start + Math.floor((end - start) / 2);
+      if (attempt < SHORT_BODY_RETRIES || half === null || half >= end) {
+        // eslint-disable-next-line no-await-in-loop -- see above
+        last = await readRange(url, init, start, end);
+        continue;
+      }
+      // The last attempt asks for the range in halves, in case its size is what
+      // the host cannot serve. Sequential, so the pair costs the one slot the
+      // limiter granted this range.
+      // eslint-disable-next-line no-await-in-loop -- see above
+      const first = await readRange(url, withRange(init, start, half), start, half);
+      if (signal?.aborted) {throw abortReason(signal);}
+      // eslint-disable-next-line no-await-in-loop -- see above
+      const second = await readRange(url, withRange(init, half + 1, end), half + 1, end);
+      const joined = new Uint8Array(first.buffer.byteLength + second.buffer.byteLength);
+      joined.set(new Uint8Array(first.buffer), 0);
+      joined.set(new Uint8Array(second.buffer), first.buffer.byteLength);
+      last = {
+        buffer: joined.buffer,
+        short: first.short || second.short,
+        want: last.want,
+      };
+    }
+    if (last.short) {
+      throw new ParquetTransportError(
+        PARQUET_RANGE_MISMATCH,
+        `The server answered a ${last.want} byte range with ${last.buffer.byteLength} bytes, `
+        + `on ${attempt + 1} attempts.`,
+        { url: String(url), bytes: last.buffer.byteLength, expected: last.want },
+      );
+    }
+    // The bytes are in hand, so what goes back carries them rather than a body
+    // that has already been read.
+    return new Response(last.buffer, {
+      status: 206,
+      headers: { 'Content-Range': `bytes ${start}-${end ?? start + last.buffer.byteLength - 1}/*` },
+    });
+  }
+
+  return checkedFetch;
 }
 
 /**
