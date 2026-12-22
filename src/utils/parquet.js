@@ -422,10 +422,11 @@ export function parquetColumnType(element) {
   }
 }
 
-export async function loadParquetMetadata(url, { signal } = {}) {
+export async function loadParquetMetadata(url, { signal, limiter = null } = {}) {
   // Bounded, range-checked, and refused outright when the metadata footer is
-  // over its budget — see utils/parquetTransport.js.
-  const file = await openParquetFile(url, { signal });
+  // over its budget — see utils/parquetTransport.js. `limiter` shares one
+  // request budget across several partitions of one read.
+  const file = await openParquetFile(url, { signal, limiter });
   const metadata = await parquetMetadataAsync(file);
   const schema = parquetSchema(metadata);
   const columnNames = schema.children.map(e => e.element.name);
@@ -534,8 +535,10 @@ function columnBytesByGroup(metadata, column) {
     .reduce((sum, chunk) => sum + Number(chunk.meta_data.total_compressed_size ?? 0), 0));
 }
 
-// The compressed bytes of several columns, summed per row group.
-function bytesByGroup(metadata, columns) {
+// The compressed bytes of several columns, summed per row group. Exported for
+// the working-set reader, which charges the same bytes to one budget over
+// several files, and for the estimate a warning is built on.
+export function bytesByGroup(metadata, columns) {
   return columns
     .map(name => columnBytesByGroup(metadata, name))
     .reduce((sums, bytes) => sums.map((sum, g) => sum + bytes[g]), metadata.row_groups.map(() => 0));
@@ -598,8 +601,10 @@ export function rowGroupMissesBbox(group, bboxMapping, bbox) {
   return xmin > queryXmax || xmax < queryXmin || ymin > queryYmax || ymax < queryYmin;
 }
 
-// The rejection every read path throws when its signal is aborted.
-function abortError() {
+// The rejection every read path throws when its signal is aborted. Exported so
+// the working-set reader, which runs the same scan over several files, throws
+// the one rejection every consumer already knows.
+export function abortError() {
   const err = new Error('Aborted');
   err.name = 'AbortError';
   return err;
@@ -608,7 +613,7 @@ function abortError() {
 // The positions, in file order, of the rows of one row group that match the
 // query. Reads the tested columns of the group and nothing else. Shared by the
 // cursor and the row count so both run the same scan over the same transport.
-async function matchIndexesInGroup({ file, metadata, tested, query, groupStart, groupEnd, signal }) {
+export async function matchIndexesInGroup({ file, metadata, tested, query, groupStart, groupEnd, signal }) {
   const testRows = await parquetReadObjects({
     file, metadata, compressors, columns: tested, rowStart: groupStart, rowEnd: groupEnd,
   });
@@ -621,7 +626,7 @@ async function matchIndexesInGroup({ file, metadata, tested, query, groupStart, 
 
 // The SQL one condition set becomes. The same statement an Iceberg read uses,
 // run here over the rows of one row group at a time.
-function conditionsQuery(conditions) {
+export function conditionsQuery(conditions) {
   return `SELECT * FROM t WHERE (${conditionsToSql(conditions)})`;
 }
 

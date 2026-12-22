@@ -88,6 +88,8 @@ The override order for the configuration is:
   - [displayOverviewsForChildren](#displayoverviewsforchildren)
   - [displayGeoTiffByDefault](#displaygeotiffbydefault)
   - [maxDisplayPixels](#maxdisplaypixels)
+  - [queryTargetRows](#querytargetrows)
+  - [maxQueryRows](#maxqueryrows)
   - [maxTableRows](#maxtablerows)
   - [maxMapFeatures](#maxmapfeatures)
   - [extentSyncMode](#extentsyncmode)
@@ -679,14 +681,38 @@ Larger assets are not shown on the map automatically. When such an asset is sele
 If set to `null` (default), the ol-stac default (16 megapixels) applies. Set to a higher number to allow larger assets, or to `Infinity` to display assets of any size without confirmation.
 
 <!-- vale Portolan-Mechanics.Headings = NO -->
+### queryTargetRows
+<!-- vale Portolan-Mechanics.Headings = YES -->
+
+The number of matching rows one query run brings back from a Parquet or GeoParquet file, or from an Iceberg table (`5000` by default).
+
+A query run answers with one working set. The table scrolls and sorts over that set, and the map draws the same rows.
+This is a target and not a cap.
+The read stops once it holds this many rows, and it finishes the row group it is in, because the bytes of that group are already paid for.
+A reader who wants more rows runs a larger query.
+
+Must be a positive whole number. Any other value falls back to the default.
+
+<!-- vale Portolan-Mechanics.Headings = NO -->
+### maxQueryRows
+<!-- vale Portolan-Mechanics.Headings = YES -->
+
+The ceiling on one working set, "Fetch all" included (`100000` by default).
+
+Past this the browser holds more rows than it can sort and draw.
+The read stops there even in the middle of a row group.
+
+Must be a positive whole number. Any other value falls back to the default.
+
+<!-- vale Portolan-Mechanics.Headings = NO -->
 ### maxTableRows
 <!-- vale Portolan-Mechanics.Headings = YES -->
 
-The maximum number of rows the data preview reads from a Parquet or GeoParquet file, or from an Iceberg table (`1000` by default).
+The older spelling of [queryTargetRows](#querytargetrows), kept for deployments that set it (`null` by default).
 
-The preview reads every column of the file. Each row costs more here than on the map. A query reports whether more rows matched than this cap holds.
+A value here wins over `queryTargetRows`. New deployments set `queryTargetRows` instead.
 
-Must be a positive whole number. Any other value falls back to the default.
+Must be a positive whole number. Any other value falls back to `queryTargetRows`.
 
 <!-- vale Portolan-Mechanics.Headings = NO -->
 ### maxMapFeatures

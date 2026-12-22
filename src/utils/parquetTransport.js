@@ -151,26 +151,39 @@ export function rangeCheckedFetch(baseFetch = globalThis.fetch) {
 }
 
 /**
- * Wrap an AsyncBuffer so its reads are limited and merged.
+ * A request limiter several files can share.
  *
- * Queued ranges that follow each other in the file become one fetch, and at
- * most `max` fetches are in flight. A slice that comes back short of the bytes
- * it asked for is a PARQUET_RANGE_MISMATCH rather than data read at the wrong
- * offset.
+ * One limiter holds one budget of in-flight fetches. Each file it wraps keeps
+ * its own queue, because ranges only merge within a file, and the limiter
+ * serves the queues in turn. A working set over many partitions therefore
+ * stays inside MAX_CONCURRENT_RANGES in total rather than inside it per open
+ * file — the difference between 16 outstanding requests and 16 times the
+ * number of partitions the reader happens to have opened.
  *
- * @param file The AsyncBuffer to read through.
- * @param options.max Most fetches in flight. Defaults to MAX_CONCURRENT_RANGES.
+ * `limitConcurrency` is one file on a limiter of its own, which is what a
+ * single-file read wants and what every earlier caller got.
+ *
+ * @param options.max Most fetches in flight over every wrapped file.
  * @param options.gap Merge ranges this far apart. Defaults to MAX_RANGE_GAP.
  * @param options.maxMerged Cap on one merged fetch. Defaults to MAX_MERGED_RANGE.
- * @returns An AsyncBuffer with the same contract.
+ * @returns `{ wrap(file) }`, which returns an AsyncBuffer with file's contract.
  */
-export function limitConcurrency(file, {
+export function createRangeLimiter({
   max = MAX_CONCURRENT_RANGES, gap = MAX_RANGE_GAP, maxMerged = MAX_MERGED_RANGE,
 } = {}) {
   let active = 0;
-  const queue = [];
-  const next = () => {
-    if (active >= max || queue.length === 0) {return;}
+  // One entry per wrapped file: its own queue and its own slice. A file whose
+  // queue drains stays in the list; the list is as long as the number of open
+  // files, which the caller bounds.
+  const sources = [];
+  let turn = 0;
+  // Declared before `pump`, which calls it once a fetch settles.
+  let next;
+
+  // Start one merged fetch from `source`, if it has a range waiting.
+  const pump = (source) => {
+    const { queue } = source;
+    if (queue.length === 0) {return false;}
     active++;
     // The head, then the queued ranges right after it in file order.
     const batch = [queue.shift()];
@@ -183,7 +196,7 @@ export function limitConcurrency(file, {
       to = Math.max(to, r.end);
     }
     Promise.resolve()
-      .then(() => file.slice(from, to))
+      .then(() => source.slice(from, to))
       .then(buffer => {
         // A host that answers a range with fewer bytes than it covers would
         // otherwise have its answer sliced at the wrong offsets.
@@ -204,7 +217,20 @@ export function limitConcurrency(file, {
         active--;
         next();
       });
+    return true;
   };
+
+  // Fill one free slot from the next file that has work, in turn, so one busy
+  // partition cannot starve another.
+  next = () => {
+    if (active >= max || sources.length === 0) {return;}
+    for (let tried = 0; tried < sources.length; tried++) {
+      const source = sources[turn % sources.length];
+      turn = (turn + 1) % Math.max(sources.length, 1);
+      if (pump(source)) {return;}
+    }
+  };
+
   // Start fetching one microtask later, once hyparquet has queued every range
   // of its read, so that the first ones can be merged too.
   let scheduled = false;
@@ -213,18 +239,46 @@ export function limitConcurrency(file, {
     scheduled = true;
     queueMicrotask(() => {
       scheduled = false;
-      for (let free = max - active; free > 0 && queue.length > 0; free--) {next();}
+      for (let free = max - active; free > 0; free--) {next();}
     });
   };
+
   return {
-    byteLength: file.byteLength,
-    slice(start, end = file.byteLength) {
-      return new Promise((resolve, reject) => {
-        queue.push({ start, end: Math.min(end, file.byteLength), resolve, reject });
-        schedule();
-      });
+    wrap(file) {
+      const source = { queue: [], slice: (start, end) => file.slice(start, end) };
+      sources.push(source);
+      return {
+        byteLength: file.byteLength,
+        slice(start, end = file.byteLength) {
+          return new Promise((resolve, reject) => {
+            source.queue.push({ start, end: Math.min(end, file.byteLength), resolve, reject });
+            schedule();
+          });
+        },
+      };
     },
   };
+}
+
+/**
+ * Wrap an AsyncBuffer so its reads are limited and merged.
+ *
+ * Queued ranges that follow each other in the file become one fetch, and at
+ * most `max` fetches are in flight. A slice that comes back short of the bytes
+ * it asked for is a PARQUET_RANGE_MISMATCH rather than data read at the wrong
+ * offset.
+ *
+ * One file on a limiter of its own. Several files that must share one budget
+ * go through `createRangeLimiter`.
+ *
+ * @param file The AsyncBuffer to read through.
+ * @param options.max Most fetches in flight. Defaults to MAX_CONCURRENT_RANGES.
+ * @param options.gap Merge ranges this far apart. Defaults to MAX_RANGE_GAP.
+ * @param options.maxMerged Cap on one merged fetch. Defaults to MAX_MERGED_RANGE.
+ * @returns An AsyncBuffer with the same contract.
+ */
+export function limitConcurrency(file, options = {}) {
+  return createRangeLimiter(options).wrap(file);
 }
 
 // The last 8 bytes of a Parquet file: a 4-byte little-endian footer length and
@@ -273,10 +327,12 @@ export async function probeFooterSize(file) {
  * @param options.signal Cancels every fetch, the HEAD probe included.
  * @param options.maxFooterBytes Footer budget. Defaults to MAX_FOOTER_BYTES.
  * @param options.fetch The fetch to read through. Defaults to the global one.
+ * @param options.limiter A `createRangeLimiter` several files share. Without
+ *   one the file gets a limiter of its own.
  * @returns The AsyncBuffer to hand to hyparquet.
  */
 export async function openParquetFile(url, {
-  signal, maxFooterBytes = MAX_FOOTER_BYTES, fetch: baseFetch,
+  signal, maxFooterBytes = MAX_FOOTER_BYTES, fetch: baseFetch, limiter = null,
 } = {}) {
   // hyparquet spreads `requestInit` into both its byte-length probe and every
   // ranged fetch, so an AbortSignal here cancels the whole download.
@@ -285,7 +341,7 @@ export async function openParquetFile(url, {
     fetch: rangeCheckedFetch(baseFetch),
     ...(signal ? { requestInit: { signal } } : {}),
   });
-  const file = limitConcurrency(raw);
+  const file = limiter ? limiter.wrap(raw) : limitConcurrency(raw);
   // A file no larger than the budget cannot hold a footer over it, so the
   // common case costs no extra round trip. Larger files are probed through the
   // limiter, so the probe counts against the same budget as every other read.

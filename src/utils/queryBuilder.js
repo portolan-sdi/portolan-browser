@@ -321,6 +321,24 @@ export function bboxFromRing(ring) {
 }
 
 /**
+ * The box around a ring in the ring's own numbers, as
+ * `[xmin, ymin, xmax, ymax]`, with none of the lon/lat rules `bboxFromRing`
+ * applies. Null when the ring is not a ring.
+ *
+ * A query shape reprojected into the data's own CRS is metres or feet, not
+ * degrees: folding its x values into [-180, 180] and clamping its y values to
+ * the poles would turn a box over one UTM zone into a box over nothing. Such a
+ * ring is marked `projected` and read through this instead.
+ */
+export function ringBbox(ring) {
+  const points = closedRing(ring);
+  if (!points) {return null;}
+  const xs = points.map(([x]) => x);
+  const ys = points.map(([, y]) => y);
+  return [Math.min(...xs), Math.min(...ys), Math.max(...xs), Math.max(...ys)];
+}
+
+/**
  * A ring as a WKT polygon, such as `POLYGON ((0 0, 1 0, 1 1, 0 0))`. The
  * engine reads it through ST_GEOMFROMTEXT. There is nothing to escape: every
  * coordinate is a finite number by the time `closedRing` has passed it, so the
@@ -570,6 +588,11 @@ function sqlCondition(condition) {
     case CONDITION_EXTENT:
       return spatialSql('ST_INTERSECTS', column, condition.bbox);
     case CONDITION_AREA: {
+      // A ring already reprojected into the data's own CRS carries no
+      // longitudes, so none of the antimeridian rules below apply to it. A
+      // crossing shape is reprojected as the two rings it is, and each arrives
+      // here as a condition of its own.
+      if (condition.projected) {return polygonSql(column, condition.ring);}
       // A rectangle the reader drew over the antimeridian is two rectangles.
       // Every other ring compiles as the polygon it is.
       const box = bboxFromRing(condition.ring);
@@ -627,7 +650,9 @@ export function conditionBbox(condition) {
     case CONDITION_EXTENT:
       return normalizeBbox(condition.bbox);
     case CONDITION_AREA:
-      return bboxFromRing(condition.ring);
+      // See `ringBbox`: a reprojected shape is in the data's own units, and the
+      // lon/lat normalization would make nonsense of it.
+      return condition.projected ? ringBbox(condition.ring) : bboxFromRing(condition.ring);
     default:
       return conditionValueKind(condition) === 'geometry' && needsValue(condition.op)
         ? normalizeBbox(parseBbox(condition.value))

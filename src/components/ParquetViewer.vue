@@ -157,10 +157,10 @@ import { formatBytes } from '../utils/format';
 import { readPartitionMetadata } from '../utils/partitionList';
 import { isLoadableIcebergAsset } from '../utils/icebergShared';
 import {
-  bboxCrossesDateline, completeConditions, conditionBbox, conditionsKey, createExtentCondition,
+  completeConditions, conditionsKey, createExtentCondition,
   createQueryState, filterableColumns, orderByToSql, queryToSql, validateConditions,
 } from '../utils/queryBuilder';
-import { MAP_RENDERABLE_CRS } from '../utils/crs.js';
+import { canQueryGeometry, projectConditions } from '../utils/queryShape.js';
 import { canSceneSearch } from '../utils/sceneSearch.js';
 import { hasTileAsset } from '../utils/mapAssets';
 import QueryChipsMixin from './QueryChipsMixin';
@@ -397,16 +397,18 @@ export default {
     },
     // The column a drawn area and the map view filter. See QueryChipsMixin.
     //
-    // Only a column whose coordinates are lon/lat. Every shape a chip holds —
-    // the map view and a drawn area alike — is in lon/lat, and the engine
-    // compares the two sets of numbers as they are. A column in a projected
-    // CRS, such as the UTM zone a municipal export often carries, holds metres,
-    // so a lon/lat envelope over it matches no row at all and the table would
-    // go blank over data the tiles plainly show. The same rule the column list
-    // applies to a typed box (see `columnKind` and parquet.js `columnFields`).
+    // Every shape a chip holds — the map view and a drawn area alike — is in
+    // lon/lat, and the engine compares the two sets of numbers as they are. A
+    // column in a projected CRS, such as the UTM zone a municipal export often
+    // carries, holds metres, so the shape is reprojected into the column's own
+    // units before it reaches the SQL (see utils/queryShape.js). Only a CRS
+    // proj4 cannot construct leaves the column unfilterable, and
+    // `geometryQueryGate` carries the reason for it.
+    geometryQueryGate() {
+      return canQueryGeometry(this.geoInfo);
+    },
     geometryColumnForQuery() {
-      if (!MAP_RENDERABLE_CRS.includes(this.geoInfo.crs)) {return null;}
-      return this.geoInfo.geometryColumn;
+      return this.geometryQueryGate.ok ? this.geoInfo.geometryColumn : null;
     },
     // The row the pointer is over on the map, as a position in the table. A
     // filtered read holds rows from all over the file, so the feature id — the
@@ -633,14 +635,15 @@ export default {
         }, count);
         const conditions = completeConditions(this.query.conditions);
         this.startCount(conditions);
+        const shaped = this.shapedQuery(conditions);
         const data = await loadParquetRows(
           meta.file, meta.metadata, meta.columnNames, meta.geometryColumn,
           {
-            conditions, limit: this.query.limit, ceiling: MAX_ROWS, feed: true,
+            conditions: shaped.conditions, limit: this.query.limit, ceiling: MAX_ROWS, feed: true,
             signal: abort.signal,
             // The map view is the default query, so the very first read of a
             // large file already skips the row groups it cannot match.
-            bbox: this.pruneBbox(conditions), bboxMapping: this.geoInfo.bboxMapping,
+            bbox: shaped.bbox, bboxMapping: this.geoInfo.bboxMapping,
           },
         );
         if (loadId !== this.loadId) {return;}
@@ -942,13 +945,14 @@ export default {
       this.countAbort = abort;
       this.counting = true;
       try {
+        const shaped = this.shapedQuery(conditions);
         const { count, exact } = await countMatchingRows({
           file: this.parquetFile,
           metadata: this.parquetMetadata,
-          conditions,
+          conditions: shaped.conditions,
           maxBytes: COUNT_BYTE_BUDGET,
           signal: abort.signal,
-          bbox: this.pruneBbox(conditions),
+          bbox: shaped.bbox,
           bboxMapping: this.geoInfo.bboxMapping,
         });
         if (countId !== this.countId) {return;}
@@ -1007,12 +1011,13 @@ export default {
       this.$emit('query-start');
       this.startCount(conditions);
       try {
+        const shaped = this.shapedQuery(conditions);
         const data = await loadParquetRows(
           this.parquetFile, this.parquetMetadata, this.columnNames, this.geoInfo.geometryColumn,
           {
-            conditions, limit: this.query.limit, ceiling: MAX_ROWS, feed: true,
+            conditions: shaped.conditions, limit: this.query.limit, ceiling: MAX_ROWS, feed: true,
             signal: abort.signal,
-            bbox: this.pruneBbox(conditions), bboxMapping: this.geoInfo.bboxMapping,
+            bbox: shaped.bbox, bboxMapping: this.geoInfo.bboxMapping,
           }
         );
         if (loadId !== this.loadId) {return;}
@@ -1085,24 +1090,22 @@ export default {
       this.$emit('highlight-feature', index === null ? null : this.featureIdForRow(index));
     },
     /**
-     * The box a spatial condition of the query covers, for row-group pruning.
-     * Pruning is all it does: a group the box keeps is read whole, and the
-     * conditions still filter its rows — which is why this is read from the
-     * conditions rather than passed beside them (see createParquetCursor).
+     * The query as the reader's conditions become a read of this file:
+     * `{ conditions, bbox }`.
      *
-     * The first spatial condition wins. Two of them would both have to hold, so
-     * pruning by either is correct, and the engine applies both regardless.
+     * The shapes arrive in lon/lat. A file whose geometry column is in another
+     * CRS has them reprojected into its own units, because the engine compares
+     * the two sets of numbers as they are (see utils/queryShape.js). `bbox` is
+     * the box for row-group pruning, in the same units. Pruning is all it
+     * does: a group the box keeps is read whole, and the conditions still
+     * filter its rows.
      */
-    pruneBbox(conditions) {
-      if (!this.geoInfo.bboxMapping) {return null;}
-      for (const condition of conditions) {
-        const box = conditionBbox(condition);
-        // A box that crosses the antimeridian is two boxes, and the covering
-        // statistics of a row group are one. Such a view prunes nothing, and
-        // the conditions filter the rows instead.
-        if (box) {return bboxCrossesDateline(box) ? null : box;}
-      }
-      return null;
+    shapedQuery(conditions) {
+      const shaped = projectConditions(conditions, this.geoInfo);
+      return {
+        conditions: shaped.conditions,
+        bbox: this.geoInfo.bboxMapping ? shaped.bbox : null,
+      };
     },
     scrollToMap() {
       const mapEl = document.querySelector('.hero-map, .maps-preview');

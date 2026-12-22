@@ -1,0 +1,252 @@
+import { beforeEach, describe, expect, it, vi } from 'vitest'
+
+// Mocks hyparquet the way parquetCursor.spec.js does, so the read plan of a
+// working set can be asserted without a real file: every call records the
+// columns and the row range it asked for, and the rows come from tables in
+// memory, one per partition.
+vi.mock('hyparquet', () => {
+  const parquetRead = vi.fn()
+  return {
+    asyncBufferFromUrl: vi.fn(),
+    parquetMetadataAsync: vi.fn(),
+    parquetRead,
+    parquetReadObjects: vi.fn(options => new Promise((resolve, reject) => {
+      parquetRead({ ...options, rowFormat: 'object', onComplete: resolve }).catch(reject)
+    })),
+    parquetSchema: vi.fn(),
+  }
+})
+vi.mock('hyparquet-compressors', () => ({ compressors: {} }))
+
+import { parquetRead } from 'hyparquet'
+import { countWorkingSet, estimateWorkingSet, readRowGeometries, readWorkingSet } from '../../src/utils/parquetWorkingSet.js'
+
+// Two partitions of twelve rows in three row groups of four. In partition A
+// rows 1, 2, 6 and 9 are named 'hit'; in partition B rows 0 and 11 are.
+const TABLES = {
+  'a.parquet': Array.from({ length: 12 }, (_, i) => ({
+    name: [1, 2, 6, 9].includes(i) ? 'hit' : `a${i}`, id: i,
+  })),
+  'b.parquet': Array.from({ length: 12 }, (_, i) => ({
+    name: [0, 11].includes(i) ? 'hit' : `b${i}`, id: 100 + i,
+  })),
+}
+
+function fileMetadata(bytes = null) {
+  return {
+    num_rows: 12n,
+    row_groups: [0, 1, 2].map(() => ({
+      num_rows: 4n,
+      columns: Object.entries(bytes ?? {}).map(([name, size]) => ({
+        meta_data: { path_in_schema: [name], total_compressed_size: BigInt(size) },
+      })),
+    })),
+  }
+}
+
+// A partition the reader already has open, which is what readWorkingSet takes
+// in place of a URL so no transport runs in the test.
+function source(url, bytes = null) {
+  return {
+    url,
+    file: { url },
+    metadata: fileMetadata(bytes),
+    columnNames: ['name', 'id'],
+    geometryColumn: null,
+    bboxMapping: null,
+    crs: null,
+    crsDefinition: null,
+  }
+}
+
+const hit = [{ id: 1, column: 'name', kind: 'text', op: 'eq', value: 'hit' }]
+
+beforeEach(() => {
+  vi.clearAllMocks()
+  parquetRead.mockImplementation(async (opts) => {
+    const table = TABLES[opts.file.url]
+    opts.onComplete(table.slice(opts.rowStart, opts.rowEnd)
+      .map(row => Object.fromEntries(opts.columns.map(c => [c, row[c]]))))
+  })
+})
+
+describe('readWorkingSet over one partition', () => {
+  it('reads every row of an unfiltered file and reports a complete set', async () => {
+    const result = await readWorkingSet({ files: [source('a.parquet')] })
+
+    expect(result.rows).toHaveLength(12)
+    expect(result.indexes[0]).toEqual({ file: 'a.parquet', index: 0 })
+    expect(result.complete).toBe(true)
+    expect(result.totalMatched).toEqual({ count: 12, exact: true })
+    expect(result.scanned.partitions).toBe(1)
+    expect(result.scanned.rowGroups).toBe(3)
+    expect(result.columns).toEqual(['name', 'id'])
+  })
+
+  it('keeps every match of a filtered file and names the rows by file', async () => {
+    const result = await readWorkingSet({ files: [source('a.parquet')], conditions: hit })
+
+    expect(result.rows.map(row => row.id)).toEqual([1, 2, 6, 9])
+    expect(result.indexes).toEqual([1, 2, 6, 9].map(index => ({ file: 'a.parquet', index })))
+    expect(result.complete).toBe(true)
+  })
+
+  it('finishes the row group that reaches the target instead of truncating it', async () => {
+    // The target is met inside the first group, which holds four rows. All four
+    // come back: their bytes are already spent.
+    const result = await readWorkingSet({ files: [source('a.parquet')], targetRows: 2 })
+
+    expect(result.rows).toHaveLength(4)
+    expect(result.complete).toBe(false)
+    expect(result.totalMatched.exact).toBe(false)
+    expect(result.scanned.rowGroups).toBe(1)
+  })
+
+  it('cuts a row group short at the hard ceiling', async () => {
+    const result = await readWorkingSet({ files: [source('a.parquet')], targetRows: 10, maxRows: 2 })
+
+    expect(result.rows).toHaveLength(2)
+    expect(result.complete).toBe(false)
+  })
+
+  it('reports a set that ends exactly on the target as complete', async () => {
+    // Four rows over three groups of four is the whole file, so there is
+    // nothing left to fetch and the set is the result.
+    const result = await readWorkingSet({ files: [source('a.parquet')], targetRows: 12 })
+
+    expect(result.rows).toHaveLength(12)
+    expect(result.complete).toBe(true)
+  })
+
+  it('stops on the byte budget and says how far it got', async () => {
+    const result = await readWorkingSet({
+      files: [source('a.parquet', { name: 100, id: 100 })], maxBytes: 150,
+    })
+
+    expect(result.complete).toBe(false)
+    expect(result.overBytes).toBeGreaterThan(150)
+  })
+})
+
+describe('readWorkingSet over several partitions', () => {
+  const files = () => [source('a.parquet'), source('b.parquet')]
+
+  it('scans partitions in order and keeps row identity per file', async () => {
+    const result = await readWorkingSet({ files: files(), conditions: hit })
+
+    expect(result.rows.map(row => row.id)).toEqual([1, 2, 6, 9, 100, 111])
+    expect(result.indexes.at(-1)).toEqual({ file: 'b.parquet', index: 11 })
+    expect(result.scanned.partitions).toBe(2)
+    expect(result.complete).toBe(true)
+    expect(result.unopened).toEqual([])
+  })
+
+  it('stops at the first partition that meets the target and names the rest', async () => {
+    const result = await readWorkingSet({ files: files(), targetRows: 4 })
+
+    expect(result.rows).toHaveLength(4)
+    expect(result.scanned.partitions).toBe(1)
+    expect(result.unopened).toEqual(['b.parquet'])
+    expect(result.complete).toBe(false)
+  })
+
+  it('shares one byte budget across the partitions', async () => {
+    const result = await readWorkingSet({
+      files: [source('a.parquet', { name: 100, id: 100 }), source('b.parquet', { name: 100, id: 100 })],
+      maxBytes: 900,
+    })
+
+    // Three groups of 200 bytes each is the whole first partition, which leaves
+    // one group of the second inside the budget and stops in the middle of it.
+    expect(result.scanned.partitions).toBe(2)
+    expect(result.complete).toBe(false)
+    expect(result.rows).toHaveLength(16)
+    expect(result.overBytes).toBeGreaterThan(900)
+  })
+
+  it('reports progress per row group and per partition', async () => {
+    const seen = []
+    await readWorkingSet({ files: files(), onProgress: event => seen.push(event) })
+
+    expect(seen.length).toBeGreaterThanOrEqual(6)
+    expect(seen.at(-1)).toMatchObject({ rows: 24, partitionsScanned: 2, partitionsTotal: 2 })
+    expect(seen[0]).toMatchObject({ partitionsTotal: 2 })
+  })
+
+  it('aborts wherever it has reached', async () => {
+    const controller = new AbortController()
+    controller.abort()
+    await expect(readWorkingSet({ files: files(), signal: controller.signal }))
+      .rejects.toThrow('Aborted')
+  })
+})
+
+describe('countWorkingSet', () => {
+  it('sums the row count of unfiltered partitions from the footers', async () => {
+    const result = await countWorkingSet({ files: [source('a.parquet'), source('b.parquet')] })
+
+    expect(result).toEqual({ count: 24, exact: true })
+    expect(parquetRead).not.toHaveBeenCalled()
+  })
+
+  it('sums the matches of filtered partitions', async () => {
+    const result = await countWorkingSet({
+      files: [source('a.parquet'), source('b.parquet')], conditions: hit,
+    })
+
+    expect(result).toEqual({ count: 6, exact: true })
+  })
+
+  it('is inexact once the budget stops a partition', async () => {
+    const result = await countWorkingSet({
+      files: [source('a.parquet', { name: 100 }), source('b.parquet', { name: 100 })],
+      conditions: hit,
+      maxBytes: 100,
+    })
+
+    expect(result.exact).toBe(false)
+  })
+})
+
+describe('estimateWorkingSet', () => {
+  it('totals the compressed columns of every partition and times the read', () => {
+    const bytes = { name: 5 * 1024 * 1024, id: 5 * 1024 * 1024 }
+    const estimate = estimateWorkingSet({
+      sources: [source('a.parquet', bytes), source('b.parquet', bytes)],
+    })
+
+    // Two partitions of three groups, each group 10 MB over the two columns.
+    expect(estimate.bytes).toBe(60 * 1024 * 1024)
+    expect(estimate.seconds).toBeCloseTo(12, 5)
+    expect(estimate.slow).toBe(false)
+    expect(estimate.rows).toBe(24)
+  })
+
+  it('warns once the read passes fifteen seconds', () => {
+    const estimate = estimateWorkingSet({
+      sources: [source('a.parquet', { name: 50 * 1024 * 1024, id: 0 })],
+    })
+
+    expect(estimate.slow).toBe(true)
+  })
+})
+
+describe('readRowGeometries', () => {
+  it('reads the geometry of rows from several files, one group at a time', async () => {
+    const geo = url => ({ ...source(url), geometryColumn: 'geom', columnNames: ['name', 'id', 'geom'] })
+    parquetRead.mockImplementation(async (opts) => {
+      opts.onComplete(Array.from({ length: opts.rowEnd - opts.rowStart }, (_, i) => ({
+        geom: { type: 'Point', coordinates: [opts.rowStart + i, 0] },
+      })))
+    })
+
+    const { geometries } = await readRowGeometries({
+      sources: [geo('a.parquet'), geo('b.parquet')],
+      indexes: [{ file: 'a.parquet', index: 1 }, { file: 'b.parquet', index: 5 }],
+      geometryColumn: 'geom',
+    })
+
+    expect(geometries.get('a.parquet\n1')).toEqual({ type: 'Point', coordinates: [1, 0] })
+    expect(geometries.get('b.parquet\n5')).toEqual({ type: 'Point', coordinates: [5, 0] })
+  })
+})
