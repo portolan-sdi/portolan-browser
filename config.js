@@ -46,7 +46,6 @@ export default {
   maxQueryRows: 100000,
   maxTableRows: null,
   maxMapFeatures: 10000,
-  extentSyncMode: "auto",
   buildTileUrlTemplate: null,
   tileServerUrl: "https://tiles.portolan-sdi.org",
   tileServerFallbackToPmtiles: true,

@@ -56,11 +56,9 @@
           v-bind="mapData"
           @changed="dataChanged"
           popover hideFootprint externalStyleControl hoverCard
-          :areaSearchPending="areaSearchPending" :areaSearchBusy="areaSearchBusy"
           @mosaic="hasMosaic = $event"
           @scene-hover="sceneHover = $event"
           @scene-click="onSceneFootprintClick"
-          @camera-idle="onCameraIdle" @search-area="searchThisArea"
           @area-drawn="onAreaDrawn" @draw-cancel="cancelDraw"
           @feature-hover="onFeatureHover"
         />
@@ -75,11 +73,11 @@
             :drawing="drawing && drawingSource === 'parquet'" :hoveredFeature="hoveredFeature"
             @zoom-to-bbox="zoomToBbox"
             @highlight-bbox="highlightBbox"
-            @query-change="setParquetQuery" @query-start="clearMapForQuery"
+            @query-start="clearMapForQuery"
             @query-failed="restoreMapAfterQuery"
             @rows-change="onRowsChange('parquet', $event)"
-            @extent-state="onExtentState('parquet', $event)"
-            @vue:unmounted="forgetExtentState('parquet')"
+            @area-overlay="onAreaOverlay('parquet', $event)"
+            @vue:unmounted="forgetArea('parquet')"
             @request-show-on-map="onRequestShowOnMap"
             @draw-area="startDraw('parquet', $event)"
             @zoom-to-results="zoomToResults"
@@ -93,8 +91,8 @@
             @zoom-to-bbox="zoomToBbox"
             @highlight-bbox="highlightBbox" @page-change="setIcebergView" @query-start="clearMapForQuery" @query-failed="restoreMapAfterQuery"
             @rows-change="onRowsChange('iceberg', $event)"
-            @extent-state="onExtentState('iceberg', $event)"
-            @vue:unmounted="forgetExtentState('iceberg')"
+            @area-overlay="onAreaOverlay('iceberg', $event)"
+            @vue:unmounted="forgetArea('iceberg')"
             @request-show-on-map="onRequestShowOnMap"
             @draw-area="startDraw('iceberg', $event)"
             @zoom-to-results="zoomToResults"
@@ -255,6 +253,7 @@ export default defineComponent({
     sceneMapApi() {
       return {
         getBounds: () => this.$refs.mapView?.getBoundsArray?.() ?? null,
+        styleFields: () => this.$refs.mapView?.queryStyleFields?.() ?? [],
         setFootprints: geojson => this.$refs.mapView?.setSceneFootprints?.(geojson),
         // The panel reports a scene it could not draw, so an absent map is an
         // error here rather than a silent no-op, unlike its siblings.
@@ -436,7 +435,7 @@ export default defineComponent({
     }
   },
   beforeUnmount() {
-    clearTimeout(this.parquetQueryTimer);
+    this.stopPendingRows();
   },
   methods: {
     // The data previews, which QueryMapMixin drives. They are this page's own
@@ -541,34 +540,6 @@ export default defineComponent({
     },
     onSceneFootprintClick(ids) {
       this.sceneClick = { ids, seq: (this.sceneClick?.seq ?? 0) + 1 };
-    },
-    setParquetQuery(query) {
-      if (this.$refs.mapView?.setParquetQuery) {
-        this.$refs.mapView.setParquetQuery(query);
-        return;
-      }
-      // MapView loads as its own chunk, which can resolve after the data
-      // preview sends its first query. Hold the query for the map.
-      this.pendingParquetQuery = { query };
-      this.sendPendingParquetQuery();
-    },
-    sendPendingParquetQuery(tries = 40) {
-      clearTimeout(this.parquetQueryTimer);
-      if (!this.pendingParquetQuery) {
-        return;
-      }
-      const map = this.$refs.mapView;
-      if (map?.setParquetQuery) {
-        const { query } = this.pendingParquetQuery;
-        this.pendingParquetQuery = null;
-        map.setParquetQuery(query);
-      }
-      else if (tries > 0) {
-        this.parquetQueryTimer = setTimeout(() => this.sendPendingParquetQuery(tries - 1), 50);
-      }
-      else {
-        this.pendingParquetQuery = null;
-      }
     },
     highlightBbox({ bbox, crs, crsDefinition }) {
       if (this.$refs.mapView?.highlightBbox) {

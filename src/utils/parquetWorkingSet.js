@@ -370,19 +370,35 @@ export async function countWorkingSet({
 }
 
 /**
- * What a query over a file set is likely to cost: `{ bytes, seconds, slow }`.
+ * What a query over a file set is likely to cost: `{ bytes, seconds, slow,
+ * rows }`.
  *
- * `bytes` totals the compressed size of the columns the query tests and the
- * columns it selects, over every partition the caller hands over, so it is the
- * cost of reading the set end to end. A query that stops at `targetRows` costs
- * less; a caller that wants the "fetch all" warning wants this number.
+ * The estimate models the read that `readWorkingSet` actually runs, from the
+ * footers alone, so a caller can warn before a long wait rather than after it:
  *
- * `sources` are opened partitions (`{ metadata, columnNames, geometryColumn }`),
- * which the caller already has after a read or a footer pass.
+ * - Row groups the query's box cannot match are left out. The covering
+ *   statistics that prune them are in the footer, so this costs nothing and it
+ *   is the difference between "about 2 GB" and the truth on a drawn area over
+ *   a large collection.
+ * - The columns a filter tests are read over every group that survives the
+ *   pruning, because that is how the matches are found, and over every
+ *   partition the scan covers: `partitions` says how many partitions are like
+ *   the ones given. An unfiltered read tests nothing, so it pays none of this.
+ * - The columns a row carries are read for the matches alone. With
+ *   `targetRows`, the read stops once it holds that many, so they are charged
+ *   for the fraction of the rows the target asks for. Without it the whole set
+ *   is charged, which is the "fetch all" number.
+ *
+ * `sources` are opened partitions (`{ metadata, columnNames, geometryColumn,
+ * bboxMapping }`), which the caller already has after a read or a footer pass.
  */
-export function estimateWorkingSet({ sources = [], conditions = [], columns = null } = {}) {
-  let bytes = 0;
+export function estimateWorkingSet({
+  sources = [], conditions = [], columns = null, targetRows = null, partitions = null,
+} = {}) {
+  let testedBytes = 0;
+  let selectedBytes = 0;
   let rows = 0;
+  let filtered = false;
   for (const source of sources) {
     const { metadata, columnNames = [], geometryColumn = null } = source ?? {};
     if (!metadata) {continue;}
@@ -391,11 +407,26 @@ export function estimateWorkingSet({ sources = [], conditions = [], columns = nu
     });
     const effective = completeConditions(shaped.conditions);
     const tested = effective.length > 0 ? conditionColumns(effective) : [];
+    if (tested.length > 0) {filtered = true;}
     const wanted = wantedColumns({ columns, columnNames, geometryColumn, tested });
-    bytes += bytesByGroup(metadata, wanted).reduce((sum, value) => sum + value, 0);
-    rows += Number(metadata.num_rows ?? 0);
+    const byTested = tested.length > 0 ? bytesByGroup(metadata, tested) : null;
+    const bySelected = bytesByGroup(metadata, wanted.filter(name => !tested.includes(name)));
+    const bboxMapping = source.bboxMapping ?? null;
+    const groups = metadata.row_groups ?? [];
+    for (let index = 0; index < groups.length; index++) {
+      if (shaped.bbox && rowGroupMissesBbox(groups[index], bboxMapping, shaped.bbox)) {continue;}
+      if (byTested) {testedBytes += byTested[index];}
+      selectedBytes += bySelected[index];
+      rows += Number(groups[index].num_rows ?? 0);
+    }
   }
-  return { ...estimateRead({ bytes }), rows };
+  // A filter has to scan the tested columns of every partition to know what
+  // matches. An unfiltered read stops at the first partition that fills the
+  // target, so it pays for one partition's worth whatever the count.
+  const lanes = filtered ? Math.max(1, Number(partitions) || sources.length || 1) : 1;
+  const fraction = targetRows && rows > 0 ? Math.min(1, targetRows / rows) : 1;
+  const bytes = testedBytes * lanes + selectedBytes * fraction;
+  return { ...estimateRead({ bytes }), rows: rows * lanes };
 }
 
 /**

@@ -53,6 +53,11 @@ export const ESTIMATED_BYTES_PER_SECOND = 5 * 1024 * 1024;
 // A read the reader should be warned about before it starts.
 export const SLOW_QUERY_SECONDS = 15;
 
+// What "Fetch all" may spend, against the ordinary budget of one working set.
+// A reader who asks for every matching row has said that the wait is worth it;
+// the multiple is what still stands between that and a tab the browser kills.
+export const FETCH_ALL_BYTE_FACTOR = 4;
+
 /**
  * Roughly what a read of `bytes` costs: `{ bytes, seconds, slow }`.
  *
