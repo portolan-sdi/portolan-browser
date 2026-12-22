@@ -1,14 +1,13 @@
 <template>
-  <div class="condition-chips" :class="{ 'is-disabled': disabled }">
+  <div class="condition-chips">
     <ul class="chip-bar">
       <li v-for="condition in modelValue" :key="condition.id" class="chip-item">
-        <span class="chip" :class="{ 'chip-off': !isEnabled(condition), 'chip-extent': isExtent(condition) }">
+        <span class="chip" :class="{ 'chip-off': !isEnabled(condition), 'chip-spatial': isSpatial(condition) }">
           <input
             :id="`chip-toggle-${condition.id}`"
             class="chip-toggle form-check-input"
             type="checkbox"
             :checked="isEnabled(condition)"
-            :disabled="disabled"
             :title="toggleTitle(condition)"
             :aria-label="toggleTitle(condition)"
             @change="toggle(condition)"
@@ -16,7 +15,7 @@
           <button
             type="button"
             class="chip-label"
-            :disabled="disabled || isExtent(condition)"
+            :disabled="isExtent(condition)"
             :title="chipTitle(condition)"
             :aria-expanded="editing === condition.id ? 'true' : 'false'"
             @click="onChipClick(condition)"
@@ -24,10 +23,8 @@
             {{ chipLabel(condition) }}
           </button>
           <button
-            v-if="!isExtent(condition)"
             type="button"
             class="chip-remove"
-            :disabled="disabled"
             :title="$t('query.chips.remove', { label: chipLabel(condition) })"
             :aria-label="$t('query.chips.remove', { label: chipLabel(condition) })"
             @click="remove(condition.id)"
@@ -53,7 +50,7 @@
             class="form-select form-select-sm chip-value"
             :value="condition.value"
             :aria-label="$t('query.value')"
-            @change="setValue(condition, $event.target.value, true)"
+            @change="setValue(condition, $event.target.value)"
           >
             <option value="true">{{ $t('query.true') }}</option>
             <option value="false">{{ $t('query.false') }}</option>
@@ -63,13 +60,13 @@
             ref="valueInput"
             class="form-control form-control-sm chip-value"
             type="text"
-            :value="draftFor(condition)"
+            :value="condition.value ?? ''"
             :inputmode="valueKind(condition) === 'number' ? 'decimal' : 'text'"
             :placeholder="placeholderFor(condition)"
             :aria-label="$t('query.value')"
             spellcheck="false"
             @input="setValue(condition, $event.target.value)"
-            @keydown.enter.prevent="closeEditor"
+            @keydown.enter.prevent="doneAndRun"
           >
           <button type="button" class="btn btn-sm btn-primary chip-done" @click="closeEditor">
             {{ $t('query.chips.done') }}
@@ -80,16 +77,16 @@
         <button
           type="button"
           class="chip chip-add"
-          :disabled="disabled || columns.length === 0"
-          :aria-expanded="adding ? 'true' : 'false'"
+          :disabled="columns.length === 0"
+          :aria-expanded="adding === 'filter' ? 'true' : 'false'"
           :title="columns.length === 0 ? $t('query.noColumns') : $t('query.chips.addFilter')"
-          @click="toggleAdd"
+          @click="toggleAdd('filter')"
         >
           + {{ $t('query.chips.addFilter') }}
         </button>
         <!-- The field list. A wide table has hundreds of columns, so it is
              searchable rather than a drop-down the reader scrolls. -->
-        <div v-if="adding" class="chip-popover chip-fields">
+        <div v-if="adding === 'filter'" class="chip-popover chip-fields">
           <input
             ref="search"
             v-model="search"
@@ -110,22 +107,74 @@
               {{ $t('query.chips.noFields', { text: search }) }}
             </li>
           </ul>
+        </div>
+      </li>
+      <!-- Filtering by area is its own adder, not an entry at the bottom of the
+           field list: an area is a different kind of question from a column
+           test, and the reader asks it on the map. -->
+      <li v-if="showGeometry" class="chip-item">
+        <button
+          type="button"
+          class="chip chip-add chip-add-geometry"
+          :disabled="!canAddGeometry"
+          :aria-expanded="adding === 'geometry' ? 'true' : 'false'"
+          :title="geometryNote || $t('query.chips.addGeometry')"
+          @click="toggleAdd('geometry')"
+        >
+          + {{ $t('query.chips.addGeometry') }}
+        </button>
+        <div v-if="adding === 'geometry'" class="chip-popover chip-geometry-menu">
+          <button type="button" class="chip-field chip-use-extent" @click="useExtent">
+            <span>{{ $t('query.chips.currentExtent') }}</span>
+            <span class="chip-field-type">{{ $t('query.chips.currentExtentHelp') }}</span>
+          </button>
           <button
-            v-if="canDrawArea"
-            type="button"
-            class="chip-field chip-draw-area"
+            v-if="canDrawArea" type="button" class="chip-field chip-draw-area"
             @click="drawArea"
           >
-            {{ drawing ? $t('query.chips.cancelDraw') : $t('query.chips.drawArea') }}
+            <span>{{ drawing ? $t('query.chips.cancelDraw') : $t('query.chips.drawArea') }}</span>
+            <span v-if="!drawing" class="chip-field-type">{{ $t('query.chips.drawAreaHelp') }}</span>
           </button>
         </div>
       </li>
-      <li v-if="userConditions(modelValue).length > 0" class="chip-item">
-        <button type="button" class="chip chip-clear" :disabled="disabled" @click="clearAll">
+      <li v-if="modelValue.length > 0" class="chip-item">
+        <button type="button" class="chip chip-clear" @click="clearAll">
           {{ $t('query.chips.clearAll') }}
         </button>
       </li>
+      <li class="chip-item chip-run-item">
+        <button
+          type="button"
+          class="btn btn-sm btn-primary chip-run"
+          :class="{ 'chip-run-dirty': dirty }"
+          :disabled="running && !dirty"
+          :title="dirty ? $t('query.run.edited') : $t('query.run.help')"
+          @click="$emit('run')"
+        >
+          <span v-if="running" class="spinner-border spinner-border-sm me-1" aria-hidden="true" />
+          {{ $t('query.run.button') }}
+        </button>
+        <!-- The chips say something the rows do not yet answer. Said beside the
+             button rather than over the table: the rows on screen are still a
+             real answer, to the query that ran before. -->
+        <span v-if="dirty" class="chip-run-note" role="status">{{ $t('query.run.edited') }}</span>
+      </li>
     </ul>
+    <!-- The read is going to be expensive. Not a refusal: the reader decides,
+         and the numbers are what they decide on. -->
+    <div v-if="warning" class="chip-warning alert alert-warning mt-2 mb-0" role="alert">
+      <span class="chip-warning-text">{{ warning }}</span>
+      <button type="button" class="btn btn-sm btn-warning ms-2" @click="$emit('run', { force: true })">
+        {{ $t('query.run.anyway') }}
+      </button>
+      <button type="button" class="btn btn-sm btn-outline-secondary ms-1" @click="$emit('cancel-warning')">
+        {{ $t('query.run.cancel') }}
+      </button>
+    </div>
+    <div v-if="progress" class="chip-progress" role="status" aria-live="polite">
+      <span class="spinner-border spinner-border-sm text-primary" aria-hidden="true" />
+      <span class="ms-2">{{ progress }}</span>
+    </div>
     <div v-if="error" class="chip-error alert alert-warning mt-2 mb-0" role="alert">{{ error }}</div>
   </div>
 </template>
@@ -133,28 +182,21 @@
 <script>
 import {
   conditionValueKind, conditionType, createAttributeCondition, isEnabledCondition, needsValue,
-  CONDITION_AREA, CONDITION_EXTENT, OPERATORS_BY_KIND, userConditions,
+  CONDITION_AREA, CONDITION_EXTENT, OPERATORS_BY_KIND,
 } from '../utils/queryBuilder';
 
-// Long enough that a burst of typing settles before the table re-queries,
-// short enough that the result feels like an answer to what was typed. The
-// conditions apply themselves, so this is the whole of what stands between a
-// keystroke and a read of the file.
-const VALUE_DEBOUNCE_MS = 300;
-
 /**
- * The filter bar of a data preview: one chip per condition, a field picker,
- * and a Clear all.
+ * The query bar of a data preview: one chip per condition, two adders, and the
+ * Run button that applies them.
  *
- * The parent owns the conditions (`v-model`) and re-queries whenever they
- * change, so there is no Run button. A chip the reader is still filling in has
- * no value yet, which `isCompleteCondition` already leaves out of the SQL — so
- * an unfinished chip costs no read.
+ * The chips are a draft. Editing one changes `modelValue` and nothing else: no
+ * read starts until the reader presses Run, which is what `dirty` says is
+ * worth doing. The parent owns the working set, so it owns the comparison
+ * between what the chips say and what the rows answer.
  *
- * `columns` is the fields a filter can be built on, as `filterableColumns`
- * returns them. `geometryColumn` is the column the extent chip and a drawn
- * area filter; without one the parent passes no extent chip and sets
- * `canDrawArea` to false.
+ * `columns` are the attribute columns a filter can be built on, as
+ * `attributeColumns` returns them. The geometry column is not among them: it
+ * is filtered by area, through "Add geometry".
  */
 export default {
   name: 'ConditionChips',
@@ -167,39 +209,68 @@ export default {
       type: Array,
       default: () => []
     },
-    disabled: {
+    // The chips say something the last run did not answer.
+    dirty: {
       type: Boolean,
       default: false
     },
-    // A map is on the page and the table has a geometry column, so the reader
-    // can draw an area to filter by.
+    // A read is in flight. The button spins, and it still takes a click while
+    // the chips are dirty: that click replaces the run with the newer query.
+    running: {
+      type: Boolean,
+      default: false
+    },
+    // The file has a geometry column at all. Without one there is no area to
+    // filter by, and the adder does not appear.
+    showGeometry: {
+      type: Boolean,
+      default: false
+    },
+    // That column can be filtered by area. False with `geometryNote` saying
+    // why — a CRS the browser cannot build a transform for.
+    canAddGeometry: {
+      type: Boolean,
+      default: false
+    },
+    geometryNote: {
+      type: String,
+      default: null
+    },
+    // A map is on the page, so an area can be drawn on it. Without one the
+    // menu offers the current extent alone.
     canDrawArea: {
       type: Boolean,
       default: false
     },
     // The map is in its drawing mode now, waiting for the reader to drag out a
-    // rectangle. The field list then offers to leave the mode instead.
+    // rectangle. The menu then offers to leave the mode instead.
     drawing: {
       type: Boolean,
       default: false
+    },
+    // What the run about to start costs, when that is worth saying first.
+    warning: {
+      type: String,
+      default: null
+    },
+    // How far the run in flight has got.
+    progress: {
+      type: String,
+      default: null
     },
     error: {
       type: String,
       default: null
     }
   },
-  emits: ['update:modelValue', 'draw-area'],
+  emits: ['update:modelValue', 'run', 'cancel-warning', 'draw-area', 'use-extent'],
   data() {
     return {
       // The chip whose editor is open, by id.
       editing: null,
-      adding: false,
+      // Which adder's popover is open: 'filter', 'geometry' or null.
+      adding: null,
       search: '',
-      // What the open value input shows. The input follows every keystroke
-      // while the condition itself trails by VALUE_DEBOUNCE_MS, so typing
-      // never waits for a read of the file.
-      draft: null,
-      draftTimer: null,
       // The chip whose value input to focus once it renders. See addFilter.
       focusChip: null,
     };
@@ -210,12 +281,6 @@ export default {
       if (!text) {return this.columns;}
       return this.columns.filter(column => column.name.toLowerCase().includes(text));
     },
-    // A drawn area stands in for the map view. The two filter the same column
-    // by the same kind of shape, so one at a time: the viewer switches the
-    // extent chip off while an area is drawn, and back on when the area goes.
-    hasArea() {
-      return this.modelValue.some(condition => conditionType(condition) === CONDITION_AREA);
-    }
   },
   mounted() {
     document.addEventListener('click', this.onDocumentClick, true);
@@ -233,11 +298,9 @@ export default {
   },
   beforeUnmount() {
     document.removeEventListener('click', this.onDocumentClick, true);
-    clearTimeout(this.draftTimer);
   },
   methods: {
     needsValue,
-    userConditions,
     isEnabled: isEnabledCondition,
     valueKind: conditionValueKind,
     isExtent(condition) {
@@ -246,13 +309,15 @@ export default {
     isArea(condition) {
       return conditionType(condition) === CONDITION_AREA;
     },
+    isSpatial(condition) {
+      return this.isExtent(condition) || this.isArea(condition);
+    },
     operatorsFor(condition) {
       return OPERATORS_BY_KIND[conditionValueKind(condition)] ?? [];
     },
     placeholderFor(condition) {
       const kind = conditionValueKind(condition);
       if (kind === 'date') {return this.$t('query.datePlaceholder');}
-      if (kind === 'geometry') {return this.$t('query.bboxPlaceholder');}
       if (kind === 'number') {return this.$t('query.numberPlaceholder');}
       return this.$t('query.textPlaceholder');
     },
@@ -261,18 +326,16 @@ export default {
     // could hold.
     chipLabel(condition) {
       switch (conditionType(condition)) {
-        case CONDITION_EXTENT: return this.$t('query.chips.mapView');
+        case CONDITION_EXTENT: return this.$t('query.chips.currentExtent');
         case CONDITION_AREA: return this.$t('query.chips.drawnArea');
         default: break;
       }
       const op = this.$t(`query.operators.${condition.op}`);
       if (!needsValue(condition.op)) {return `${condition.column} ${op}`;}
-      return `${condition.column} ${op} ${this.draftFor(condition)}`.trim();
+      return `${condition.column} ${op} ${condition.value ?? ''}`.trim();
     },
     chipTitle(condition) {
-      if (this.isExtent(condition)) {
-        return this.hasArea ? this.$t('query.chips.mapViewReplaced') : this.$t('query.chips.mapViewHelp');
-      }
+      if (this.isExtent(condition)) {return this.$t('query.chips.currentExtentChip');}
       if (this.isArea(condition)) {return this.$t('query.chips.drawnAreaHelp');}
       return this.$t('query.chips.edit', { label: this.chipLabel(condition) });
     },
@@ -280,9 +343,6 @@ export default {
       return this.isEnabled(condition)
         ? this.$t('query.chips.disable', { label: this.chipLabel(condition) })
         : this.$t('query.chips.enable', { label: this.chipLabel(condition) });
-    },
-    draftFor(condition) {
-      return this.draft?.id === condition.id ? this.draft.value : (condition.value ?? '');
     },
     emit(list) {
       this.$emit('update:modelValue', list);
@@ -294,11 +354,6 @@ export default {
       this.patch(condition.id, { enabled: !this.isEnabled(condition) });
     },
     remove(id) {
-      // Drop any pending draft without flushing it: the condition it belongs
-      // to is about to leave the list, so a second emit would only repeat
-      // this one with a stale value folded back in.
-      clearTimeout(this.draftTimer);
-      this.draft = null;
       if (this.editing === id) {
         this.editing = null;
         this.focusChip = null;
@@ -306,29 +361,31 @@ export default {
       this.emit(this.modelValue.filter(condition => condition.id !== id));
     },
     clearAll() {
-      clearTimeout(this.draftTimer);
-      this.draft = null;
       this.editing = null;
       this.focusChip = null;
-      this.emit(userConditions(this.modelValue).length === this.modelValue.length
-        ? []
-        : this.modelValue.filter(condition => this.isExtent(condition)));
+      this.adding = null;
+      this.emit([]);
     },
     openEditor(id) {
-      this.flushDraft();
-      this.adding = false;
+      this.adding = null;
       this.editing = this.editing === id ? null : id;
     },
     closeEditor() {
-      this.flushDraft();
       this.editing = null;
       this.focusChip = null;
     },
-    toggleAdd() {
+    // Enter in a value input finishes the chip and runs the query: the reader
+    // typed the value they want rows for, and asking them to then find a
+    // button is asking them twice.
+    doneAndRun() {
       this.closeEditor();
-      this.adding = !this.adding;
+      this.$emit('run');
+    },
+    toggleAdd(which) {
+      this.closeEditor();
+      this.adding = this.adding === which ? null : which;
       this.search = '';
-      if (this.adding) {
+      if (this.adding === 'filter') {
         this.$nextTick(() => this.$refs.search?.focus());
       }
     },
@@ -341,76 +398,55 @@ export default {
     // `updated` hook does it when the input appears.
     addFilter(column) {
       const condition = createAttributeCondition(column.name, column.type);
-      this.adding = false;
+      this.adding = null;
       this.emit([...this.modelValue, condition]);
       this.editing = condition.id;
       this.focusChip = condition.id;
     },
     // A click on a chip. An attribute filter opens its editor. A drawn area has
     // no editor of its own — its value is a ring — so it goes back to the map,
-    // which is where it was made. The map view is not editable at all.
+    // which is where it was made. The captured extent is not editable at all:
+    // it is a box the reader took, and taking another is one click away.
     onChipClick(condition) {
       if (this.isExtent(condition)) {return;}
       if (this.isArea(condition)) {
-        this.adding = false;
+        this.adding = null;
         this.closeEditor();
         this.$emit('draw-area', condition.id);
         return;
       }
       this.openEditor(condition.id);
     },
+    // The reader asked for the area the map is showing now. The parent reads
+    // the camera: only it knows the map.
+    useExtent() {
+      this.adding = null;
+      this.$emit('use-extent');
+    },
     // The reader asked to draw an area, or to stop drawing one. The map owns
     // the drawing; this says that they asked, and for which chip. A null id
     // means a new area.
     drawArea() {
-      this.adding = false;
+      this.adding = null;
       this.$emit('draw-area', null);
     },
     setOperator(condition, op) {
       const operators = this.operatorsFor(condition);
       if (!operators.includes(op)) {return;}
-      // Fold in whatever the reader just typed, cancelling the debounce, then
-      // apply the operator on top of that same list and emit once. Two emits
-      // here would race: the second would read `modelValue`, which is still
-      // the prop from before the first, so it would drop the typed value.
-      const list = this.draftedList();
       // An operator that takes no value drops the one that was typed, so the
       // chip does not read as filtering by a value it no longer uses.
-      const changes = needsValue(op) ? { op } : { op, value: '' };
-      this.emit(list.map(item => (item.id === condition.id ? { ...item, ...changes } : item)));
+      this.patch(condition.id, needsValue(op) ? { op } : { op, value: '' });
     },
-    setValue(condition, value, now = false) {
-      clearTimeout(this.draftTimer);
-      this.draft = { id: condition.id, value };
-      if (now) {
-        this.flushDraft();
-        return;
-      }
-      this.draftTimer = setTimeout(this.flushDraft, VALUE_DEBOUNCE_MS);
+    // Straight into the draft, with no debounce: nothing reads a file until
+    // the reader presses Run, so there is nothing for a debounce to save.
+    setValue(condition, value) {
+      this.patch(condition.id, { value });
     },
-    // The model with any pending draft folded in, as one list. It does not
-    // emit, so a caller can add a further change to the same list and emit
-    // once, rather than flushing the draft and emitting a second time from
-    // the stale `modelValue` prop.
-    draftedList() {
-      clearTimeout(this.draftTimer);
-      const draft = this.draft;
-      if (!draft) {return this.modelValue;}
-      this.draft = null;
-      const condition = this.modelValue.find(item => item.id === draft.id);
-      if (!condition || condition.value === draft.value) {return this.modelValue;}
-      return this.modelValue.map(item => (item.id === draft.id ? { ...item, value: draft.value } : item));
-    },
-    flushDraft() {
-      const list = this.draftedList();
-      if (list !== this.modelValue) {this.emit(list);}
-    },
-    // A click anywhere else closes whichever popover is open, and applies the
-    // value the reader had typed into it.
+    // A click anywhere else closes whichever popover is open.
     onDocumentClick(event) {
-      if (this.editing === null && !this.adding) {return;}
+      if (this.editing === null && this.adding === null) {return;}
       if (this.$el?.contains?.(event.target)) {return;}
-      this.adding = false;
+      this.adding = null;
       this.closeEditor();
     }
   }
@@ -483,6 +519,25 @@ export default {
     border: 1px solid rgba(0, 0, 0, 0.15);
   }
 
+  // The run button sits at the end of the bar, pushed clear of the adders so
+  // it does not read as one more chip.
+  .chip-run-item {
+    display: flex;
+    align-items: center;
+    gap: 0.375rem;
+    margin-left: 0.25rem;
+  }
+
+  .chip-run-dirty {
+    box-shadow: 0 0 0 0.2rem rgba(var(--bs-primary-rgb), 0.25);
+  }
+
+  .chip-run-note {
+    color: $secondary;
+    font-size: 0.75rem;
+    font-style: italic;
+  }
+
   .chip-popover {
     position: absolute;
     z-index: 5;
@@ -539,7 +594,16 @@ export default {
     white-space: nowrap;
   }
 
+  .chip-warning,
   .chip-error {
+    font-size: 0.8125rem;
+  }
+
+  .chip-progress {
+    display: flex;
+    align-items: center;
+    margin-top: 0.5rem;
+    color: var(--pb-ink-2);
     font-size: 0.8125rem;
   }
 }

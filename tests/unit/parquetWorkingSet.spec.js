@@ -229,6 +229,30 @@ describe('estimateWorkingSet', () => {
 
     expect(estimate.slow).toBe(true)
   })
+
+  it('charges an unfiltered read for the fraction of the rows the target asks for', () => {
+    const bytes = { name: 5 * 1024 * 1024, id: 5 * 1024 * 1024 }
+    const estimate = estimateWorkingSet({
+      sources: [source('a.parquet', bytes)], targetRows: 3, partitions: 50,
+    })
+
+    // Three of twelve rows, and no filter, so the scan never leaves the first
+    // partition however many there are.
+    expect(estimate.bytes).toBe(30 * 1024 * 1024 * 0.25)
+  })
+
+  it('charges a filter for the tested column of every partition it scans', () => {
+    const estimate = estimateWorkingSet({
+      sources: [source('a.parquet', { name: 1024 * 1024, id: 1024 * 1024 })],
+      conditions: hit,
+      targetRows: 12,
+      partitions: 10,
+    })
+
+    // Three groups of 1 MB of `name`, over ten partitions, plus `id` for the
+    // rows that come back.
+    expect(estimate.bytes).toBe(33 * 1024 * 1024)
+  })
 })
 
 describe('readRowGeometries', () => {

@@ -1,177 +1,144 @@
-// What the chip bar of a data preview does beyond editing conditions: the
-// three places where a chip and the map are the same statement seen twice.
+// What the query bar of a data preview does beyond editing conditions.
 //
-// - The map view. The "Map view" chip holds the box the query filters by, and
-//   the map moves, so `applyExtent` puts the new box in the chip and reads the
-//   file again. The page owns the timing (see utils/extentSync.js); this owns
-//   the chip.
-// - A drawn area. `setDrawnArea` turns the rectangle the reader dragged on the
-//   map into an `area` chip. An area and the map view filter the same column by
-//   the same kind of shape, so one is in effect at a time: adding an area
-//   switches the map-view chip off, and removing it switches that chip back on.
-//   See `reconcileArea`, which is the whole of that bargain.
+// The chips are a draft. A reader edits them and nothing reads a file: the
+// preview holds one working set, the rows of the last run, and only Run
+// replaces it. So this owns the three things that follow from that:
+//
+// - Dirty. `appliedKey` is the query the rows on screen answer. While the draft
+//   says something else, the Run button says so, and the rows stay: a draft is
+//   not a reason to take away an answer.
+// - The area. "Current extent" captures the camera as a chip, "Draw an area"
+//   turns a dragged rectangle into one, and at most one of them is in effect —
+//   two areas would both have to hold, which is an intersection nobody asked
+//   for. The one in effect is outlined on the map (see maps/QueryAreaOverlay),
+//   because an area the reader cannot see is a filter they cannot check.
 // - "Show on map". The map keeps showing what the collection publishes until
-//   the reader says otherwise. The first finished filter they apply themselves
-//   is plainly them asking about their own rows, so this asks the page to tick
-//   the box with `request-show-on-map`. The page answers, because the box is
-//   one box for the page and the one automatic tick is the page's to give. See
-//   QueryMapMixin.
+//   the reader says otherwise. Their first explicit Run is plainly them asking
+//   about their own rows, so this asks the page to tick the box with
+//   `request-show-on-map`. The page answers once, and never after they untick
+//   it. The default load is not such a run: the preview ran it, not them.
 //
-// The default query is none of these. It is the preview's doing and not the
-// reader's, so it never switches the box on. Neither does a chip the reader
-// has started and not finished: a column with no value yet filters nothing.
-//
-// The host component provides `query` (the query state), `showOnMap`, `open`,
-// `runQuery()`, and `geometryColumnForQuery`.
+// The host component provides `query` (the query state), `showOnMap`,
+// `runQuery()`, `geometryColumnForQuery` and `mapApi`.
 
 import {
-  CONDITION_AREA, CONDITION_EXTENT, bboxFromRing, completeConditions, conditionType,
-  conditionsKey, createAreaCondition, isEnabledCondition, normalizeBbox, userConditions,
+  CONDITION_AREA, CONDITION_EXTENT, bboxFromRing, closedRing, completeConditions, conditionType,
+  conditionsKey, createAreaCondition, createExtentCondition, isEnabledCondition, normalizeBbox,
+  ringFromBbox, splitBbox,
 } from '../utils/queryBuilder';
 
 const isExtent = condition => conditionType(condition) === CONDITION_EXTENT;
 const isArea = condition => conditionType(condition) === CONDITION_AREA;
-const extentOn = condition => isExtent(condition) && isEnabledCondition(condition);
-const areaOn = condition => isArea(condition) && isEnabledCondition(condition);
+const isSpatial = condition => isExtent(condition) || isArea(condition);
 
 export default {
-  emits: ['extent-state', 'zoom-to-results', 'request-show-on-map'],
+  emits: ['zoom-to-results', 'request-show-on-map', 'area-overlay'],
   data() {
     return {
-      // The query the map's own move produced, by its conditions. The rows of
-      // that query must not move the map again: the camera is where the reader
-      // put it, and this result is the answer for where that is. Held by query
-      // and not as a flag, so the next query the reader runs is free to zoom.
-      viewOnlyQueryKey: null,
+      // The conditions the rows on screen answer. Null before the first run.
+      appliedKey: null,
+      // The reader has run a query themselves, so the one automatic tick of
+      // "Show on map" has been asked for already.
+      askedShowOnMap: false,
     };
   },
   computed: {
-    // The map view is in effect: the preview is open and the chip that holds it
-    // is enabled. The page syncs the chip with the map only while this holds.
-    extentActive() {
-      if (!this.open) {return false;}
-      return (this.query?.conditions ?? []).some(extentOn) || this.canAdoptExtent;
+    // The draft says something the rows do not answer.
+    queryDirty() {
+      if (this.appliedKey === null) {return false;}
+      return this.appliedKey !== conditionsKey(completeConditions(this.query?.conditions ?? []));
     },
-    // Whether this preview would take a map-view chip it does not have yet.
-    // A preview that learns its geometry column from its first read has no
-    // chip to follow the map with, and the page would stop watching the map
-    // before the preview could ask for one. Overridden by such a preview.
-    canAdoptExtent() {
-      return false;
-    },
-    // Whether the rows of the query running now came from the map moving.
-    viewOnlyChange() {
-      return this.viewOnlyQueryKey !== null
-        && this.viewOnlyQueryKey === conditionsKey(this.query?.conditions ?? []);
+    // The area in effect, as a closed lon/lat ring, or null. One chip at a
+    // time, so the first enabled spatial chip is the answer.
+    activeAreaRing() {
+      const condition = (this.query?.conditions ?? [])
+        .find(c => isSpatial(c) && isEnabledCondition(c));
+      if (!condition) {return null;}
+      if (isArea(condition)) {return closedRing(condition.ring);}
+      const box = normalizeBbox(condition.bbox);
+      if (!box) {return null;}
+      // A box that wraps the antimeridian is two boxes. The outline follows the
+      // half the camera is nearer to, which is the half the reader drew.
+      return ringFromBbox(splitBbox(box)[0]);
     },
   },
   watch: {
-    extentActive: {
+    activeAreaRing: {
       immediate: true,
-      handler(active) {
-        this.$emit('extent-state', active);
+      handler(ring) {
+        this.$emit('area-overlay', ring);
       },
-    },
-    // Setting the box is the reader asking to see the rows, so the map zooms to
-    // them even if the last thing they did was pan it.
-    showOnMap(value) {
-      if (value) {this.viewOnlyQueryKey = null;}
     },
   },
   methods: {
-    // The chip bar emitted a new list of conditions. Everything a reader's own
-    // edit implies happens here, and nowhere else: a programmatic change —
-    // `applyExtent` — deliberately goes around it.
+    /**
+     * The chip bar emitted a new draft. Nothing is read: the draft is the
+     * question, and Run is the asking.
+     */
     applyConditions(conditions) {
-      const next = this.reconcileArea(conditions);
-      // Asked about what the chip bar emitted, not about what reconcileArea
-      // made of it: a chip this switched on is not a chip the reader ticked.
-      this.maybeAutoShowOnMap(next, conditions);
-      // The reader changed the query itself, so its result is worth a zoom.
-      this.viewOnlyQueryKey = null;
-      this.query = { ...this.query, conditions: next };
-      return this.runQuery();
+      this.query = { ...this.query, conditions: this.reconcileAreas(conditions) };
     },
 
     /**
-     * An area and the map view filter the same column by the same kind of
-     * shape, so one of them is in effect at a time. The reader's newest move
-     * wins: drawing an area switches the map-view chip off, and re-ticking the
-     * map-view chip switches the area off. When the one in effect goes off,
-     * whether the reader removed the chip or only unticked it, the other comes
-     * back, because a preview with no spatial filter at all answers about a
-     * file and not about a map.
+     * At most one area is in effect. Enabling a second switches the first off,
+     * newest wins, because two areas would be an intersection the reader never
+     * asked for. A chip switched off or removed leaves the others alone: a
+     * preview with no area at all is a preview of the collection, which is a
+     * perfectly good thing to ask for.
      *
-     * Read from the two lists and not from a flag of its own, so the same
-     * conditions always reconcile to the same thing. `conditions` is what the
-     * chip bar emitted and `this.query.conditions` is what stood before it.
+     * Read from the two lists rather than from a flag, so the same draft always
+     * reconciles to the same thing. `conditions` is what the chip bar emitted
+     * and `this.query.conditions` is what stood before it.
      */
-    reconcileArea(conditions) {
+    reconcileAreas(conditions) {
       const before = this.query?.conditions ?? [];
-      const hadArea = before.some(areaOn);
-      const hasArea = conditions.some(areaOn);
-      const hasExtent = conditions.some(extentOn);
-      if (hasArea && hasExtent) {
-        const drewArea = !hadArea;
-        return conditions.map((c) => {
-          if (drewArea && isExtent(c)) {return { ...c, enabled: false };}
-          if (!drewArea && isArea(c)) {return { ...c, enabled: false };}
-          return c;
-        });
-      }
-      if (!hasArea && !hasExtent && hadArea) {
-        return conditions.map(c => (isExtent(c) ? { ...c, enabled: true } : c));
-      }
-      return conditions;
+      const wasOn = new Set(before.filter(c => isSpatial(c) && isEnabledCondition(c)).map(c => c.id));
+      const nowOn = conditions.filter(c => isSpatial(c) && isEnabledCondition(c));
+      if (nowOn.length < 2) {return conditions;}
+      // The one the reader just turned on, else the last in the bar.
+      const keep = nowOn.find(c => !wasOn.has(c.id)) ?? nowOn.at(-1);
+      return conditions.map(c => (
+        isSpatial(c) && isEnabledCondition(c) && c.id !== keep.id ? { ...c, enabled: false } : c
+      ));
     },
 
     /**
-     * The reader applied a filter of their own, so ask the page to show their
-     * rows. A filter of their own is a finished one they added, or the map-view
-     * chip ticked back on by hand. The extent-only state a preview opens in is
-     * neither, and neither is a chip they have only started: picking a column
-     * from "Add filter" leaves a chip with no value, which filters nothing.
-     *
-     * `emitted` is what the chip bar sent, before reconcileArea touched it.
+     * The reader pressed Run. The rows that come back are the working set, and
+     * the first run of theirs asks the page for the map.
      */
-    maybeAutoShowOnMap(conditions, emitted = conditions) {
-      if (this.showOnMap) {return;}
-      const added = completeConditions(userConditions(conditions)).length > 0;
-      const ticked = emitted.some(extentOn)
-        && (this.query?.conditions ?? []).some(c => isExtent(c) && !isEnabledCondition(c));
-      if (!added && !ticked) {return;}
-      this.$emit('request-show-on-map');
+    runRequested(options = {}) {
+      if (!this.askedShowOnMap) {
+        this.askedShowOnMap = true;
+        if (!this.showOnMap) {this.$emit('request-show-on-map');}
+      }
+      return this.runQuery(options);
+    },
+
+    // The query the rows now on screen answer. Called by the host when a run
+    // lands, so the Run button stops saying "edited".
+    markApplied(conditions) {
+      this.appliedKey = conditionsKey(completeConditions(conditions));
     },
 
     /**
-     * The map settled somewhere else. Put its view in the map-view chip and
-     * read the file again. Returns whether that happened: it does not when
-     * there is no such chip, when it is switched off, or when the box has not
-     * actually changed.
-     *
-     * Not through `applyConditions`: the reader moved a map, they did not add a
-     * filter, so this must not switch "Show on map" on for them.
+     * "Current extent": the box the camera is showing at this moment, taken
+     * into a chip. Not a subscription — the map moves on and the chip does not
+     * follow it, because the rows answer for the box that was captured and
+     * saying otherwise would make the table lie.
      */
-    applyExtent(bbox) {
-      // Through `normalizeBbox` and not `parseBbox`: the map hands back a view
-      // that crosses the antimeridian as a west edge east of its east edge, and
+    captureExtent() {
+      const column = this.geometryColumnForQuery;
+      if (!column) {return false;}
+      // Through `normalizeBbox` and not `parseBbox`: a view that crosses the
+      // antimeridian comes back with its west edge east of its east edge, and
       // the chip holds such a view as it is. See `isCompleteCondition`.
-      const box = normalizeBbox(bbox);
+      const box = normalizeBbox(this.mapApi?.getBounds?.());
       if (!box) {return false;}
-      const conditions = this.query?.conditions ?? [];
-      const index = conditions.findIndex(extentOn);
-      // No chip to put the view in. A preview that is still waiting for one
-      // takes this view as its first. See `canAdoptExtent`.
-      if (index === -1) {return this.adoptExtent(box);}
-      const current = normalizeBbox(conditions[index].bbox);
-      if (current && current.every((value, i) => value === box[i])) {return false;}
-      const next = conditions.map((c, i) => (i === index ? { ...c, bbox: box } : c));
-      this.viewOnlyQueryKey = conditionsKey(next);
-      this.query = { ...this.query, conditions: next };
-      // The read itself, so the page can say "searching" for as long as it
-      // runs. A preview whose runQuery answers nothing still reports that it
-      // applied the view.
-      return this.runQuery() ?? true;
+      this.applyConditions([
+        ...(this.query?.conditions ?? []),
+        createExtentCondition(column, box),
+      ]);
+      return true;
     },
 
     /**
@@ -190,13 +157,6 @@ export default {
       return true;
     },
 
-    // Take this view as the map-view chip this preview did not have. Answers
-    // false unless the preview overrides it, which only a preview that can
-    // learn its geometry column late does.
-    adoptExtent() {
-      return false;
-    },
-
     // The box around the area one chip holds, so re-entering the drawing mode
     // can show the rectangle the reader drew rather than an empty map.
     areaBbox(id) {
@@ -206,9 +166,9 @@ export default {
 
     // Which feature of the map a row is, and which row a feature is. A row
     // reaches the map as a feature whose id is the row's position in the
-    // result, which is the position in the table for every preview that does
-    // not reorder the rows it read. The GeoParquet preview does (it filters, so
-    // its rows sit elsewhere in the file) and overrides both.
+    // working set. The GeoParquet preview reads rows from several partitions,
+    // so its rows carry a `{ file, index }` identity instead, and it overrides
+    // both.
     featureIdForRow(index) {
       return index;
     },

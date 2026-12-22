@@ -35,19 +35,6 @@
            the hint is also where Escape is named: nothing else on the page
            would tell them that there is a way out of the mode. -->
       <div v-if="drawing" class="map-draw-hint" role="status">{{ $t('query.draw.hint') }}</div>
-      <!-- The manual extent mode: the map has moved and the rows below still
-           answer for where it was, so the reader asks for the new area. In the
-           automatic mode this never shows; the query re-runs by itself. -->
-      <button
-        v-if="areaSearchPending"
-        type="button"
-        class="btn btn-sm btn-primary map-search-area"
-        :disabled="areaSearchBusy"
-        @click="$emit('search-area')"
-      >
-        <span v-if="areaSearchBusy" class="spinner-border spinner-border-sm me-1" aria-hidden="true" />
-        {{ $t('query.searchThisArea') }}
-      </button>
       <!-- The rows of a query are on their way to the map. The table has them
            already, so without this the map looks stuck rather than busy. -->
       <div v-if="queryDrawing" class="map-query-spinner" role="status">
@@ -84,6 +71,7 @@ import TextControl from './maps/TextControl.vue';
 import StylePicker from './maps/StylePicker.vue';
 import StacMapLayer from './maps/StacMapLayer.js';
 import BboxDrawInteraction from './maps/BboxDrawInteraction.js';
+import QueryAreaOverlay from './maps/QueryAreaOverlay.js';
 import { normalizeBbox } from '../utils/queryBuilder.js';
 import { resolveStyles, loadStyleJson, extractLegend, extractStyleFields } from '../utils/portolanStyles.js';
 import {
@@ -170,21 +158,10 @@ export default {
       type: Boolean,
       default: false
     },
-    // The map has moved and the rows of a data preview still answer for where
-    // it was. Only ever set in the manual extent mode; see docs/options.md.
-    areaSearchPending: {
-      type: Boolean,
-      default: false
-    },
-    // The read for the new area is in flight.
-    areaSearchBusy: {
-      type: Boolean,
-      default: false
-    }
   },
   emits: [
     'empty', 'changed', 'query-shown', 'mosaic', 'scene-hover', 'scene-click',
-    'camera-idle', 'area-drawn', 'draw-cancel', 'feature-hover', 'search-area',
+    'area-drawn', 'draw-cancel', 'feature-hover',
   ],
   data() {
     return {
@@ -231,6 +208,10 @@ export default {
       }
       if (this.vectorNotice.reason === VECTOR_NOTICE_NO_TILES) {return this.noTilesText;}
       if (this.vectorNotice.format === 'iceberg') {return this.icebergNoticeText;}
+      // The query found rows and none of them has a shape to draw.
+      if (this.vectorNotice.reason === VECTOR_NOTICE_NO_GEOMETRY_IN_ROWS) {
+        return this.$t('mapping.vectorFallback.noGeometryInRows');
+      }
       if (this.vectorNotice.reason === VECTOR_NOTICE_TOO_LARGE) {
         return this.$t('mapping.vectorFallback.tooLarge', {
           count: this.vectorNotice.totalRows.toLocaleString(),
@@ -394,6 +375,11 @@ export default {
     this._lastFeatureHover = 0;
     // The view as it was when the camera last came to rest. See getBoundsArray.
     this._settledBounds = null;
+    // The outlined area of each data preview, by format. Not reactive: each
+    // overlay holds MapLibre sources and layers. The rings outlive them: a new
+    // map is a new set of sources, and the chips have not changed.
+    this._areaOverlays = null;
+    this._areaRings = new Map();
     this._resetFootprintInteraction();
   },
   async mounted() {
@@ -401,6 +387,7 @@ export default {
   },
   beforeUnmount() {
     this.stopAreaDraw();
+    this.clearQueryAreas();
     if (this.stacLayer) {
       this.stacLayer.remove();
       this.stacLayer = null;
@@ -417,8 +404,9 @@ export default {
 
       try {
         // The map this draws on is about to be replaced, and a drawing mode
-        // holds listeners on its canvas.
+        // holds listeners on its canvas. So do the outlined areas.
         this.stopAreaDraw();
+        this.clearQueryAreas();
         this.availableStyles = [];
         this.activeStyleIndex = 0;
         this.activeLegend = [];
@@ -449,9 +437,10 @@ export default {
         // removes the map before it builds another, which takes the handler
         // with it, and beforeUnmount does the same.
         this.map.on('zoomend', this.refreshLegend);
-        // The extent chip of a data preview follows the map. `moveend` and not
-        // `idle`: idle also fires when tiles finish loading, which is not the
-        // reader moving the map. Bound per map, like the legend above.
+        // What `getBoundsArray` answers with while the camera is in flight.
+        // `moveend` and not `idle`: idle also fires when tiles finish loading,
+        // which is not the reader moving the map. Bound per map, like the
+        // legend above.
         this.map.on('moveend', this.onMapSettled);
         this.map.on('mousemove', this.onQueryPointerMove);
         this.map.on('mouseout', () => this.emitFeatureHover(null));
@@ -459,6 +448,7 @@ export default {
         if (this.stac) {
           await this.addStacLayer();
         }
+        this.restoreQueryAreas();
       } finally {
         this._showingStacLayer = false;
       }
@@ -1128,12 +1118,6 @@ export default {
       this.refreshAfterQuery();
     },
 
-    // The data preview ran or cleared a GeoParquet query. The map draws it.
-    async setParquetQuery({ conditions, url } = {}) {
-      await this.stacLayer?.setParquetQuery?.(conditions, url);
-      this.refreshAfterQuery();
-    },
-
     // The rows a data preview holds changed: a new query, or a scroll that
     // appended a batch. The layer decides whether they go on the map; see
     // setQueryRows, which is where the "Show on map" opt-in lives.
@@ -1148,15 +1132,53 @@ export default {
       this.refreshAfterQuery();
     },
 
+    // The attribute names the collection's styles paint by, so a data preview
+    // can carry exactly those properties on the features it hands over.
+    queryStyleFields() {
+      return this.stacLayer?.styleFields?.() ?? [];
+    },
+
     // "Zoom to results" in a data preview. Returns whether the map moved.
     zoomToQueryResult() {
       return Boolean(this.stacLayer?.zoomToQueryResult?.());
     },
 
-    // The reader moved the map and it has come to rest.
+    // The map has come to rest. "Current extent" captures what it shows, and
+    // a camera in flight shows the frame it is on rather than where it is
+    // going, so the last view that settled is what that capture falls back to.
     onMapSettled() {
       this._settledBounds = this.readBounds();
-      this.$emit('camera-idle');
+    },
+
+    /**
+     * Outline the area a data preview filters by, for as long as its chip is
+     * in effect. `ring` is closed lon/lat positions, or null for none. One
+     * overlay per preview, so both previews can show their own.
+     */
+    setQueryArea(format, ring) {
+      if (ring) {this._areaRings.set(format, ring);}
+      else {this._areaRings.delete(format);}
+      if (!this.map) {return;}
+      this._areaOverlays ??= new Map();
+      let overlay = this._areaOverlays.get(format);
+      if (!overlay) {
+        if (!ring) {return;}
+        overlay = new QueryAreaOverlay(this.map, { sourceId: `query-area-${format}` });
+        this._areaOverlays.set(format, overlay);
+      }
+      overlay.setRing(ring);
+    },
+
+    // The map this drew on is going away with its style.
+    clearQueryAreas() {
+      for (const overlay of this._areaOverlays?.values() ?? []) {overlay.destroy();}
+      this._areaOverlays = null;
+    },
+
+    // A new map carries none of the old one's sources, and the chips that
+    // asked for these outlines are still as they were.
+    restoreQueryAreas() {
+      for (const [format, ring] of this._areaRings) {this.setQueryArea(format, ring);}
     },
 
     // --- Drawing an area to filter by -------------------------------------
@@ -1275,15 +1297,6 @@ export default {
     text-align: center;
     background: rgba(0, 0, 0, 0.72);
     border-radius: 999px;
-  }
-
-  .map-search-area {
-    position: absolute;
-    z-index: 3;
-    top: 10px;
-    left: 50%;
-    transform: translateX(-50%);
-    box-shadow: 0 1px 4px rgba(0, 0, 0, 0.3);
   }
 
   .map-query-spinner {
