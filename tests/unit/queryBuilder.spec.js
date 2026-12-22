@@ -2,7 +2,8 @@ import { describe, expect, it } from 'vitest'
 import { collect, executeSql } from 'squirreling'
 import {
   CONDITION_AREA, CONDITION_ATTRIBUTE, CONDITION_EXTENT, DEFAULT_LIMIT, QUERY_ERROR_AREA,
-  bboxCrossesDateline, bboxFromRing, closedRing, columnKind, conditionValueKind, conditionsKey,
+  bboxCrossesDateline, bboxFromRing, closedRing, columnKind, conditionBbox, conditionValueKind,
+  conditionsKey,
   conditionsToSql, conditionType, createAreaCondition, createAttributeCondition,
   createExtentCondition, createQueryState, filterableColumns, isCompleteCondition,
   isEnabledCondition, newConditionId, normalizeBbox, normalizeLongitude, orderByToSql, parseBbox,
@@ -273,6 +274,23 @@ describe('a spatial condition over the antimeridian', () => {
     }))
 
     expect(result.map(row => Number(row.id))).toEqual([1, 2])
+  })
+
+  // The map hands its view over normalized, so a view that crosses arrives as
+  // a west edge east of its east edge. That is the form the chip holds, and
+  // every check on the chip has to read it as the crossing box it is. Through
+  // `parseBbox`, which forbids it, the chip read as an unfinished one and the
+  // reader was told their view "needs a box as four numbers".
+  it('takes the normalized crossing box the map view arrives as', () => {
+    const condition = extent('geom', [170, -10, -170, 10])
+
+    expect(isCompleteCondition(condition)).toBe(true)
+    expect(validateConditions([condition])).toBeNull()
+    expect(conditionBbox(condition)).toEqual([170, -10, -170, 10])
+    expect(conditionsToSql([condition])).toBe(
+      '(ST_INTERSECTS("geom", ST_MAKEENVELOPE(170, -10, 180, 10))'
+      + ' OR ST_INTERSECTS("geom", ST_MAKEENVELOPE(-180, -10, -170, 10)))',
+    )
   })
 
   it('leaves a box that stays on one side as one envelope', () => {
@@ -593,7 +611,11 @@ describe('validateConditions on an extent and an area', () => {
   // filter that silently does nothing.
   it.each([
     ['a box of three numbers', extent('geom', [1, 2, 3]), 'invalidBbox'],
-    ['a box whose corners are crossed', extent('geom', [5, 0, 1, 1]), 'invalidBbox'],
+    // A box whose corners are crossed is not here: the map view is the only
+    // writer of an extent box, and it states a view that crosses the
+    // antimeridian by putting its west edge east of its east edge. See "takes
+    // the normalized crossing box the map view arrives as".
+    ['a box of text', extent('geom', 'over there'), 'invalidBbox'],
     ['a ring of two corners', area('geom', [[0, 0], [1, 1]]), 'invalidArea'],
     ['a ring with a non-numeric corner', area('geom', [['x', 0], [1, 0], [1, 1]]), 'invalidArea'],
   ])('names %s', (_name, condition, reason) => {

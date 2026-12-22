@@ -324,6 +324,25 @@ describe('ParquetViewer query and the map', () => {
       expect(wrapper.find('.chip-extent').exists()).toBe(false)
     })
 
+    // The chip holds a box in lon/lat, and the engine compares it with the
+    // column's own numbers. A column in a projected CRS holds metres, so such a
+    // box matches nothing at all: the table would go blank over data the tiles
+    // plainly show. The preview filters by shape only where the two agree.
+    it('reads the first rows unconditioned when the geometry is not in lon/lat', async () => {
+      loadParquetMetadata.mockResolvedValue({
+        file: {}, metadata: { num_rows: 2 }, columnNames: ['id'],
+        columnFields: [{ name: 'id', type: 'long' }], totalRows: 2,
+        geometryColumn: 'geometry', bboxMapping: null, crs: 'EPSG:26911', crsDefinition: {},
+      })
+      const wrapper = viewer({ mapApi: { getBounds: () => VIEW } })
+      await flushPromises()
+
+      expect(rowOptions().conditions).toEqual([])
+      expect(wrapper.find('.chip-extent').exists()).toBe(false)
+      // And there is no area to draw either, for the same reason.
+      expect(wrapper.vm.canDrawArea).toBe(false)
+    })
+
     it('reads the first rows unconditioned when the file has no geometry column', async () => {
       loadParquetMetadata.mockResolvedValue({
         file: {}, metadata: { num_rows: 2 }, columnNames: ['id'],

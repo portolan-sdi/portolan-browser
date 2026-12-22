@@ -414,8 +414,13 @@ export function userConditions(conditions) {
 // progress, and a query leaves it out.
 export function isCompleteCondition(condition) {
   switch (conditionType(condition)) {
+    // The map view, unlike a typed box, is normalized before it reaches the
+    // chip, and a view that crosses the antimeridian states that by putting its
+    // west edge east of its east edge. `parseBbox` rejects such a box on
+    // purpose; the extent chip must not, because the compilers read it through
+    // `splitBbox`, which takes a crossing box as the two boxes it is.
     case CONDITION_EXTENT:
-      return Boolean(condition.column) && parseBbox(condition.bbox) !== null;
+      return Boolean(condition.column) && normalizeBbox(condition.bbox) !== null;
     case CONDITION_AREA:
       return Boolean(condition.column) && closedRing(condition.ring) !== null;
     default:
@@ -466,7 +471,9 @@ export function validateConditions(conditions) {
     const type = conditionType(condition);
     if (type === CONDITION_EXTENT) {
       const drawn = condition.bbox !== null && condition.bbox !== undefined;
-      if (drawn && parseBbox(condition.bbox) === null) {return { index, reason: QUERY_ERROR_BBOX };}
+      // Through `normalizeBbox`, which keeps a box that crosses the
+      // antimeridian. See `isCompleteCondition`.
+      if (drawn && normalizeBbox(condition.bbox) === null) {return { index, reason: QUERY_ERROR_BBOX };}
       continue;
     }
     if (type === CONDITION_AREA) {
@@ -618,7 +625,7 @@ export function conditionsToSql(conditions) {
 export function conditionBbox(condition) {
   switch (conditionType(condition)) {
     case CONDITION_EXTENT:
-      return normalizeBbox(parseBbox(condition.bbox));
+      return normalizeBbox(condition.bbox);
     case CONDITION_AREA:
       return bboxFromRing(condition.ring);
     default:

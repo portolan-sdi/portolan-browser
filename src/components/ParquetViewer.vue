@@ -160,6 +160,7 @@ import {
   bboxCrossesDateline, completeConditions, conditionBbox, conditionsKey, createExtentCondition,
   createQueryState, filterableColumns, orderByToSql, queryToSql, validateConditions,
 } from '../utils/queryBuilder';
+import { MAP_RENDERABLE_CRS } from '../utils/crs.js';
 import { canSceneSearch } from '../utils/sceneSearch.js';
 import { hasTileAsset } from '../utils/mapAssets';
 import QueryChipsMixin from './QueryChipsMixin';
@@ -395,7 +396,16 @@ export default {
       return Boolean(this.showOnMap) || !hasTileAsset(this.assets);
     },
     // The column a drawn area and the map view filter. See QueryChipsMixin.
+    //
+    // Only a column whose coordinates are lon/lat. Every shape a chip holds —
+    // the map view and a drawn area alike — is in lon/lat, and the engine
+    // compares the two sets of numbers as they are. A column in a projected
+    // CRS, such as the UTM zone a municipal export often carries, holds metres,
+    // so a lon/lat envelope over it matches no row at all and the table would
+    // go blank over data the tiles plainly show. The same rule the column list
+    // applies to a typed box (see `columnKind` and parquet.js `columnFields`).
     geometryColumnForQuery() {
+      if (!MAP_RENDERABLE_CRS.includes(this.geoInfo.crs)) {return null;}
       return this.geoInfo.geometryColumn;
     },
     // The row the pointer is over on the map, as a position in the table. A
@@ -407,7 +417,7 @@ export default {
     // The reader can draw an area to filter by: there is a map to draw on and
     // a geometry column to filter.
     canDrawArea() {
-      return Boolean(this.mapApi && this.geoInfo.geometryColumn);
+      return Boolean(this.mapApi && this.geometryColumnForQuery);
     },
     // The statement the disclosure under the table shows. It names the file
     // the preview read, so it is one a reader can run elsewhere.
@@ -715,7 +725,7 @@ export default {
     // geometry column to compare against. Without either there is no extent
     // chip and the default query reads the first rows unconditioned.
     defaultConditions() {
-      const column = this.geoInfo.geometryColumn;
+      const column = this.geometryColumnForQuery;
       const bbox = column ? this.mapApi?.getBounds?.() : null;
       return bbox ? [createExtentCondition(column, bbox)] : [];
     },

@@ -26,7 +26,7 @@
 
 import {
   CONDITION_AREA, CONDITION_EXTENT, bboxFromRing, completeConditions, conditionType,
-  conditionsKey, createAreaCondition, isEnabledCondition, parseBbox, userConditions,
+  conditionsKey, createAreaCondition, isEnabledCondition, normalizeBbox, userConditions,
 } from '../utils/queryBuilder';
 
 const isExtent = condition => conditionType(condition) === CONDITION_EXTENT;
@@ -153,14 +153,17 @@ export default {
      * filter, so this must not switch "Show on map" on for them.
      */
     applyExtent(bbox) {
-      const box = parseBbox(bbox);
+      // Through `normalizeBbox` and not `parseBbox`: the map hands back a view
+      // that crosses the antimeridian as a west edge east of its east edge, and
+      // the chip holds such a view as it is. See `isCompleteCondition`.
+      const box = normalizeBbox(bbox);
       if (!box) {return false;}
       const conditions = this.query?.conditions ?? [];
       const index = conditions.findIndex(extentOn);
       // No chip to put the view in. A preview that is still waiting for one
       // takes this view as its first. See `canAdoptExtent`.
       if (index === -1) {return this.adoptExtent(box);}
-      const current = parseBbox(conditions[index].bbox);
+      const current = normalizeBbox(conditions[index].bbox);
       if (current && current.every((value, i) => value === box[i])) {return false;}
       const next = conditions.map((c, i) => (i === index ? { ...c, bbox: box } : c));
       this.viewOnlyQueryKey = conditionsKey(next);
