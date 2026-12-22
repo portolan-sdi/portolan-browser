@@ -111,6 +111,9 @@ Portolan Browser 0.1.0 forked from upstream 5.1.0-dev.
   costs no read. An Iceberg preview orders them in the statement it sends, because its set can be part of
   the result and the order of a part is not the order of the table. An **SQL** section under the table
   shows the statement the preview ran and copies it.
+- One read of an Iceberg table brings back 5,000 rows where it brought back 1,000, and the map that draws
+  the table itself now stops at the same number as the table. The rows the footer counts and the rows the
+  map draws are the same rows.
 - The data preview scrolls instead of paging. Only a window of the loaded rows is ever in the DOM, so a
   wide table costs no more to render than a narrow one. A **Columns** button in the footer chooses the
   columns the table shows, with a search box and Show all, Hide all and Reset; the browser keeps the
