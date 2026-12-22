@@ -171,6 +171,18 @@ Portolan Browser 0.1.0 forked from upstream 5.1.0-dev.
 - The map draws a shape whose coordinates fall partly outside its coordinate system's declared area of use.
   One vertex outside used to drop the whole shape, so rail lines in a state plane system and every shape of
   a UTM table reached the map as nothing. A shape with no valid part left is still refused whole.
+- A collection's own style draws a working set at the zoom the reader is at. The style bands its layers
+  by zoom when its tiles generalize the data, points below the cut and polygons above it, because a tile
+  at a low zoom carries no polygon worth drawing. GeoJSON carries the real polygon at every zoom, so a
+  map of 8,000 settlements was blank under a full table. A band is freed when the layers that can paint
+  the set leave a zoom with nothing drawn at all.
+- The map draws a part of a set of very long lines. The geometry read asked for every row, the first row
+  group alone passed the byte allowance, and the read returned before it opened anything. It now stops at
+  the map's own feature cap, the budget never refuses the first group, and the footer says the map draws
+  the first 10,000 rows.
+- A condition on a partition key prunes the files again when the URL encodes the separator. A glob
+  resolves to `country_iso3%3DAGO`, where a split on a literal `=` finds nothing, so a filter on the key
+  of a collection of fifty-eight countries opened all of them.
 - A collection's own style draws the same data as a working set. A style authored against vector tiles tests
   the geometry type for `Polygon` and means multipolygons too, because a vector tile has no multi geometries;
   the same data as GeoJSON reports `MultiPolygon`, and the layer drew nothing. A `BIGINT` column reaches the
