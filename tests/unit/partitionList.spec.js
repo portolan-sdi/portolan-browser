@@ -75,8 +75,23 @@ describe('readPartitionMetadata', () => {
       glob: 's3://ftw/harmonized-field-data/at/year=*/*.parquet',
       scheme: 'hive',
       keys: ['year'],
+      keyNames: ['year'],
       fileCount: 12,
     });
+  });
+
+  it('reads the key names out of the objects a published collection declares', () => {
+    // vida/dre-atlas and the FEMA flood layer both write `partition:keys` as a
+    // list of objects, which is what `prunePartitions` is given.
+    const object = stacObject({
+      'partition:glob': 's3://vida/dre-atlas/1.0/settlements/country_iso3=*/*.parquet',
+      'partition:scheme': 'hive',
+      'partition:keys': [
+        { name: 'country_iso3', type: 'string', description: 'ISO 3166-1 alpha-3 code.' },
+      ],
+      'partition:file_count': 58,
+    });
+    expect(readPartitionMetadata(object).keyNames).toEqual(['country_iso3']);
   });
 
   it('is null without a glob', () => {
@@ -91,6 +106,7 @@ describe('readPartitionMetadata', () => {
       glob: 'gs://b/p/*.parquet',
       scheme: null,
       keys: null,
+      keyNames: [],
       fileCount: null,
     });
   });
