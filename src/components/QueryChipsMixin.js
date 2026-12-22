@@ -115,16 +115,26 @@ export default {
       ));
     },
 
-    /**
-     * The reader pressed Run. The rows that come back are the working set, and
-     * the first run of theirs asks the page for the map.
-     */
+    // The reader pressed Run.
     runRequested(options = {}) {
-      if (!this.askedShowOnMap) {
-        this.askedShowOnMap = true;
-        if (!this.showOnMap) {this.$emit('request-show-on-map');}
-      }
       return this.runQuery(options);
+    },
+
+    /**
+     * Ask the page to draw this preview's rows, once.
+     *
+     * The host calls this when a run truly starts reading, not when the reader
+     * presses Run. A run the cost warning holds reads nothing, so ticking the
+     * box for it puts the map on a set the reader has not asked for and takes
+     * the collection's tiles away for nothing.
+     *
+     * Once per page, and never after the reader has cleared the box
+     * themselves: the box is theirs from the first time they touch it.
+     */
+    askShowOnMap() {
+      if (this.askedShowOnMap) {return;}
+      this.askedShowOnMap = true;
+      if (!this.showOnMap) {this.$emit('request-show-on-map');}
     },
 
     // The query the rows now on screen answer. Called by the host when a run

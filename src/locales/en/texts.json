@@ -626,6 +626,7 @@
       "cancel": "Cancel",
       "edited": "Edited since the last run",
       "estimate": "This query reads about {size} and can take about {seconds} seconds.",
+      "estimateScan": "This query opens {partitions} partitions and can take about {seconds} seconds.",
       "help": "Read the rows this query asks for."
     },
     "showingPmtiles": "(Currently showing PMTiles)",

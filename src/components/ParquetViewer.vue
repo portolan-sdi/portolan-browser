@@ -165,6 +165,9 @@ import {
   queryToSql, validateConditions,
 } from '../utils/queryBuilder';
 import { canQueryGeometry, GEOMETRY_CRS_UNKNOWN } from '../utils/queryShape.js';
+import {
+  createDomainGuard, createLonLatTransform, MAP_RENDERABLE_CRS, reprojectGeometry,
+} from '../utils/crs';
 import { canSceneSearch } from '../utils/sceneSearch.js';
 import { hasTileAsset } from '../utils/mapAssets';
 import QueryChipsMixin from './QueryChipsMixin';
@@ -482,7 +485,7 @@ export default {
       if (!this.workingSet) {return 0;}
       if (this.workingSet.complete) {return this.workingSet.rows.length;}
       if (this.matchCount !== null) {return this.matchCount;}
-      if (!this.isFiltered && this.collectionRows) {return this.collectionRows;}
+      if (!this.workingSet.filtered && this.collectionRows) {return this.collectionRows;}
       return this.workingSet.rows.length;
     },
     // Whether the number beside the table is the whole truth.
@@ -490,9 +493,6 @@ export default {
       if (this.workingSet?.complete) {return true;}
       if (this.matchCount !== null) {return this.matchExact && !this.counting;}
       return false;
-    },
-    isFiltered() {
-      return completeConditions(this.query.conditions).length > 0;
     },
     // Names the result set the table shows. A change means the rows that follow
     // replace the ones on screen, so the table scrolls back to the top.
@@ -764,13 +764,14 @@ export default {
           this.running = false;
           this.progress = null;
           this.heldRun = options;
-          this.warning = this.$t('query.run.estimate', {
-            size: formatBytes(estimate.bytes, this.$i18n.locale),
-            seconds: Math.max(1, Math.round(estimate.seconds)).toLocaleString(this.$i18n.locale),
-          });
+          this.warning = this.estimateWarning(estimate, files.length);
           return;
         }
       }
+
+      // The run reads from here on, so this is where the map is worth asking
+      // for. A run the warning held above reads nothing and asks nothing.
+      if (!options.initial) {this.askShowOnMap();}
 
       const runId = ++this.runId;
       this.runAbort?.abort();
@@ -828,6 +829,26 @@ export default {
       return this.runRequested({ all: true });
     },
 
+    /**
+     * What to say before a run that costs a lot.
+     *
+     * Pruning can leave a scan with almost no bytes to read and still send it
+     * through every partition of a collection. "Reads about 0 B" is then true
+     * and useless, so the wait is described by what makes it: the partitions
+     * the browser opens.
+     */
+    estimateWarning(estimate, partitions) {
+      const seconds = Math.max(1, Math.round(estimate.seconds)).toLocaleString(this.$i18n.locale);
+      if (estimate.bytes < 1024 * 1024 && partitions > 1) {
+        return this.$t('query.run.estimateScan', {
+          partitions: partitions.toLocaleString(this.$i18n.locale), seconds,
+        });
+      }
+      return this.$t('query.run.estimate', {
+        size: formatBytes(estimate.bytes, this.$i18n.locale), seconds,
+      });
+    },
+
     // How far the run has got. The engine's reading event matters: one row
     // group of a large file can take tens of seconds, and without it the
     // loader would stand still through the whole of it.
@@ -874,6 +895,9 @@ export default {
         geometries,
         complete: result.complete,
         scanned: result.scanned,
+        // What the run asked, so the footer describes the set and not the
+        // draft the reader has moved on to.
+        filtered: conditions.length > 0,
       };
       this.generation += 1;
       this.markApplied(conditions);
@@ -948,19 +972,43 @@ export default {
     featureCollection(set) {
       const fields = (this.mapApi?.styleFields?.() ?? []).filter(name => set.columns.includes(name));
       const positions = fields.map(name => set.columns.indexOf(name));
+      // The rows hold the geometry in the file's own CRS. The map reads
+      // lon/lat, so a file in metres draws nowhere and a fit to it throws.
+      // One transform serves the whole set: the CRS is the file's, not the
+      // row's. The guard drops a position the transform is not defined for.
+      const project = this.lonLatProjection();
       // By ordinal, which is the read order, so a sorted table and the map
       // still name the same row by the same id.
       const byOrdinal = new Array(set.rows.length);
       set.ordinals.forEach((ordinal, row) => { byOrdinal[ordinal] = set.rows[row]; });
       const features = [];
       for (let ordinal = 0; ordinal < set.geometries.length; ordinal++) {
-        const geometry = set.geometries[ordinal];
+        const geometry = project(set.geometries[ordinal]);
         if (!geometry) {continue;}
         const properties = {};
         fields.forEach((name, i) => { properties[name] = byOrdinal[ordinal]?.[positions[i]] ?? null; });
         features.push({ type: 'Feature', id: ordinal, geometry, properties });
       }
       return { type: 'FeatureCollection', features };
+    },
+
+    /**
+     * How to put a row's geometry on the map: a function from the file's CRS
+     * to lon/lat.
+     *
+     * A file the map can read already needs nothing, so that is the identity.
+     * For any other CRS this builds the proj4 transform once and reuses it
+     * over the set. A CRS proj4 cannot resolve has no transform, and then no
+     * row draws: a shape in the wrong units lands in the wrong place, which
+     * is worse than a shape the reader does not see.
+     */
+    lonLatProjection() {
+      const { crs, crsDefinition } = this.geoInfo;
+      if (MAP_RENDERABLE_CRS.includes(crs)) {return geometry => geometry ?? null;}
+      const transform = createLonLatTransform(crs, crsDefinition);
+      if (!transform) {return () => null;}
+      const guard = createDomainGuard(crs, crsDefinition);
+      return geometry => (geometry ? reprojectGeometry(geometry, transform, guard) : null);
     },
 
     /**

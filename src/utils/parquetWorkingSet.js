@@ -439,7 +439,12 @@ export function estimateWorkingSet({
   const lanes = filtered ? Math.max(1, Number(partitions) || sources.length || 1) : 1;
   const fraction = targetRows && rows > 0 ? Math.min(1, targetRows / rows) : 1;
   const bytes = testedBytes * lanes + selectedBytes * fraction;
-  return { ...estimateRead({ bytes }), rows: rows * lanes };
+  // The sample is one partition, and pruning can empty it. A box over Asia
+  // takes every row group of the first partition of an atlas keyed by country
+  // out of the estimate, which says nothing about the partitions that hold the
+  // answer. So a filtered scan is charged for opening every partition even
+  // when it is charged for no bytes at all.
+  return { ...estimateRead({ bytes, partitions: lanes }), rows: rows * lanes };
 }
 
 /**

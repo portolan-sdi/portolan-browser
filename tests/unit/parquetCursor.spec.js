@@ -21,10 +21,8 @@ import { parquetRead } from 'hyparquet'
 import {
   countMatchingRows,
   createParquetCursor,
-  loadParquetRows,
   rowGroupMissesBbox,
 } from '../../src/utils/parquet.js'
-import { PARQUET_BYTE_BUDGET } from '../../src/utils/parquetShared.js'
 
 // Twelve rows in three row groups of four. Rows 1, 2, 6 and 9 are named 'hit'.
 const HITS = [1, 2, 6, 9]
@@ -350,31 +348,5 @@ describe('countMatchingRows', () => {
     await expect(countMatchingRows({
       file: {}, metadata: fileMetadata(), conditions: hit, signal: controller.signal,
     })).rejects.toMatchObject({ name: 'AbortError' })
-  })
-})
-
-describe('loadParquetRows byte budget', () => {
-  it('rejects with a byte-budget error instead of reading a column of gigabytes', async () => {
-    await expect(loadParquetRows({}, fileMetadata({ name: 400 }), columns, null, {
-      conditions: hit, maxBytes: 500,
-    })).rejects.toMatchObject({ code: PARQUET_BYTE_BUDGET, bytes: 800, maxBytes: 500 })
-  })
-
-  it('returns the matching rows when the query fits the budget', async () => {
-    const data = await loadParquetRows({}, fileMetadata({ name: 400 }), columns, null, {
-      conditions: hit, maxBytes: 10000,
-    })
-
-    expect(data.rowIndexes).toEqual(HITS)
-    expect(data.matchedAll).toBe(true)
-  })
-
-  it('caps the rows it reads at `limit`', async () => {
-    const data = await loadParquetRows({}, fileMetadata(), columns, null, {
-      conditions: hit, limit: 2,
-    })
-
-    expect(data.rowIndexes).toEqual([1, 2])
-    expect(data.matchedAll).toBe(false)
   })
 })
