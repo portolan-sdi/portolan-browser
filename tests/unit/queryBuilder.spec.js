@@ -5,9 +5,9 @@ import {
   bboxCrossesDateline, bboxFromRing, closedRing, columnKind, conditionBbox, conditionValueKind,
   conditionsKey,
   conditionsToSql, conditionType, createAreaCondition, createAttributeCondition,
-  createExtentCondition, createQueryState, filterableColumns, isCompleteCondition,
+  attributeColumns, createExtentCondition, createQueryState, filterableColumns, isCompleteCondition,
   isEnabledCondition, newConditionId, normalizeBbox, normalizeLongitude, orderByToSql, parseBbox,
-  polygonWkt, queryToSql, ringFromBbox, splitBbox, sridGeometryColumns, userConditions,
+  polygonWkt, queryToSql, ringFromBbox, splitBbox, sridGeometryColumns,
   validateConditions,
 } from '../../src/utils/queryBuilder'
 
@@ -40,6 +40,12 @@ describe('columnKind', () => {
     ['geometry(srid:0)', 'geometry'], ['geometry(SRID:0)', 'geometry'],
   ])('reads %s as %s', (type, kind) => {
     expect(columnKind(type)).toBe(kind)
+  })
+
+  it('offers attribute filters over every column but the geometry', () => {
+    expect(attributeColumns([
+      { name: 'g', type: 'geometry' }, { name: 'id', type: 'long' },
+    ])).toEqual([{ name: 'id', type: 'long', kind: 'number' }])
   })
 
   it('offers only the columns a condition can read, a lon/lat geometry among them', () => {
@@ -408,14 +414,6 @@ describe('the query state', () => {
     expect(createAreaCondition('geom', [[0, 0], [1, 0], [1, 1]]))
       .toMatchObject({ kind: CONDITION_AREA, enabled: true, column: 'geom', ring: [[0, 0], [1, 0], [1, 1]] })
     expect(createAreaCondition('geom')).toMatchObject({ ring: null })
-  })
-
-  it('counts the conditions the reader added, which leaves out the extent chip', () => {
-    const a = attr('id', 'number', 'eq', '1')
-    const box = extent('geom', [0, 1, 2, 3])
-    const drawn = area('geom', [[0, 0], [1, 0], [1, 1]])
-    expect(userConditions([box, a, drawn])).toEqual([a, drawn])
-    expect(userConditions()).toEqual([])
   })
 
   it('reads the type and the value kind of every condition shape', () => {
