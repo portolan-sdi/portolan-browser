@@ -1264,7 +1264,10 @@ export default {
       if (id === this._hoveredFeature) {return;}
       this._hoveredFeature = id;
       this.setQueryFeatureHover(id);
-      this.$emit('feature-hover', id);
+      // Which preview the shape belongs to. A page can hold two previews, and
+      // a bare id would mark row 4 of the Iceberg table while the pointer is
+      // over row 4 of the Parquet one.
+      this.$emit('feature-hover', id, this.stacLayer?.queryFormat?.() ?? null);
     },
 
     // A query can swap tiles for a table, so the layer list and the empty

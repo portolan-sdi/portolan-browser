@@ -26,8 +26,10 @@
 <script>
 import BrowserStorage from '../../browser-store';
 
-// The height of the table in the drawer, in pixels.
+// The height of the table in the drawer, in pixels. The fallback for a stage
+// that has not been measured yet; once it has, the default is a share of it.
 export const DEFAULT_DRAWER = 236;
+
 export const MIN_DRAWER = 96;
 // The map keeps at least this much of the stage.
 export const MIN_MAP = 160;
@@ -39,6 +41,22 @@ export function clampDrawer(height, stageHeight) {
   const max = Math.max(MIN_DRAWER, stageHeight - MIN_MAP);
   return Math.round(Math.min(Math.max(height, MIN_DRAWER), max));
 }
+/**
+ * The share of the stage the table takes before the reader has dragged it.
+ *
+ * A fixed 236 px gave the map about two thirds of any window and the table the
+ * rest, which on a tall screen is a dozen rows under half a map of empty
+ * ocean. A share scales with the window instead, and the drag and the stored
+ * height still win over it.
+ */
+export const DEFAULT_DRAWER_SHARE = 0.46;
+
+/** The table's height on a stage of this height, before any reader's choice. */
+export function defaultDrawer(stageHeight) {
+  if (!Number.isFinite(stageHeight) || stageHeight <= 0) {return DEFAULT_DRAWER;}
+  return clampDrawer(Math.round(stageHeight * DEFAULT_DRAWER_SHARE), stageHeight);
+}
+
 
 // A text panel beside a stage that fills the rest of the screen under the bar.
 // The panel scrolls on its own. The stage holds the map or a preview, and an
@@ -63,9 +81,14 @@ export default {
   },
   data() {
     const stored = Number(new BrowserStorage().get(STORAGE_KEY));
+    const chosen = Number.isFinite(stored) && stored > 0 ? stored : null;
     return {
       MIN_DRAWER,
-      drawerHeight: Number.isFinite(stored) && stored > 0 ? stored : DEFAULT_DRAWER,
+      drawerHeight: chosen ?? DEFAULT_DRAWER,
+      // Whether the height is the reader's own. Without their choice the first
+      // measurement of the stage sets a share of it, which is the one thing
+      // CSS cannot do: it cannot tell a default from a dragged height.
+      chosenHeight: chosen !== null,
       stageHeight: 0,
       dragging: false
     };
@@ -92,18 +115,24 @@ export default {
   methods: {
     measure() {
       this.stageHeight = this.$refs.stage?.clientHeight || 0;
-      if (this.stageHeight > 0) {
-        this.drawerHeight = clampDrawer(this.drawerHeight, this.stageHeight);
-      }
+      if (this.stageHeight <= 0) {return;}
+      this.drawerHeight = this.chosenHeight
+        ? clampDrawer(this.drawerHeight, this.stageHeight)
+        : defaultDrawer(this.stageHeight);
     },
     setHeight(height, persist = true) {
       this.drawerHeight = this.stageHeight > 0 ? clampDrawer(height, this.stageHeight) : Math.max(height, MIN_DRAWER);
       if (persist) {
+        this.chosenHeight = true;
         new BrowserStorage().set(STORAGE_KEY, this.drawerHeight);
       }
     },
+    // Back to the share of the stage, and no longer the reader's own, so a
+    // window resize keeps it proportional.
     resetHeight() {
-      this.setHeight(DEFAULT_DRAWER);
+      this.chosenHeight = false;
+      this.setHeight(defaultDrawer(this.stageHeight), false);
+      new BrowserStorage().set(STORAGE_KEY, '');
     },
     startDrag(event) {
       if (event.button !== 0) {

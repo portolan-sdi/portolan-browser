@@ -1,6 +1,7 @@
 import { describe, it, expect, beforeEach, vi } from 'vitest'
-import QueryAreaOverlay from '../../src/components/maps/QueryAreaOverlay.js'
+import QueryAreaOverlay, { AREA_INSET } from '../../src/components/maps/QueryAreaOverlay.js'
 import MapView from '../../src/components/MapView.vue'
+import QueryChipsMixin from '../../src/components/QueryChipsMixin.js'
 
 // A MapLibre map reduced to the source and layer calls the overlay makes.
 function createFakeMap() {
@@ -21,10 +22,18 @@ function createFakeMap() {
 }
 
 const RING = [[0, 0], [10, 0], [10, 10], [0, 10], [0, 0]]
+// What RING is drawn as: 4% of its 10° span off each side. The outline stands
+// inside the area, so a captured view reads as a shape and not as a border
+// around the canvas.
+const DRAWN = [[0.4, 0.4], [9.6, 0.4], [9.6, 9.6], [0.4, 9.6], [0.4, 0.4]]
 const polygon = ring => ({
   type: 'Feature', properties: {}, geometry: { type: 'Polygon', coordinates: [ring] },
 })
 const empty = { type: 'FeatureCollection', features: [] }
+const bounds = ring => [
+  Math.min(...ring.map(p => p[0])), Math.min(...ring.map(p => p[1])),
+  Math.max(...ring.map(p => p[0])), Math.max(...ring.map(p => p[1])),
+]
 
 describe('the outline of the area a query filters by', () => {
   let map
@@ -38,11 +47,52 @@ describe('the outline of the area a query filters by', () => {
   it('draws the ring as a filled, dashed rectangle', () => {
     overlay.setRing(RING)
 
-    expect(map.getSource('query-area-parquet').data).toEqual(polygon(RING))
+    expect(map.getSource('query-area-parquet').data).toEqual(polygon(DRAWN))
     expect(map.getLayer('query-area-parquet-fill').type).toBe('fill')
     const line = map.getLayer('query-area-parquet-line')
     expect(line.type).toBe('line')
     expect(line.paint['line-dasharray']).toEqual([2, 2])
+  })
+
+  // "Current extent" captures the frame of the map. Drawn on that frame the
+  // outline reads as a focus ring around the canvas, so it is drawn inside the
+  // area it stands for.
+  it('draws the outline inside the area it was given', () => {
+    overlay.setRing(RING)
+
+    const drawn = map.getSource('query-area-parquet').data.geometry.coordinates[0]
+    const [west, south, east, north] = bounds(drawn)
+    const [capturedWest, capturedSouth, capturedEast, capturedNorth] = bounds(RING)
+    expect(west).toBeGreaterThan(capturedWest)
+    expect(south).toBeGreaterThan(capturedSouth)
+    expect(east).toBeLessThan(capturedEast)
+    expect(north).toBeLessThan(capturedNorth)
+    // By the stated share of the area's own span, so the gap looks the same
+    // whatever the area is.
+    expect(west - capturedWest).toBeCloseTo((capturedEast - capturedWest) * AREA_INSET, 6)
+    expect(north - capturedNorth).toBeCloseTo(-(capturedNorth - capturedSouth) * AREA_INSET, 6)
+    expect(drawn.at(-1)).toEqual(drawn[0])
+  })
+
+  // The inset is the drawing's alone. A ring kept as it came is insetted once
+  // whenever it is drawn again, not insetted again each time.
+  it('keeps the area it was given, however often it draws it', () => {
+    overlay.setRing(RING)
+
+    overlay.restore()
+    overlay.restore()
+
+    expect(map.getSource('query-area-parquet').data).toEqual(polygon(DRAWN))
+  })
+
+  // A line, or a box of no extent, has nothing to take in: it is drawn as it
+  // came rather than collapsed onto its own centre.
+  it('draws a ring with no span of its own as it came', () => {
+    const line = [[5, 5], [5, 9], [5, 5], [5, 5]]
+
+    overlay.setRing(line)
+
+    expect(map.getSource('query-area-parquet').data).toEqual(polygon(line))
   })
 
   // Each preview has its own, so the two can outline their own area at once,
@@ -53,7 +103,7 @@ describe('the outline of the area a query filters by', () => {
     overlay.setRing(RING)
     other.setRing([[20, 20], [21, 20], [21, 21], [20, 21], [20, 20]])
 
-    expect(map.getSource('query-area-parquet').data).toEqual(polygon(RING))
+    expect(map.getSource('query-area-parquet').data).toEqual(polygon(DRAWN))
     expect([...map.sources.keys()]).toEqual(['query-area-parquet', 'query-area-iceberg'])
   })
 
@@ -76,7 +126,7 @@ describe('the outline of the area a query filters by', () => {
     expect(map.getSource('query-area-parquet').data).toEqual(empty)
 
     overlay.setRing(RING)
-    expect(map.getSource('query-area-parquet').data).toEqual(polygon(RING))
+    expect(map.getSource('query-area-parquet').data).toEqual(polygon(DRAWN))
   })
 
   // A basemap change takes the whole style, sources and all. The chip did not
@@ -88,7 +138,7 @@ describe('the outline of the area a query filters by', () => {
 
     overlay.restore()
 
-    expect(map.getSource('query-area-parquet').data).toEqual(polygon(RING))
+    expect(map.getSource('query-area-parquet').data).toEqual(polygon(DRAWN))
     expect(map.getLayer('query-area-parquet-line')).toBeDefined()
   })
 
@@ -120,6 +170,39 @@ describe('the outline of the area a query filters by', () => {
     const bare = new QueryAreaOverlay(null)
 
     expect(() => bare.setRing(RING)).not.toThrow()
+  })
+})
+
+// The outline is drawn inside the area, and the question is not. A reader who
+// captured the view gets the rows of the view, however the outline is drawn.
+describe('the area the chip captured and the area the map draws', () => {
+  const preview = (box) => {
+    const vm = {
+      query: { conditions: [] },
+      geometryColumnForQuery: 'geometry',
+      mapApi: { getBounds: () => box },
+    }
+    for (const name of ['captureExtent', 'applyConditions', 'reconcileAreas', 'clearRunNotices']) {
+      vm[name] = QueryChipsMixin.methods[name].bind(vm)
+    }
+    vm.ring = () => QueryChipsMixin.computed.activeAreaRing.call(vm)
+    return vm
+  }
+
+  it('keeps the captured box whole and draws it inset', () => {
+    const vm = preview([0, 0, 10, 10])
+    const map = createFakeMap()
+    const overlay = new QueryAreaOverlay(map, { sourceId: 'query-area-parquet' })
+
+    vm.captureExtent()
+    overlay.setRing(vm.ring())
+
+    // The chip, which is what the query reads, holds the box as captured.
+    expect(vm.query.conditions).toHaveLength(1)
+    expect(vm.query.conditions[0].bbox).toEqual([0, 0, 10, 10])
+    expect(bounds(vm.ring())).toEqual([0, 0, 10, 10])
+    // The drawing, and only the drawing, stands inside it.
+    expect(map.getSource('query-area-parquet').data).toEqual(polygon(DRAWN))
   })
 })
 
@@ -172,6 +255,6 @@ describe('the map view holds the outlines of the previews', () => {
 
     await vm.onBasemapChanged()
 
-    expect(map.getSource('query-area-parquet').data).toEqual(polygon(RING))
+    expect(map.getSource('query-area-parquet').data).toEqual(polygon(DRAWN))
   })
 })

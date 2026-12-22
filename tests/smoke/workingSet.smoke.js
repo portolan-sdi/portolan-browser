@@ -3,7 +3,9 @@
 // `corepack pnpm exec vitest run --config vitest.smoke.config.js`.
 import { describe, expect, it } from 'vitest'
 import { expandPartitionGlob } from '../../src/utils/partitionList.js'
-import { loadParquetMetadata } from '../../src/utils/parquet.js'
+import { loadParquetMetadata, rowGroupMissesBbox } from '../../src/utils/parquet.js'
+import { prunePartitions } from '../../src/utils/partitionPrune.js'
+import { createRangeLimiter } from '../../src/utils/parquetTransport.js'
 import { canQueryGeometry, projectConditions } from '../../src/utils/queryShape.js'
 import { countWorkingSet, estimateWorkingSet, readWorkingSet } from '../../src/utils/parquetWorkingSet.js'
 import { ensureCrsDefinition } from '../../src/utils/crs.js'
@@ -21,6 +23,10 @@ const MEDIUM = 'https://data.source.coop/jbants/summerland-open-data/base-layers
 // byte refusal here: a geometry read of this file passes the default byte
 // allowance, so the estimate must say so and the read must still answer.
 const IGN_LINES = 'https://data.source.coop/nlebovits/ign-argentina/themes/hidrografia-y-costas/aguas-continentales/ign_lineas_de_aguas_continentales_intermitentes/ign_lineas_de_aguas_continentales_intermitentes.parquet'
+
+// One partition of the FEMA National Flood Hazard Layer, which declares a
+// GeoParquet bbox covering over a nested struct column.
+const FEMA_PARTITION = 'https://parquetry.geomermaids.com/nfhl/latest/state=AL/01001C.parquet'
 
 const extent = bbox => [{ id: 1, kind: 'extent', enabled: true, column: 'geometry', bbox }]
 
@@ -169,5 +175,82 @@ describe('dre-atlas across every partition', () => {
     expect(result.rows.length).toBeGreaterThan(0)
     // Every row must carry the partition it came from, or zoom to row breaks.
     expect(result.indexes[0].file).toBeTruthy()
+  })
+})
+
+// The run the reader could not complete: a drawn area over the whole atlas,
+// which used to die at partition 32 with a 13 MB range answered by nothing
+// (see utils/parquetTransport.js). It has to reach the end of the scan.
+describe('dre-atlas, a drawn area over every partition', () => {
+  it('completes a scan of all 58 partitions without a transport failure', async () => {
+    const files = await expandPartitionGlob(DRE_GLOB, DRE_SCHEMES)
+    expect(files.length).toBe(58)
+    const limiter = createRangeLimiter()
+    const started = Date.now()
+    // Zimbabwe, which is the last partition by ISO3, so nothing short of the
+    // whole scan answers it. No target, so the read does not stop early.
+    const result = await readWorkingSet({
+      files,
+      conditions: extent([25.2, -22.4, 33.1, -15.6]),
+      targetRows: 100000,
+      maxBytes: Number.POSITIVE_INFINITY,
+      limiter,
+    })
+    console.log('dre zimbabwe rows', result.rows.length,
+      'partitions scanned', result.scanned.partitions,
+      'unopened', result.unopened.length,
+      'complete', result.complete,
+      'bytes', result.scanned.bytes,
+      'seconds', (Date.now() - started) / 1000)
+    expect(result.scanned.partitions).toBe(58)
+    expect(result.unopened).toEqual([])
+    expect(result.rows.length).toBeGreaterThan(0)
+    limiter.release()
+  })
+
+  // The same answer, from one partition, because the condition names the key
+  // the collection partitions by.
+  it('opens one partition for a condition on the partition key', async () => {
+    const files = await expandPartitionGlob(DRE_GLOB, DRE_SCHEMES)
+    const conditions = [{
+      id: 1, column: 'country_iso3', op: 'eq', value: 'ZWE', enabled: true,
+    }]
+    const { files: kept, pruned } = prunePartitions(files, conditions, ['country_iso3'])
+    console.log('dre pruned', pruned, 'of', files.length, 'kept', kept)
+    expect(kept.length).toBe(1)
+    expect(pruned).toBe(57)
+
+    const started = Date.now()
+    const result = await readWorkingSet({ files: kept, conditions, targetRows: 5000 })
+    console.log('dre ZWE rows', result.rows.length,
+      'partitions scanned', result.scanned.partitions,
+      'seconds', (Date.now() - started) / 1000)
+    expect(result.rows.length).toBeGreaterThan(0)
+    expect(result.scanned.partitions).toBe(1)
+  })
+})
+
+// A one-metro box on a collection that advertises a bbox covering must prune
+// nearly every row group it opens, so the read pays for footers and not for
+// data. See utils/parquet.js rowGroupMissesBbox.
+describe('FEMA flood hazard areas, a bbox covering', () => {
+  it('prunes the row groups a small box cannot match', async () => {
+    const meta = await loadParquetMetadata(FEMA_PARTITION)
+    console.log('fema crs', meta.crs, 'geom', meta.geometryColumn,
+      'covering', meta.bboxMapping, 'row groups', meta.metadata.row_groups.length)
+    expect(meta.bboxMapping).toBeTruthy()
+    const groups = meta.metadata.row_groups
+    // A box over Houston, which this Alabama partition cannot hold a row of.
+    const box = [-95.6, 29.6, -95.2, 29.9]
+    const missed = groups.filter(group => rowGroupMissesBbox(group, meta.bboxMapping, box))
+    console.log('fema pruned', missed.length, 'of', groups.length)
+    expect(missed.length).toBe(groups.length)
+
+    // And a box the partition does cover keeps something, so the test above is
+    // not trivially true.
+    const inside = [-86.9, 32.3, -86.4, 32.7]
+    const kept = groups.filter(group => !rowGroupMissesBbox(group, meta.bboxMapping, inside))
+    console.log('fema kept for its own county', kept.length, 'of', groups.length)
+    expect(kept.length).toBeGreaterThan(0)
   })
 })

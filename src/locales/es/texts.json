@@ -531,6 +531,7 @@
     "shapesOverBudget": "Las formas se detuvieron en {size}, por lo que el mapa dibuja parte del conjunto.",
     "showTable": "Mostrar la tabla",
     "stoppedAtBudget": "La lectura se detuvo en {size}, que es cuanto lee este navegador de los archivos de una vez.",
+    "unreadableNote": "Nada de esto se puede filtrar, ordenar ni mostrar en el mapa mientras no se pueda leer el archivo, por lo que la barra de consulta está oculta.",
     "zoomToFeature": "Acercar a la entidad"
   },
   "poweredBy": "Ofrecido por {link}",

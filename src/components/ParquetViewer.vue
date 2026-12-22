@@ -81,9 +81,21 @@
           @draw-area="$emit('draw-area', $event)"
         />
       </div>
+      <!-- The file cannot be read at all. Retry is offered only where another
+           attempt could answer differently: a network that dropped the
+           request. A footer over the budget, a server that ignores ranges and
+           a pattern no item names answer the same way every time, and a button
+           that cannot work is worse than no button. -->
       <div v-if="error" class="parquet-error alert alert-warning m-2">
         <p class="mb-1">{{ error }}</p>
-        <button class="btn btn-sm btn-outline-primary" @click="loadData">{{ $t('parquet.retry') }}</button>
+        <p class="mb-1 parquet-unreadable-note">{{ $t('parquet.unreadableNote') }}</p>
+        <button
+          v-if="errorRetryable"
+          class="btn btn-sm btn-outline-primary"
+          @click="loadData"
+        >
+          {{ $t('parquet.retry') }}
+        </button>
       </div>
       <!-- A run that could not finish. The rows of the last run that did are
            still on the table and on the map, so this says what went wrong
@@ -188,6 +200,16 @@ import QueryChipsMixin from './QueryChipsMixin';
 import ConditionChips from './ConditionChips.vue';
 import QuerySql from './QuerySql.vue';
 import ShowOnMapToggle from './ShowOnMapToggle.vue';
+
+// Which row of the table each ordinal of the working set is, which is the way
+// back from a feature on the map to a row. Built once per order, because the
+// pointer asks many times a second and the set can hold tens of thousands of
+// rows.
+function reverseOrdinals(ordinals) {
+  const index = new Map();
+  ordinals.forEach((ordinal, row) => index.set(ordinal, row));
+  return index;
+}
 
 // The least of a run's byte allowance the geometry read may have, as a
 // fraction of it. See takeWorkingSet.
@@ -323,6 +345,8 @@ export default {
       // own progress, in the chip bar, because a run is the reader's doing.
       loadingMeta: false,
       error: null,
+      // Whether another attempt at the same file could answer differently.
+      errorRetryable: false,
       selectedAssetKey: null,
       // Identifies the current file selection. A late answer from a previous
       // asset must not land on the asset the reader selected since.
@@ -651,6 +675,11 @@ export default {
     // and hand the result over.
     mapWantsRows(wanted) {
       if (wanted && this.workingSet) {this.publishRows();}
+    },
+    // The map mounted after this preview published. It has the collection's
+    // styles now, so the set goes over again with the attributes they read.
+    mapApi(api, before) {
+      if (api && !before && this.workingSet) {this.publishRows();}
     }
   },
   created() {
@@ -724,6 +753,7 @@ export default {
       this.fileAbort = fileAbort;
       this.loadingMeta = true;
       this.error = null;
+      this.errorRetryable = false;
       this.workingSet = null;
       this.appliedKey = null;
       this.askedShowOnMap = false;
@@ -824,8 +854,10 @@ export default {
           this.error = this.transportMessage(err);
         } else if (err.message?.includes('Failed to fetch') || err.message?.includes('NetworkError')) {
           this.error = this.$t('parquet.networkError');
+          this.errorRetryable = true;
         } else {
           this.error = this.$t('parquet.loadFailed', { message: err.message });
+          this.errorRetryable = true;
         }
       } finally {
         // Same reasoning as the catch above: an unmount-triggered abort leaves
@@ -1106,6 +1138,7 @@ export default {
         columns,
         rows: ordered.rows,
         ordinals: ordered.indexes,
+        rowByOrdinal: reverseOrdinals(ordered.indexes),
         refs: result.indexes,
         // Raw on purpose, and the reason the whole set is: a reactive proxy
         // over tens of thousands of geometries costs a walk of every
@@ -1169,6 +1202,12 @@ export default {
         this.endQuery();
         return;
       }
+      // Which attributes a feature carries is an input to this, and the map
+      // reads them off the collection's styles when it mounts. A preview that
+      // publishes first would hand over features with no attributes, and every
+      // data-driven expression in the style would paint its fallback.
+      await this.mapApi?.awaitStyleFields?.();
+      if (this.workingSet !== set) {return;}
       if (this.geoInfo.geometryColumn && set.geometries.some(geometry => geometry === null)) {
         try {
           const missing = set.refs.filter((_, i) => set.geometries[i] === null);
@@ -1284,7 +1323,12 @@ export default {
           rows: set.rows, indexes: set.ordinals, columns: set.columns, sort,
         });
         if (this.workingSet !== set) {return;}
-        this.workingSet = markRaw({ ...set, rows: ordered.rows, ordinals: ordered.indexes });
+        this.workingSet = markRaw({
+          ...set,
+          rows: ordered.rows,
+          ordinals: ordered.indexes,
+          rowByOrdinal: reverseOrdinals(ordered.indexes),
+        });
       } catch (err) {
         console.warn('ParquetViewer: failed to sort the working set', err);
       } finally {
@@ -1359,8 +1403,10 @@ export default {
     },
     rowForFeature(id) {
       if (id === null || id === undefined) {return null;}
-      const row = this.workingSet?.ordinals?.indexOf(Number(id));
-      return row === undefined || row === -1 ? null : row;
+      // Through the reverse index, not a scan. The pointer moves over the map
+      // many times a second, and a walk of fifty thousand ordinals per move is
+      // the whole frame budget.
+      return this.workingSet?.rowByOrdinal?.get(Number(id)) ?? null;
     },
     // The pointer is over a row. The map marks its shape.
     onHoverRow(index) {
