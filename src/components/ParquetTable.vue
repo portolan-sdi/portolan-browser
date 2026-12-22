@@ -78,27 +78,29 @@
           <tr v-if="windowRange.padBottom > 0" class="parquet-spacer" aria-hidden="true">
             <td :colspan="cellCount" :style="{ height: `${windowRange.padBottom}px` }" />
           </tr>
-          <tr v-if="fetching" class="parquet-fetching" role="status" aria-live="polite">
-            <td :colspan="cellCount">
-              <span class="spinner-border spinner-border-sm text-primary" aria-hidden="true" />
-              <span class="ms-2">{{ $t('parquet.fetchingMore') }}</span>
-            </td>
-          </tr>
         </tbody>
       </table>
-      <!-- Outside the table, at the very end of what the pane scrolls over:
-           seeing it means the reader has reached the loaded rows. -->
-      <div v-if="hasMore" ref="sentinel" class="parquet-sentinel" aria-hidden="true" />
     </div>
     <div class="parquet-table-footer">
-      <span v-if="counting" class="spinner-border spinner-border-sm text-primary parquet-counting" aria-hidden="true" />
+      <span
+        v-if="counting || sorting" class="spinner-border spinner-border-sm text-primary parquet-counting"
+        aria-hidden="true"
+      />
       <span class="parquet-row-count" role="status" aria-live="polite">{{ countText }}</span>
-      <!-- An order over a part of a table is not the order of the table. Say
-           so where the count is, rather than let a sorted first page read as
-           the first rows of the whole table. -->
-      <span v-if="sortedWithinLoaded" class="parquet-sort-note" :title="$t('query.footer.sortedWithinLoadedHelp')">
-        {{ $t('query.footer.sortedWithinLoaded') }}
-      </span>
+      <!-- Which part of a partitioned collection these rows came from. The
+           footer counts rows; this says where they are from. -->
+      <span v-if="partitionNote" class="parquet-partition-note">{{ partitionNote }}</span>
+      <!-- The reader can have the rest. Offered where the shortfall is stated,
+           because that is where they notice it. -->
+      <button
+        v-if="canFetchAll"
+        type="button"
+        class="btn btn-sm btn-link parquet-fetch-all p-0"
+        :title="$t('query.footer.fetchAllHelp')"
+        @click="$emit('fetch-all')"
+      >
+        {{ $t('query.footer.fetchAll') }}
+      </button>
       <span v-if="budgetNote" class="parquet-budget-note">{{ budgetNote }}</span>
       <span class="grow" />
       <ColumnPicker
@@ -117,12 +119,6 @@
 import BrowserStorage from '../browser-store';
 import ColumnPicker from './ColumnPicker.vue';
 import { DEFAULT_ROW_HEIGHT, rowWindow, windowRowCap } from '../utils/rowWindow';
-
-// The scroll position at which the table asks for the next batch, in pixels
-// from the end of the loaded rows. The sentinel's margin does the same job
-// where IntersectionObserver is available; this is the fallback, and it also
-// covers a pane too short to scroll at all.
-const FETCH_MARGIN = 200;
 
 // Where a reader's choice of columns is kept, per collection and asset.
 const COLUMNS_PREFIX = 'parquetColumns:';
@@ -162,22 +158,22 @@ export default {
       type: Object,
       default: null
     },
-    // The order the rows arrived in, as the query state holds it. The table
-    // does not sort: a header click asks the parent to re-query in that order,
-    // because an order over the rows of one page is not the order of the
-    // table. Null means the file's own order.
+    // The order the rows are in, as the query state holds it. The table does
+    // not sort: a header click asks the parent, which holds the whole working
+    // set and can order all of it at once. Null means the order the run read
+    // the rows in.
     sort: {
       type: Object,
       default: null
     },
-    // `totalRows` is a lower bound, because a byte budget stopped the count
-    // before it reached the end of the file.
-    // The rows shown belong to a query the reader has already changed. See
-    // `countText`, which then counts them alone.
-    rowsStale: {
+    // The rows are the whole result: the run read every matching row. The
+    // footer then counts them and claims nothing further.
+    complete: {
       type: Boolean,
-      default: false,
+      default: false
     },
+    // `totalRows` is the whole truth. False makes it a lower bound, because a
+    // count is still running or a budget cut it short.
     totalExact: {
       type: Boolean,
       default: true
@@ -187,26 +183,22 @@ export default {
       type: Boolean,
       default: false
     },
-    // The rows are sorted and they are a part of the table rather than all of
-    // it, so the order covers what is loaded and no more.
-    sortedWithinLoaded: {
+    // The order is being applied over the rows the table holds.
+    sorting: {
       type: Boolean,
       default: false
     },
-    // A batch is in flight: the table shows a row saying so and asks for no
-    // other batch until it lands.
-    fetching: {
+    // Which partitions of a partitioned collection these rows came from.
+    partitionNote: {
+      type: String,
+      default: null
+    },
+    // The reader can ask for every matching row.
+    canFetchAll: {
       type: Boolean,
       default: false
     },
-    // More rows can be fetched. False disarms the sentinel, which is what ends
-    // the scroll: the list has reached the end of the result, the row cap or
-    // the byte budget.
-    hasMore: {
-      type: Boolean,
-      default: false
-    },
-    // Why the scroll stopped short of the result, when it did — a byte budget,
+    // Why the run stopped short of the result, when it did — a byte budget,
     // for instance. Shown beside the count.
     budgetNote: {
       type: String,
@@ -234,7 +226,7 @@ export default {
       default: null
     }
   },
-  emits: ['zoom-to-feature', 'select-row', 'hover-row', 'sort', 'fetch-more'],
+  emits: ['zoom-to-feature', 'select-row', 'hover-row', 'sort', 'fetch-all'],
   data() {
     return {
       selectedIndex: null,
@@ -242,10 +234,6 @@ export default {
       viewportHeight: 0,
       rowHeight: DEFAULT_ROW_HEIGHT,
       measuredRow: false,
-      // A batch has been asked for and the parent has not said it is in flight
-      // yet. Without this the sentinel fires once per intersection callback
-      // and the table asks three times for the same batch.
-      pendingFetch: false,
       // The reader's own choice of columns, as storage holds it, or null for
       // the table's guess.
       storedColumns: null,
@@ -314,26 +302,23 @@ export default {
     cellCount() {
       return this.displayColumns.length + (this.geometryColumn ? 1 : 0);
     },
-    // "Showing N of M rows", where N is what the table holds and M what the
-    // query matches. A count the byte budget cut short is a lower bound, and
-    // reads as "M+".
+    /**
+     * What the rows on screen are, said in one line.
+     *
+     * The table holds exactly the rows the last run produced, so the footer has
+     * only two things to say. The run read every matching row, and these are
+     * all of them. Or it stopped at the target, and these are the first of
+     * more — with "M+" where the total is itself a lower bound.
+     */
     countText() {
       const format = n => n.toLocaleString(this.$i18n.locale);
-      // The rows on screen are not the rows of the query the footer would
-      // count them against. The table keeps the last result while the next
-      // read runs, so pairing the two would contradict itself, by more rows
-      // than the total or by a total that belongs to another filter. The
-      // footer counts the rows it holds and claims no total.
-      if (this.rowsStale || this.loadedRows > this.totalRows) {
-        return this.$t('parquet.rowCount', { count: format(this.loadedRows) }, this.loadedRows);
-      }
-      if (this.loadedRows >= this.totalRows && this.totalExact) {
-        return this.$t('parquet.rowCount', { count: format(this.totalRows) }, this.totalRows);
+      if (this.complete || this.loadedRows >= this.totalRows) {
+        return this.$t('query.footer.all', { count: format(this.loadedRows) }, this.loadedRows);
       }
       const total = this.totalExact
         ? format(this.totalRows)
         : this.$t('query.footer.atLeast', { count: format(this.totalRows) });
-      return this.$t('query.footer.showing', {
+      return this.$t('query.footer.first', {
         loaded: format(this.loadedRows), total
       }, this.totalRows);
     },
@@ -358,34 +343,20 @@ export default {
     // A new result set, not more of the old one.
     queryKey() {
       this.selectedIndex = null;
-      this.pendingFetch = false;
       this.scrollTop = 0;
       this.$nextTick(() => {
         if (this.$refs.scrollContainer) {this.$refs.scrollContainer.scrollTop = 0;}
       });
     },
     rows() {
-      // A batch landed (or the parent dropped the request), so the table may
-      // ask again once the reader reaches the end of the new rows.
-      this.pendingFetch = false;
-      // Under an order the parent re-sorts the whole loaded set as a batch
-      // lands. The row this index named may now be elsewhere. Nothing here
-      // identifies a row, so the selection goes rather than move to another
-      // row. Without an order a batch only extends the list.
-      if (this.sort && this.selectedIndex !== null) {
+      // An order moves the rows. The row this index named may now be
+      // elsewhere, and nothing here identifies a row, so the selection goes
+      // rather than move to another row.
+      if (this.selectedIndex !== null) {
         this.selectedIndex = null;
         this.$emit('select-row', { origIndex: null, bbox: null });
       }
-      this.$nextTick(() => {
-        this.measure();
-        this.observeSentinel();
-      });
-    },
-    fetching(value) {
-      if (!value) {this.pendingFetch = false;}
-    },
-    hasMore() {
-      this.$nextTick(() => this.observeSentinel());
+      this.$nextTick(() => this.measure());
     },
     storageKey: {
       immediate: true,
@@ -396,7 +367,6 @@ export default {
   },
   mounted() {
     this.measure();
-    this.observeSentinel();
     if (typeof ResizeObserver !== 'undefined' && this.$refs.scrollContainer) {
       this.paneObserver = new ResizeObserver(() => this.measure());
       this.paneObserver.observe(this.$refs.scrollContainer);
@@ -404,7 +374,6 @@ export default {
   },
   beforeUnmount() {
     this.paneObserver?.disconnect();
-    this.sentinelObserver?.disconnect();
   },
   methods: {
     // The pane's size and the height of one row, which is what the window math
@@ -424,41 +393,9 @@ export default {
           this.measuredRow = true;
         }
       }
-      this.maybeFetchOnScroll(pane);
     },
     onScroll(event) {
-      const pane = event.target;
-      this.scrollTop = pane.scrollTop;
-      this.maybeFetchOnScroll(pane);
-    },
-    // The sentinel covers the usual case. This covers a browser without
-    // IntersectionObserver, and a pane showing the whole list, where the
-    // sentinel is on screen from the start.
-    maybeFetchOnScroll(pane) {
-      // Nothing is laid out yet, so "the reader has reached the end" is not
-      // something this can answer: every measurement is zero. The sentinel
-      // covers a list that turns out to be shorter than the pane.
-      if (!this.hasMore || !(pane.scrollHeight > 0)) {return;}
-      const remaining = pane.scrollHeight - pane.scrollTop - pane.clientHeight;
-      if (remaining <= FETCH_MARGIN) {this.requestMore();}
-    },
-    observeSentinel() {
-      this.sentinelObserver?.disconnect();
-      this.sentinelObserver = null;
-      if (typeof IntersectionObserver === 'undefined') {return;}
-      const sentinel = this.$refs.sentinel;
-      if (!sentinel) {return;}
-      this.sentinelObserver = new IntersectionObserver(entries => {
-        if (entries.some(entry => entry.isIntersecting)) {this.requestMore();}
-      }, { root: this.$refs.scrollContainer, rootMargin: `0px 0px ${FETCH_MARGIN}px 0px` });
-      this.sentinelObserver.observe(sentinel);
-    },
-    // One batch at a time. The engine's cursor refuses a second read while one
-    // is in flight, so asking twice is not merely wasteful.
-    requestMore() {
-      if (!this.hasMore || this.fetching || this.pendingFetch) {return;}
-      this.pendingFetch = true;
-      this.$emit('fetch-more');
+      this.scrollTop = event.target.scrollTop;
     },
     readStoredColumns() {
       if (!this.storageKey) {return null;}
@@ -481,8 +418,8 @@ export default {
         new BrowserStorage().remove(COLUMNS_PREFIX + this.storageKey);
       }
     },
-    // Ascending, then descending, then back to the file's own order. The
-    // parent re-queries in that order; the table itself reorders nothing.
+    // Ascending, then descending, then back to the order the run read in. The
+    // parent reorders the working set it holds; no file is read.
     toggleSort(col) {
       if (this.sort?.column !== col) {
         this.$emit('sort', { column: col, dir: 'asc' });
@@ -582,15 +519,12 @@ export default {
 }
 
 .parquet-row-count,
-.parquet-sort-note,
+.parquet-partition-note,
+.parquet-fetch-all,
 .parquet-budget-note {
   font-size: 0.8rem;
   color: $secondary;
   white-space: nowrap;
-}
-
-.parquet-sort-note {
-  font-style: italic;
 }
 
 .parquet-budget-note {
@@ -620,15 +554,6 @@ export default {
   border: 0;
 }
 
-.parquet-fetching td {
-  text-align: center;
-  font-size: 0.8rem;
-  color: $secondary;
-}
-
-.parquet-sentinel {
-  height: 1px;
-}
 
 .parquet-data-table {
   margin-bottom: 0;

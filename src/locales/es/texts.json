@@ -26,9 +26,9 @@
       "data": "Datos",
       "metadata": "Metadatos"
     },
+    "shown": "mostrado",
     "showOnMap": "Mostrar en el mapa",
-    "showThumbnail": "Mostrar vista previa",
-    "shown": "mostrado"
+    "showThumbnail": "Mostrar vista previa"
   },
   "authentication": {
     "button": {
@@ -144,9 +144,9 @@
     "unauthorized": "La petición no tiene credenciales, por ejemplo, un token de la API. Por favor introduzca sus credenciales y pruebe de nuevo."
   },
   "exampleCode": {
-    "title": "Código de Ejemplo",
+    "installDependencies": "Instala las dependencias:",
     "storeAs": "Guardar código como:",
-    "installDependencies": "Instala las dependencias:"
+    "title": "Código de Ejemplo"
   },
   "externalInfo": "Este {type} es proporcionado por una fuente de datos externa.",
   "externalRecovery": {
@@ -169,8 +169,8 @@
     },
     "import": "Importar",
     "importDescription": "Importar favoritos desde un archivo previamente exportado.",
-    "importInvalid": "El archivo seleccionado no contiene favoritos.",
     "imported": "Se importaron {count} nuevos favoritos.",
+    "importInvalid": "El archivo seleccionado no contiene favoritos.",
     "label": "Favorito",
     "localOnly": "Los favoritos se almacenan sólo localmente en este navegador web. No se sincronizan entre dispositivos o navegadores.",
     "remove": "Eliminar de favoritos",
@@ -239,11 +239,13 @@
   "in": "en {catalog}",
   "index": {
     "all": "Todos",
+    "api": "API",
     "byLine": {
       "andMore": "{producer} y {count} más | {producer} y {count} más",
       "hosted": "{producer}, alojado en {host}",
       "official": "Catálogo oficial de {producer}"
     },
+    "catalog": "Catálogo Estático",
     "columns": {
       "catalog": "Catálogo",
       "collections": "Colecciones",
@@ -252,6 +254,7 @@
     },
     "countsPartialTitle": "por ahora: el registro aún no ha contado todas las colecciones",
     "filterLabel": "Mostrar catálogos",
+    "load": "Cargar",
     "noFavorites": "Ningún catálogo registrado está aún en tus favoritos. Abre un catálogo y selecciona la estrella en la barra para añadirlo.",
     "portolanRegistry": "Registro de Portolan",
     "pressEnterToLoad": "Pulsa Intro para cargar esta dirección.",
@@ -263,9 +266,6 @@
     "searchOrPaste": "Busca catálogos o pega la dirección de un catalog.json",
     "searchRegistry": "Buscar en el registro por nombre o URL",
     "searchRegistryNoMatch": "Ningún catálogo registrado coincide con \"{query}\".",
-    "api": "API",
-    "catalog": "Catálogo Estático",
-    "load": "Cargar",
     "selectStacIndex": "... o selecciona uno de {stacIndex}:",
     "specifyCatalog": "Por favor especifique un catálogo o una API STAC...",
     "title": "Buscar en el registro de Portolan",
@@ -277,24 +277,24 @@
     "filter": "Filtros",
     "filterChangesNotApplied": "Los filtros fueron cambiados, pero los cambios aún no se han aplicado.",
     "hideFilter": "Ocultar Filtros",
-    "noTime": "No se indicó un tiempo",
     "noneAvailableForCollection": "No hay elementos disponibles para esta colección.",
+    "noTime": "No se indicó un tiempo",
     "showFilter": "Mostrar Filtros"
   },
   "loading": "Cargando...",
   "manage": {
     "addCollection": "Añadir colección",
     "addItem": "Añadir elemento",
-    "confirmDeleteTitle": "Confirmar borrado",
     "confirmDeleteMessage": "¿Estás seguro de que quieres borrar este recurso STAC?",
+    "confirmDeleteTitle": "Confirmar borrado",
     "create": "Crear",
     "delete": "Borrar",
     "discardDraft": "Descartar cambios restaurados",
     "draftRestored": "Los cambios no guardados de una sesión anterior fueron restaurados.",
     "edit": "Editar",
     "leavePage": "Salir de la página",
-    "save": "Guardar",
     "noUndo": "Esta acción no se puede deshacer.",
+    "save": "Guardar",
     "unsavedChangesLeave": "Tiene cambios sin guardar. ¿Seguro que quiere salir de esta página?",
     "unsavedChangesTitle": "Cambios sin guardar",
     "validate": "Validar"
@@ -353,6 +353,8 @@
     "location": {
       "description": "Ve a tu ubicación"
     },
+    "nobasemap": "No hay mapas base disponibles.",
+    "nodata": "No hay información espacial en los metadatos.",
     "noTiles": {
       "geoparquet": "Se muestran {count} entidades del archivo GeoParquet. Añade un recurso PMTiles para una mejor visualización.",
       "iceberg": "Se muestran las primeras {count} filas de la tabla Iceberg. Añade un recurso PMTiles para una mejor visualización.",
@@ -361,8 +363,6 @@
       "imageryIceberg": "Se muestran las primeras {count} huellas de escenas de la tabla Iceberg. Abre una escena para ver sus imágenes. El mapa dibuja la colección completa donde el servidor de teselas sirve un mosaico de ella.",
       "imageryIcebergPage": "Se muestran las huellas de escenas {from}–{to} de la tabla Iceberg. Abre una escena para ver sus imágenes. El mapa dibuja la colección completa donde el servidor de teselas sirve un mosaico de ella."
     },
-    "nobasemap": "No hay mapas base disponibles.",
-    "nodata": "No hay información espacial en los metadatos.",
     "raster": {
       "zoomIn": "Acerque al nivel {zoom} para ver estas teselas. El servidor de teselas dibuja esta capa a partir de ese nivel."
     },
@@ -371,11 +371,12 @@
       "select": "Seleccionar estilo del mapa"
     },
     "terrain": {
-      "enable": "Mostrar el relieve en 3D",
-      "disable": "Mostrar el mapa en 2D"
+      "disable": "Mostrar el mapa en 2D",
+      "enable": "Mostrar el relieve en 3D"
     },
     "vectorFallback": {
       "loadError": "No se pudieron cargar los datos GeoParquet para mostrarlos.",
+      "noGeometryInRows": "La consulta encontró filas y ninguna tiene una forma que dibujar.",
       "reprojectionFailed": "No se pudo colocar ninguna entidad en el mapa. El archivo declara {crs}, pero sus coordenadas están fuera de ese sistema; el CRS declarado puede no corresponder a los datos.",
       "tileServer": "El servidor de teselas no sirve esta capa y el acceso directo al archivo está desactivado, por lo que no aparece en el mapa.",
       "tooBig": "El archivo GeoParquet es demasiado grande para cargarlo en el mapa ({size} MB, límite {maxSize} MB).",
@@ -415,10 +416,17 @@
     "deselectLabel": "Presione enter para quitar",
     "keywordsPlaceholder": "Seleccionar palabras clave",
     "placeholder": "Seleccionar opción",
-    "selectLabel": "Presione enter para seleccionar",
-    "selectedLabel": "Seleccionado"
+    "selectedLabel": "Seleccionado",
+    "selectLabel": "Presione enter para seleccionar"
   },
   "open": "Abrir",
+  "pager": {
+    "label": "Páginas",
+    "next": "Página siguiente",
+    "page": "Página {page}",
+    "previous": "Página anterior",
+    "range": "{from}–{to} de {total}"
+  },
   "pagination": {
     "first": "« Primero",
     "last": "Último »",
@@ -501,24 +509,23 @@
     "columnsSearch": "Buscar columnas",
     "columnsShowAll": "Mostrar todas",
     "dataPreview": "Tabla",
-    "fetchingMore": "Cargando más filas...",
     "footerTooLarge": "No se puede mostrar la vista previa: solo los metadatos del archivo ocupan {size}, más de lo que este navegador lee para una vista previa.",
+    "fromPartitions": "de {scanned} de {count} partición | de {scanned} de {count} particiones",
     "globUnresolved": "No se puede mostrar la vista previa: el href es un patrón sobre muchos archivos y los metadatos de los elementos de la colección no nombran un archivo para él.",
     "hideTable": "Ocultar la tabla",
+    "listingPartitions": "Listando las particiones...",
     "loadFailed": "No se pudieron cargar los datos parquet: {message}",
+    "loadingData": "Cargando datos...",
     "loadingMetadata": "Cargando metadatos...",
-    "loadingRows": "Cargando fila ({count})... | Cargando filas ({count})...",
     "networkError": "No se puede mostrar la vista previa: el acceso entre orígenes no está permitido o hay un error de red.",
-    "pageRows": "Fila {from}–{to} de {total} | Filas {from}–{to} de {total}",
     "parquetDataPreview": "Tabla Parquet",
     "partitionedData": "Datos particionados | Datos particionados ({count} archivo) | Datos particionados ({count} archivos)",
-    "partitionPreview": "Vista previa de la única partición: {name}. | Vista previa de la primera de {count} particiones: {name}.",
-    "queryTooLarge": "Esta consulta lee demasiado del archivo: {size} de las columnas por las que filtra, más que el límite de {max}. Consulta un archivo más pequeño o filtra por una columna más estrecha.",
     "rangeIgnored": "No se puede mostrar la vista previa: el servidor envió el archivo completo en lugar de la parte que pidió la vista previa, así que la vista previa se detuvo en vez de descargarlo.",
     "retry": "Reintentar",
     "rowCount": "{count} fila | {count} filas",
     "rowsRegion": "Filas de la tabla",
     "showTable": "Mostrar la tabla",
+    "stoppedAtBudget": "La lectura se detuvo en {size}, que es cuanto lee este navegador de los archivos de una vez.",
     "zoomToFeature": "Acercar a la entidad"
   },
   "poweredBy": "Ofrecido por {link}",
@@ -554,6 +561,90 @@
     },
     "title": "Proveedor | Proveedores"
   },
+  "query": {
+    "chips": {
+      "addFilter": "Añadir filtro",
+      "addGeometry": "Añadir geometría",
+      "cancelDraw": "Dejar de dibujar",
+      "clearAll": "Borrar todo",
+      "currentExtent": "Vista actual",
+      "currentExtentChip": "El área tomada del mapa. Puede que el mapa se haya movido desde entonces; estas filas responden por esta área.",
+      "currentExtentHelp": "El área que muestra el mapa ahora",
+      "disable": "Dejar de usar el filtro {label}",
+      "done": "Listo",
+      "drawArea": "Dibujar un área",
+      "drawAreaHelp": "Arrastre un rectángulo en el mapa",
+      "drawnArea": "Área dibujada",
+      "drawnAreaHelp": "Vuelve a dibujar esta área en el mapa.",
+      "edit": "Editar el filtro {label}",
+      "enable": "Usar el filtro {label}",
+      "geometryCrsUnknown": "La geometría está en {crs}. No se puede filtrar por área.",
+      "noFields": "Ningún campo coincide con «{text}».",
+      "remove": "Quitar el filtro {label}",
+      "searchFields": "Buscar campos"
+    },
+    "datePlaceholder": "2024-01-31",
+    "draw": {
+      "hint": "Arrastra un rectángulo en el mapa. Pulsa Escape para parar."
+    },
+    "errors": {
+      "invalidArea": "La condición {row} necesita un área de al menos tres puntos.",
+      "invalidBbox": "La condición {row} necesita un cuadro de cuatro números: oeste, sur, este, norte.",
+      "invalidDate": "La condición {row} necesita una fecha, como 2024-01-31.",
+      "invalidNumber": "La condición {row} necesita un número."
+    },
+    "false": "falso",
+    "footer": {
+      "all": "Mostrando la única fila | Mostrando las {count} filas",
+      "atLeast": "{count}+",
+      "fetchAll": "Traer todas",
+      "fetchAllHelp": "Lee todas las filas que coinciden. Un resultado grande tarda más.",
+      "first": "Mostrando las primeras {loaded} de {total} filas"
+    },
+    "loadingRows": "(Cargando filas)",
+    "noColumns": "Esta tabla no tiene columnas que una consulta pueda filtrar.",
+    "nothingToShow": "(Nada que mostrar)",
+    "numberPlaceholder": "10",
+    "operator": "Operador",
+    "operators": {
+      "contains": "contiene",
+      "eq": "es",
+      "geoContains": "contiene el cuadro",
+      "gt": "es mayor que",
+      "gte": "es al menos",
+      "intersects": "interseca el cuadro",
+      "isNull": "está vacío",
+      "lt": "es menor que",
+      "lte": "es como máximo",
+      "ne": "no es",
+      "notNull": "no está vacío",
+      "starts": "empieza por",
+      "within": "está dentro del cuadro"
+    },
+    "run": {
+      "anyway": "Ejecutar de todos modos",
+      "button": "Ejecutar consulta",
+      "cancel": "Cancelar",
+      "edited": "Editada desde la última ejecución",
+      "estimate": "Esta consulta lee unos {size} y puede tardar unos {seconds} segundos.",
+      "help": "Lee las filas que pide esta consulta."
+    },
+    "showingPmtiles": "(Mostrando actualmente PMTiles)",
+    "showingQuery": "(Mostrando consulta)",
+    "showingTiles": "(Mostrando actualmente teselas)",
+    "showOnMap": "Mostrar en el mapa",
+    "sql": {
+      "copy": "Copiar el SQL",
+      "note": "La consulta que ejecutó esta vista previa. El motor lee el archivo directamente, así que otra herramienta puede necesitar su propia ruta.",
+      "title": "SQL"
+    },
+    "sridColumn": "El navegador no puede filtrar la columna de geometría {columns}, porque declara {crs}. | El navegador no puede filtrar las columnas de geometría {columns}, porque declaran {crs}.",
+    "textPlaceholder": "texto",
+    "true": "verdadero",
+    "value": "Valor",
+    "zoomToResults": "Ajustar a los resultados",
+    "zoomToResultsHelp": "Mueve el mapa para mostrar todas las filas que encontró la consulta."
+  },
   "read": {
     "less": "Leer menos",
     "more": "Leer más"
@@ -563,8 +654,8 @@
     "add": "Añadir la escena {scene} al mapa",
     "addAll": "Añadir las {count}",
     "addFailed": "No se pudo dibujar esta escena.",
-    "addTop": "Añadir las {count} primeras",
     "addingAll": "Añadiendo {done} de {total}",
+    "addTop": "Añadir las {count} primeras",
     "any": "Cualquiera",
     "anyValue": "Cualquiera",
     "button": "Escenas",
@@ -599,27 +690,27 @@
     "zoomTo": "Ir a la escena {scene}"
   },
   "search": {
-    "collectionsRequired": "Seleccione al menos una colección para buscar elementos.",
     "addCollections": "Presione enter para añadir una colección",
     "addDate": "Añadir fecha",
     "addFilter": "Añadir filtro",
-    "additionalFilters": "Filtros adicionales",
     "addItemIds": "Presione enter para añadir el ID de un elemento",
+    "additionalFilters": "Filtros adicionales",
     "addSearchTerm": "Presione Enter para añadir un término de búsqueda",
+    "arrayContainedBy": "Es un subconjunto de",
+    "arrayContainedByDescription": "El arreglo es un subconjunto de",
+    "arrayContains": "Contiene todos",
+    "arrayContainsDescription": "El arreglo contiene todos los valores especificados",
+    "arrayEquals": "Coincide exactamente",
+    "arrayEqualsDescription": "El arreglo coincide con los valores especificados (mismos elementos, cualquier orden)",
     "arrayInput": {
       "addValue": "Presiona enter para añadir un valor",
       "helpText": "Introduce valor(es)"
     },
-    "arrayContains": "Contiene todos",
-    "arrayContainsDescription": "El arreglo contiene todos los valores especificados",
-    "arrayContainedBy": "Es un subconjunto de",
-    "arrayContainedByDescription": "El arreglo es un subconjunto de",
-    "arrayEquals": "Coincide exactamente",
-    "arrayEqualsDescription": "El arreglo coincide con los valores especificados (mismos elementos, cualquier orden)",
     "arrayOverlaps": "Contiene cualquiera",
     "arrayOverlapsDescription": "El arreglo contiene al menos uno de los valores especificados",
     "between": "entre",
     "betweenOperatorDescription": "Prueba si el valor de un campo numérico está dentro del rango indicado. El rango es inclusivo.",
+    "collectionsRequired": "Seleccione al menos una colección para buscar elementos.",
     "dateDescription": "Todas las horas en Coordinated Universal Time (UTC).",
     "disabledDueToSingleDate": "El filtro está desactivado porque la colección tiene una única fecha y hora como extensión temporal.",
     "droppedFilters": "Los siguientes filtros no están soportados aquí y fueron eliminados: {filters}.",
@@ -643,8 +734,8 @@
     "likeOperatorDescription": "Puede usar carácteres comodín. `_` representa un solo carácter, `%` representa cualquier número de carácteres. Para buscar por un carácter comodín en específico, necesita añadir `\\` antes del carácter.",
     "logical": {
       "and": "Coincidencia con todos los filtros (and)",
-      "or": "Coincidencia con algún filtro (or)",
-      "not": "Negar filtro"
+      "not": "Negar filtro",
+      "or": "Coincidencia con algún filtro (or)"
     },
     "matches": "coincidencia",
     "metaDescription": "Buscar en los datos ofrecidos por {title}.",
@@ -783,85 +874,5 @@
   },
   "widgets": {
     "featured": "Destacados"
-  },
-  "query": {
-    "bboxPlaceholder": "oeste, sur, este, norte (lon/lat)",
-    "chips": {
-      "addFilter": "Añadir filtro",
-      "cancelDraw": "Dejar de dibujar",
-      "clearAll": "Borrar todo",
-      "disable": "Dejar de usar el filtro {label}",
-      "done": "Listo",
-      "drawArea": "Dibujar un área",
-      "drawnArea": "Área dibujada",
-      "drawnAreaHelp": "Vuelve a dibujar esta área en el mapa.",
-      "edit": "Editar el filtro {label}",
-      "enable": "Usar el filtro {label}",
-      "mapView": "Vista del mapa",
-      "mapViewHelp": "Limita la consulta a las filas que se ven en el mapa.",
-      "mapViewReplaced": "Un área dibujada filtra la consulta en lugar de la vista del mapa. Quita el área para volver a usar la vista del mapa.",
-      "noFields": "Ningún campo coincide con «{text}».",
-      "remove": "Quitar el filtro {label}",
-      "searchFields": "Buscar campos"
-    },
-    "datePlaceholder": "2024-01-31",
-    "draw": {
-      "hint": "Arrastra un rectángulo en el mapa. Pulsa Escape para parar."
-    },
-    "errors": {
-      "invalidArea": "La condición {row} necesita un área de al menos tres puntos.",
-      "invalidBbox": "La condición {row} necesita un cuadro de cuatro números: oeste, sur, este, norte.",
-      "invalidDate": "La condición {row} necesita una fecha, como 2024-01-31.",
-      "invalidNumber": "La condición {row} necesita un número."
-    },
-    "false": "falso",
-    "footer": {
-      "atLeast": "{count}+",
-      "showing": "Mostrando {loaded} de {total} fila | Mostrando {loaded} de {total} filas",
-      "sortedWithinLoaded": "ordenado dentro de las filas cargadas",
-      "sortedWithinLoadedHelp": "La tabla contiene una parte del resultado, así que este orden abarca las filas cargadas y no toda la tabla."
-    },
-    "noColumns": "Esta tabla no tiene columnas que una consulta pueda filtrar.",
-    "numberPlaceholder": "10",
-    "operator": "Operador",
-    "operators": {
-      "contains": "contiene",
-      "eq": "es",
-      "geoContains": "contiene el cuadro",
-      "gt": "es mayor que",
-      "gte": "es al menos",
-      "intersects": "interseca el cuadro",
-      "isNull": "está vacío",
-      "lt": "es menor que",
-      "lte": "es como máximo",
-      "ne": "no es",
-      "notNull": "no está vacío",
-      "starts": "empieza por",
-      "within": "está dentro del cuadro"
-    },
-    "running": "Ejecutando la consulta...",
-    "searchThisArea": "Buscar en esta área",
-    "showOnMap": "Mostrar en el mapa",
-    "showingPmtiles": "(Mostrando actualmente PMTiles)",
-    "showingQuery": "(Mostrando consulta)",
-    "showingTiles": "(Mostrando actualmente teselas)",
-    "sql": {
-      "copy": "Copiar el SQL",
-      "note": "La consulta que ejecutó esta vista previa. El motor lee el archivo directamente, así que otra herramienta puede necesitar su propia ruta.",
-      "title": "SQL"
-    },
-    "sridColumn": "El navegador no puede filtrar la columna de geometría {columns}, porque declara {crs}. | El navegador no puede filtrar las columnas de geometría {columns}, porque declaran {crs}.",
-    "textPlaceholder": "texto",
-    "true": "verdadero",
-    "value": "Valor",
-    "zoomToResults": "Ajustar a los resultados",
-    "zoomToResultsHelp": "Mueve el mapa para mostrar todas las filas que encontró la consulta."
-  },
-  "pager": {
-    "label": "Páginas",
-    "next": "Página siguiente",
-    "page": "Página {page}",
-    "previous": "Página anterior",
-    "range": "{from}–{to} de {total}"
   }
 }
