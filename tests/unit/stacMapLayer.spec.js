@@ -38,6 +38,7 @@ import StacMapLayer, { isGlobalBbox, featureCollectionBbox, footprintTierZoom } 
 import MapView from '../../src/components/MapView.vue'
 import { tilejsonUrl, resetLookupCache, isTileServerUnusable } from '../../src/utils/tileServer.js'
 import { VECTOR_NOTICE_TILE_SERVER } from '../../src/utils/parquetShared.js'
+import { MAX_ICEBERG_MAP_ROWS } from '../../src/utils/icebergShared.js'
 
 // Minimal fake of a MapLibre GL map that faithfully reproduces the behavior
 // that surfaced the bug: addSource/addLayer throw when the id already exists,
@@ -2314,7 +2315,8 @@ describe('StacMapLayer', () => {
         injectIcebergDeps(layer, () => ok({ totalRows: 205915 }))
         await layer.setAssets([icebergAsset()])
 
-        expect(lastNotice()).toEqual({ format: 'iceberg', reason: 'noTiles', count: 1000, offset: 0, imagery: false })
+        expect(lastNotice())
+          .toEqual({ format: 'iceberg', reason: 'noTiles', count: MAX_ICEBERG_MAP_ROWS, offset: 0, imagery: false })
       })
 
       it('counts a small table by its rows', async () => {
@@ -2338,7 +2340,8 @@ describe('StacMapLayer', () => {
 
         await layer.setIcebergView({ offset: 1000 })
 
-        expect(lastNotice()).toEqual({ format: 'iceberg', reason: 'noTiles', count: 1000, offset: 1000, imagery: false })
+        expect(lastNotice())
+          .toEqual({ format: 'iceberg', reason: 'noTiles', count: MAX_ICEBERG_MAP_ROWS, offset: 1000, imagery: false })
       })
 
       it('does not warn when tiles draw', async () => {

@@ -16,6 +16,7 @@ import {
 import { rebasedResolver } from '../../src/utils/icebirdPatches/rebaseLocation.js'
 import { verifiedResolver } from '../../src/utils/icebirdPatches/shortReads.js'
 import { clearReadCache } from '../../src/utils/icebergReadCache.js'
+import { MAX_ICEBERG_PREVIEW_ROWS } from '../../src/utils/icebergShared.js'
 
 const URL = 'https://example.com/wh/tbl/metadata/v1.metadata.json'
 
@@ -183,13 +184,15 @@ describe('loadGeoJsonFromIceberg', () => {
     expect(tables).toEqual({ t: { source: true } })
   })
 
-  it('reads the first 1000 rows by default, the same rows as the preview table', async () => {
+  // One default for both reads. The rows the table shows and the rows the map
+  // draws have to be the same rows, so the two share the working-set target.
+  it('reads the working-set target by default, the same rows as the preview table', async () => {
     rowsAre([])
     await loadGeoJsonFromIceberg(URL)
     await loadIcebergRows(URL)
 
-    expect(icebird.icebergQuery.mock.calls[0][0].query).toContain(' FROM t LIMIT 1000 OFFSET 0')
-    expect(icebird.icebergQuery.mock.calls[1][0].query).toContain(' FROM t LIMIT 1000 OFFSET 0')
+    expect(icebird.icebergQuery.mock.calls[0][0].query).toContain(` FROM t LIMIT ${MAX_ICEBERG_PREVIEW_ROWS} OFFSET 0`)
+    expect(icebird.icebergQuery.mock.calls[1][0].query).toContain(` FROM t LIMIT ${MAX_ICEBERG_PREVIEW_ROWS} OFFSET 0`)
   })
 
   it('does not filter on the geometry, so row order matches the preview table', async () => {
@@ -246,8 +249,8 @@ describe('loadGeoJsonFromIceberg', () => {
     await loadIcebergRows(URL, { offset: 2000 })
 
     const [map, table] = icebird.icebergQuery.mock.calls.map(call => call[0].query)
-    expect(map).toContain(' FROM t LIMIT 1000 OFFSET 2000')
-    expect(table).toContain(' FROM t LIMIT 1000 OFFSET 2000')
+    expect(map).toContain(` FROM t LIMIT ${MAX_ICEBERG_PREVIEW_ROWS} OFFSET 2000`)
+    expect(table).toContain(` FROM t LIMIT ${MAX_ICEBERG_PREVIEW_ROWS} OFFSET 2000`)
   })
 
   it('draws the geometries of exactly the rows the preview table shows', async () => {
@@ -484,12 +487,12 @@ describe('loadIcebergRows', () => {
     expect((await loadIcebergRows(URL)).crsDefinition).toBeNull()
   })
 
-  it('asks for the first 1000 rows by default and reads every column', async () => {
+  it('asks for the working-set target by default and reads every column', async () => {
     rowsAre([])
     await loadIcebergRows(URL)
 
     expect(icebird.icebergQuery.mock.calls[0][0].query)
-      .toBe('SELECT "id", "name", "object_geometry" FROM t LIMIT 1000 OFFSET 0')
+      .toBe(`SELECT "id", "name", "object_geometry" FROM t LIMIT ${MAX_ICEBERG_PREVIEW_ROWS} OFFSET 0`)
   })
 
   it('stops at the row cap', async () => {
@@ -962,7 +965,7 @@ describe('filtering with a SQL condition', () => {
     await loadIcebergRows(URL, { where: "name = 'a' OR id > 5" })
 
     expect(icebird.icebergQuery.mock.calls[0][0].query)
-      .toBe('SELECT "id", "name", "object_geometry" FROM t WHERE (name = \'a\' OR id > 5) LIMIT 1000 OFFSET 0')
+      .toBe(`SELECT "id", "name", "object_geometry" FROM t WHERE (name = 'a' OR id > 5) LIMIT ${MAX_ICEBERG_PREVIEW_ROWS} OFFSET 0`)
   })
 
   it('adds the same condition to the map query, so both views hold the same rows', async () => {
@@ -970,7 +973,7 @@ describe('filtering with a SQL condition', () => {
     await loadGeoJsonFromIceberg(URL, { where: "name = 'a'", offset: 1000 })
 
     expect(icebird.icebergQuery.mock.calls[0][0].query)
-      .toBe('SELECT "object_geometry" FROM t WHERE (name = \'a\') LIMIT 1000 OFFSET 1000')
+      .toBe(`SELECT "object_geometry" FROM t WHERE (name = 'a') LIMIT ${MAX_ICEBERG_PREVIEW_ROWS} OFFSET 1000`)
   })
 
   it('trims the condition and adds nothing for an empty one', async () => {
@@ -1071,7 +1074,7 @@ describe('reading a table at a snapshot', () => {
     rowsAre([])
     await loadIcebergRows(URL, { snapshotId: '5', where: 'id > 1', offset: 1000 })
 
-    expect(icebird.icebergQuery.mock.calls[0][0].query).toContain('FROM t WHERE (id > 1) LIMIT 1000 OFFSET 1000')
+    expect(icebird.icebergQuery.mock.calls[0][0].query).toContain(`FROM t WHERE (id > 1) LIMIT ${MAX_ICEBERG_PREVIEW_ROWS} OFFSET 1000`)
     expect(icebird.icebergDataSource.mock.calls[0][0].snapshotId).toBe(5n)
   })
 })

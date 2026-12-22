@@ -8,18 +8,21 @@
 // the `iceberg:` prefix:
 // https://github.com/portolan-sdi/stac-iceberg-extension
 
-import { hasGlobPattern } from './parquetShared.js';
+import { hasGlobPattern, QUERY_TARGET_ROWS } from './parquetShared.js';
 import { fetchableAssetHref } from './fetchableHref.js';
 
 export const ICEBERG_MEDIA_TYPE = 'application/vnd.apache.iceberg+json';
 
-// Row cap for the table preview in IcebergViewer.
-export const MAX_ICEBERG_PREVIEW_ROWS = 1000;
+// Row cap for one read of an Iceberg table, for the preview and for the map.
+//
+// One number for both, because the rows the table shows and the rows the map
+// draws must be the same rows. It is the working-set target: a run of the
+// preview asks for that many, and a map that draws the table itself, for want
+// of a tiled asset, stops at the same place. An Iceberg table can hold far
+// more rows than the browser can draw, so the loader stops here and reports a
+// truncated result. It does not refuse the table.
+export const MAX_ICEBERG_PREVIEW_ROWS = QUERY_TARGET_ROWS;
 
-// Row cap for one map load. The map draws the geometries of the same first rows
-// that the preview table shows, so the two views always agree. An Iceberg table
-// can hold far more rows than the browser can draw, so the loader stops here
-// and reports a truncated result. It does not refuse the table.
 export const MAX_ICEBERG_MAP_ROWS = MAX_ICEBERG_PREVIEW_ROWS;
 
 // Read an `iceberg:` field from the asset first, then from its parent
