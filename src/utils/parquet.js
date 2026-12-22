@@ -454,7 +454,10 @@ export async function loadParquetMetadata(url, { signal, limiter = null } = {}) 
   // Bounded, range-checked, and refused outright when the metadata footer is
   // over its budget — see utils/parquetTransport.js. `limiter` shares one
   // request budget across several partitions of one read.
-  const file = await openParquetFile(url, { signal, limiter });
+  // The footer probe reads the same window the footer read then asks for, so a
+  // CDN that keys its cache on the URL alone cannot answer the second request
+  // with the bytes of the first. See probeFooterSize.
+  const file = await openParquetFile(url, { signal, limiter, footerWindow: FOOTER_FETCH_BYTES });
   const metadata = await parquetMetadataAsync(file, { initialFetchSize: FOOTER_FETCH_BYTES });
   const schema = parquetSchema(metadata);
   const columnNames = schema.children.map(e => e.element.name);

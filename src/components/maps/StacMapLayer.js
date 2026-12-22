@@ -688,6 +688,19 @@ export default class StacMapLayer {
     return [...this._styleFields];
   }
 
+  /**
+   * Resolves once the field set is settled, for a caller that builds features
+   * for the map and needs to know which attributes to carry.
+   *
+   * A data preview can hand over a working set before MapView has read the
+   * collection's styles, which it does on mount. The features would then carry
+   * no attributes at all and every data-driven expression in the style would
+   * paint its fallback. Waiting here costs nothing once the fields are known.
+   */
+  awaitStyleFields() {
+    return this._styleFieldsReady ?? Promise.resolve();
+  }
+
   // The union of attribute names referenced by the collection's styles (see
   // utils/portolanStyles.extractStyleFields).
   setStyleFields(fields) {
@@ -1393,6 +1406,11 @@ export default class StacMapLayer {
   // that the reader has since changed do not move the map.
   _fitQueryResult(format, collection, readKey) {
     if (this._queryFormat() !== format) {return;}
+    // A run is in flight and this is not its result. A redraw can put the
+    // previous result back on the map — after a basemap switch, say — and
+    // fitting to it would move the camera away from the area the reader is
+    // waiting on rows for.
+    if (this._queryPending) {return;}
     const key = this._queryResultKey();
     if (readKey !== key) {return;}
     if (key === this._fittedQueryKey && !this._refitQuery) {return;}
@@ -1411,6 +1429,12 @@ export default class StacMapLayer {
     } catch (e) {
       console.warn('Map fit to the query result failed', e);
     }
+  }
+
+  // The format of the query the map draws, for a caller that has to tell which
+  // of two previews a drawn shape belongs to. Null when the map draws no query.
+  queryFormat() {
+    return this._queryFormat();
   }
 
   // Whether a query draws on the map: the "Show on map" box is set, or there

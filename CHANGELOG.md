@@ -156,6 +156,54 @@ Portolan Browser 0.1.0 forked from upstream 5.1.0-dev.
 
 ### Fixed
 
+- A query run that could not finish no longer takes the rows with it. The rows of the last run that
+  answered stay on the table, in the footer and on the map, and a banner says why the reader did not get
+  the ones they asked for. A run that matched nothing says "0 rows matched" rather than bend "showing all"
+  around a zero, and the count beside the table belongs to the set on screen rather than to the run still
+  reading. A set counted against the collection's own `table:row_count` is exact, so it drops the "+".
+- The area a reader draws is clipped to the ground the data's own coordinate system covers before it is
+  reprojected. A map view clamped to the pole used to reach proj4 as it was: Web Mercator answered with
+  NaN and the area was silently dropped, so the run answered over the whole collection, and a UTM zone
+  answered with coordinates that excluded the data, so the table went blank over rows the tiles showed.
+  An area that still cannot be reprojected is refused with a reason instead of widening the query.
+- An area that crosses the antimeridian filters by either side of it. It used to compile to two conditions
+  that both had to hold, which no row can.
+- The map draws a shape whose coordinates fall partly outside its coordinate system's declared area of use.
+  One vertex outside used to drop the whole shape, so rail lines in a state plane system and every shape of
+  a UTM table reached the map as nothing. A shape with no valid part left is still refused whole.
+- A collection's own style draws the same data as a working set. A style authored against vector tiles tests
+  the geometry type for `Polygon` and means multipolygons too, because a vector tile has no multi geometries;
+  the same data as GeoJSON reports `MultiPolygon`, and the layer drew nothing. A `BIGINT` column reaches the
+  map as a number, so a style that sizes a circle by population paints it.
+- A scan of many partitions no longer fails on a large byte range. A single range over the request cap went
+  out whole, because the cap was read only when ranges merge, and one gateway answered a 13 MB range with no
+  body. A range over the cap is read as sequential pieces, and a short read is an error on every path.
+- A superseded query stops spending. Its files leave the shared request pool and its queued ranges are never
+  fetched, instead of competing with the run the reader is waiting for.
+- An attribute condition on a hive partition key opens only the partitions whose path states a matching
+  value. A condition on the key of a collection of fifty-eight countries used to walk all of them.
+- A partition footer is read 64 KB at a time instead of 512 KB. A drawn box over a collection of thousands of
+  small partitions spent most of its time and bytes on footers it never used.
+- A GeoParquet bbox covering declared over flat columns prunes row groups again. The covering path was built
+  from its first two segments, so a flat covering became a column name no file has and every row group of
+  such a file was read.
+- The geometry of a working set is read once, in the file's own coordinate system, and reprojected once. Both
+  halves used to reproject, which put every row of a projected file on the equator.
+- A sorted Iceberg table and the map show the same rows. The map read carried no `ORDER BY`, so an incomplete
+  set ordered one way was drawn in another. A failed "Fetch all" no longer calls the set complete, a snapshot
+  without the sorted column drops the sort and says so, and a sort over a complete set no longer blanks the map.
+- The outline of a captured area is drawn inside the area, so it reads as a rectangle over the data rather
+  than as a ring around the map.
+- The table takes a share of the window rather than a fixed 236 pixels, so a tall screen shows rows instead of
+  empty map. A height the reader drags still wins, and "Reset" returns to the share.
+- The loader over a data preview says "Loading file details" while it reads the file's own footer and
+  "Loading data" once the rows are reading. The row read was labelled "Loading metadata", which on a large
+  collection left a reader watching a ten-second loader for something that was not happening.
+- A file the browser cannot read at all offers "Retry" only where another attempt could answer differently.
+  A footer over the budget, a server that ignores ranges, and a pattern no item names answer the same way
+  every time, and the notice now says why the query bar is gone.
+- The two data previews of one page no longer mark each other's rows: a shape on the map says which preview
+  it belongs to.
 - The data preview of an Iceberg table counts its live rows. It subtracts the position deletes a
   merge-on-read writer leaves in `total-records`, so the row count and the pager match the rows the
   table holds, and the pager no longer offers an empty next page.

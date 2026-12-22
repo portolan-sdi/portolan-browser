@@ -86,6 +86,51 @@ describe('ColumnPicker', () => {
     expect(wrapper.find('.column-picker-empty').text()).toContain('zzz')
   })
 
+  // The picker sits in the footer of the drawer, at the bottom of the window.
+  // A panel laid out below it would hang off the end of the screen, where the
+  // rows are unreachable, so it opens into whichever side has the room.
+  describe('where the panel opens', () => {
+    const at = (wrapper, top, height = 30) => {
+      wrapper.vm.$refs.trigger.getBoundingClientRect = () => ({
+        top, bottom: top + height, left: 100, right: 260, width: 160, height,
+      })
+    }
+    const style = wrapper => wrapper.find('.column-picker-panel').attributes('style') || ''
+
+    it('opens upward when the trigger is near the bottom of the window', async () => {
+      const wrapper = picker()
+      at(wrapper, window.innerHeight - 60)
+
+      await open(wrapper)
+
+      expect(style(wrapper)).toContain('bottom:')
+      expect(style(wrapper)).not.toContain('top:')
+    })
+
+    it('opens downward when there is no room above it', async () => {
+      const wrapper = picker()
+      at(wrapper, 20)
+
+      await open(wrapper)
+
+      expect(style(wrapper)).toContain('top:')
+      expect(style(wrapper)).not.toContain('bottom:')
+    })
+
+    // Whichever way it opens, the panel is told how tall it may be, so it
+    // scrolls its own list instead of running past the edge of the window.
+    it('holds the panel to the room it opened into', async () => {
+      const wrapper = picker()
+      at(wrapper, window.innerHeight - 60)
+
+      await open(wrapper)
+
+      const max = Number(/max-height:\s*(\d+)px/.exec(style(wrapper))[1])
+      expect(max).toBeLessThanOrEqual(window.innerHeight - 60)
+      expect(max).toBeGreaterThan(0)
+    })
+  })
+
   it('shows the columns that are not hidden as checked', async () => {
     const wrapper = await open(picker({ hidden: ['name'] }))
 

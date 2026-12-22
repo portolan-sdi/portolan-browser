@@ -405,15 +405,24 @@ const PAR1 = [0x50, 0x41, 0x52, 0x31];
  * `PARE`, and hyparquet reports that case itself). Throws
  * PARQUET_FOOTER_INVALID when the declared length does not fit in the file,
  * which no reader can act on.
+ *
+ * `window` is how much of the tail to read. It exists so the probe can ask for
+ * exactly the window the footer read itself will ask for. A CDN in front of the
+ * file may key its cache on the URL alone and answer a wider range with the
+ * narrower one it already holds, which the range check then refuses — correctly,
+ * because bytes read at the wrong offset are worse than a failure. Reading the
+ * same window twice cannot collide, and the second read is a cache hit.
  */
-export async function probeFooterSize(file) {
+export async function probeFooterSize(file, window = TRAILER_BYTES) {
   const size = file?.byteLength;
   if (!Number.isFinite(size) || size < TRAILER_BYTES + 4) {return null;}
-  const tail = await file.slice(size - TRAILER_BYTES, size);
-  const bytes = new Uint8Array(tail);
-  if (bytes.byteLength < TRAILER_BYTES) {return null;}
+  const want = Math.min(size, Math.max(TRAILER_BYTES, Number(window) || TRAILER_BYTES));
+  const tail = await file.slice(size - want, size);
+  const full = new Uint8Array(tail);
+  if (full.byteLength < TRAILER_BYTES) {return null;}
+  const bytes = full.subarray(full.byteLength - TRAILER_BYTES);
   if (!PAR1.every((byte, i) => bytes[4 + i] === byte)) {return null;}
-  const footerBytes = new DataView(bytes.buffer, bytes.byteOffset, bytes.byteLength).getUint32(0, true);
+  const footerBytes = new DataView(bytes.buffer, bytes.byteOffset, TRAILER_BYTES).getUint32(0, true);
   if (footerBytes + TRAILER_BYTES > size) {
     throw new ParquetTransportError(
       PARQUET_FOOTER_INVALID,
@@ -444,6 +453,7 @@ export async function probeFooterSize(file) {
  */
 export async function openParquetFile(url, {
   signal, maxFooterBytes = MAX_FOOTER_BYTES, fetch: baseFetch, limiter = null,
+  footerWindow = TRAILER_BYTES,
 } = {}) {
   // hyparquet spreads `requestInit` into both its byte-length probe and every
   // ranged fetch, so an AbortSignal here cancels the whole download.
@@ -459,7 +469,9 @@ export async function openParquetFile(url, {
   // A file no larger than the budget cannot hold a footer over it, so the
   // common case costs no extra round trip. Larger files are probed through the
   // limiter, so the probe counts against the same budget as every other read.
-  const footerBytes = raw.byteLength > maxFooterBytes ? await probeFooterSize(file) : null;
+  const footerBytes = raw.byteLength > maxFooterBytes
+    ? await probeFooterSize(file, footerWindow)
+    : null;
   if (footerBytes !== null && footerBytes > maxFooterBytes) {
     throw new ParquetTransportError(
       PARQUET_FOOTER_TOO_LARGE,

@@ -531,6 +531,7 @@
     "shapesOverBudget": "The shapes stopped at {size}, so the map draws part of the set.",
     "showTable": "Show the table",
     "stoppedAtBudget": "The read stopped at {size}, which is as much of the files as this browser reads at once.",
+    "unreadableNote": "Nothing here can be filtered, sorted or mapped until the file can be read, so the query bar is hidden.",
     "zoomToFeature": "Zoom to feature"
   },
   "poweredBy": "Powered by {link}",

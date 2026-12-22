@@ -13,6 +13,43 @@
  * state: `setRing(null)` when the chip goes off or away, and the ring again
  * when it comes back.
  */
+
+/**
+ * How far the outline sits inside the area it stands for, as a share of that
+ * area's own span, per side.
+ *
+ * "Current extent" captures the box the camera is showing, so a faithful
+ * outline lands on the frame of the map and reads as a focus ring around the
+ * canvas rather than as a shape in the data. A few per cent in is unmistakably
+ * a rectangle on the map. The inset is the drawing's alone: the chip keeps the
+ * box it captured, and the rows answer for that box.
+ */
+export const AREA_INSET = 0.04;
+
+/** Round to the millionth of a degree: a tenth of a metre, and a short number. */
+const round = value => Math.round(value * 1e6) / 1e6;
+
+/**
+ * The ring to draw for `ring`: the same shape, pulled in towards its own
+ * centre by `inset` of its span on every side. A ring with no width or height
+ * of its own, or one too short to be a ring, is drawn as it came.
+ */
+export function insetRing(ring, inset = AREA_INSET) {
+  if (!Array.isArray(ring) || ring.length < 4) {return ring;}
+  const xs = ring.map(position => position?.[0]);
+  const ys = ring.map(position => position?.[1]);
+  if (![...xs, ...ys].every(Number.isFinite)) {return ring;}
+  const minX = Math.min(...xs), maxX = Math.max(...xs);
+  const minY = Math.min(...ys), maxY = Math.max(...ys);
+  if (maxX - minX <= 0 || maxY - minY <= 0) {return ring;}
+  const centreX = (minX + maxX) / 2, centreY = (minY + maxY) / 2;
+  const scale = 1 - inset * 2;
+  return ring.map(([x, y]) => [
+    round(centreX + (x - centreX) * scale),
+    round(centreY + (y - centreY) * scale),
+  ]);
+}
+
 export default class QueryAreaOverlay {
   constructor(map, { sourceId = 'query-area-source' } = {}) {
     this.map = map;
@@ -46,14 +83,23 @@ export default class QueryAreaOverlay {
     return true;
   }
 
-  /** The ring to outline, as closed lon/lat positions, or null for none. */
+  /**
+   * The ring to outline, as closed lon/lat positions, or null for none.
+   *
+   * The ring is kept as it came and drawn inset (see `AREA_INSET`), so a
+   * later `restore()` insets the captured ring once rather than the drawing
+   * again.
+   */
   setRing(ring) {
     this._ring = ring ?? null;
     if (!this._ensureLayers()) {return;}
     const source = this.map.getSource(this._sourceId);
     if (!source) {return;}
     source.setData(this._ring
-      ? { type: 'Feature', properties: {}, geometry: { type: 'Polygon', coordinates: [this._ring] } }
+      ? {
+        type: 'Feature', properties: {},
+        geometry: { type: 'Polygon', coordinates: [insetRing(this._ring)] },
+      }
       : { type: 'FeatureCollection', features: [] });
   }
 

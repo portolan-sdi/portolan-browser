@@ -49,6 +49,9 @@ export default {
       drawingFor: null,
       // The row of a result the pointer is over on the map, by feature id.
       hoveredFeature: null,
+      // The preview the hovered shape belongs to, so the other one does not
+      // mark a row of its own that happens to share the id.
+      hoveredFormat: null,
     };
   },
   watch: {
@@ -148,9 +151,15 @@ export default {
     zoomToResults() {
       this.$refs.mapView?.zoomToQueryResult?.();
     },
-    // The pointer is over a shape on the map. The previews mark the row.
-    onFeatureHover(id) {
+    // The pointer is over a shape on the map. The preview that owns it marks
+    // the row.
+    onFeatureHover(id, format = null) {
       this.hoveredFeature = id ?? null;
+      this.hoveredFormat = id === null || id === undefined ? null : format;
+    },
+    // The id to hand one preview: its own, or nothing.
+    hoveredFeatureFor(format) {
+      return this.hoveredFormat === format ? this.hoveredFeature : null;
     },
     // The pointer is over a row of a preview. The map marks the shape.
     onHighlightFeature(id) {
