@@ -178,6 +178,21 @@ function detectNativeGeometryColumn(metadata, columnNames) {
   return null;
 }
 
+// One path of a GeoParquet covering, as the dotted name `groupStatistics`
+// resolves against a chunk's `path_in_schema`.
+//
+// The spec writes each path as a list of field names: `["bbox", "xmin"]` for
+// the bbox struct every Portolan writer emits, but `["xmin"]` for a covering
+// over four flat columns, and a longer list for a nested one. Every element
+// counts — joining only the first two turned a flat covering into
+// `xmin.undefined`, which matches no chunk, so the file read every row group of
+// every partition with no sign that anything was wrong.
+function coveringPath(path) {
+  if (!Array.isArray(path) || path.length === 0) {return null;}
+  const segments = path.map(segment => (typeof segment === 'string' ? segment : ''));
+  return segments.every(segment => segment !== '') ? segments.join('.') : null;
+}
+
 function detectGeometryInfo(metadata, columnNames) {
   const geo = parseGeoMetadata(metadata);
   if (geo) {
@@ -188,10 +203,10 @@ function detectGeometryInfo(metadata, columnNames) {
     if (columnMeta?.covering?.bbox) {
       const cb = columnMeta.covering.bbox;
       bboxMapping = {
-        xmin: cb.xmin?.[0] ? `${cb.xmin[0]}.${cb.xmin[1]}` : null,
-        ymin: cb.ymin?.[0] ? `${cb.ymin[0]}.${cb.ymin[1]}` : null,
-        xmax: cb.xmax?.[0] ? `${cb.xmax[0]}.${cb.xmax[1]}` : null,
-        ymax: cb.ymax?.[0] ? `${cb.ymax[0]}.${cb.ymax[1]}` : null,
+        xmin: coveringPath(cb.xmin),
+        ymin: coveringPath(cb.ymin),
+        xmax: coveringPath(cb.xmax),
+        ymax: coveringPath(cb.ymax),
       };
       if (Object.values(bboxMapping).some(v => !v)) {
         bboxMapping = null;
@@ -415,12 +430,32 @@ export function parquetColumnType(element) {
   }
 }
 
+/**
+ * Bytes fetched from the end of a file on the first try, looking for its
+ * metadata footer.
+ *
+ * hyparquet asks for 512 KB. A real footer is far smaller — 5 KB on a 4.6 MB
+ * partition of the FEMA flood layer, 15 KB on a 46 MB one, 21 KB on an 86 MB
+ * one, 15 KB on a 20 MB partition of the DRE atlas — so 512 KB fetches half a
+ * megabyte to read twenty kilobytes. On one file that is invisible. On a query
+ * over a partitioned collection it is the whole cost: a drawn box over the
+ * 2,510 partitions of the flood layer prunes every row group of almost all of
+ * them and reads no data at all, yet spent 54 MB and 69 seconds on footers
+ * before the reader gave up.
+ *
+ * 64 KB covers every footer measured with a wide margin and still takes one
+ * round trip. A footer over it costs a second request for the rest, which
+ * hyparquet makes itself, and 64 KB + the footer is still less than 512 KB
+ * until the footer passes 448 KB.
+ */
+export const FOOTER_FETCH_BYTES = 64 * 1024;
+
 export async function loadParquetMetadata(url, { signal, limiter = null } = {}) {
   // Bounded, range-checked, and refused outright when the metadata footer is
   // over its budget — see utils/parquetTransport.js. `limiter` shares one
   // request budget across several partitions of one read.
   const file = await openParquetFile(url, { signal, limiter });
-  const metadata = await parquetMetadataAsync(file);
+  const metadata = await parquetMetadataAsync(file, { initialFetchSize: FOOTER_FETCH_BYTES });
   const schema = parquetSchema(metadata);
   const columnNames = schema.children.map(e => e.element.name);
   // Top-level schema elements by name, so callers can read a column's logical
@@ -872,10 +907,17 @@ export function createParquetCursor({
  * and nothing else. A count needs no other column, so the second step never
  * runs and the cost is the tested columns alone.
  *
- * Returns `{ count, exact }`. `exact` is false when the byte budget stopped the
- * scan, and `count` is then a lower bound — the same distinction `more` and
- * `matchedAll` draw on a read. With no conditions the row count comes straight
- * from the footer and nothing is read.
+ * Returns `{ count, exact, bytes }`. `exact` is false when the byte budget
+ * stopped the scan, and `count` is then a lower bound — the same distinction
+ * `more` and `matchedAll` draw on a read. With no conditions the row count comes
+ * straight from the footer and nothing is read.
+ *
+ * `bytes` is what the scan charged, on every path, whether or not it finished
+ * and whether or not a budget was given. A caller that counts over several
+ * partitions subtracts it from one shared budget: without it, a count over 58
+ * partitions spent 58 full budgets and still claimed to be exact.
+ * `overBytes` is kept beside it, set only when the budget stopped the scan,
+ * because that is what a caller reads to tell a lower bound from a total.
  *
  * `bbox` prunes row groups and nothing else, exactly as in the cursor: a group
  * the box keeps is counted whole, rows outside the box included. The box must
@@ -888,12 +930,14 @@ export async function countMatchingRows({
   file, metadata, conditions = [], maxBytes = Infinity, signal, bbox = null, bboxMapping = null,
 }) {
   if (completeConditions(conditions).length === 0) {
-    return { count: Number(metadata.num_rows), exact: true };
+    return { count: Number(metadata.num_rows), exact: true, bytes: 0 };
   }
   const query = conditionsQuery(conditions);
   const tested = conditionColumns(conditions);
-  const testedBytes = Number.isFinite(maxBytes) ? bytesByGroup(metadata, tested) : null;
+  // Charged on every scan, budget or no budget: the figure is what the caller
+  // accumulates, and it comes from the footer, so counting it costs nothing.
   const groups = metadata.row_groups ?? [];
+  const testedBytes = groups.length > 0 ? bytesByGroup(metadata, tested) : [];
   let bytesRead = 0;
   let count = 0;
   let groupStart = 0;
@@ -903,9 +947,9 @@ export async function countMatchingRows({
     const start = groupStart;
     groupStart += Number(group.num_rows);
     if (bbox && rowGroupMissesBbox(group, bboxMapping, bbox)) {continue;}
-    if (testedBytes) {
-      bytesRead += testedBytes[index];
-      if (bytesRead > maxBytes) {return { count, exact: false, overBytes: bytesRead };}
+    bytesRead += testedBytes[index];
+    if (bytesRead > maxBytes) {
+      return { count, exact: false, bytes: bytesRead, overBytes: bytesRead };
     }
     // eslint-disable-next-line no-await-in-loop -- one row group at a time keeps memory bounded
     const indexes = await matchIndexesInGroup({
@@ -913,7 +957,7 @@ export async function countMatchingRows({
     });
     count += indexes.length;
   }
-  return { count, exact: true };
+  return { count, exact: true, bytes: bytesRead };
 }
 
 /**

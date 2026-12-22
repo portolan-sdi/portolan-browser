@@ -318,7 +318,7 @@ describe('countMatchingRows', () => {
   it('counts every matching row, reading the tested column only', async () => {
     const result = await countMatchingRows({ file: {}, metadata: fileMetadata(), conditions: hit })
 
-    expect(result).toEqual({ count: 4, exact: true })
+    expect(result).toEqual({ count: 4, exact: true, bytes: 0 })
     expect(reads()).toEqual([
       { columns: ['name'], rowStart: 0, rowEnd: 4 },
       { columns: ['name'], rowStart: 4, rowEnd: 8 },
@@ -329,7 +329,7 @@ describe('countMatchingRows', () => {
   it('takes the count from the footer when there are no conditions', async () => {
     const result = await countMatchingRows({ file: {}, metadata: fileMetadata(), conditions: [] })
 
-    expect(result).toEqual({ count: 12, exact: true })
+    expect(result).toEqual({ count: 12, exact: true, bytes: 0 })
     expect(parquetRead).not.toHaveBeenCalled()
   })
 
@@ -338,7 +338,40 @@ describe('countMatchingRows', () => {
       file: {}, metadata: fileMetadata({ name: 400 }), conditions: hit, maxBytes: 500,
     })
 
-    expect(result).toMatchObject({ count: 2, exact: false, overBytes: 800 })
+    expect(result).toMatchObject({ count: 2, exact: false, bytes: 800, overBytes: 800 })
+  })
+
+  it('reports the bytes it charged on the exact-success path', async () => {
+    // Three row groups of 400 bytes of the tested column each. The count is
+    // exact, and the figure is what a caller counting over several partitions
+    // takes off one shared budget.
+    const result = await countMatchingRows({
+      file: {}, metadata: fileMetadata({ name: 400, id: 90 }), conditions: hit,
+    })
+
+    expect(result).toEqual({ count: 4, exact: true, bytes: 1200 })
+  })
+
+  it('charges only the row groups the bbox keeps', async () => {
+    const mapping = { xmin: 'bbox.xmin', ymin: 'bbox.ymin', xmax: 'bbox.xmax', ymax: 'bbox.ymax' }
+    const metadata = fileMetadata({ name: 400 })
+    // Row group 1 alone sits inside the query box; the other two are far east.
+    metadata.row_groups.forEach((group, index) => {
+      const west = index === 1 ? 0 : 100
+      group.columns.push(
+        { meta_data: { path_in_schema: ['bbox', 'xmin'], statistics: { min_value: west } } },
+        { meta_data: { path_in_schema: ['bbox', 'ymin'], statistics: { min_value: 0 } } },
+        { meta_data: { path_in_schema: ['bbox', 'xmax'], statistics: { max_value: west + 1 } } },
+        { meta_data: { path_in_schema: ['bbox', 'ymax'], statistics: { max_value: 1 } } },
+      )
+    })
+
+    const result = await countMatchingRows({
+      file: {}, metadata, conditions: hit, bbox: [0, 0, 2, 2], bboxMapping: mapping,
+    })
+
+    expect(result).toEqual({ count: 1, exact: true, bytes: 400 })
+    expect(reads()).toEqual([{ columns: ['name'], rowStart: 4, rowEnd: 8 }])
   })
 
   it('aborts', async () => {
