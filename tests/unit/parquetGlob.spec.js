@@ -80,7 +80,7 @@ describe('resolveParquetGlob', () => {
       getContext: () => collection([]),
     }
     const result = await resolveParquetGlob(asset, { fetchJson: fetcher })
-    expect(result).toEqual({ url: 'https://data.test/ftw/2017/all.parquet', partition: null })
+    expect(result).toMatchObject({ url: 'https://data.test/ftw/2017/all.parquet', partition: null })
     expect(fetcher).not.toHaveBeenCalled()
   })
 
@@ -377,6 +377,52 @@ describe('resolveParquetGlob for an s3-primary asset', () => {
       alternate: { https: { href: 'https://data.test/ftw/at/all.parquet' } },
     }
     const result = await resolveParquetGlob(asset, { fetchJson: vi.fn() })
-    expect(result).toEqual({ url: 'https://data.test/ftw/at/all.parquet', partition: null })
+    expect(result).toMatchObject({ url: 'https://data.test/ftw/at/all.parquet', partition: null })
+    expect(result.files).toEqual(['https://data.test/ftw/at/all.parquet'])
+    await expect(result.expandAll()).resolves.toEqual(['https://data.test/ftw/at/all.parquet'])
+  })
+})
+
+describe('resolveParquetGlob expanding every partition', () => {
+  it('lists every file of a partition glob without further requests', async () => {
+    const files = [
+      'https://ftw.s3.us-west-2.amazonaws.com/at/a.parquet',
+      'https://ftw.s3.us-west-2.amazonaws.com/at/b.parquet',
+    ]
+    const listGlob = vi.fn().mockResolvedValue(files)
+    const result = await resolveParquetGlob(createPartitionPlaceholder(partitioned()), { listGlob })
+    expect(result.files).toEqual(files)
+    await expect(result.expandAll()).resolves.toEqual(files)
+    expect(listGlob).toHaveBeenCalledTimes(1)
+  })
+
+  it('opens the first partition of a wildcard href and expands the rest on demand', async () => {
+    const links = [link('./01/item.json'), link('./02/item.json'), link('./03/item.json')]
+    const read = vi.fn().mockImplementation(async (itemUrl) => {
+      const zone = itemUrl.match(/\/(\d+)\/item\.json/)[1]
+      return itemJson({ data: { href: `./utm${zone}.parquet`, type: 'application/vnd.apache.parquet', roles: ['data'] } })
+    })
+    const result = await resolveParquetGlob(globAsset(links), { fetchJson: read })
+    expect(result.files).toEqual(['https://data.test/ftw/2017/01/utm01.parquet'])
+    expect(read).toHaveBeenCalledTimes(1)
+    await expect(result.expandAll()).resolves.toEqual([
+      'https://data.test/ftw/2017/01/utm01.parquet',
+      'https://data.test/ftw/2017/02/utm02.parquet',
+      'https://data.test/ftw/2017/03/utm03.parquet',
+    ])
+    // The first partition is never read twice, and the expansion is memoized.
+    expect(read).toHaveBeenCalledTimes(3)
+    await result.expandAll()
+    expect(read).toHaveBeenCalledTimes(3)
+  })
+
+  it('leaves out a partition whose item cannot be read', async () => {
+    const links = [link('./01/item.json'), link('./02/item.json')]
+    const read = vi.fn().mockImplementation(async (itemUrl) => {
+      if (itemUrl.includes('/02/')) {throw new Error('404')}
+      return itemJson({ data: { href: './utm01.parquet', type: 'application/vnd.apache.parquet', roles: ['data'] } })
+    })
+    const result = await resolveParquetGlob(globAsset(links), { fetchJson: read })
+    await expect(result.expandAll()).resolves.toEqual(['https://data.test/ftw/2017/01/utm01.parquet'])
   })
 })

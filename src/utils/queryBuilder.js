@@ -131,6 +131,18 @@ export function filterableColumns(fields) {
     .filter(column => column.kind !== 'other');
 }
 
+/**
+ * The columns "Add filter" offers: every filterable column but the geometry.
+ *
+ * A geometry column is filtered by area, through "Add geometry", which captures
+ * a box or a drawn ring. Offering it beside the attribute columns asked the
+ * reader to type four numbers into a text box, which is not what anyone wants
+ * of a map.
+ */
+export function attributeColumns(fields) {
+  return filterableColumns(fields).filter(column => column.kind !== 'geometry');
+}
+
 export function needsValue(op) {
   return !NULL_CHECKS.includes(op);
 }
@@ -360,8 +372,10 @@ export const CONDITION_AREA = 'area';
 
 const CONDITION_KINDS = [CONDITION_ATTRIBUTE, CONDITION_EXTENT, CONDITION_AREA];
 
-// Rows a preview reads before the reader asks for more. The chip bar applies
-// itself on every change, so this is what one re-query costs.
+// The row cap a query state carries when its owner names none. A preview
+// overrides it with the working-set target of the deployment (see
+// QUERY_TARGET_ROWS in utils/parquetShared.js); this module stays free of the
+// configuration, so it keeps a plain default of its own.
 export const DEFAULT_LIMIT = 100;
 
 let nextConditionId = 0;
@@ -420,12 +434,6 @@ export function createExtentCondition(column, bbox) {
 
 export function createAreaCondition(column, ring) {
   return { id: newConditionId(), kind: CONDITION_AREA, enabled: true, column, ring: ring ?? null };
-}
-
-// The conditions the reader added. The extent chip is there from the start, so
-// "Clear all" and the chip count describe these alone.
-export function userConditions(conditions) {
-  return (conditions ?? []).filter(condition => conditionType(condition) !== CONDITION_EXTENT);
 }
 
 // A condition the reader has finished. An incomplete chip is a chip in

@@ -13,10 +13,17 @@
 // which lists the bucket over its provider's anonymous HTTP API, and the
 // caller selects the expansion through the synthetic entry below.
 //
-// The table preview reads one partition, not the whole collection. Reading
-// further partitions would need a second reader: the preview holds one
-// hyparquet file handle and maps a clicked row back to a row index in it (see
-// getBboxForRow), which a concatenation of files would break.
+// A query runs over every partition the collection has: the engine scans them
+// in order and stops once it holds the rows it was asked for (see
+// utils/parquetWorkingSet.js), so a drawn area finds its rows wherever in the
+// collection they live. `resolveParquetFiles` is what hands it the list.
+//
+// The two expansions differ in what they cost. A `partition:glob` is one
+// listing of the bucket, so every URL is known at once. A legacy wildcard href
+// is expanded through the collection's `item` links, and each item is a request
+// of its own, so the first partition answers immediately and the rest are
+// resolved in the background: the first rows of a preview must not wait on
+// fifty-eight item requests.
 
 import { fetchableAssetHref } from './fetchableHref.js';
 import { expandPartitionGlob, globToRegExp, readPartitionMetadata } from './partitionList.js';
@@ -25,6 +32,16 @@ import { GLOB_UNRESOLVED, hasGlobPattern, isParquetAsset } from './parquetShared
 // Re-exported so the resolver's callers and tests reach the detector and the
 // rejection code through this module, which owns the glob behavior.
 export { GLOB_UNRESOLVED, hasGlobPattern };
+
+// Item requests a legacy wildcard href expands in parallel. Each is a small
+// JSON document, and the browser answers them over one connection, so this is
+// about politeness to the host rather than about the browser.
+const ITEM_CONCURRENCY = 8;
+
+// The most partitions one expansion reports. A query over more files than this
+// is not a query a browser answers, and the listing cap (MAX_PARTITION_KEYS)
+// is the same order of magnitude.
+export const MAX_PARTITION_FILES = 1000;
 
 function unresolved(message) {
   const error = new Error(message);
@@ -166,10 +183,13 @@ async function resolvePartitionGlob(asset, { signal, listGlob }) {
   }
 
   const totalRows = declaredTotalRows(asset);
+  const all = files.slice(0, MAX_PARTITION_FILES);
   return {
-    url: files[0],
+    url: all[0],
+    files: all,
+    expandAll: () => Promise.resolve(all),
     partition: {
-      title: basename(files[0]),
+      title: basename(all[0]),
       count: files.length,
       totalRows,
       mirrorUrl: totalRows ? null : mirrorUrl(context),
@@ -177,10 +197,45 @@ async function resolvePartitionGlob(asset, { signal, listGlob }) {
   };
 }
 
+// Every partition a legacy wildcard href names, by reading each `item` link of
+// the collection. The first URL is known already, so it is passed in rather
+// than read twice. An item that cannot be read, or that declares no parquet
+// asset, is left out: one broken item must not cost the query every other
+// partition.
+async function expandItemLinks(links, first, pattern, { signal, fetchJson }) {
+  const urls = new Array(links.length).fill(null);
+  urls[0] = first;
+  let next = 1;
+  const worker = async () => {
+    while (next < links.length) {
+      const at = next++;
+      if (signal?.aborted) {return;}
+      const itemUrl = toAbsolute(links[at].getAbsoluteUrl?.() || links[at].href || '');
+      if (!itemUrl) {continue;}
+      try {
+        // eslint-disable-next-line no-await-in-loop -- this is one of ITEM_CONCURRENCY workers
+        const item = await fetchJson(itemUrl, signal);
+        urls[at] = findPartitionHref(item, pattern, itemUrl);
+      } catch (error) {
+        if (signal?.aborted || error?.name === 'AbortError') {return;}
+        console.warn('Could not read the partition item', itemUrl, error);
+      }
+    }
+  };
+  const lanes = Math.min(ITEM_CONCURRENCY, Math.max(1, links.length - 1));
+  await Promise.all(Array.from({ length: lanes }, () => worker()));
+  return urls.filter(Boolean);
+}
+
 /**
  * Resolve a parquet asset to one file the browser can read.
  *
- * Returns `{ url, partition }`. An asset whose href has no wildcard resolves to
+ * Returns `{ url, files, expandAll, partition }`. `url` is the partition a
+ * preview opens first. `files` are the partitions whose URLs are known without
+ * further requests, and `expandAll()` answers with every partition the
+ * collection has, which for a legacy wildcard href means one request per item.
+ *
+ * An asset whose href has no wildcard resolves to
  * itself with a null `partition` and costs no request. A wildcard href resolves
  * to the parquet asset of the first `item` link of the asset's collection, and
  * `partition` reports that partition's `title` and the collection's partition
@@ -216,7 +271,8 @@ export async function resolveParquetGlob(asset, {
     // An s3:// primary href previews through the https alternate the v0.3
     // spec requires beside it; fetchableAssetHref answers the href itself
     // whenever it is already one a browser can read.
-    return { url: fetchableAssetHref(asset) || url, partition: null };
+    const one = fetchableAssetHref(asset) || url;
+    return { url: one, files: [one], expandAll: () => Promise.resolve([one]), partition: null };
   }
 
   const context = asset.getContext?.();
@@ -239,8 +295,18 @@ export async function resolveParquetGlob(asset, {
   }
 
   const totalRows = declaredTotalRows(asset);
+  const links = itemLinks.slice(0, MAX_PARTITION_FILES);
+  let expansion = null;
   return {
     url: partitionUrl,
+    // Only the first partition is known without further requests.
+    files: [partitionUrl],
+    // Memoized: a run and the background warm-up both ask for the list, and
+    // the expansion costs one request per partition.
+    expandAll: () => {
+      expansion ??= expandItemLinks(links, partitionUrl, url, { signal, fetchJson });
+      return expansion;
+    },
     partition: {
       title: link.title || item?.id || itemUrl,
       count: itemLinks.length,
