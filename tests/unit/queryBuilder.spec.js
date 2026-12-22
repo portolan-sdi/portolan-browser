@@ -4,6 +4,7 @@ import {
   CONDITION_AREA, CONDITION_ATTRIBUTE, CONDITION_EXTENT, DEFAULT_LIMIT, QUERY_ERROR_AREA,
   bboxCrossesDateline, bboxFromRing, closedRing, columnKind, conditionBbox, conditionValueKind,
   conditionsKey,
+  conditionRings, mergeBoxes,
   conditionsToSql, conditionType, createAreaCondition, createAttributeCondition,
   attributeColumns, createExtentCondition, createQueryState, filterableColumns, isCompleteCondition,
   isEnabledCondition, newConditionId, normalizeBbox, normalizeLongitude, orderByToSql, parseBbox,
@@ -754,5 +755,65 @@ describe('the spatial SQL that a query builds, run on rows', () => {
   it('requires the map view and the drawn area together', async () => {
     expect(await ids(extent('geom', [0, 0, 100, 100]), area('geom', [[21, 21], [29, 21], [29, 29]])))
       .toEqual([3])
+  })
+})
+
+describe('a crossing box narrower than a full turn', () => {
+  // The world box is for a reader who zoomed out past a full turn. A view that
+  // merely wraps the antimeridian is a narrow strip, and collapsing it to the
+  // world would answer with every row on the planet.
+  it('stays two windows rather than collapsing to the world', () => {
+    expect(normalizeBbox([170, -10, -170, 10])).toEqual([170, -10, -170, 10])
+    expect(bboxCrossesDateline([170, -10, -170, 10])).toBe(true)
+    expect(splitBbox([170, -10, -170, 10]))
+      .toEqual([[170, -10, 180, 10], [-180, -10, -170, 10]])
+  })
+
+  it('keeps the world only for a span of a full turn or more', () => {
+    expect(normalizeBbox([-180, -10, 180, 10])).toEqual([-180, -90, 180, 90])
+    expect(normalizeBbox([170, -10, 530, 10])).toEqual([-180, -90, 180, 90])
+    // One degree short of a turn is still a strip, not the world.
+    expect(normalizeBbox([170, -10, 529, 10])).toEqual([170, -10, 169, 10])
+  })
+})
+
+describe('a reprojected condition of two rings', () => {
+  // A lon/lat box that crosses the antimeridian reprojects into two rings, one
+  // each side. They are one condition, because a row matches the shape when it
+  // lies in either — as two conditions they would AND, and no row lies in both.
+  const west = [[0, 0], [10, 0], [10, 10], [0, 10], [0, 0]]
+  const east = [[90, 0], [100, 0], [100, 10], [90, 10], [90, 0]]
+  const projected = area('geom', west, { rings: [west, east], projected: true })
+
+  it('reads both rings off the condition, and a lone ring as a list of one', () => {
+    expect(conditionRings(projected)).toEqual([west, east])
+    expect(conditionRings({ ring: west })).toEqual([west])
+    expect(conditionRings({})).toEqual([])
+  })
+
+  it('ORs the rings rather than ANDing them', () => {
+    const sql = conditionsToSql([projected])
+    expect(sql.match(/ST_GEOMFROMTEXT/g)).toHaveLength(2)
+    expect(sql).toContain(' OR ')
+    expect(sql).not.toContain(' AND ')
+  })
+
+  it('covers both rings with one box', () => {
+    expect(conditionBbox(projected)).toEqual([0, 0, 100, 10])
+    expect(mergeBoxes(null, [1, 2, 3, 4])).toEqual([1, 2, 3, 4])
+    expect(mergeBoxes([1, 2, 3, 4], null)).toEqual([1, 2, 3, 4])
+  })
+
+  it('finds the rows in either ring, run on rows', async () => {
+    const rows = [
+      { id: 1n, geom: { type: 'Point', coordinates: [5, 5] } },
+      { id: 2n, geom: { type: 'Point', coordinates: [95, 5] } },
+      { id: 3n, geom: { type: 'Point', coordinates: [50, 5] } },
+    ]
+    const result = await collect(executeSql({
+      tables: { t: rows }, query: `SELECT id FROM t WHERE (${conditionsToSql([projected])})`,
+    }))
+
+    expect(result.map(row => Number(row.id))).toEqual([1, 2])
   })
 })

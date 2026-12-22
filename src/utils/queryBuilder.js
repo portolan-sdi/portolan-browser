@@ -351,6 +351,32 @@ export function ringBbox(ring) {
 }
 
 /**
+ * The rings a spatial condition covers, as a list.
+ *
+ * A shape reprojected into the data's own CRS is one condition carrying
+ * `rings`, because a lon/lat box that crosses the antimeridian reprojects into
+ * two rings — one each side — and a row matches the condition when it meets
+ * *either*. Two conditions would be ANDed, which no row can satisfy. A
+ * condition that carries a single `ring` reads as a list of one, which is what
+ * every condition written before `rings` existed is.
+ */
+export function conditionRings(condition) {
+  const rings = condition?.rings;
+  if (Array.isArray(rings) && rings.length > 0) {return rings;}
+  return condition?.ring ? [condition.ring] : [];
+}
+
+/**
+ * The smallest box covering two boxes, each `[xmin, ymin, xmax, ymax]`. Either
+ * may be null, which is how a caller folds a list.
+ */
+export function mergeBoxes(a, b) {
+  if (!a) {return b ?? null;}
+  if (!b) {return a;}
+  return [Math.min(a[0], b[0]), Math.min(a[1], b[1]), Math.max(a[2], b[2]), Math.max(a[3], b[3])];
+}
+
+/**
  * A ring as a WKT polygon, such as `POLYGON ((0 0, 1 0, 1 1, 0 0))`. The
  * engine reads it through ST_GEOMFROMTEXT. There is nothing to escape: every
  * coordinate is a finite number by the time `closedRing` has passed it, so the
@@ -598,9 +624,11 @@ function sqlCondition(condition) {
     case CONDITION_AREA: {
       // A ring already reprojected into the data's own CRS carries no
       // longitudes, so none of the antimeridian rules below apply to it. A
-      // crossing shape is reprojected as the two rings it is, and each arrives
-      // here as a condition of its own.
-      if (condition.projected) {return polygonSql(column, condition.ring);}
+      // crossing shape reprojects into the two rings it is, and they OR: a row
+      // either side of the antimeridian matches the shape the reader drew.
+      if (condition.projected) {
+        return anyOf(conditionRings(condition).map(ring => polygonSql(column, ring)));
+      }
       // A rectangle the reader drew over the antimeridian is two rectangles.
       // Every other ring compiles as the polygon it is.
       const box = bboxFromRing(condition.ring);
@@ -659,8 +687,11 @@ export function conditionBbox(condition) {
       return normalizeBbox(condition.bbox);
     case CONDITION_AREA:
       // See `ringBbox`: a reprojected shape is in the data's own units, and the
-      // lon/lat normalization would make nonsense of it.
-      return condition.projected ? ringBbox(condition.ring) : bboxFromRing(condition.ring);
+      // lon/lat normalization would make nonsense of it. Two rings either side
+      // of the antimeridian give one box covering both.
+      return condition.projected
+        ? conditionRings(condition).map(ringBbox).reduce(mergeBoxes, null)
+        : bboxFromRing(condition.ring);
     default:
       return conditionValueKind(condition) === 'geometry' && needsValue(condition.op)
         ? normalizeBbox(parseBbox(condition.value))
@@ -708,11 +739,24 @@ export function orderByToSql(sort) {
  * This is for the disclosure under the table and for copying. The loaders
  * build their own statements from `conditionsToSql` and `orderByToSql`,
  * because each reads its rows its own way.
+ *
+ * `projectedConditions` is what `projectConditions` returned: the conditions
+ * the read actually ran, with every spatial shape moved into the data's own
+ * CRS. Pass it for a file whose geometry column is not lon/lat, and the
+ * statement discloses the predicate the engine was given — the reprojected
+ * ring against the native-CRS column — rather than a lon/lat ring the engine
+ * never saw. The CRS the shapes moved into is `projectConditions(...)
+ * .reprojected`, for the note a caller puts beside the statement. Without it
+ * the WHERE compiles from `conditions`, which is right for a lon/lat column
+ * and for a query with no shape in it.
  */
-export function queryToSql({ conditions = [], sort = null, limit = null } = {}, { table = 'data', columns = null } = {}) {
+export function queryToSql(
+  { conditions = [], sort = null, limit = null } = {},
+  { table = 'data', columns = null, projectedConditions = null } = {},
+) {
   const selected = columns?.length ? columns.map(quoteIdentifier).join(', ') : '*';
   const lines = [`SELECT ${selected}`, `FROM ${table}`];
-  const where = conditionsToSql(conditions);
+  const where = conditionsToSql(projectedConditions ?? conditions);
   if (where) {lines.push(`WHERE ${where}`);}
   const order = orderByToSql(sort);
   if (order) {lines.push(`ORDER BY ${order}`);}

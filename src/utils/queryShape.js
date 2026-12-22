@@ -13,16 +13,18 @@
 // filterable without loading hyparquet, and separate from parquetShared.js
 // because this half needs proj4.
 
-import { createLonLatTransform, MAP_RENDERABLE_CRS } from './crs.js';
+import { clampToAreaOfUse, createDomainGuard, createLonLatTransform, MAP_RENDERABLE_CRS } from './crs.js';
 import {
   bboxCrossesDateline,
   bboxFromRing,
   closedRing,
+  conditionRings,
   CONDITION_AREA,
   CONDITION_EXTENT,
   completeConditions,
   conditionType,
   conditionValueKind,
+  mergeBoxes,
   needsValue,
   normalizeBbox,
   parseBbox,
@@ -34,6 +36,11 @@ import {
 export const GEOMETRY_NONE = 'noGeometry';
 /** The column names a CRS proj4 cannot construct, so no shape can be built. */
 export const GEOMETRY_CRS_UNKNOWN = 'unknownCrs';
+/**
+ * The shape would not go into the data's CRS: nothing of what the reader drew
+ * is inside the ground the CRS covers, so no predicate can be compiled for it.
+ */
+export const GEOMETRY_SHAPE_UNPROJECTABLE = 'shapeUnprojectable';
 
 // How many points one edge of a query shape becomes on its way into a
 // projected CRS. A projection bends a straight lon/lat edge, so the corners
@@ -76,21 +83,43 @@ function sampleSegment(a, b, samples) {
   return points;
 }
 
+// Whether a lon/lat ring still encloses ground after clipping. A ring clipped
+// to a line or a point describes nothing, and the ring it reprojects to would
+// prune every row group away.
+function hasArea(points) {
+  const xs = points.map(([x]) => x);
+  const ys = points.map(([, y]) => y);
+  return Math.max(...xs) > Math.min(...xs) && Math.max(...ys) > Math.min(...ys);
+}
+
 /**
  * A lon/lat ring densified and reprojected into the transform's source CRS, or
- * null when any point falls outside the transform's domain.
+ * null when nothing usable is left of it.
  *
  * `transform` is what `createLonLatTransform` builds, which runs data → lon/lat
  * forward, so the way in is `inverse`.
+ *
+ * `guard` is what `createDomainGuard` builds. Its area of use is in lon/lat
+ * degrees, which for this direction is the *input* domain, and the ring is
+ * clipped into it before a single point is transformed. That is not a nicety:
+ * a map view capture reaches ±90, and Web Mercator has no answer for ±90 —
+ * proj4 returns NaN, and a UTM zone returns finite numbers that describe
+ * somewhere else. Either way the box the reader drew would be lost, and the
+ * table would answer over the wrong rows or over none.
+ *
+ * Null when the clipped ring encloses no ground, which is what a shape drawn
+ * entirely outside the CRS's own region clips down to.
  */
-export function projectRing(ring, transform, samples = SHAPE_SAMPLES_PER_EDGE) {
+export function projectRing(ring, transform, samples = SHAPE_SAMPLES_PER_EDGE, guard = null) {
   const points = closedRing(ring);
   if (!points || !transform) {return null;}
+  const clipped = points.map(([lon, lat]) => clampToAreaOfUse(guard, lon, lat));
+  if (!hasArea(clipped)) {return null;}
   const dense = [];
-  for (let i = 0; i < points.length - 1; i++) {
-    dense.push(...sampleSegment(points[i], points[i + 1], Math.max(1, samples)));
+  for (let i = 0; i < clipped.length - 1; i++) {
+    dense.push(...sampleSegment(clipped[i], clipped[i + 1], Math.max(1, samples)));
   }
-  dense.push(points.at(-1));
+  dense.push(clipped.at(-1));
   const projected = [];
   for (const [lon, lat] of dense) {
     let point;
@@ -104,7 +133,8 @@ export function projectRing(ring, transform, samples = SHAPE_SAMPLES_PER_EDGE) {
     }
     projected.push([point[0], point[1]]);
   }
-  return closedRing(projected);
+  const closed = closedRing(projected);
+  return closed && hasArea(closed) ? closed : null;
 }
 
 // The ring a spatial condition covers, in lon/lat, as one ring or as the two a
@@ -146,10 +176,6 @@ function crossesDateline(condition) {
   }
 }
 
-function mergeBbox(a, b) {
-  return [Math.min(a[0], b[0]), Math.min(a[1], b[1]), Math.max(a[2], b[2]), Math.max(a[3], b[3])];
-}
-
 /**
  * The box of the first spatial condition, for row-group pruning, or null when
  * no condition can be pruned by.
@@ -164,7 +190,10 @@ function mergeBbox(a, b) {
 export function firstPruneBbox(conditions) {
   for (const condition of completeConditions(conditions)) {
     if (condition.projected) {
-      const box = ringBbox(condition.ring);
+      // A reprojected shape may be two rings, one each side of the
+      // antimeridian. They OR in the SQL, so the box that prunes for them is
+      // the one that covers both.
+      const box = conditionRings(condition).map(ringBbox).reduce(mergeBoxes, null);
       if (box) {return box;}
       continue;
     }
@@ -188,16 +217,27 @@ export function firstPruneBbox(conditions) {
  *
  * - `conditions` are the conditions to compile. For a lon/lat column they are
  *   the ones that came in, untouched. For a projected column each spatial
- *   condition becomes an `area` condition marked `projected`, holding the
- *   densified reprojected ring, and a crossing box becomes two of them.
+ *   condition becomes one `area` condition marked `projected`, holding the
+ *   densified reprojected ring in `ring` and the list of them in `rings` — a
+ *   box that crosses the antimeridian reprojects into two, and they OR.
  * - `bbox` is the box for row-group pruning, in the data's own units, or null
  *   when the shapes cannot be pruned by. A shape that crosses the antimeridian
  *   reprojects into two rings whose joint box can cover most of the CRS, so
  *   such a query is scanned without pruning: slower, and right.
  * - `reprojected` is the CRS the shapes were moved into, or null.
- * - `ok` is false with a `reason` from `canQueryGeometry` when no shape can be
- *   built. The conditions then come back unchanged, for a caller that still
- *   wants the attribute filters.
+ * - `ok` is false with a `reason` when no predicate can be compiled for a shape
+ *   the caller gave: GEOMETRY_NONE or GEOMETRY_CRS_UNKNOWN from
+ *   `canQueryGeometry`, or GEOMETRY_SHAPE_UNPROJECTABLE when the shape does not
+ *   go into the data's CRS at all. The conditions then come back as they came
+ *   in, for a caller that still wants the attribute filters.
+ *
+ * The contract a caller has to hold to: **a spatial condition is never
+ * silently dropped.** Compiling the attribute filters alone and leaving the
+ * shape out would answer over the whole collection — every row of a continent
+ * for a reader who drew a box round one town — and nothing in the answer would
+ * say so. So when a shape cannot be compiled `ok` is false, and a caller must
+ * either refuse to run or tell the reader that the area was not applied. `ok`
+ * true means every shape in `conditions` is in the SQL.
  *
  * A condition on a column other than the geometry column passes through: only
  * the shapes are in a CRS.
@@ -220,6 +260,7 @@ export function projectConditions(conditions, geoInfo) {
   }
 
   const transform = createLonLatTransform(crs, geoInfo.crsDefinition);
+  const guard = createDomainGuard(crs, geoInfo.crsDefinition);
   const out = [];
   let bbox = null;
   let prunable = true;
@@ -230,25 +271,36 @@ export function projectConditions(conditions, geoInfo) {
     }
     const rings = lonLatRings(condition);
     if (crossesDateline(condition)) {prunable = false;}
-    const projected = rings.map(ring => projectRing(ring, transform)).filter(Boolean);
+    const projected = rings
+      .map(ring => projectRing(ring, transform, SHAPE_SAMPLES_PER_EDGE, guard))
+      .filter(Boolean);
     if (projected.length === 0) {
-      // Nothing of the shape survived the transform: every corner fell outside
-      // the CRS's domain. Pruning by a box that does not exist would be a
-      // guess, so the condition is dropped and the read is unpruned.
-      prunable = false;
-      continue;
+      // Nothing of the shape is inside the ground this CRS covers. Dropping the
+      // condition and carrying on would run the attribute filters over the
+      // whole collection and call the result the reader's area, so the caller
+      // is told instead.
+      return {
+        conditions: list,
+        bbox: null,
+        reprojected: null,
+        ok: false,
+        reason: GEOMETRY_SHAPE_UNPROJECTABLE,
+      };
     }
+    out.push({
+      id: condition.id,
+      kind: CONDITION_AREA,
+      enabled: true,
+      column: condition.column,
+      // `ring` is the first of them, for a reader of one ring; `rings` is the
+      // shape. The two sides of a crossing box OR, so they are one condition:
+      // as two they would AND, and no row lies in both.
+      ring: projected[0],
+      rings: projected,
+      projected: true,
+    });
     for (const ring of projected) {
-      out.push({
-        id: condition.id,
-        kind: CONDITION_AREA,
-        enabled: true,
-        column: condition.column,
-        ring,
-        projected: true,
-      });
-      const box = ringBbox(ring);
-      bbox = bbox ? mergeBbox(bbox, box) : box;
+      bbox = mergeBoxes(bbox, ringBbox(ring));
     }
   }
   return {
