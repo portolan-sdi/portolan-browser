@@ -213,7 +213,6 @@
       "snapshot": "Instantánea"
     },
     "rowCap": "la vista previa se detiene en {count} filas",
-    "rowRange": "Filas {from}–{to}",
     "snapshots": {
       "collection": "colección",
       "committed": "Registrada",

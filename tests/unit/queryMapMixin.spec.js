@@ -1,18 +1,11 @@
 import { describe, it, expect, beforeEach, afterEach, vi } from 'vitest'
 import { mount } from '@vue/test-utils'
 import QueryMapMixin from '../../src/views/QueryMapMixin.js'
-import { EXTENT_SYNC_DEBOUNCE_MS } from '../../src/utils/extentSync.js'
 
 // A stand-in for the collection and item pages: the two previews and the map,
 // reduced to what QueryMapMixin speaks to. What is tested here is the page's
 // half of the linkage, so the previews record rather than read.
 const fakePreview = () => ({
-  applied: [],
-  rowsFor: null,
-  applyExtent(bbox) {
-    this.applied.push(bbox)
-    return this.answers ?? true
-  },
   areaBbox: () => [1, 2, 3, 4],
   setDrawnArea(ring, id) {
     this.drawn = { ring, id }
@@ -28,6 +21,7 @@ const mapStub = record => ({
   methods: {
     getBoundsArray() {return record.bounds;},
     setQueryRows(format, payload) {record.rows.push([format, payload]);},
+    setQueryArea(format, ring) {record.areas.push([format, ring]);},
     startAreaDraw(bbox) {record.draws.push(['start', bbox]);},
     stopAreaDraw() {record.draws.push(['stop']);},
     zoomToQueryResult() {record.zooms += 1;},
@@ -35,17 +29,18 @@ const mapStub = record => ({
   },
 })
 
-const page = () => {
-  const mapView = { bounds: [0, 0, 10, 10], rows: [], draws: [], zooms: 0, hovers: [] }
+const page = ({ withMap = true } = {}) => {
+  const mapView = { bounds: [0, 0, 10, 10], rows: [], areas: [], draws: [], zooms: 0, hovers: [] }
   const previews = { parquet: fakePreview(), iceberg: fakePreview() }
   const wrapper = mount({
+    data() {return { mapReady: withMap };},
     mixins: [QueryMapMixin],
     components: { MapView: mapStub(mapView) },
     methods: {
       previewFor(format) {return previews[format];},
       previewRefs() {return Object.values(previews);},
     },
-    template: '<MapView ref="mapView" />',
+    template: '<MapView v-if="mapReady" ref="mapView" />',
   })
   return { wrapper, vm: wrapper.vm, mapView, previews }
 }
@@ -59,72 +54,15 @@ describe('the page keeps the map and the previews describing one thing', () => {
     vi.useRealTimers()
   })
 
-  describe('the map view follows the map', () => {
-    // Every settled move, whoever made it. A zoom to a result is a move to
-    // somewhere, and the rows of that somewhere are what the reader now reads.
-    // Before this, a zoom left the chip holding the view the map had left, and
-    // the table answered for a place that was no longer on the screen.
-    it('puts the view of a settled move in the chip of every preview', () => {
-      const { vm, mapView, previews } = page()
-      vm.onExtentState('parquet', true)
+  // Nothing here follows the camera. The model has one working set, which one
+  // explicit run produced, and a pan is not a run.
+  it('has no camera following left in it', () => {
+    const { vm } = page()
 
-      mapView.bounds = [5, 5, 15, 15]
-      vm.onCameraIdle()
-      vi.advanceTimersByTime(EXTENT_SYNC_DEBOUNCE_MS)
-
-      expect(previews.parquet.applied).toEqual([[5, 5, 15, 15]])
-      expect(previews.iceberg.applied).toEqual([[5, 5, 15, 15]])
-    })
-
-    it('reads the file once for a burst of movement', () => {
-      const { vm } = page()
-      vm.onExtentState('parquet', true)
-
-      vm.onCameraIdle()
-      vi.advanceTimersByTime(EXTENT_SYNC_DEBOUNCE_MS - 1)
-      vm.onCameraIdle()
-      vi.advanceTimersByTime(EXTENT_SYNC_DEBOUNCE_MS)
-
-      expect(vm.previewRefs()[0].applied).toHaveLength(1)
-    })
-
-    it('syncs nothing while no preview has the chip in effect', () => {
-      const { vm, previews } = page()
-
-      vm.onCameraIdle()
-      vi.advanceTimersByTime(EXTENT_SYNC_DEBOUNCE_MS)
-
-      expect(previews.parquet.applied).toEqual([])
-    })
-
-    // A preview that leaves the page takes its answer with it. Left behind, it
-    // would keep the sync reading files for a chip that is no longer there.
-    it('forgets a preview that is gone', () => {
-      const { vm, previews } = page()
-      vm.onExtentState('parquet', true)
-
-      vm.forgetExtentState('parquet')
-      vm.onCameraIdle()
-      vi.advanceTimersByTime(EXTENT_SYNC_DEBOUNCE_MS)
-
-      expect(previews.parquet.applied).toEqual([])
-    })
-
-    it('says it is searching for as long as the read runs', async () => {
-      const { vm, previews } = page()
-      let finish
-      previews.parquet.answers = new Promise((resolve) => { finish = resolve })
-      previews.iceberg.answers = false
-      vm.onExtentState('parquet', true)
-
-      vm.onCameraIdle()
-      vi.advanceTimersByTime(EXTENT_SYNC_DEBOUNCE_MS)
-      await Promise.resolve()
-      expect(vm.areaSearchBusy).toBe(true)
-
-      finish()
-      await vi.waitFor(() => expect(vm.areaSearchBusy).toBe(false))
-    })
+    expect(vm.onCameraIdle).toBeUndefined()
+    expect(vm.searchThisArea).toBeUndefined()
+    expect(vm.onExtentState).toBeUndefined()
+    expect(vm.applyMapExtent).toBeUndefined()
   })
 
   describe('"Show on map"', () => {
@@ -161,43 +99,42 @@ describe('the page keeps the map and the previews describing one thing', () => {
     })
   })
 
-  describe('drawing an area', () => {
-    // The drag that draws the rectangle ends in a map event. Without this the
-    // chip would take the view behind the rectangle instead of the rectangle.
-    it('holds the map view back while the reader draws', () => {
-      const { vm, previews } = page()
-      vm.onExtentState('parquet', true)
+  describe('the area a preview filters by', () => {
+    it('outlines the area of the enabled chip', () => {
+      const { vm, mapView } = page()
+      const ring = [[0, 0], [1, 0], [1, 1], [0, 1], [0, 0]]
 
-      vm.startDraw('parquet', null)
-      vm.onCameraIdle()
-      vi.advanceTimersByTime(EXTENT_SYNC_DEBOUNCE_MS)
+      vm.onAreaOverlay('parquet', ring)
 
-      expect(previews.parquet.applied).toEqual([])
+      expect(mapView.areas).toEqual([['parquet', ring]])
     })
 
-    it('lets it follow again once the rectangle is drawn', () => {
+    it('takes the outline off when the chip goes', () => {
+      const { vm, mapView } = page()
+
+      vm.onAreaOverlay('parquet', null)
+
+      expect(mapView.areas).toEqual([['parquet', null]])
+    })
+
+    it('takes the outline off with the preview that asked for it', () => {
+      const { vm, mapView } = page()
+
+      vm.forgetArea('iceberg')
+
+      expect(mapView.areas).toEqual([['iceberg', null]])
+    })
+  })
+
+  describe('drawing an area', () => {
+    it('hands the rectangle the reader drew to the preview that asked', () => {
       const { vm, previews } = page()
-      vm.onExtentState('parquet', true)
       vm.startDraw('parquet', null)
 
       vm.onAreaDrawn([1, 2, 3, 4])
-      vm.onCameraIdle()
-      vi.advanceTimersByTime(EXTENT_SYNC_DEBOUNCE_MS)
 
       expect(previews.parquet.drawn.ring).toEqual([[1, 2], [3, 2], [3, 4], [1, 4], [1, 2]])
-      expect(previews.parquet.applied).toHaveLength(1)
-    })
-
-    it('lets it follow again when the reader gives up', () => {
-      const { vm, previews } = page()
-      vm.onExtentState('parquet', true)
-      vm.startDraw('parquet', null)
-
-      vm.cancelDraw()
-      vm.onCameraIdle()
-      vi.advanceTimersByTime(EXTENT_SYNC_DEBOUNCE_MS)
-
-      expect(previews.parquet.applied).toHaveLength(1)
+      expect(vm.drawing).toBe(false)
     })
 
     it('shows the rectangle a chip already holds', () => {
@@ -226,6 +163,40 @@ describe('the page keeps the map and the previews describing one thing', () => {
       vm.onRowsChange('parquet', { loadedRows: 3 })
 
       expect(mapView.rows).toEqual([['parquet', { loadedRows: 3 }]])
+    })
+
+    // MapView loads as its own chunk, which can resolve after the first run
+    // lands. A set that arrives before the map waits for it, rather than be
+    // dropped and leave the map empty until the reader runs again.
+    it('holds a set that arrives before the map and delivers it', async () => {
+      const { vm, wrapper, mapView } = page({ withMap: false })
+
+      vm.onRowsChange('parquet', { loadedRows: 3 })
+      expect(mapView.rows).toEqual([])
+
+      vm.mapReady = true
+      await wrapper.vm.$nextTick()
+      vi.advanceTimersByTime(50)
+
+      expect(mapView.rows).toEqual([['parquet', { loadedRows: 3 }]])
+    })
+
+    it('gives up on a map that never comes', () => {
+      const { vm } = page({ withMap: false })
+
+      vm.onRowsChange('parquet', { loadedRows: 3 })
+      vi.advanceTimersByTime(50 * 41)
+
+      expect(vm._pendingRows).toBeNull()
+    })
+
+    it('forgets a held set when the page goes', () => {
+      const { vm } = page({ withMap: false })
+      vm.onRowsChange('parquet', { loadedRows: 3 })
+
+      vm.stopPendingRows()
+
+      expect(vm._pendingRows).toBeNull()
     })
 
     it('passes a hover each way', () => {

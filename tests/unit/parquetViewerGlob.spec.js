@@ -3,22 +3,20 @@ import { flushPromises, mount } from '@vue/test-utils'
 import { createI18n } from 'vue-i18n'
 import ParquetViewer from '../../src/components/ParquetViewer.vue'
 import en from '../../src/locales/en/texts.json'
+import { loadParquetMetadata, readMirrorRowTotal, resolveParquetGlob } from '../../src/utils/parquet'
 import {
-  countMatchingRows, loadParquetMetadata, loadParquetRows, readMirrorRowTotal, resolveParquetGlob,
-} from '../../src/utils/parquet'
+  countWorkingSet, estimateWorkingSet, readWorkingSet,
+} from '../../src/utils/parquetWorkingSet'
 import { isPartitionPlaceholder } from '../../src/utils/parquetGlob.js'
 
 // The placeholder factory comes from the real module: its shape is the
 // contract between the viewer and the resolver, and a hand-written stub here
 // would let the two drift apart.
 vi.mock('../../src/utils/parquet', async () => ({
-  countMatchingRows: vi.fn(),
   createPartitionPlaceholder: (await vi.importActual('../../src/utils/parquetGlob.js'))
     .createPartitionPlaceholder,
   findParquetAssets: assets => assets,
   loadParquetMetadata: vi.fn(),
-  loadParquetRows: vi.fn(),
-  loadQueryGeometry: vi.fn(async () => true),
   getBboxForRow: vi.fn(),
   GLOB_UNRESOLVED: 'globUnresolved',
   // The href term keeps the stub from answering true for the synthetic
@@ -34,6 +32,19 @@ vi.mock('../../src/utils/parquet', async () => ({
   resolveParquetGlob: vi.fn(),
 }))
 
+// `rowRefKey` and the byte budget stay real: the viewer keys its geometry map
+// with the former and spends against the latter, and both are the engine's.
+vi.mock('../../src/utils/parquetWorkingSet', async (importOriginal) => {
+  const actual = await importOriginal()
+  return {
+    ...actual,
+    countWorkingSet: vi.fn(),
+    estimateWorkingSet: vi.fn(),
+    readRowGeometries: vi.fn(async () => ({ geometries: new Map() })),
+    readWorkingSet: vi.fn(),
+  }
+})
+
 const GLOB_HREF = 'https://data.test/ftw/2017/zone=*/utm*.parquet'
 const PARTITION_HREF = 'https://data.test/ftw/2017/zone=01/utm01.parquet'
 
@@ -47,7 +58,8 @@ const viewer = (assets = []) => mount(ParquetViewer, {
       // Declares the props the tests read, which a generated stub does not.
       ParquetTable: {
         name: 'ParquetTable',
-        props: ['totalRows', 'loadedRows', 'totalExact', 'counting'],
+        props: ['totalRows', 'loadedRows', 'totalExact', 'counting', 'complete', 'partitionNote',
+          'canFetchAll'],
         template: '<div class="parquet-table-stub" />',
       },
     },
@@ -59,13 +71,30 @@ const globAsset = {
   getAbsoluteUrl: () => GLOB_HREF,
 }
 
-const tableLoads = (rows = 6311) => {
+// What the resolver answers now: the partitions known without further
+// requests, and `expandAll` for the rest. See utils/parquetGlob.js.
+const resolved = ({ url = PARTITION_HREF, files = null, expandAll = null, partition = null } = {}) => ({
+  url, files: files ?? [url], expandAll, partition,
+})
+
+const tableLoads = (rows = 6311, { complete = false, scanned = 1 } = {}) => {
   loadParquetMetadata.mockResolvedValue({
-    file: {}, metadata: {}, columnNames: ['id'], totalRows: rows,
+    file: {}, metadata: { num_rows: rows }, columnNames: ['id'],
+    columnFields: [{ name: 'id', type: 'long' }], totalRows: rows,
     geometryColumn: 'geometry', bboxMapping: null, crs: null, crsDefinition: null,
   })
-  loadParquetRows.mockResolvedValue({
-    columns: ['id'], rows: [[1]], totalRows: rows, loadedRows: Math.min(rows, 10000),
+  readWorkingSet.mockResolvedValue({
+    rows: Array.from({ length: Math.min(rows, 5000) }, (_, i) => ({ id: i })),
+    indexes: Array.from({ length: Math.min(rows, 5000) }, (_, i) => ({ file: PARTITION_HREF, index: i })),
+    columns: ['id'],
+    totalMatched: { count: Math.min(rows, 5000), exact: complete },
+    scanned: { rowGroups: 1, partitions: scanned, bytes: 2048 },
+    complete,
+    sources: [],
+    unopened: [],
+    reprojected: null,
+    geometryColumn: 'geometry',
+    reason: null,
   })
 }
 
@@ -82,14 +111,16 @@ const partitionOf = (extra = {}) => ({
 // The rows the table says it covers. The viewer prefers the count of the
 // conditions once it answers, so these tests hold the count open: what they are
 // about is the total the partition metadata and the item mirror supply.
-const tableTotal = wrapper => wrapper.findComponent({ name: 'ParquetTable' }).props('totalRows')
+const tableProps = wrapper => wrapper.findComponent({ name: 'ParquetTable' }).props()
+const tableTotal = wrapper => tableProps(wrapper).totalRows
 
 beforeEach(() => {
   vi.spyOn(console, 'error').mockImplementation(() => {})
-  // The count covers the one partition the table read. An unfiltered read of
-  // one partition of many must still report the collection's total, so a
-  // resolved count here is the assertion that the count does not shadow it.
-  countMatchingRows.mockResolvedValue({ count: 7335, exact: true })
+  estimateWorkingSet.mockReturnValue({ bytes: 2048, seconds: 1, slow: false, rows: 6311 })
+  // The count covers the partitions the run opened. An unfiltered read of one
+  // partition of many must still report the collection's total, so a resolved
+  // count here is the assertion that the count does not shadow it.
+  countWorkingSet.mockResolvedValue({ count: 7335, exact: true })
 })
 
 afterEach(() => {
@@ -99,9 +130,7 @@ afterEach(() => {
 
 describe('ParquetViewer glob resolution', () => {
   it('reads the partition the resolver returns, not the wildcard href', async () => {
-    resolveParquetGlob.mockResolvedValue({
-      url: PARTITION_HREF, partition: partitionOf(),
-    })
+    resolveParquetGlob.mockResolvedValue(resolved({ partition: partitionOf() }))
     tableLoads()
     const wrapper = viewer([globAsset])
     await flushPromises()
@@ -111,36 +140,37 @@ describe('ParquetViewer glob resolution', () => {
     wrapper.unmount()
   })
 
-  it('names the partition and the partition count under the header', async () => {
-    resolveParquetGlob.mockResolvedValue({
-      url: PARTITION_HREF, partition: partitionOf(),
-    })
+  // The footer states what the working set covers, not what the preview might
+  // have covered: a reader who sorts these rows is sorting one partition's.
+  it('says which part of a partitioned collection the working set covers', async () => {
+    resolveParquetGlob.mockResolvedValue(resolved({ partition: partitionOf() }))
     tableLoads()
     const wrapper = viewer([globAsset])
     await flushPromises()
-    expect(wrapper.find('.parquet-partition-note').text())
-      .toBe('Preview of the first of 54 partitions: UTM zone 1.')
+    expect(tableProps(wrapper).partitionNote).toBe('from 1 of 54 partitions')
+    expect(tableProps(wrapper).canFetchAll).toBe(true)
     wrapper.unmount()
   })
 
-  it('uses the singular text for a collection with one partition', async () => {
-    resolveParquetGlob.mockResolvedValue({
-      url: PARTITION_HREF, partition: partitionOf({ count: 1 }),
-    })
-    tableLoads()
+  it('says nothing about partitions once the run covered them all', async () => {
+    resolveParquetGlob.mockResolvedValue(resolved({
+      files: [PARTITION_HREF, 'https://data.test/ftw/2017/zone=02/utm02.parquet'],
+      partition: partitionOf({ count: 2 }),
+    }))
+    tableLoads(6311, { complete: true, scanned: 2 })
     const wrapper = viewer([globAsset])
     await flushPromises()
-    expect(wrapper.find('.parquet-partition-note').text())
-      .toBe('Preview of the only partition: UTM zone 1.')
+    expect(tableProps(wrapper).partitionNote).toBeNull()
+    expect(tableProps(wrapper).canFetchAll).toBe(false)
     wrapper.unmount()
   })
 
-  it('shows no note for a concrete href', async () => {
-    resolveParquetGlob.mockResolvedValue({ url: PARTITION_HREF, partition: null })
+  it('shows no partition note for a collection of one file', async () => {
+    resolveParquetGlob.mockResolvedValue(resolved({ partition: null }))
     tableLoads()
     const wrapper = viewer([{ getKey: () => 'data', getAbsoluteUrl: () => PARTITION_HREF }])
     await flushPromises()
-    expect(wrapper.find('.parquet-partition-note').exists()).toBe(false)
+    expect(tableProps(wrapper).partitionNote).toBeNull()
     wrapper.unmount()
   })
 
@@ -162,7 +192,7 @@ describe('ParquetViewer glob resolution', () => {
     // By key, not identity: Vue hands the component a reactive proxy of the asset.
     resolveParquetGlob.mockImplementation(asset => asset.getKey() === 'data'
       ? Promise.reject(error)
-      : Promise.resolve({ url: asset.getAbsoluteUrl(), partition: null }))
+      : Promise.resolve(resolved({ url: asset.getAbsoluteUrl() })))
     tableLoads()
     const wrapper = viewer([globAsset, plainAsset])
     await flushPromises()
@@ -179,7 +209,7 @@ describe('ParquetViewer glob resolution', () => {
     // By key, not identity: Vue hands the component a reactive proxy of the asset.
     resolveParquetGlob.mockImplementation(asset => asset.getKey() === 'data'
       ? Promise.reject(error)
-      : Promise.resolve({ url: asset.getAbsoluteUrl(), partition: null }))
+      : Promise.resolve(resolved({ url: asset.getAbsoluteUrl() })))
     tableLoads()
     const wrapper = viewer([plainAsset, globAsset])
     await flushPromises()
@@ -195,38 +225,37 @@ describe('ParquetViewer glob resolution', () => {
     const slow = deferred()
     resolveParquetGlob.mockImplementation(asset => asset.getKey() === 'data'
       ? slow.promise
-      : Promise.resolve({ url: asset.getAbsoluteUrl(), partition: null }))
+      : Promise.resolve(resolved({ url: asset.getAbsoluteUrl() })))
     tableLoads()
     const wrapper = viewer([globAsset, plainAsset])
     await wrapper.setData({ selectedAssetKey: 'mirror' })
     await flushPromises()
     // The stale resolve lands after the switch and must change nothing.
-    slow.resolve({ url: 'https://data.test/stale.parquet', partition: partitionOf() })
+    slow.resolve(resolved({ url: 'https://data.test/stale.parquet', partition: partitionOf() }))
     await flushPromises()
-    expect(wrapper.find('.parquet-partition-note').exists()).toBe(false)
+    expect(tableProps(wrapper).partitionNote).toBeNull()
     expect(loadParquetMetadata).not.toHaveBeenCalledWith('https://data.test/stale.parquet')
     expect(loadParquetMetadata).toHaveBeenCalledWith(PARTITION_HREF, expect.objectContaining({ signal: expect.anything() }))
     wrapper.unmount()
   })
 
   it('counts the rows of the collection, not of the partition it read', async () => {
-    resolveParquetGlob.mockResolvedValue({
-      url: PARTITION_HREF, partition: partitionOf({ totalRows: 133102683 }),
-    })
+    resolveParquetGlob.mockResolvedValue(resolved({
+      partition: partitionOf({ totalRows: 133102683 }),
+    }))
     tableLoads(7335)
     const wrapper = viewer([globAsset])
     await flushPromises()
     expect(tableTotal(wrapper)).toBe(133102683)
-    expect(wrapper.findComponent({ name: 'ParquetTable' }).props('loadedRows')).toBe(7335)
+    expect(tableProps(wrapper).loadedRows).toBe(5000)
     expect(readMirrorRowTotal).not.toHaveBeenCalled()
     wrapper.unmount()
   })
 
   it('totals the partitions from the item mirror when no count is declared', async () => {
-    resolveParquetGlob.mockResolvedValue({
-      url: PARTITION_HREF,
+    resolveParquetGlob.mockResolvedValue(resolved({
       partition: partitionOf({ mirrorUrl: 'https://data.test/ftw/2017/items.parquet' }),
-    })
+    }))
     tableLoads(7335)
     readMirrorRowTotal.mockResolvedValue(133102683)
     const wrapper = viewer([globAsset])
@@ -236,54 +265,54 @@ describe('ParquetViewer glob resolution', () => {
     wrapper.unmount()
   })
 
-  it('falls back to the rows of the partition when no total is available', async () => {
-    resolveParquetGlob.mockResolvedValue({ url: PARTITION_HREF, partition: partitionOf() })
+  it('falls back to the rows of the working set when no total is available', async () => {
+    resolveParquetGlob.mockResolvedValue(resolved({ partition: partitionOf() }))
     tableLoads(7335)
     const wrapper = viewer([globAsset])
     await flushPromises()
-    expect(tableTotal(wrapper)).toBe(7335)
-    expect(wrapper.find('.parquet-partition-note').text())
-      .toBe('Preview of the first of 54 partitions: UTM zone 1.')
+    expect(tableTotal(wrapper)).toBe(5000)
+    expect(tableProps(wrapper).partitionNote).toBe('from 1 of 54 partitions')
     wrapper.unmount()
   })
 
   it('keeps the preview when the mirror read fails', async () => {
     vi.spyOn(console, 'warn').mockImplementation(() => {})
-    resolveParquetGlob.mockResolvedValue({
-      url: PARTITION_HREF,
+    resolveParquetGlob.mockResolvedValue(resolved({
       partition: partitionOf({ mirrorUrl: 'https://data.test/ftw/2017/items.parquet' }),
-    })
+    }))
     tableLoads(7335)
     readMirrorRowTotal.mockRejectedValue(new Error('fetch head failed 404'))
     const wrapper = viewer([globAsset])
     await flushPromises()
     expect(wrapper.find('.parquet-error').exists()).toBe(false)
-    expect(tableTotal(wrapper)).toBe(7335)
+    expect(tableTotal(wrapper)).toBe(5000)
     wrapper.unmount()
   })
 
+  // One file, one footer: the count of an unconditioned query over it is the
+  // number the footer states, and nothing has to scan for it.
   it('counts the rows of a concrete asset from the file itself', async () => {
-    resolveParquetGlob.mockResolvedValue({ url: PARTITION_HREF, partition: null })
+    resolveParquetGlob.mockResolvedValue(resolved({ partition: null }))
     tableLoads(7335)
     const wrapper = viewer([{ getKey: () => 'cells', getAbsoluteUrl: () => PARTITION_HREF }])
     await flushPromises()
     expect(tableTotal(wrapper)).toBe(7335)
+    expect(countWorkingSet).not.toHaveBeenCalled()
     wrapper.unmount()
   })
 
   it('drops a mirror total that arrives after the reader selects another asset', async () => {
     const late = deferred()
-    resolveParquetGlob.mockResolvedValue({
-      url: PARTITION_HREF,
+    resolveParquetGlob.mockResolvedValue(resolved({
       partition: partitionOf({ mirrorUrl: 'https://data.test/ftw/2017/items.parquet' }),
-    })
+    }))
     tableLoads(7335)
     readMirrorRowTotal.mockReturnValue(late.promise)
     const concrete = { getKey: () => 'cells', getAbsoluteUrl: () => 'https://data.test/cells.parquet' }
     const wrapper = viewer([globAsset, concrete])
     await flushPromises()
 
-    resolveParquetGlob.mockResolvedValue({ url: 'https://data.test/cells.parquet', partition: null })
+    resolveParquetGlob.mockResolvedValue(resolved({ url: 'https://data.test/cells.parquet' }))
     await wrapper.setData({ selectedAssetKey: 'cells' })
     await flushPromises()
     late.resolve(133102683)
@@ -294,20 +323,18 @@ describe('ParquetViewer glob resolution', () => {
     wrapper.unmount()
   })
 
-  it('clears the note when the selected asset changes', async () => {
-    resolveParquetGlob.mockResolvedValue({
-      url: PARTITION_HREF, partition: partitionOf(),
-    })
+  it('clears the partition note when the selected asset changes', async () => {
+    resolveParquetGlob.mockResolvedValue(resolved({ partition: partitionOf() }))
     tableLoads()
     const concrete = { getKey: () => 'cells', getAbsoluteUrl: () => 'https://data.test/cells.parquet' }
     const wrapper = viewer([globAsset, concrete])
     await flushPromises()
-    expect(wrapper.find('.parquet-partition-note').exists()).toBe(true)
+    expect(tableProps(wrapper).partitionNote).toBe('from 1 of 54 partitions')
 
-    resolveParquetGlob.mockResolvedValue({ url: 'https://data.test/cells.parquet', partition: null })
+    resolveParquetGlob.mockResolvedValue(resolved({ url: 'https://data.test/cells.parquet' }))
     await wrapper.setData({ selectedAssetKey: 'cells' })
     await flushPromises()
-    expect(wrapper.find('.parquet-partition-note').exists()).toBe(false)
+    expect(tableProps(wrapper).partitionNote).toBeNull()
     wrapper.unmount()
   })
 })
@@ -343,54 +370,47 @@ const dataAsset = context => ({
 
 describe('ParquetViewer partitioned collection without a concrete asset', () => {
   it('offers a partitioned entry and previews it by default', async () => {
-    resolveParquetGlob.mockResolvedValue({
-      url: PARTITION_HREF, partition: partitionOf({ title: 'part-0.parquet' }),
-    })
+    resolveParquetGlob.mockResolvedValue(resolved({ partition: partitionOf({ title: 'part-0.parquet' }) }))
     tableLoads()
     const wrapper = viewer([mirrorAsset(partitionedCollection())])
     await flushPromises()
     expect(wrapper.vm.parquetAssets).toHaveLength(2)
     expect(wrapper.findAll('option').map(option => option.text()))
       .toContain('Partitioned data (54 files)')
-    expect(wrapper.vm.selectedAssetTitle).toBe('Partitioned data (54 files)')
+    expect(wrapper.vm.selectedAsset.title).toBe('Partitioned data (54 files)')
     expect(isPartitionPlaceholder(resolveParquetGlob.mock.calls[0][0])).toBe(true)
     expect(loadParquetMetadata).toHaveBeenCalledWith(PARTITION_HREF, expect.objectContaining({ signal: expect.anything() }))
-    expect(wrapper.find('.parquet-partition-note').text())
-      .toBe('Preview of the first of 54 partitions: part-0.parquet.')
+    expect(tableProps(wrapper).partitionNote).toBe('from 1 of 54 partitions')
     wrapper.unmount()
   })
 
   it('names the entry without a count when the collection declares none', async () => {
-    resolveParquetGlob.mockResolvedValue({ url: PARTITION_HREF, partition: partitionOf() })
+    resolveParquetGlob.mockResolvedValue(resolved({ partition: partitionOf() }))
     tableLoads()
     const wrapper = viewer([mirrorAsset(partitionedCollection({ fileCount: null }))])
     await flushPromises()
-    expect(wrapper.vm.selectedAssetTitle).toBe('Partitioned data')
+    expect(wrapper.vm.selectedAsset.title).toBe('Partitioned data')
     wrapper.unmount()
   })
 
   it('offers no partitioned entry when the collection has a concrete data asset', async () => {
-    resolveParquetGlob.mockResolvedValue({
-      url: 'https://data.test/ftw/at/all.parquet', partition: null,
-    })
+    resolveParquetGlob.mockResolvedValue(resolved({ url: 'https://data.test/ftw/at/all.parquet' }))
     tableLoads()
     const wrapper = viewer([dataAsset(partitionedCollection())])
     await flushPromises()
     expect(wrapper.vm.parquetAssets).toHaveLength(1)
-    expect(wrapper.vm.selectedAssetTitle).toBe('All data')
+    expect(wrapper.vm.selectedAsset.title).toBe('All data')
     expect(isPartitionPlaceholder(resolveParquetGlob.mock.calls[0][0])).toBe(false)
     wrapper.unmount()
   })
 
   it('offers no partitioned entry when the collection declares no glob', async () => {
-    resolveParquetGlob.mockResolvedValue({
-      url: 'https://data.test/ftw/at/items.parquet', partition: null,
-    })
+    resolveParquetGlob.mockResolvedValue(resolved({ url: 'https://data.test/ftw/at/items.parquet' }))
     tableLoads()
     const wrapper = viewer([mirrorAsset(partitionedCollection({ glob: null }))])
     await flushPromises()
     expect(wrapper.vm.parquetAssets).toHaveLength(1)
-    expect(wrapper.vm.selectedAssetTitle).toBe('Item mirror')
+    expect(wrapper.vm.selectedAsset.title).toBe('Item mirror')
     wrapper.unmount()
   })
 
@@ -399,7 +419,7 @@ describe('ParquetViewer partitioned collection without a concrete asset', () => 
     error.code = 'globUnresolved'
     resolveParquetGlob.mockImplementation(asset => isPartitionPlaceholder(asset)
       ? Promise.reject(error)
-      : Promise.resolve({ url: asset.getAbsoluteUrl(), partition: null }))
+      : Promise.resolve(resolved({ url: asset.getAbsoluteUrl() })))
     tableLoads()
     const wrapper = viewer([mirrorAsset(partitionedCollection())])
     await flushPromises()
@@ -416,7 +436,7 @@ describe('ParquetViewer partitioned collection without a concrete asset', () => 
     error.code = 'globUnresolved'
     resolveParquetGlob.mockImplementation(asset => isPartitionPlaceholder(asset)
       ? Promise.reject(error)
-      : Promise.resolve({ url: asset.getAbsoluteUrl(), partition: null }))
+      : Promise.resolve(resolved({ url: asset.getAbsoluteUrl() })))
     tableLoads()
     const wrapper = viewer([mirrorAsset(partitionedCollection())])
     await flushPromises()
@@ -429,7 +449,7 @@ describe('ParquetViewer partitioned collection without a concrete asset', () => 
     // A v0.2 collection declares both `partition:glob` and a wildcard data
     // asset. The item path of that asset is the proven one for those
     // catalogs, so it stays the default and no listing is offered beside it.
-    resolveParquetGlob.mockResolvedValue({ url: PARTITION_HREF, partition: partitionOf() })
+    resolveParquetGlob.mockResolvedValue(resolved({ partition: partitionOf() }))
     tableLoads()
     const wildcard = {
       ...globAsset,
@@ -476,7 +496,7 @@ describe('ParquetViewer partitioned collection without a concrete asset', () => 
     slowItems.reject(new Error('The user aborted a request.'))
     // The superseded first load settles too, so it leaves no dangling
     // rejection; it was already dropped by the loadId guard before teardown.
-    slow.resolve({ url: PARTITION_HREF, partition: partitionOf() })
+    slow.resolve(resolved({ partition: partitionOf() }))
     await flushPromises()
     expect(console.error).not.toHaveBeenCalled()
     expect(wrapper.vm.error).toBeNull()
@@ -487,13 +507,100 @@ describe('ParquetViewer partitioned collection without a concrete asset', () => 
     error.code = 'globUnresolved'
     resolveParquetGlob.mockImplementation(asset => isPartitionPlaceholder(asset)
       ? Promise.reject(error)
-      : Promise.resolve({ url: asset.getAbsoluteUrl(), partition: null }))
+      : Promise.resolve(resolved({ url: asset.getAbsoluteUrl() })))
     tableLoads()
     const wrapper = viewer([mirrorAsset(partitionedCollection())])
     await flushPromises()
     await wrapper.setData({ selectedAssetKey: 'partition:glob' })
     await flushPromises()
     expect(wrapper.find('.parquet-error').text()).toContain('a pattern over many files')
+    wrapper.unmount()
+  })
+})
+
+// A run that filters has to look in every partition: a drawn area finds its
+// rows wherever in the collection they live. The resolver hands over the first
+// partition at once and the rest through `expandAll`, so the first rows never
+// wait on one request per item.
+describe('ParquetViewer expanding every partition for a filtered run', () => {
+  const twoMore = ['https://data.test/ftw/2017/zone=02/utm02.parquet',
+    'https://data.test/ftw/2017/zone=03/utm03.parquet']
+
+  const condition = {
+    id: 1, kind: 'attribute', enabled: true, column: 'id', valueKind: 'number', op: 'gt', value: '1',
+  }
+
+  it('warms the expansion in the background as soon as the file opens', async () => {
+    const expandAll = vi.fn(async () => [PARTITION_HREF, ...twoMore])
+    resolveParquetGlob.mockResolvedValue(resolved({ expandAll, partition: partitionOf({ count: 3 }) }))
+    tableLoads()
+    const wrapper = viewer([globAsset])
+    await flushPromises()
+
+    expect(expandAll).toHaveBeenCalledTimes(1)
+    expect(wrapper.vm.allFiles).toEqual([PARTITION_HREF, ...twoMore])
+    // The default run does not wait for it: it stops at the first partition
+    // that fills the target.
+    expect(readWorkingSet.mock.calls[0][0].files).toHaveLength(1)
+    wrapper.unmount()
+  })
+
+  it('reads every partition once the reader runs a filter', async () => {
+    const expandAll = vi.fn(async () => [PARTITION_HREF, ...twoMore])
+    resolveParquetGlob.mockResolvedValue(resolved({ expandAll, partition: partitionOf({ count: 3 }) }))
+    tableLoads()
+    const wrapper = viewer([globAsset])
+    await flushPromises()
+
+    wrapper.vm.conditions = [condition]
+    await wrapper.vm.runRequested()
+    await flushPromises()
+
+    const files = readWorkingSet.mock.calls.at(-1)[0].files
+    expect(files).toHaveLength(3)
+    // The partition the preview already opened goes in as the open file, so
+    // the scan does not read its footer twice.
+    expect(files[0]).toMatchObject({ url: PARTITION_HREF, metadata: { num_rows: 6311 } })
+    expect(files.slice(1)).toEqual(twoMore)
+    wrapper.unmount()
+  })
+
+  it('lists the partitions when the filtered run is the first to need them', async () => {
+    const listing = deferred()
+    const expandAll = vi.fn(() => listing.promise)
+    resolveParquetGlob.mockResolvedValue(resolved({ expandAll, partition: partitionOf({ count: 3 }) }))
+    tableLoads()
+    const wrapper = viewer([globAsset])
+    await flushPromises()
+
+    wrapper.vm.conditions = [condition]
+    const run = wrapper.vm.runRequested()
+    await flushPromises()
+    expect(wrapper.find('.chip-progress').text()).toContain('Listing the partitions...')
+
+    listing.resolve([PARTITION_HREF, ...twoMore])
+    await run
+    await flushPromises()
+    expect(readWorkingSet.mock.calls.at(-1)[0].files).toHaveLength(3)
+    wrapper.unmount()
+  })
+
+  // A listing that fails is not a dead end: the partitions the resolver already
+  // named are still readable, and rows from them beat no rows at all.
+  it('runs over the known partitions when the listing fails', async () => {
+    vi.spyOn(console, 'warn').mockImplementation(() => {})
+    const expandAll = vi.fn(async () => { throw new Error('listing refused') })
+    resolveParquetGlob.mockResolvedValue(resolved({ expandAll, partition: partitionOf({ count: 3 }) }))
+    tableLoads()
+    const wrapper = viewer([globAsset])
+    await flushPromises()
+
+    wrapper.vm.conditions = [condition]
+    await wrapper.vm.runRequested()
+    await flushPromises()
+
+    expect(readWorkingSet.mock.calls.at(-1)[0].files).toHaveLength(1)
+    expect(wrapper.find('.parquet-error').exists()).toBe(false)
     wrapper.unmount()
   })
 })

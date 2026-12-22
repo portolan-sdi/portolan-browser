@@ -1,9 +1,10 @@
 // Which rows of a long list are worth putting in the DOM.
 //
-// The table preview holds every row the query loaded — up to MAX_ROWS of them —
-// and rendering them all at once is fatal on a wide table: 10k rows × ~140
-// columns is over a million table cells, which freezes the tab and grows the
-// heap into the gigabytes long after the data itself decoded fine. So the
+// The table preview holds the whole working set, which is every row the last
+// run produced. One row group of a large collection is tens of thousands of
+// rows, and rendering them all at once is fatal on a wide table: 30k rows by
+// 140 columns is over four million table cells, which freezes the tab and grows
+// the heap into the gigabytes long after the data itself decoded fine. So the
 // scroll pane renders a window around the scroll position, with a spacer above
 // and below standing in for the rows that are not rendered.
 //

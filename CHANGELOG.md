@@ -30,19 +30,20 @@ Portolan Browser 0.1.0 forked from upstream 5.1.0-dev.
   languages, the interface locale, and the fallback locale. The same list is sent as `Accept-Language`.
   A chosen language that exists only for the data keeps the interface in the fallback locale, survives a
   catalog switch, and is restored from storage on the next visit.
-- The map draws the rows a data preview holds, and grows with them as the reader scrolls. Showing them is
-  the reader's choice: the map keeps the collection's tiles until they set "Show on map", and the first
-  filter they apply themselves sets it for them, once. A collection that publishes no tiles draws the rows
-  of the preview's own first query, so the view of a large GeoParquet file is on the map with no click at all.
+- A data preview holds one working set: the rows of the last query run. The table scrolls and orders exactly
+  those rows, the footer counts exactly those rows, and the map draws exactly those rows. Nothing reads the
+  file on its own.
+- The map draws the working set of a data preview. Showing it is the reader's choice: the map keeps the
+  collection's tiles until they set "Show on map", and their first query run sets it for them, once. The map
+  then fits the set on every run, so the view matches the rows the table shows.
 - "Zoom to results" beside the box moves the map to show every row the query found.
-- The "Map view" chip follows the map. Moving the map puts the new view in the chip and reads the file again,
-  once the movement settles. The new `extentSyncMode` option turns that into a "Search this area" button over
-  the map. Moves the browser makes itself, such as a zoom to a result, never re-run the query. See
-  [options](docs/options.md).
-- A reader can draw the area a query filters by: "Draw an area" puts the map into a drawing mode where a drag
-  draws a rectangle and Escape leaves it. The rectangle becomes a chip of its own, and clicking that chip
-  draws it again. A drawn area stands in for the map view while it is there, and removing it brings the map
-  view back.
+- "Add geometry" filters a query by an area. "Current extent" takes the map view at the moment of the click,
+  and "Draw an area" puts the map into a drawing mode where a drag draws a rectangle and Escape leaves it.
+  Either way the area becomes a chip, and the map outlines it for as long as the chip is on, so the reader
+  sees the area they query. One area filters at a time.
+- A query over a partitioned collection reads every partition. A default run stops at the first partitions
+  that fill its row target, and says how many it read. An area or a filter scans them all, and the engine
+  skips a partition whose own box misses the area.
 - Pointing at a row of a data preview marks its shape on the map, and pointing at a shape marks its row.
   A GeoParquet query reads the mark from the row's position in the file, so a filtered result still links
   each row to the shape it describes.
@@ -52,9 +53,9 @@ Portolan Browser 0.1.0 forked from upstream 5.1.0-dev.
 - Parquet reads go through a bounded transport. The browser holds range requests to 16 at a time,
   joins adjacent ranges into one request, and rejects a host that answers a ranged request with the
   whole file. It refuses a metadata footer over 16 MB before it downloads it. A query charges the
-  columns it tests against a byte budget, and a notice names the sizes when the budget stops it.
-  The new `maxTableRows` and `maxMapFeatures` options set the table and map row caps. See
-  [options](docs/options.md).
+  columns it tests against a byte budget, and a run that would pass the budget says so before it starts.
+  The new `queryTargetRows`, `maxQueryRows` and `maxMapFeatures` options set the size of a working set
+  and the map row cap. See [options](docs/options.md).
 - The data preview reads GeoParquet rows in batches through a cursor, and a count of the matching
   rows says how exact it is. The cursor carries the table's infinite scroll, and the viewport reads
   of a later release.
@@ -93,22 +94,27 @@ Portolan Browser 0.1.0 forked from upstream 5.1.0-dev.
 
 ### Changed
 
-- The data preview asks for nothing before it answers. It opens on its first rows, filtered to the map
-  view where the page has a map and the table has a geometry column, and a row count beside the table
-  says how many rows the filter matches in all. Conditions are chips rather than a form behind a
-  **Query** button: each chip reads "field op value", a click reopens it, a checkbox switches it off
-  without removing it, and the chip for the map view cannot be removed. A change applies itself, so there
-  is no Run button to press. "Clear all" is still there, beside the chips. A click on a column header now
-  orders the query rather than the page. A GeoParquet preview orders the rows it holds, and an Iceberg
-  preview orders them in the statement it sends. An **SQL** section under the table shows the statement
-  the preview ran and copies it.
-- The data preview scrolls instead of paging. The table loads the next rows as the reader reaches the end of the ones it holds, up to the `maxTableRows`
-  cap, and says so while a batch is in flight. Only a window of the loaded rows is ever in the DOM, so a
-  wide table costs no more to render than a narrow one. The rows under an order are sorted again as each
-  batch lands, over the whole loaded set, and the footer keeps saying that the order covers the loaded
-  rows. A **Columns** button in the footer chooses the columns the table shows, with a search box and
-  Show all, Hide all and Reset; the browser keeps the choice per table. A hidden column is still a column
-  the chips can filter on.
+- The data preview asks for nothing before it answers. It opens on the first rows of the file, with no
+  conditions, and a row count beside the table says how many rows the table holds. Conditions are chips
+  rather than a form: each chip reads "field op value", a click reopens it, and a checkbox switches it off
+  without removing it. Two buttons add one: "Add filter" for a column, "Add geometry" for an area.
+  "Clear all" is still there, beside the chips.
+- A query runs when the reader presses **Run query**. An edit to a chip marks the query as edited and
+  leaves the rows on screen, so a draft never takes away an answer. Enter in a value box is Done and Run.
+  The only run the preview makes itself is the first one.
+- A run that would read a lot says so first. It names the bytes and the seconds, and offers "Run anyway"
+  beside it. A run that stops at its byte allowance says so where the footer counts the rows.
+- The footer says what the working set is: "Showing all 4,812 rows" when the run read the whole result,
+  or "Showing the first 5,000 of 50,000+ rows" when it stopped short. **Fetch all** beside it reads the
+  rest, up to the `maxQueryRows` ceiling.
+- A click on a column header orders the working set. A GeoParquet preview orders the rows it holds, which
+  costs no read. An Iceberg preview orders them in the statement it sends, because its set can be part of
+  the result and the order of a part is not the order of the table. An **SQL** section under the table
+  shows the statement the preview ran and copies it.
+- The data preview scrolls instead of paging. Only a window of the loaded rows is ever in the DOM, so a
+  wide table costs no more to render than a narrow one. A **Columns** button in the footer chooses the
+  columns the table shows, with a search box and Show all, Hide all and Reset; the browser keeps the
+  choice per table. A hidden column is still a column the chips can filter on.
 - The browser has a new layout and theme. The type is Inter and IBM Plex Mono, and the accent is the Portolan
   blue `#4163cc`. See [styling](docs/styling.md) for the design tokens.
   - One 52 px frosted bar holds the breadcrumb, a Jump field ("/" focuses it), the favorite star, Share and a
@@ -140,7 +146,10 @@ Portolan Browser 0.1.0 forked from upstream 5.1.0-dev.
 - The pager under a data preview. First, Previous, Next and Last are gone, and the table scrolls instead.
 - The text filter above a data preview. It filtered the rows the table held while the chips filter the
   file, and two filters that disagreed were one too many.
-- The **Query** button of a data preview. A change to a chip runs the query itself.
+- The text that called the rows of a partitioned collection "a preview of the first partition". A query
+  reads every partition now, and the footer says how many it read.
+- Filtering by a geometry column from the field list. Four numbers typed into a box are not an area, so
+  "Add geometry" takes the area from the map instead.
 
 ### Fixed
 

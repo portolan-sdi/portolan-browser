@@ -13,10 +13,10 @@ vi.mock('pmtiles', () => {
 })
 
 import StacMapLayer from '../../src/components/maps/StacMapLayer.js'
+import { VECTOR_NOTICE_NO_GEOMETRY_IN_ROWS } from '../../src/utils/parquetShared.js'
 
 // A MapLibre map reduced to what the query path touches. Its geojson sources
-// carry `setData`, because an appended batch is redrawn in place rather than
-// through a new source.
+// carry `setData`, because MapLibre gives no other way to read one back.
 function createFakeMap() {
   const sources = new Map()
   const layers = new Map()
@@ -74,7 +74,7 @@ const pmtilesAsset = () => ({
   title: 'Tiles',
 })
 
-// A result of `n` points, one degree apart, so a test can tell one batch of
+// A working set of `n` points, one degree apart, so a test can tell one run's
 // rows from the next by what the map was given.
 const collectionOf = (n, offset = 0) => ({
   type: 'FeatureCollection',
@@ -93,6 +93,17 @@ const nameCondition = () => ({
   id: 2, kind: 'attribute', enabled: true, column: 'name', valueKind: 'text', op: 'eq', value: 'park',
 })
 
+// What a GeoParquet preview emits as `rows-change`: the rows one explicit run
+// produced, with the generation that names that run.
+let generation = 0
+const workingSet = (collection, conditions = []) => ({
+  url: 'https://example.com/data.parquet',
+  generation: ++generation,
+  featureCollection: collection,
+  conditions,
+  loadedRows: collection.features.length,
+})
+
 function injectParquet(layer, impl) {
   const calls = []
   layer._loadParquetDeps = async () => ({
@@ -104,12 +115,6 @@ function injectParquet(layer, impl) {
   return calls
 }
 
-const deferred = () => {
-  let resolve
-  const promise = new Promise(done => { resolve = done })
-  return { promise, resolve }
-}
-
 describe('the rows of a data preview on the map', () => {
   let map
   let layer
@@ -117,253 +122,175 @@ describe('the rows of a data preview on the map', () => {
   beforeEach(() => {
     map = createFakeMap()
     layer = new StacMapLayer(map, {})
+    generation = 0
   })
 
   describe('showing them is the reader\'s choice', () => {
     it('draws nothing while the box is clear and the collection has tiles', async () => {
-      const calls = injectParquet(layer, () => ({ exceeded: false, featureCollection: collectionOf(1), totalRows: 1 }))
+      injectParquet(layer, () => ({ exceeded: false, featureCollection: collectionOf(1), totalRows: 1 }))
       layer.setShowQueries(false)
       await layer.setAssets([pmtilesAsset(), parquetAsset()])
 
-      await layer.setQueryRows('parquet', {
-        url: 'https://example.com/data.parquet', conditions: [extentCondition()], loadedRows: 100,
-      })
+      await layer.setQueryRows('parquet', workingSet(collectionOf(3), [extentCondition()]))
 
-      expect(calls).toHaveLength(0)
-      expect(layer._parquetConditions).toEqual([])
+      expect(map.getSource('stac-parquet-0')).toBeUndefined()
+      expect(layer.isShowingQuery()).toBe(false)
     })
 
     it('draws them when the reader sets the box', async () => {
-      injectParquet(layer, () => ({ exceeded: false, featureCollection: collectionOf(3), totalRows: 3 }))
+      injectParquet(layer, () => ({ exceeded: false, featureCollection: collectionOf(1), totalRows: 1 }))
       layer.setShowQueries(true)
       await layer.setAssets([pmtilesAsset(), parquetAsset()])
 
-      await layer.setQueryRows('parquet', {
-        url: 'https://example.com/data.parquet', conditions: [extentCondition()], loadedRows: 100,
-      })
+      await layer.setQueryRows('parquet', workingSet(collectionOf(3), [extentCondition()]))
 
       expect(map.getSource('stac-parquet-0').data).toEqual(collectionOf(3))
     })
 
+    // The box draws the set the preview already holds. Dropped while the box
+    // was clear, the map would keep the tiles until the reader ran again, and
+    // "Show on map" would look broken.
+    it('draws the set that landed while the box was clear', async () => {
+      injectParquet(layer, () => ({ exceeded: false, featureCollection: collectionOf(1), totalRows: 1 }))
+      layer.setShowQueries(false)
+      await layer.setAssets([pmtilesAsset(), parquetAsset()])
+      await layer.setQueryRows('parquet', workingSet(collectionOf(3), [extentCondition()]))
+
+      await layer.setShowQueries(true)
+
+      expect(map.getSource('stac-parquet-0').data).toEqual(collectionOf(3))
+      expect(map.fits).toHaveLength(1)
+    })
+
     // Without tiles there is nothing else for the map to draw, so the first
-    // rows of a freshly opened preview go on it with no click at all. This is
-    // what makes the map view of a large GeoParquet file draw the view.
-    it('draws the default query at once when there are no tiles', async () => {
-      const calls = injectParquet(layer, () => ({ exceeded: false, featureCollection: collectionOf(2), totalRows: 2 }))
+    // rows of a freshly opened preview go on it with no click at all.
+    it('draws the default working set at once when there are no tiles', async () => {
+      injectParquet(layer, () => ({ exceeded: false, featureCollection: collectionOf(1), totalRows: 1 }))
       layer.setShowQueries(false)
       await layer.setAssets([parquetAsset()])
 
-      await layer.setQueryRows('parquet', {
-        url: 'https://example.com/data.parquet', conditions: [extentCondition()], loadedRows: 100,
-      })
+      await layer.setQueryRows('parquet', workingSet(collectionOf(2)))
 
-      expect(calls.at(-1).conditions).toEqual([extentCondition()])
       expect(map.getSource('stac-parquet-0').data).toEqual(collectionOf(2))
     })
   })
 
-  describe('a batch the reader scrolled to', () => {
-    const query = rows => ({
-      url: 'https://example.com/data.parquet', conditions: [extentCondition()], loadedRows: rows,
-    })
-
+  describe('the working set a run produced', () => {
     beforeEach(() => {
       layer.setShowQueries(true)
     })
 
-    it('redraws the source in place rather than rebuilding the layers', async () => {
-      let rows = 100
-      injectParquet(layer, () => ({ exceeded: false, featureCollection: collectionOf(rows / 50), totalRows: rows }))
+    // The preview holds the rows, with the geometry of every one of them. A
+    // read of the file would be the same bytes twice, and it would answer for
+    // one partition where the set may span many.
+    it('reads no file of its own', async () => {
+      const calls = injectParquet(layer, () => ({ exceeded: false, featureCollection: collectionOf(1), totalRows: 1 }))
       await layer.setAssets([parquetAsset()])
-      await layer.setQueryRows('parquet', query(100))
-      const source = map.getSource('stac-parquet-0')
-      const layerIds = [...map.layers.keys()]
-
-      rows = 200
-      await layer.setQueryRows('parquet', query(200))
-
-      expect(source.setData).toHaveBeenCalledWith(collectionOf(4))
-      expect(map.getSource('stac-parquet-0')).toBe(source)
-      expect([...map.layers.keys()]).toEqual(layerIds)
-    })
-
-    // The map zooms to a result once. A reader scrolling the table is reading
-    // it, and the camera must not move out from under them.
-    it('does not move the camera', async () => {
-      let rows = 100
-      injectParquet(layer, () => ({ exceeded: false, featureCollection: collectionOf(rows / 50), totalRows: rows }))
-      await layer.setAssets([parquetAsset()])
-      await layer.setQueryRows('parquet', query(100))
-      const fitsAfterFirst = map.fits.length
-
-      rows = 200
-      await layer.setQueryRows('parquet', query(200))
-
-      expect(map.fits).toHaveLength(fitsAfterFirst)
-    })
-
-    it('drops a redraw that finishes after a newer one', async () => {
-      const slow = deferred()
-      let answer = () => ({ exceeded: false, featureCollection: collectionOf(2), totalRows: 100 })
-      injectParquet(layer, () => answer())
-      await layer.setAssets([parquetAsset()])
-      await layer.setQueryRows('parquet', query(100))
-      const source = map.getSource('stac-parquet-0')
-      source.setData.mockClear()
-
-      answer = () => slow.promise
-      const stale = layer.setQueryRows('parquet', query(200))
-      answer = () => ({ exceeded: false, featureCollection: collectionOf(6), totalRows: 300 })
-      await layer.setQueryRows('parquet', query(300))
-      slow.resolve({ exceeded: false, featureCollection: collectionOf(4), totalRows: 200 })
-      await stale
-
-      expect(source.setData).toHaveBeenCalledTimes(1)
-      expect(source.setData).toHaveBeenCalledWith(collectionOf(6))
-    })
-
-    // The same query with more rows found is not the same decoded result, and
-    // the layer's cache is keyed by the query.
-    it('reads the rows again rather than answering from the cache', async () => {
-      let rows = 100
-      const calls = injectParquet(layer, () => ({ exceeded: false, featureCollection: collectionOf(rows / 50), totalRows: rows }))
-      await layer.setAssets([parquetAsset()])
-      await layer.setQueryRows('parquet', query(100))
       const before = calls.length
 
-      rows = 200
-      await layer.setQueryRows('parquet', query(200))
+      await layer.setQueryRows('parquet', workingSet(collectionOf(3), [extentCondition()]))
 
-      expect(calls.length).toBe(before + 1)
+      expect(calls).toHaveLength(before)
+      expect(map.getSource('stac-parquet-0').data).toEqual(collectionOf(3))
     })
-  })
 
-  describe('a new query', () => {
-    it('goes through the query path, which can swap the tiles out', async () => {
+    // A set with no condition on it is still the answer to a question the
+    // reader asked. Before this, only a filtered set drew, and the default
+    // working set of a freshly opened preview went nowhere.
+    it('draws a set that no condition narrowed', async () => {
       injectParquet(layer, () => ({ exceeded: false, featureCollection: collectionOf(1), totalRows: 1 }))
-      layer.setShowQueries(true)
       await layer.setAssets([parquetAsset()])
-      await layer.setQueryRows('parquet', {
-        url: 'https://example.com/data.parquet', conditions: [extentCondition()], loadedRows: 100,
-      })
 
-      await layer.setQueryRows('parquet', {
-        url: 'https://example.com/data.parquet',
-        conditions: [extentCondition(), nameCondition()],
-        loadedRows: 100,
-      })
+      await layer.setQueryRows('parquet', workingSet(collectionOf(4)))
+
+      expect(layer.isShowingQuery()).toBe(true)
+      expect(map.getSource('stac-parquet-0').data).toEqual(collectionOf(4))
+    })
+
+    it('carries the conditions of the run, so the map can say what it draws', async () => {
+      injectParquet(layer, () => ({ exceeded: false, featureCollection: collectionOf(1), totalRows: 1 }))
+      await layer.setAssets([parquetAsset()])
+
+      await layer.setQueryRows('parquet', workingSet(collectionOf(1), [extentCondition(), nameCondition()]))
 
       expect(layer._parquetConditions).toEqual([extentCondition(), nameCondition()])
     })
 
-    it('zooms to its result, once', async () => {
-      injectParquet(layer, () => ({ exceeded: false, featureCollection: collectionOf(3), totalRows: 3 }))
-      layer.setShowQueries(true)
+    // The generation names one run. Keyed by the conditions, a second Run of
+    // the same query would be taken for a no-op, and the reader would see the
+    // rows of the run before.
+    it('redraws and refits for a second run of the same conditions', async () => {
+      injectParquet(layer, () => ({ exceeded: false, featureCollection: collectionOf(1), totalRows: 1 }))
+      await layer.setAssets([parquetAsset()])
+      await layer.setQueryRows('parquet', workingSet(collectionOf(3), [extentCondition()]))
+      const fitted = map.fits.length
+
+      await layer.setQueryRows('parquet', workingSet(collectionOf(6), [extentCondition()]))
+
+      expect(map.getSource('stac-parquet-0').data).toEqual(collectionOf(6))
+      expect(map.fits).toHaveLength(fitted + 1)
+    })
+
+    it('fits the rows of every new generation', async () => {
+      injectParquet(layer, () => ({ exceeded: false, featureCollection: collectionOf(1), totalRows: 1 }))
       await layer.setAssets([parquetAsset()])
 
-      await layer.setQueryRows('parquet', {
-        url: 'https://example.com/data.parquet', conditions: [extentCondition()], loadedRows: 100,
-      })
-      const fitted = map.fits.length
-      await layer.setQueryRows('parquet', {
-        url: 'https://example.com/data.parquet', conditions: [extentCondition()], loadedRows: 100,
-      })
+      await layer.setQueryRows('parquet', workingSet(collectionOf(3)))
+      await layer.setQueryRows('parquet', workingSet(collectionOf(3, 10)))
 
-      expect(fitted).toBeGreaterThan(0)
+      expect(map.fits.map(fit => fit.bounds)).toEqual([[[0, 0], [2, 2]], [[10, 10], [12, 12]]])
+    })
+
+    it('does nothing for the same generation twice', async () => {
+      injectParquet(layer, () => ({ exceeded: false, featureCollection: collectionOf(1), totalRows: 1 }))
+      await layer.setAssets([parquetAsset()])
+      const set = workingSet(collectionOf(3))
+      await layer.setQueryRows('parquet', set)
+      const fitted = map.fits.length
+
+      await layer.setQueryRows('parquet', set)
+
       expect(map.fits).toHaveLength(fitted)
     })
-  })
 
-  // The map view re-runs the query on every pan. A zoom to each answer would
-  // fight the reader for the camera.
-  describe('the rows for a view the reader panned to', () => {
-    const atView = (bbox, viewOnly) => ({
-      url: 'https://example.com/data.parquet',
-      conditions: [extentCondition(bbox)],
-      loadedRows: 100,
-      viewOnly,
-    })
-
-    beforeEach(() => {
-      injectParquet(layer, () => ({ exceeded: false, featureCollection: collectionOf(3), totalRows: 3 }))
-      layer.setShowQueries(true)
-    })
-
-    it('do not move the camera', async () => {
+    // An empty set still ends the query. Kept, the rows of the run before
+    // would stay on the map as if they answered this run.
+    it('says that the rows carry no geometry rather than keep the old ones', async () => {
+      injectParquet(layer, () => ({ exceeded: false, featureCollection: collectionOf(1), totalRows: 1 }))
+      const notices = []
+      layer.options.onVectorNotice = notice => notices.push(notice)
       await layer.setAssets([parquetAsset()])
-      await layer.setQueryRows('parquet', atView([0, 0, 10, 10], false))
-      map.fits.length = 0
+      await layer.setQueryRows('parquet', workingSet(collectionOf(3)))
 
-      await layer.setQueryRows('parquet', atView([5, 5, 15, 15], true))
+      await layer.setQueryRows('parquet', workingSet(collectionOf(0)))
 
-      expect(map.fits).toEqual([])
-    })
-
-    // And the one after it: the skip is consumed by the result it was set for,
-    // so a filter the reader then applies still zooms.
-    it('leave a later query of their own free to zoom', async () => {
-      await layer.setAssets([parquetAsset()])
-      await layer.setQueryRows('parquet', atView([0, 0, 10, 10], false))
-      await layer.setQueryRows('parquet', atView([5, 5, 15, 15], true))
-      map.fits.length = 0
-
-      await layer.setQueryRows('parquet', {
-        url: 'https://example.com/data.parquet',
-        conditions: [extentCondition([5, 5, 15, 15]), nameCondition()],
-        loadedRows: 100,
+      expect(map.getSource('stac-parquet-0').data).toEqual(collectionOf(0))
+      expect(notices.at(-1)).toMatchObject({
+        format: 'geoparquet', reason: VECTOR_NOTICE_NO_GEOMETRY_IN_ROWS,
       })
-
-      expect(map.fits).toHaveLength(1)
     })
 
-    // The skip is armed for one result, by its key. Armed as a flag, a result
-    // that drew nothing would never consume it, and the next zoom to a result
-    // would be refused for good.
-    it('leave a zoom to a result that draws nothing for the next result', async () => {
-      let empty = true
-      injectParquet(layer, () => ({
-        exceeded: false,
-        featureCollection: empty ? collectionOf(0) : collectionOf(3),
-        totalRows: empty ? 0 : 3,
-      }))
+    // A preview that reports no collection has no working set to show: the
+    // query ends, and the map goes back to what it draws with no query.
+    it('ends the query when the preview reports no collection', async () => {
+      injectParquet(layer, () => ({ exceeded: false, featureCollection: collectionOf(1), totalRows: 1 }))
       await layer.setAssets([parquetAsset()])
-      await layer.setQueryRows('parquet', atView([5, 5, 15, 15], true))
-      map.fits.length = 0
+      await layer.setQueryRows('parquet', workingSet(collectionOf(3)))
 
-      empty = false
-      await layer.setQueryRows('parquet', {
-        url: 'https://example.com/data.parquet',
-        conditions: [extentCondition([5, 5, 15, 15]), nameCondition()],
-        loadedRows: 100,
-      })
+      await layer.setQueryRows('parquet', { url: null, generation: null, featureCollection: null })
 
-      expect(map.fits).toHaveLength(1)
-    })
-
-    // Setting the box is the reader asking to see the rows, wherever the map is.
-    it('are zoomed to when the reader then sets the box', async () => {
-      layer.setShowQueries(false)
-      await layer.setAssets([pmtilesAsset(), parquetAsset()])
-      await layer.setQueryRows('parquet', atView([5, 5, 15, 15], true))
-      map.fits.length = 0
-
-      await layer.setShowQueries(true)
-      await layer.setQueryRows('parquet', atView([5, 5, 15, 15], false))
-
-      expect(map.fits).toHaveLength(1)
+      expect(layer.isShowingQuery()).toBe(false)
+      expect(layer.queryResultBbox()).toBeNull()
+      expect(map.getSource('stac-parquet-0').data).toEqual(collectionOf(1))
     })
   })
 
   describe('"Zoom to results"', () => {
-    const query = {
-      url: 'https://example.com/data.parquet', conditions: [extentCondition()], loadedRows: 100,
-    }
-
     it('fits the rows the map draws', async () => {
-      injectParquet(layer, () => ({ exceeded: false, featureCollection: collectionOf(4), totalRows: 4 }))
+      injectParquet(layer, () => ({ exceeded: false, featureCollection: collectionOf(1), totalRows: 1 }))
       layer.setShowQueries(true)
       await layer.setAssets([parquetAsset()])
-      await layer.setQueryRows('parquet', query)
+      await layer.setQueryRows('parquet', workingSet(collectionOf(4)))
       map.fits.length = 0
 
       expect(layer.zoomToQueryResult()).toBe(true)
@@ -376,25 +303,21 @@ describe('the rows of a data preview on the map', () => {
     })
 
     it('does nothing when the rows carry no geometry', async () => {
-      injectParquet(layer, () => ({ exceeded: false, featureCollection: collectionOf(0), totalRows: 0 }))
+      injectParquet(layer, () => ({ exceeded: false, featureCollection: collectionOf(1), totalRows: 1 }))
       layer.setShowQueries(true)
       await layer.setAssets([parquetAsset()])
-      await layer.setQueryRows('parquet', query)
+      await layer.setQueryRows('parquet', workingSet(collectionOf(0)))
 
       expect(layer.zoomToQueryResult()).toBe(false)
     })
   })
 
   describe('marking the row the pointer is over', () => {
-    const query = {
-      url: 'https://example.com/data.parquet', conditions: [extentCondition()], loadedRows: 100,
-    }
-
     beforeEach(async () => {
-      injectParquet(layer, () => ({ exceeded: false, featureCollection: collectionOf(3), totalRows: 3 }))
+      injectParquet(layer, () => ({ exceeded: false, featureCollection: collectionOf(1), totalRows: 1 }))
       layer.setShowQueries(true)
       await layer.setAssets([parquetAsset()])
-      await layer.setQueryRows('parquet', query)
+      await layer.setQueryRows('parquet', workingSet(collectionOf(3), [extentCondition()]))
       map.states.length = 0
     })
 
@@ -472,8 +395,8 @@ describe('the rows of a data preview on the map', () => {
       return calls
     }
 
-    // The preview scrolls and the map grows with it: one read of the table, for
-    // as many rows as the preview holds, rather than the first page for ever.
+    // An Iceberg working set is one query with a row limit, and the map reads
+    // the table for as many rows as the preview holds.
     it('reads as many rows as the preview holds', async () => {
       const calls = injectIceberg(layer, () => ({
         exceeded: false, featureCollection: collectionOf(2), totalRows: 2,
@@ -488,7 +411,7 @@ describe('the rows of a data preview on the map', () => {
       expect(calls.at(-1)).toMatchObject({ offset: 0, maxRows: 250, where: 'x > 1' })
     })
 
-    it('reads the table again when the scroll adds a page', async () => {
+    it('reads the table again when "Fetch all" adds a page', async () => {
       const calls = injectIceberg(layer, () => ({
         exceeded: false, featureCollection: collectionOf(2), totalRows: 2,
       }))

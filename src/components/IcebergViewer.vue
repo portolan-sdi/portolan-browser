@@ -59,8 +59,7 @@
               :dirty="queryDirty"
               :running="loading"
               :showGeometry="Boolean(geometryColumn)"
-              :canAddGeometry="Boolean(geometryColumn)"
-              :canDrawArea="canDrawArea"
+              :canAddGeometry="canDrawArea"
               :drawing="drawing"
               :progress="progress"
               :error="queryError || validationError"
@@ -423,8 +422,10 @@ export default {
     hoveredRow() {
       return this.rowForFeature(this.hoveredFeature);
     },
-    // The reader can draw an area to filter by: there is a map to draw on and
-    // a geometry column to compare against.
+    // The reader can filter by an area: there is a map to take one from and a
+    // geometry column to compare it against. Both entries of "Add geometry"
+    // read the map, the current extent as much as a drawn rectangle, so this
+    // governs the whole menu.
     canDrawArea() {
       return Boolean(this.mapApi && this.geometryColumn);
     },
@@ -433,8 +434,10 @@ export default {
     // rows are on their way.
     drawnRows() {
       if (!this.showOnMap) {return null;}
-      if (this.loading || !this.tableData) {return -1;}
-      return this.tableData.loadedRows;
+      // The rows of the last run stay on the map while the next one reads, and
+      // a fetch adds to them, so a read in flight is no reason to disown them.
+      if (this.tableData) {return this.tableData.loadedRows;}
+      return this.loading ? -1 : 0;
     },
     // The geometry column the collection names. This is the only statement of
     // one the preview has before its first read, because the snapshot schemas

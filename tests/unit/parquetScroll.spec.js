@@ -1,45 +1,26 @@
-import { afterEach, beforeEach, describe, expect, it, vi } from 'vitest'
+import { describe, expect, it } from 'vitest'
 import { mount } from '@vue/test-utils'
 import { nextTick } from 'vue'
 import { createI18n } from 'vue-i18n'
 import ParquetTable from '../../src/components/ParquetTable.vue'
+import { DEFAULT_ROW_HEIGHT, windowRowCap } from '../../src/utils/rowWindow'
 import en from '../../src/locales/en/texts.json'
 
-// jsdom has no IntersectionObserver, and the sentinel is the whole mechanism,
-// so the tests supply one and fire it by hand.
-class FakeIntersectionObserver {
-  static instances = []
+// The table holds one working set and reads no more of the file: the pane
+// scrolls over the rows the last run produced, and that is all of them. These
+// tests cover the scroll itself. What is on screen is a window of the set, the
+// spacers stand in for the rest, and neither the scroll nor the pane ever asks
+// the parent for another row.
 
-  constructor(callback, options) {
-    this.callback = callback
-    this.options = options
-    this.elements = []
-    FakeIntersectionObserver.instances.push(this)
-  }
-
-  observe(element) {
-    this.elements.push(element)
-  }
-
-  disconnect() {
-    this.disconnected = true
-    this.elements = []
-  }
-
-  fire(isIntersecting = true) {
-    this.callback(this.elements.map(target => ({ target, isIntersecting })))
-  }
-}
-
-// The live observer: the component disconnects the old one whenever the
-// sentinel is re-rendered, so the last one made is the one watching.
-const observer = () => FakeIntersectionObserver.instances.filter(o => !o.disconnected).at(-1)
-
-// jsdom lays nothing out, so a scroll has to be described rather than performed.
-const describeScroll = (pane, { scrollTop, scrollHeight, clientHeight }) => {
-  Object.defineProperty(pane, 'scrollHeight', { value: scrollHeight, configurable: true })
-  Object.defineProperty(pane, 'clientHeight', { value: clientHeight, configurable: true })
-  pane.scrollTop = scrollTop
+// jsdom lays nothing out, so a scroll has to be described rather than
+// performed: the element's own scrollTop is inert without a layout box.
+const scrollTo = async (wrapper, top) => {
+  const pane = wrapper.find('.parquet-scroll-container')
+  Object.defineProperty(pane.element, 'scrollTop', {
+    value: top, writable: true, configurable: true,
+  })
+  await pane.trigger('scroll')
+  return pane
 }
 
 const rows = (count, from = 0) => Array.from({ length: count }, (_, i) => [from + i, `name-${from + i}`])
@@ -50,23 +31,19 @@ const table = (props = {}) => mount(ParquetTable, {
     rows: rows(50),
     totalRows: 500,
     loadedRows: 50,
-    hasMore: true,
     queryKey: 'one',
     ...props,
   },
   global: { plugins: [createI18n({ legacy: true, locale: 'en', messages: { en } })] },
 })
 
-beforeEach(() => {
-  FakeIntersectionObserver.instances = []
-  vi.stubGlobal('IntersectionObserver', FakeIntersectionObserver)
-})
+const spacerHeights = wrapper => wrapper.findAll('tbody tr.parquet-spacer td')
+  .map(td => Number(/height: (\d+)px/.exec(td.attributes('style'))[1]))
 
-afterEach(() => {
-  vi.unstubAllGlobals()
-})
+const firstCells = wrapper =>
+  wrapper.findAll('tbody tr.parquet-data-row td:first-child').map(td => td.text())
 
-describe('ParquetTable infinite scroll', () => {
+describe('ParquetTable scrolling over the working set', () => {
   it('has no pager left to click', () => {
     const wrapper = table()
 
@@ -74,138 +51,89 @@ describe('ParquetTable infinite scroll', () => {
     expect(wrapper.text()).not.toMatch(/First|Previous|Next|Last/)
   })
 
-  it('watches a sentinel at the end of the loaded rows while more can be fetched', () => {
-    const wrapper = table()
+  // Reading more of the file is a query, and a query is a button the reader
+  // presses. A scroll is not one.
+  it('reads no more of the file however far the reader scrolls', async () => {
+    const wrapper = table({ rows: rows(2000), loadedRows: 2000 })
 
-    expect(wrapper.find('.parquet-sentinel').exists()).toBe(true)
-    expect(observer().elements).toEqual([wrapper.find('.parquet-sentinel').element])
-    expect(observer().options.root).toBe(wrapper.find('.parquet-scroll-container').element)
-  })
-
-  it('asks the parent for the next batch when the sentinel comes into view', () => {
-    const wrapper = table()
-    observer().fire()
-
-    expect(wrapper.emitted('fetch-more')).toHaveLength(1)
-  })
-
-  it('ignores the sentinel leaving the view', () => {
-    const wrapper = table()
-    observer().fire(false)
+    await scrollTo(wrapper, 1900 * DEFAULT_ROW_HEIGHT)
+    await scrollTo(wrapper, 2000 * DEFAULT_ROW_HEIGHT)
 
     expect(wrapper.emitted('fetch-more')).toBeUndefined()
-  })
-
-  // The engine's cursor reads one batch at a time and throws on a second call
-  // while one is in flight, so asking twice is not merely wasteful.
-  it('asks once, however often the sentinel fires', () => {
-    const wrapper = table()
-    observer().fire()
-    observer().fire()
-    observer().fire()
-
-    expect(wrapper.emitted('fetch-more')).toHaveLength(1)
-  })
-
-  it('asks for nothing while a batch is in flight', async () => {
-    const wrapper = table()
-    observer().fire()
-    await wrapper.setProps({ fetching: true })
-    observer().fire()
-
-    expect(wrapper.emitted('fetch-more')).toHaveLength(1)
-  })
-
-  it('asks again once the batch has landed', async () => {
-    const wrapper = table()
-    observer().fire()
-    await wrapper.setProps({ fetching: true })
-    await wrapper.setProps({ fetching: false, rows: rows(100), loadedRows: 100 })
-    observer().fire()
-
-    expect(wrapper.emitted('fetch-more')).toHaveLength(2)
-  })
-
-  // A parent that drops the request — because the query it belonged to is gone
-  // — never sets `fetching`, and the table must not be left waiting for it.
-  it('asks again once new rows arrive, even if the parent never said it was fetching', async () => {
-    const wrapper = table()
-    observer().fire()
-    await wrapper.setProps({ rows: rows(100), loadedRows: 100 })
-    observer().fire()
-
-    expect(wrapper.emitted('fetch-more')).toHaveLength(2)
-  })
-
-  it('stops watching once there is nothing more to fetch', async () => {
-    const wrapper = table()
-    const watching = observer()
-    await wrapper.setProps({ hasMore: false })
-    await nextTick()
-
+    expect(wrapper.emitted('fetch-all')).toBeUndefined()
     expect(wrapper.find('.parquet-sentinel').exists()).toBe(false)
-    expect(watching.disconnected).toBe(true)
+    expect(wrapper.find('.parquet-fetching').exists()).toBe(false)
   })
 
-  it('asks for nothing once there is nothing more to fetch', async () => {
-    const wrapper = table({ hasMore: false })
-    wrapper.vm.requestMore()
+  // The regression this guards: a 134k-row collection loads a whole row group
+  // into the preview, and rendering every row at once froze the tab. One row
+  // group of the dre-atlas settlements layer is 29,808 rows, and the working
+  // set keeps all of them by design, so the window has to hold the shape.
+  it('renders a bounded window of a 30,000-row set, wherever the scroll sits', async () => {
+    const size = windowRowCap(2)
+    const wrapper = table({ rows: rows(30000), loadedRows: 30000, totalRows: 30000 })
 
-    expect(wrapper.emitted('fetch-more')).toBeUndefined()
-    await nextTick()
+    expect(wrapper.findAll('tbody tr.parquet-data-row')).toHaveLength(size)
+    expect(firstCells(wrapper)[0]).toBe('0')
+
+    await scrollTo(wrapper, 20000 * DEFAULT_ROW_HEIGHT)
+    expect(wrapper.findAll('tbody tr.parquet-data-row')).toHaveLength(size)
+    expect(firstCells(wrapper)[0]).toBe('19990')
+
+    // Every cell in the DOM, header row included, stays inside the budget.
+    expect(wrapper.findAll('td').length + wrapper.findAll('th').length)
+      .toBeLessThanOrEqual(4000 + 2 + size)
   })
 
-  // Not every browser has IntersectionObserver, and a pane showing the whole
-  // list has the sentinel on screen from the start.
-  it('asks for the next batch on a scroll that reaches the end without an observer', async () => {
-    vi.unstubAllGlobals()
-    const wrapper = table()
-    const pane = wrapper.find('.parquet-scroll-container')
-    describeScroll(pane.element, { scrollTop: 1200, scrollHeight: 1500, clientHeight: 240 })
-    await pane.trigger('scroll')
+  // The spacers are what make the scrollbar describe the whole set rather than
+  // the window: they have to account for every row that is not rendered.
+  it('stands every unrendered row of a 30,000-row set up as spacer height', async () => {
+    const size = windowRowCap(2)
+    const total = 30000
+    const wrapper = table({ rows: rows(total), loadedRows: total, totalRows: total })
 
-    expect(wrapper.emitted('fetch-more')).toHaveLength(1)
+    const atTop = spacerHeights(wrapper)
+    expect(atTop.reduce((a, b) => a + b, 0)).toBe((total - size) * DEFAULT_ROW_HEIGHT)
+
+    await scrollTo(wrapper, 20000 * DEFAULT_ROW_HEIGHT)
+    const rendered = wrapper.findAll('tbody tr.parquet-data-row').length
+    const heights = spacerHeights(wrapper)
+    expect(heights).toHaveLength(2)
+    expect(heights[0]).toBe(19990 * DEFAULT_ROW_HEIGHT)
+    // Window plus spacers is the whole set, so the pane is exactly as tall as
+    // the rows it stands for.
+    expect(heights[0] + heights[1] + rendered * DEFAULT_ROW_HEIGHT)
+      .toBe(total * DEFAULT_ROW_HEIGHT)
   })
 
-  it('asks for nothing while the reader is far from the end', async () => {
-    vi.unstubAllGlobals()
-    const wrapper = table()
-    const pane = wrapper.find('.parquet-scroll-container')
-    describeScroll(pane.element, { scrollTop: 0, scrollHeight: 1500, clientHeight: 240 })
-    await pane.trigger('scroll')
-
-    expect(wrapper.emitted('fetch-more')).toBeUndefined()
-  })
-
-  it('says that a batch is on its way, where a screen reader hears it', async () => {
-    const wrapper = table({ fetching: true })
-    const note = wrapper.find('.parquet-fetching')
-
-    expect(note.text()).toContain('Fetching more rows')
-    expect(note.attributes('role')).toBe('status')
-    expect(note.attributes('aria-live')).toBe('polite')
-    await nextTick()
-  })
-
-  it('shows no fetching row when nothing is in flight', () => {
-    expect(table().find('.parquet-fetching').exists()).toBe(false)
-  })
-
-  it('says beside the count why the scroll stopped short', () => {
-    const wrapper = table({ hasMore: false, budgetNote: 'This query reads too much of the file.' })
+  it('says beside the count why the run stopped short', () => {
+    const wrapper = table({ budgetNote: 'This query reads too much of the file.' })
 
     expect(wrapper.find('.parquet-budget-note').text()).toBe('This query reads too much of the file.')
   })
 
-  it('counts the rows it holds against the rows the query matches, as batches land', async () => {
-    const wrapper = table()
-    expect(wrapper.find('.parquet-row-count').text()).toBe('Showing 50 of 500 rows')
+  // A sort reorders the set the table holds. The rows change, the count does
+  // not: the footer describes the same working set either way.
+  it('counts the same rows after the parent reorders the set', async () => {
+    const wrapper = table({ rows: rows(50), loadedRows: 50, totalRows: 50 })
+    expect(wrapper.find('.parquet-row-count').text()).toBe('Showing all 50 rows')
 
-    await wrapper.setProps({ rows: rows(150), loadedRows: 150 })
-    expect(wrapper.find('.parquet-row-count').text()).toBe('Showing 150 of 500 rows')
+    await wrapper.setProps({ rows: rows(50).reverse(), sort: { column: 'id', dir: 'desc' } })
+    expect(wrapper.find('.parquet-row-count').text()).toBe('Showing all 50 rows')
+    expect(firstCells(wrapper)[0]).toBe('49')
   })
 
-  it('keeps the scroll where the reader left it when a batch is appended', async () => {
+  it('counts the rows it holds against the rows the query matches', async () => {
+    const wrapper = table()
+    expect(wrapper.find('.parquet-row-count').text()).toBe('Showing the first 50 of 500 rows')
+
+    await wrapper.setProps({ rows: rows(150), loadedRows: 150 })
+    expect(wrapper.find('.parquet-row-count').text()).toBe('Showing the first 150 of 500 rows')
+  })
+
+  // The same query, a longer set: "Fetch all" replaces the rows without
+  // replacing the query, so the reader keeps their place in the list.
+  it('keeps the scroll where the reader left it when the same query grows', async () => {
     const wrapper = table()
     const pane = wrapper.find('.parquet-scroll-container')
     pane.element.scrollTop = 600
@@ -216,7 +144,7 @@ describe('ParquetTable infinite scroll', () => {
   })
 
   // A new result set is not more of the old one: row one is what someone who
-  // just changed a chip is looking for.
+  // just ran a new query is looking for.
   it('scrolls back to the top and drops the selection when the query changes', async () => {
     const wrapper = table()
     const pane = wrapper.find('.parquet-scroll-container')
@@ -229,6 +157,22 @@ describe('ParquetTable infinite scroll', () => {
 
     expect(pane.element.scrollTop).toBe(0)
     expect(wrapper.vm.selectedIndex).toBeNull()
+  })
+
+  // The window converts a scroll position into rows, so it needs the height of
+  // one row. A later change to it would move every spacer and jump the scroll
+  // under the reader, so the component measures once.
+  it('measures one row once and keeps that height', async () => {
+    const wrapper = table()
+    expect(wrapper.vm.rowHeight).toBe(DEFAULT_ROW_HEIGHT)
+
+    wrapper.vm.rowHeight = 40
+    wrapper.vm.measuredRow = true
+    await wrapper.setProps({ rows: rows(500), loadedRows: 500 })
+    await nextTick()
+
+    expect(wrapper.vm.rowHeight).toBe(40)
+    expect(spacerHeights(wrapper).at(-1)).toBe((500 - windowRowCap(2)) * 40)
   })
 
   it('leaves the pane reachable by keyboard', () => {

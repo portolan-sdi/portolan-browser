@@ -126,6 +126,32 @@ describe('readWorkingSet over one partition', () => {
     expect(result.complete).toBe(false)
     expect(result.overBytes).toBeGreaterThan(150)
   })
+
+  it('answers with the first row group even when it costs more than the budget', async () => {
+    // One row group of this file costs 200 bytes and the budget is 10. A
+    // budget that refuses the first group hands back an empty set, and an
+    // empty set is a dead end: the reader drew an area over data they can see
+    // and got a blank table. So the group goes through and the read stops.
+    const result = await readWorkingSet({
+      files: [source('a.parquet', { name: 100, id: 100 })], maxBytes: 10,
+    })
+
+    expect(result.rows).toHaveLength(4)
+    expect(result.complete).toBe(false)
+    expect(result.overBytes).toBeGreaterThan(10)
+  })
+
+  it('keeps the byte reason when the group it paid for passes the target', async () => {
+    // The target is one row and the group the budget bought holds four. The
+    // set is still short of the result, so the reason must stay the budget:
+    // "stopped at the target" would hide that Fetch all needs more bytes.
+    const result = await readWorkingSet({
+      files: [source('a.parquet', { name: 100, id: 100 })], maxBytes: 10, targetRows: 1,
+    })
+
+    expect(result.rows).toHaveLength(4)
+    expect(result.overBytes).toBeGreaterThan(10)
+  })
 })
 
 describe('readWorkingSet over several partitions', () => {

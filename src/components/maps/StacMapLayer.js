@@ -1079,7 +1079,7 @@ export default class StacMapLayer {
     // every row, so reading the file again would be the same bytes twice and
     // would answer for one partition where the set may span many.
     if (!iceberg && this._parquetResult && this._queryFormat() === 'parquet') {
-      return this._drawParquetResult(epoch);
+      return this._drawParquetResult(epoch, parquetAssets);
     }
     const urlOf = iceberg ? icebergMetadataUrl : fetchableAssetHref;
     const label = iceberg ? 'Iceberg' : 'GeoParquet';
@@ -1297,14 +1297,19 @@ export default class StacMapLayer {
    * them. An empty set still draws, so the map says "no rows here" rather than
    * keep the rows of the run before.
    */
-  _drawParquetResult(epoch) {
+  _drawParquetResult(epoch, parquetAssets = []) {
     const collection = this._parquetResult?.featureCollection;
     if (!collection || epoch !== this._overlayEpoch) {return false;}
     const sourceId = 'stac-parquet-0';
+    const url = this._parquetResult.url ?? '';
+    // The layer picker names the overlay. The rows came from a file, and when
+    // an asset names that file the reader knows it by the asset's title. A
+    // partition of a glob names no asset, so it falls back to the format.
+    const asset = parquetAssets.find(one => fetchableAssetHref(one) === url);
     this._overlayAssetMeta.push({
-      title: this._parquetResult.title || 'GeoParquet 1',
+      title: asset?.title || asset?.getKey?.() || asset?.key || 'GeoParquet 1',
       sourceId,
-      key: this._parquetResult.url ?? '',
+      key: url,
     });
     this._addOverlaySource(sourceId, { type: 'geojson', data: collection });
     this._addDefaultVectorLayers(sourceId, [], { useSourceLayer: false });
@@ -1561,18 +1566,19 @@ export default class StacMapLayer {
    * The working set a data preview now holds, which one explicit query run
    * produced.
    *
-   * Nothing happens while queries do not show. That is the whole of the opt-in:
-   * with tiles, the reader's "Show on map" box decides, and without tiles there
-   * is nothing else the map could draw, so the rows of a freshly opened preview
-   * go on it at once (see _queriesShown).
+   * The "Show on map" box decides whether the set draws, not whether it is
+   * recorded: a GeoParquet set is kept either way, so the box can draw the set
+   * the preview already holds instead of waiting for the next run. Without
+   * tiles there is nothing else the map could draw, so the rows of a freshly
+   * opened preview go on it at once (see _queriesShown).
    *
    * `payload` is what the previews emit as `rows-change`: `{ url, loadedRows }`
    * plus `{ generation, featureCollection, conditions }` for GeoParquet and
    * `{ where, snapshotId }` for Iceberg.
    */
   setQueryRows(format, payload = {}) {
-    if (!this._queriesShown()) {return Promise.resolve();}
     if (format === 'iceberg') {
+      if (!this._queriesShown()) {return Promise.resolve();}
       const rows = Math.min(Math.max(0, Number(payload.loadedRows) || 0) || MAX_ICEBERG_MAP_ROWS, MAX_ICEBERG_MAP_ROWS);
       const grew = rows !== this._icebergMaxRows;
       this._icebergMaxRows = rows;

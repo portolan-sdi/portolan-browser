@@ -9,20 +9,21 @@ import {
 // A stand-in for the two data previews: everything QueryChipsMixin asks of its
 // host and nothing else, so what is tested here is the mixin and not a viewer's
 // own loading, counting or paging.
-const host = (conditions = [], { showOnMap = false, open = true, column = 'geom' } = {}) => mount({
+const host = (conditions = [], { showOnMap = false, column = 'geom', bounds = [0, 0, 10, 10] } = {}) => mount({
   mixins: [QueryChipsMixin],
   props: {
     showOnMap: { type: Boolean, default: false },
   },
-  emits: ['update:showOnMap', 'request-show-on-map'],
+  emits: ['update:showOnMap', 'request-show-on-map', 'area-overlay'],
   data() {
-    return { open, query: { conditions, sort: null, limit: 100 }, runs: 0 };
+    return { query: { conditions, sort: null, limit: 100 }, runs: [], bounds };
   },
   computed: {
     geometryColumnForQuery() {return column;},
+    mapApi() {return { getBounds: () => this.bounds };},
   },
   methods: {
-    runQuery() {this.runs += 1;},
+    runQuery(options) {this.runs.push(options); return 'ran';},
   },
   template: '<div />',
 }, { props: { showOnMap } })
@@ -32,6 +33,7 @@ const attribute = () => ({ ...createAttributeCondition('name', 'string'), value:
 const typeOf = condition => condition.kind
 const extentOf = list => list.find(c => typeOf(c) === CONDITION_EXTENT)
 const areaOf = list => list.find(c => typeOf(c) === CONDITION_AREA)
+const overlays = wrapper => (wrapper.emitted('area-overlay') ?? []).map(call => call[0])
 
 describe('the box of a drawn rectangle', () => {
   it('closes the ring of the box the drawing tool hands back', () => {
@@ -65,67 +67,133 @@ describe('the box of a drawn rectangle', () => {
   })
 })
 
+// The chips are a draft. Editing one reads nothing: the rows on screen answer
+// the query that ran before, and they stay until another run replaces them.
+describe('editing the chips', () => {
+  it('reads nothing by itself', () => {
+    const wrapper = host([])
+    const draft = attribute()
+
+    wrapper.vm.applyConditions([draft])
+
+    expect(wrapper.vm.query.conditions).toEqual([draft])
+    expect(wrapper.vm.runs).toEqual([])
+  })
+
+  it('says nothing is edited before the first run, while the bar is empty', () => {
+    const wrapper = host([])
+
+    expect(wrapper.vm.queryDirty).toBe(false)
+  })
+
+  it('offers the run when a chip is written and no run has landed', () => {
+    // A first read that failed leaves no applied query. The chip the reader
+    // then writes is still a question the rows do not answer, so the button
+    // must offer to run it.
+    const wrapper = host([])
+
+    wrapper.vm.applyConditions([attribute()])
+
+    expect(wrapper.vm.queryDirty).toBe(true)
+  })
+
+  it('says the draft has moved on once the rows answer another query', () => {
+    const wrapper = host([])
+    wrapper.vm.markApplied([])
+
+    wrapper.vm.applyConditions([attribute()])
+
+    expect(wrapper.vm.queryDirty).toBe(true)
+  })
+
+  it('says nothing when a run lands on the draft that asked for it', () => {
+    const wrapper = host([attribute()])
+
+    wrapper.vm.markApplied(wrapper.vm.query.conditions)
+
+    expect(wrapper.vm.queryDirty).toBe(false)
+  })
+
+  // Picking a column from "Add filter" leaves a chip with no value yet. It
+  // filters nothing, so the rows on screen still answer the reader's question.
+  it('says nothing for a chip the reader has started and not finished', () => {
+    const wrapper = host([])
+    wrapper.vm.markApplied([])
+
+    wrapper.vm.applyConditions([createAttributeCondition('name', 'string')])
+
+    expect(wrapper.vm.queryDirty).toBe(false)
+  })
+
+  it('says the draft has moved on when a chip is switched off', () => {
+    const wrapper = host([attribute()])
+    wrapper.vm.markApplied(wrapper.vm.query.conditions)
+
+    wrapper.vm.applyConditions(wrapper.vm.query.conditions.map(c => ({ ...c, enabled: false })))
+
+    expect(wrapper.vm.queryDirty).toBe(true)
+  })
+
+  it('says nothing when a chip that was already off is removed', () => {
+    const off = { ...attribute(), enabled: false }
+    const wrapper = host([off, attribute()])
+    wrapper.vm.markApplied(wrapper.vm.query.conditions)
+
+    wrapper.vm.applyConditions([attribute()])
+
+    expect(wrapper.vm.queryDirty).toBe(false)
+  })
+})
+
 // The preview only asks. The page answers, because the box is one box for the
 // page and the once-per-page latch cannot live in a component there are two of.
 // See QueryMapMixin.onRequestShowOnMap.
 describe('asking the page to show the rows', () => {
-  it('says nothing for the extent-only state a preview opens in', () => {
-    const wrapper = host([extent()])
+  it('says nothing for the default load, which the preview ran and not the reader', () => {
+    const wrapper = host([])
 
-    // What the preview itself did, replayed: the default query is not the
-    // reader asking about their own rows.
-    wrapper.vm.applyConditions([extent([1, 1, 2, 2])])
+    wrapper.vm.runQuery({ initial: true })
 
     expect(wrapper.emitted('request-show-on-map')).toBeUndefined()
   })
 
-  it('asks when the reader adds a filter of their own', () => {
-    const wrapper = host([extent()])
+  it('asks on the first run the reader presses', () => {
+    const wrapper = host([attribute()])
 
-    wrapper.vm.applyConditions([extent(), attribute()])
+    wrapper.vm.runRequested()
 
     expect(wrapper.emitted('request-show-on-map')).toHaveLength(1)
   })
 
-  // Picking a column from "Add filter" leaves a chip with no value yet. It
-  // filters nothing, so the rows behind it are still the preview's own.
-  it('says nothing for a chip the reader has started and not finished', () => {
-    const wrapper = host([extent()])
+  it('asks once and then leaves the box to the reader', () => {
+    const wrapper = host([attribute()])
 
-    wrapper.vm.applyConditions([extent(), createAttributeCondition('name', 'string')])
-
-    expect(wrapper.emitted('request-show-on-map')).toBeUndefined()
-  })
-
-  it('asks when the reader switches the map view back on by hand', () => {
-    const off = { ...extent(), enabled: false }
-    const wrapper = host([off])
-
-    wrapper.vm.applyConditions([{ ...off, enabled: true }])
+    wrapper.vm.runRequested()
+    wrapper.vm.runRequested()
 
     expect(wrapper.emitted('request-show-on-map')).toHaveLength(1)
-  })
-
-  it('says nothing when the reader switches the map view off', () => {
-    const on = extent()
-    const wrapper = host([on])
-
-    wrapper.vm.applyConditions([{ ...on, enabled: false }])
-
-    expect(wrapper.emitted('request-show-on-map')).toBeUndefined()
   })
 
   it('says nothing when the box is already set', () => {
-    const wrapper = host([extent()], { showOnMap: true })
+    const wrapper = host([attribute()], { showOnMap: true })
 
-    wrapper.vm.applyConditions([extent(), attribute()])
+    wrapper.vm.runRequested()
 
     expect(wrapper.emitted('request-show-on-map')).toBeUndefined()
   })
+
+  it('runs the query it was asked for, and answers with what the host answers', () => {
+    const wrapper = host([attribute()])
+
+    expect(wrapper.vm.runRequested({ all: true })).toBe('ran')
+    expect(wrapper.vm.runs).toEqual([{ all: true }])
+  })
 })
 
-describe('a drawn area and the map view', () => {
-  it('switches the map view off while an area is drawn', () => {
+describe('one area at a time', () => {
+  // Two areas would both have to hold, which is an intersection nobody asked
+  // for. The newest thing the reader did wins.
+  it('switches the captured extent off while an area is drawn', () => {
     const wrapper = host([extent()])
 
     expect(wrapper.vm.setDrawnArea(ringFromBbox([1, 2, 3, 4]))).toBe(true)
@@ -133,25 +201,9 @@ describe('a drawn area and the map view', () => {
     const conditions = wrapper.vm.query.conditions
     expect(extentOf(conditions).enabled).toBe(false)
     expect(areaOf(conditions)).toMatchObject({ column: 'geom', enabled: true })
-    expect(wrapper.vm.runs).toBe(1)
   })
 
-  it('switches the map view back on when the area goes', () => {
-    const wrapper = host([extent()])
-    wrapper.vm.setDrawnArea(ringFromBbox([1, 2, 3, 4]))
-    const drawn = areaOf(wrapper.vm.query.conditions)
-
-    wrapper.vm.applyConditions(wrapper.vm.query.conditions.filter(c => c.id !== drawn.id))
-
-    const conditions = wrapper.vm.query.conditions
-    expect(areaOf(conditions)).toBeUndefined()
-    expect(extentOf(conditions).enabled).toBe(true)
-  })
-
-  // The newest thing the reader did wins. Re-ticking the map view while an
-  // area is drawn used to leave both filters on, which asked for the rows in
-  // the view AND in the rectangle: two spatial filters, almost never a result.
-  it('switches the area off when the reader re-ticks the map view', () => {
+  it('switches the drawn area off when the reader re-ticks the extent', () => {
     const wrapper = host([extent()])
     wrapper.vm.setDrawnArea(ringFromBbox([1, 2, 3, 4]))
     const off = extentOf(wrapper.vm.query.conditions)
@@ -164,9 +216,9 @@ describe('a drawn area and the map view', () => {
     expect(areaOf(conditions).enabled).toBe(false)
   })
 
-  // And unticking the area used to leave neither on, so the preview answered
-  // about the whole file while the map showed one corner of it.
-  it('switches the map view back on when the reader unticks the area', () => {
+  // A preview with no area at all is a preview of the collection, which is a
+  // perfectly good thing to ask for. So nothing is switched back on by itself.
+  it('leaves the other chips alone when the reader unticks an area', () => {
     const wrapper = host([extent()])
     wrapper.vm.setDrawnArea(ringFromBbox([1, 2, 3, 4]))
     const drawn = areaOf(wrapper.vm.query.conditions)
@@ -175,8 +227,20 @@ describe('a drawn area and the map view', () => {
       .map(c => (c.id === drawn.id ? { ...c, enabled: false } : c)))
 
     const conditions = wrapper.vm.query.conditions
-    expect(extentOf(conditions).enabled).toBe(true)
     expect(areaOf(conditions).enabled).toBe(false)
+    expect(extentOf(conditions).enabled).toBe(false)
+  })
+
+  it('leaves the other chips alone when the reader removes an area', () => {
+    const wrapper = host([extent()])
+    wrapper.vm.setDrawnArea(ringFromBbox([1, 2, 3, 4]))
+    const drawn = areaOf(wrapper.vm.query.conditions)
+
+    wrapper.vm.applyConditions(wrapper.vm.query.conditions.filter(c => c.id !== drawn.id))
+
+    const conditions = wrapper.vm.query.conditions
+    expect(areaOf(conditions)).toBeUndefined()
+    expect(extentOf(conditions).enabled).toBe(false)
   })
 
   // Reconciling reads the two lists, so the same conditions always reconcile to
@@ -220,77 +284,155 @@ describe('a drawn area and the map view', () => {
   })
 })
 
-describe('the map view follows the map', () => {
-  it('puts the view in the chip and reads the file again', () => {
-    const wrapper = host([extent([0, 0, 10, 10])])
+describe('taking the area the map shows', () => {
+  it('reads the camera once, into a chip', () => {
+    const wrapper = host([], { bounds: [1, 2, 3, 4] })
 
-    expect(wrapper.vm.applyExtent([1, 2, 3, 4])).toBeTruthy()
+    expect(wrapper.vm.captureExtent()).toBe(true)
+
+    expect(extentOf(wrapper.vm.query.conditions))
+      .toMatchObject({ column: 'geom', bbox: [1, 2, 3, 4], enabled: true })
+  })
+
+  // Not a subscription. The rows answer for the box that was captured, and a
+  // chip that followed the camera would make the table lie.
+  it('does not follow the map after the capture', () => {
+    const wrapper = host([], { bounds: [1, 2, 3, 4] })
+    wrapper.vm.captureExtent()
+
+    wrapper.vm.bounds = [50, 50, 60, 60]
 
     expect(extentOf(wrapper.vm.query.conditions).bbox).toEqual([1, 2, 3, 4])
-    expect(wrapper.vm.runs).toBe(1)
   })
 
-  // The reader moved a map. They did not ask about their own rows, so this is
-  // not the one automatic "Show on map".
-  it('does not ask for the box by itself', () => {
-    const wrapper = host([extent([0, 0, 10, 10])])
+  it('reads nothing of the file, so the reader still presses Run', () => {
+    const wrapper = host([])
 
-    wrapper.vm.applyExtent([1, 2, 3, 4])
+    wrapper.vm.captureExtent()
 
-    expect(wrapper.emitted('request-show-on-map')).toBeUndefined()
+    expect(wrapper.vm.runs).toEqual([])
   })
 
-  it('reads nothing when the view has not actually changed', () => {
-    const wrapper = host([extent([0, 0, 10, 10])])
+  // The reader clicked "Current extent" twice. One chip reads "Current extent",
+  // so two of them would say the same thing about different boxes.
+  it('replaces the box it took before rather than adding a second chip', () => {
+    const wrapper = host([], { bounds: [1, 2, 3, 4] })
+    wrapper.vm.captureExtent()
+    wrapper.vm.bounds = [5, 6, 7, 8]
 
-    expect(wrapper.vm.applyExtent([0, 0, 10, 10])).toBe(false)
-    expect(wrapper.vm.runs).toBe(0)
+    wrapper.vm.captureExtent()
+
+    const held = wrapper.vm.query.conditions.filter(c => typeOf(c) === CONDITION_EXTENT)
+    expect(held).toHaveLength(1)
+    expect(held[0].bbox).toEqual([5, 6, 7, 8])
   })
 
-  it('reads nothing when the chip is switched off', () => {
-    const wrapper = host([{ ...extent(), enabled: false }])
+  it('switches a drawn area off, because it is the newer area', () => {
+    const wrapper = host([], { bounds: [1, 2, 3, 4] })
+    wrapper.vm.setDrawnArea(ringFromBbox([20, 20, 30, 30]))
 
-    expect(wrapper.vm.applyExtent([1, 2, 3, 4])).toBe(false)
-    expect(wrapper.vm.runs).toBe(0)
+    wrapper.vm.captureExtent()
+
+    const conditions = wrapper.vm.query.conditions
+    expect(extentOf(conditions).enabled).toBe(true)
+    expect(areaOf(conditions).enabled).toBe(false)
   })
 
-  it('reads nothing when there is no map-view chip at all', () => {
-    const wrapper = host([attribute()])
+  it('takes nothing without a geometry column to filter', () => {
+    const wrapper = host([], { column: null })
 
-    expect(wrapper.vm.applyExtent([1, 2, 3, 4])).toBe(false)
-    expect(wrapper.vm.runs).toBe(0)
+    expect(wrapper.vm.captureExtent()).toBe(false)
+    expect(wrapper.vm.query.conditions).toEqual([])
   })
 
-  it('refuses a view that is not a box', () => {
-    const wrapper = host([extent()])
+  it('takes nothing when the map reports no box', () => {
+    const wrapper = host([], { bounds: null })
 
-    expect(wrapper.vm.applyExtent(null)).toBe(false)
-    expect(wrapper.vm.applyExtent([1, 2])).toBe(false)
+    expect(wrapper.vm.captureExtent()).toBe(false)
+    expect(wrapper.vm.query.conditions).toEqual([])
+  })
+
+  // A view that crosses the antimeridian comes back with its west edge east of
+  // its east edge. The chip holds such a view as it is.
+  it('keeps a view that crosses the antimeridian as the two sides it is', () => {
+    const wrapper = host([], { bounds: [170, -10, -170, 10] })
+
+    wrapper.vm.captureExtent()
+
+    expect(extentOf(wrapper.vm.query.conditions).bbox).toEqual([170, -10, -170, 10])
   })
 })
 
-describe('whether the map view is in effect', () => {
-  it('is reported as the preview opens, so the page knows whether to sync', () => {
-    expect(host([extent()]).emitted('extent-state')).toEqual([[true]])
-    expect(host([attribute()]).emitted('extent-state')).toEqual([[false]])
+// An area the reader cannot see is a filter they cannot check, so the chip in
+// effect is outlined on the map for exactly as long as it is in effect.
+describe('the outline of the area in effect', () => {
+  it('draws nothing while no area is in effect', () => {
+    expect(overlays(host([]))).toEqual([null])
+    expect(overlays(host([attribute()]))).toEqual([null])
   })
 
-  it('ends when the chip is switched off', async () => {
-    const wrapper = host([extent()])
+  it('draws the box of a captured extent as the preview opens', () => {
+    const wrapper = host([extent([1, 2, 3, 4])])
 
-    wrapper.vm.applyConditions([{ ...extent(), enabled: false }])
-    await wrapper.vm.$nextTick()
-
-    expect(wrapper.emitted('extent-state')).toEqual([[true], [false]])
+    expect(overlays(wrapper)).toEqual([[[1, 2], [3, 2], [3, 4], [1, 4], [1, 2]]])
   })
 
-  it('ends when the preview is shut', async () => {
-    const wrapper = host([extent()])
-
-    wrapper.vm.open = false
+  it('draws the ring of a drawn area', async () => {
+    const wrapper = host([])
+    wrapper.vm.setDrawnArea(ringFromBbox([1, 2, 3, 4]))
     await wrapper.vm.$nextTick()
 
-    expect(wrapper.emitted('extent-state')).toEqual([[true], [false]])
+    expect(overlays(wrapper).at(-1)).toEqual(ringFromBbox([1, 2, 3, 4]))
+  })
+
+  it('takes the outline away when the reader unticks the chip', async () => {
+    const wrapper = host([extent([1, 2, 3, 4])])
+
+    wrapper.vm.applyConditions(wrapper.vm.query.conditions.map(c => ({ ...c, enabled: false })))
+    await wrapper.vm.$nextTick()
+
+    expect(overlays(wrapper).at(-1)).toBeNull()
+  })
+
+  it('takes the outline away when the reader removes the chip', async () => {
+    const wrapper = host([extent([1, 2, 3, 4])])
+
+    wrapper.vm.applyConditions([])
+    await wrapper.vm.$nextTick()
+
+    expect(overlays(wrapper).at(-1)).toBeNull()
+  })
+
+  it('draws it again when the reader re-ticks the chip', async () => {
+    const wrapper = host([extent([1, 2, 3, 4])])
+    wrapper.vm.applyConditions(wrapper.vm.query.conditions.map(c => ({ ...c, enabled: false })))
+    await wrapper.vm.$nextTick()
+
+    wrapper.vm.applyConditions(wrapper.vm.query.conditions.map(c => ({ ...c, enabled: true })))
+    await wrapper.vm.$nextTick()
+
+    expect(overlays(wrapper).at(-1)).toEqual([[1, 2], [3, 2], [3, 4], [1, 4], [1, 2]])
+  })
+
+  // The ring is a new array whenever any chip changes. Redrawing the outline on
+  // every keystroke in an unrelated filter is work the map does not need.
+  it('leaves the outline alone while the reader edits a filter', async () => {
+    const wrapper = host([extent([1, 2, 3, 4])])
+    const before = overlays(wrapper).length
+
+    wrapper.vm.applyConditions([...wrapper.vm.query.conditions, attribute()])
+    await wrapper.vm.$nextTick()
+
+    expect(overlays(wrapper)).toHaveLength(before)
+  })
+
+  // A box that wraps the antimeridian is two boxes. The outline follows the
+  // half the reader drew.
+  it('draws one half of a view that crosses the antimeridian', () => {
+    const wrapper = host([createExtentCondition('geom', [170, -10, -170, 10])])
+
+    expect(overlays(wrapper).at(-1))
+      .toEqual([[170, -10], [180, -10], [180, 10], [170, 10], [170, -10]])
   })
 })
 
@@ -321,57 +463,14 @@ describe('a drawn area compiles to numbers only', () => {
 // The mixin never calls these itself; the host does. Named here so a rename
 // cannot quietly break the contract the two previews rely on.
 describe('what the mixin asks of its host', () => {
-  it('reads the query, the box and the geometry column from it', () => {
-    const wrapper = host([extent()])
+  it('reads the query, the camera and the geometry column from it', () => {
+    const wrapper = host([])
     const spy = vi.spyOn(wrapper.vm, 'runQuery')
 
-    wrapper.vm.applyConditions([extent(), attribute()])
+    wrapper.vm.captureExtent()
+    wrapper.vm.runRequested()
 
+    expect(extentOf(wrapper.vm.query.conditions)).toBeDefined()
     expect(spy).toHaveBeenCalledTimes(1)
-  })
-})
-
-// The map view re-runs the query on every pan, and the map must not then zoom
-// to each answer: the camera is where the reader put it.
-describe('whether a result may move the camera', () => {
-  it('says no for the rows of a view the reader panned to', () => {
-    const wrapper = host([extent([0, 0, 10, 10])])
-
-    wrapper.vm.applyExtent([5, 5, 15, 15])
-
-    expect(wrapper.vm.viewOnlyChange).toBe(true)
-  })
-
-  it('says yes for a filter the reader applied', () => {
-    const wrapper = host([extent([0, 0, 10, 10])])
-    wrapper.vm.applyExtent([5, 5, 15, 15])
-
-    wrapper.vm.applyConditions([extent([5, 5, 15, 15]), attribute()])
-
-    expect(wrapper.vm.viewOnlyChange).toBe(false)
-  })
-
-  it('says yes once the reader asks to see the rows', async () => {
-    const wrapper = host([extent([0, 0, 10, 10])])
-    wrapper.vm.applyExtent([5, 5, 15, 15])
-
-    await wrapper.setProps({ showOnMap: true })
-
-    expect(wrapper.vm.viewOnlyChange).toBe(false)
-  })
-
-  // Held by query and not as a flag. A flag set by a move and never cleared
-  // would follow the reader into the next query and refuse it its zoom.
-  it('says yes again as soon as the query is another query', () => {
-    const wrapper = host([extent([0, 0, 10, 10])])
-    wrapper.vm.applyExtent([5, 5, 15, 15])
-    expect(wrapper.vm.viewOnlyChange).toBe(true)
-
-    wrapper.vm.query = {
-      ...wrapper.vm.query,
-      conditions: [extent([5, 5, 15, 15]), attribute()],
-    }
-
-    expect(wrapper.vm.viewOnlyChange).toBe(false)
   })
 })
