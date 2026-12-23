@@ -1,0 +1,585 @@
+import { beforeEach, describe, expect, it, vi } from 'vitest'
+
+// Mocks hyparquet the way parquetWorkingSet.spec.js does, so a copy can be
+// fetched from tables in memory: every read records the columns and the row
+// range it asked for, and the rows come from one table per partition.
+vi.mock('hyparquet', () => {
+  const parquetRead = vi.fn()
+  return {
+    asyncBufferFromUrl: vi.fn(),
+    parquetMetadataAsync: vi.fn(),
+    parquetRead,
+    parquetReadObjects: vi.fn(options => new Promise((resolve, reject) => {
+      parquetRead({ ...options, rowFormat: 'object', onComplete: resolve }).catch(reject)
+    })),
+    parquetSchema: vi.fn(),
+  }
+})
+vi.mock('hyparquet-compressors', () => ({ compressors: {} }))
+
+import { parquetRead } from 'hyparquet'
+import { clearParquetReadCache } from '../../src/utils/parquet.js'
+import { clearExtentCache, writeExtentCache } from '../../src/utils/partitionExtent.js'
+import {
+  COVERS_INSIDE,
+  COVERS_OUTSIDE,
+  COVERS_PARTIAL,
+  GEOMETRY_AREA,
+  GEOMETRY_EXTENT,
+  SCOPE_ENTIRE,
+  SCOPE_SAMPLE,
+  SCOPE_SUBSET,
+  WORKING_COPY_BYTES,
+  WORKING_COPY_MAX_ROWS,
+  compareValues,
+  coversBbox,
+  coversRing,
+  createCopyDefinition,
+  createWorkingCopy,
+  definitionBbox,
+  definitionConditions,
+  definitionIsEmpty,
+  definitionRing,
+  estimateCopy,
+  fetchWorkingCopy,
+  matchText,
+  queryCopy,
+  suggestDefaultBox,
+} from '../../src/utils/workingCopy.js'
+
+// A point at `[lon, lat]`, which is what hyparquet hands back for a geometry
+// column of a GeoParquet file.
+function point(lon, lat) {
+  return { type: 'Point', coordinates: [lon, lat] }
+}
+
+// A square polygon of side `size` with its south-west corner at `[lon, lat]`.
+function square(lon, lat, size = 1) {
+  return {
+    type: 'Polygon',
+    coordinates: [[
+      [lon, lat], [lon + size, lat], [lon + size, lat + size], [lon, lat + size], [lon, lat],
+    ]],
+  }
+}
+
+// Twelve rows in three row groups of four. The points march east along the
+// equator, one degree apart, so a box selects a known run of them.
+const TABLE = Array.from({ length: 12 }, (_, i) => ({
+  name: i % 2 === 0 ? 'even' : 'odd',
+  id: i,
+  geom: point(i, 0),
+}))
+
+const TABLES = { 'a.parquet': TABLE }
+
+function geoMetadata(geometryBytes = 100) {
+  return {
+    num_rows: 12n,
+    row_groups: [0, 1, 2].map(at => ({
+      num_rows: 4n,
+      columns: [
+        {
+          meta_data: {
+            path_in_schema: ['geom'],
+            total_compressed_size: BigInt(geometryBytes),
+            total_uncompressed_size: BigInt(geometryBytes),
+          },
+        },
+        { meta_data: { path_in_schema: ['name'], total_compressed_size: 10n, total_uncompressed_size: 10n } },
+        { meta_data: { path_in_schema: ['id'], total_compressed_size: 10n, total_uncompressed_size: 10n } },
+        // The covering statistics of the group, which is what the default box
+        // and the estimate both read. Group 0 holds x 0 to 3, group 1 x 4 to 7,
+        // group 2 x 8 to 11.
+        {
+          meta_data: {
+            path_in_schema: ['bbox', 'xmin'],
+            total_compressed_size: 0n,
+            statistics: { min_value: at * 4, max_value: at * 4 + 3 },
+          },
+        },
+        {
+          meta_data: {
+            path_in_schema: ['bbox', 'ymin'],
+            total_compressed_size: 0n,
+            statistics: { min_value: 0, max_value: 0 },
+          },
+        },
+        {
+          meta_data: {
+            path_in_schema: ['bbox', 'xmax'],
+            total_compressed_size: 0n,
+            statistics: { min_value: at * 4, max_value: at * 4 + 3 },
+          },
+        },
+        {
+          meta_data: {
+            path_in_schema: ['bbox', 'ymax'],
+            total_compressed_size: 0n,
+            statistics: { min_value: 0, max_value: 0 },
+          },
+        },
+      ],
+    })),
+  }
+}
+
+// A partition the caller already has open, which is what readWorkingSet takes
+// in place of a URL so no transport runs in the test.
+function geoSource(url = 'a.parquet', { geometryBytes = 100, columnNames = ['name', 'id', 'geom'] } = {}) {
+  return {
+    url,
+    file: { url },
+    metadata: geoMetadata(geometryBytes),
+    columnNames,
+    geometryColumn: 'geom',
+    bboxMapping: { xmin: 'bbox.xmin', ymin: 'bbox.ymin', xmax: 'bbox.xmax', ymax: 'bbox.ymax' },
+    crs: null,
+    crsDefinition: null,
+  }
+}
+
+function sourceOf(entry = geoSource(), extra = {}) {
+  return {
+    files: [entry],
+    sources: [entry],
+    geoInfo: { geometryColumn: 'geom', crs: null, crsDefinition: null },
+    columns: entry.columnNames,
+    totalRows: 12,
+    ...extra,
+  }
+}
+
+// A copy built straight from rows, for the tests of the local layer, which care
+// about the arrays and not about the read that filled them.
+function copyOf(rows, { definition = null, provenance = null } = {}) {
+  return createWorkingCopy({
+    definition: definition ?? createCopyDefinition(),
+    rows: rows.map(({ geom: _geom, ...rest }) => rest),
+    columns: ['name', 'id'],
+    refs: rows.map((_, index) => ({ file: 'a.parquet', index })),
+    geometries: rows.map(row => row.geom ?? null),
+    provenance,
+  })
+}
+
+beforeEach(() => {
+  vi.clearAllMocks()
+  clearParquetReadCache()
+  clearExtentCache()
+  parquetRead.mockImplementation(async (opts) => {
+    const table = TABLES[opts.file.url]
+    opts.onComplete(table.slice(opts.rowStart, opts.rowEnd)
+      .map(row => Object.fromEntries(opts.columns.map(c => [c, row[c]]))))
+  })
+})
+
+describe('the definition', () => {
+  it('reads a box geometry as a box and as the rectangle that draws it', () => {
+    const definition = createCopyDefinition({ geometry: { kind: GEOMETRY_EXTENT, bbox: [0, 0, 2, 2] } })
+
+    expect(definitionBbox(definition)).toEqual([0, 0, 2, 2])
+    expect(definitionRing(definition)).toEqual([[0, 0], [2, 0], [2, 2], [0, 2], [0, 0]])
+    expect(definitionIsEmpty(definition)).toBe(false)
+  })
+
+  it('drops a geometry that carries no usable shape', () => {
+    expect(createCopyDefinition({ geometry: { kind: GEOMETRY_AREA, ring: [[0, 0]] } }).geometry).toBeNull()
+    expect(createCopyDefinition({ geometry: { kind: GEOMETRY_EXTENT, bbox: 'nonsense' } }).geometry).toBeNull()
+    expect(definitionIsEmpty(createCopyDefinition())).toBe(true)
+  })
+
+  it('compiles the geometry into a spatial condition on the geometry column', () => {
+    const definition = createCopyDefinition({
+      geometry: { kind: GEOMETRY_AREA, ring: [[0, 0], [2, 0], [2, 2]] },
+      filters: [{ id: 1, column: 'name', kind: 'text', op: 'eq', value: 'even' }],
+    })
+    const conditions = definitionConditions(definition, 'geom')
+
+    expect(conditions).toHaveLength(2)
+    expect(conditions[0]).toMatchObject({ kind: 'area', column: 'geom' })
+    expect(conditions[1]).toMatchObject({ column: 'name' })
+  })
+
+  it('leaves the shape out when the file has no geometry column', () => {
+    const definition = createCopyDefinition({ geometry: { kind: GEOMETRY_EXTENT, bbox: [0, 0, 2, 2] } })
+
+    expect(definitionConditions(definition, null)).toEqual([])
+  })
+})
+
+describe('createWorkingCopy', () => {
+  it('precomputes a lon/lat box per row and the bounds of the copy', () => {
+    const copy = copyOf([
+      { name: 'a', id: 0, geom: point(1, 2) },
+      { name: 'b', id: 1, geom: square(10, 10, 2) },
+      { name: 'c', id: 2, geom: null },
+    ])
+
+    expect([...copy.bboxes.slice(0, 4)]).toEqual([1, 2, 1, 2])
+    expect([...copy.bboxes.slice(4, 8)]).toEqual([10, 10, 12, 12])
+    expect(Number.isNaN(copy.bboxes[8])).toBe(true)
+    expect(copy.bounds).toEqual([1, 2, 12, 12])
+  })
+
+  it('keeps the row, its identity and its geometry side by side', () => {
+    const copy = copyOf([{ name: 'a', id: 7, geom: point(3, 4) }])
+
+    expect(copy.rows[0]).toEqual({ name: 'a', id: 7 })
+    expect(copy.refs[0]).toEqual({ file: 'a.parquet', index: 0 })
+    expect(copy.geometries[0]).toEqual(point(3, 4))
+  })
+})
+
+describe('fetchWorkingCopy', () => {
+  it('calls a whole unbounded read the entire dataset', async () => {
+    const copy = await fetchWorkingCopy(sourceOf(), createCopyDefinition())
+
+    expect(copy.rows).toHaveLength(12)
+    expect(copy.provenance).toMatchObject({
+      complete: true,
+      scope: SCOPE_ENTIRE,
+      rowCount: 12,
+      totalRows: 12,
+      totalRowsExact: true,
+      byteLimited: false,
+    })
+    // The geometry rode along with the row and now lives in its own array, in
+    // lon/lat, and not in the row.
+    expect(copy.rows[0]).toEqual({ name: 'even', id: 0 })
+    expect(copy.geometries[0]).toEqual(point(0, 0))
+    expect(copy.columns).toEqual(['name', 'id'])
+  })
+
+  it('calls a geometry-bounded read a subset and keeps its boundary', async () => {
+    const definition = createCopyDefinition({ geometry: { kind: GEOMETRY_EXTENT, bbox: [0, -1, 3, 1] } })
+    const copy = await fetchWorkingCopy(sourceOf(), definition)
+
+    expect(copy.rows.map(row => row.id)).toEqual([0, 1, 2, 3])
+    expect(copy.provenance.scope).toBe(SCOPE_SUBSET)
+    expect(definitionBbox(copy.definition)).toEqual([0, -1, 3, 1])
+  })
+
+  it('reports a byte-limited unbounded read as a sample', async () => {
+    // One row group of geometry fits the budget and the next does not.
+    const copy = await fetchWorkingCopy(sourceOf(geoSource('a.parquet', { geometryBytes: 400 })),
+      createCopyDefinition(), { budget: 500 })
+
+    expect(copy.rows).toHaveLength(4)
+    expect(copy.provenance).toMatchObject({
+      complete: false,
+      scope: SCOPE_SAMPLE,
+      byteLimited: true,
+      rowCount: 4,
+    })
+  })
+
+  it('keeps a byte-limited bounded read a subset, because its boundary is real', async () => {
+    const definition = createCopyDefinition({ geometry: { kind: GEOMETRY_EXTENT, bbox: [-1, -1, 11, 1] } })
+    const copy = await fetchWorkingCopy(sourceOf(geoSource('a.parquet', { geometryBytes: 400 })),
+      definition, { budget: 500 })
+
+    expect(copy.provenance.scope).toBe(SCOPE_SUBSET)
+    expect(copy.provenance.byteLimited).toBe(true)
+  })
+
+  it('reads the shapes by identity when the file set names no columns', async () => {
+    const copy = await fetchWorkingCopy(sourceOf(geoSource(), { columns: [] }), createCopyDefinition())
+
+    expect(copy.rows).toHaveLength(12)
+    expect(copy.rows[0]).toEqual({ name: 'even', id: 0 })
+    expect(copy.geometries[11]).toEqual(point(11, 0))
+  })
+
+  it('stops at the row ceiling the caller names', async () => {
+    const copy = await fetchWorkingCopy(sourceOf(), createCopyDefinition(), { maxRows: 5 })
+
+    expect(copy.rows).toHaveLength(5)
+    expect(copy.provenance.complete).toBe(false)
+  })
+
+  it('defaults its budget to the working-copy bytes and its ceiling to the max rows', () => {
+    expect(WORKING_COPY_BYTES).toBe(50 * 1024 * 1024)
+    expect(WORKING_COPY_MAX_ROWS).toBe(250000)
+  })
+})
+
+describe('queryCopy', () => {
+  const rows = [
+    { name: 'alpha', id: 1, geom: point(0, 0) },
+    { name: 'beta', id: 2, geom: point(5, 5) },
+    { name: 'gamma', id: 3, geom: square(10, 10, 2) },
+    { name: 'alpha', id: 4, geom: null },
+  ]
+
+  it('answers an attribute filter exactly and counts without a qualifier', () => {
+    const copy = copyOf(rows)
+    const result = queryCopy(copy, {
+      filters: [{ id: 1, column: 'name', valueKind: 'text', op: 'eq', value: 'alpha' }],
+    })
+
+    expect(result.rows).toEqual([0, 3])
+    expect(result.count).toBe(2)
+  })
+
+  it('matches the operators the SQL compiles, case and all', () => {
+    const copy = copyOf(rows)
+    const ask = condition => queryCopy(copy, { filters: [{ id: 1, ...condition }] }).rows
+
+    expect(ask({ column: 'name', valueKind: 'text', op: 'contains', value: 'PH' })).toEqual([0, 3])
+    expect(ask({ column: 'name', valueKind: 'text', op: 'starts', value: 'be' })).toEqual([1])
+    expect(ask({ column: 'id', valueKind: 'number', op: 'gte', value: '3' })).toEqual([2, 3])
+    expect(ask({ column: 'id', valueKind: 'number', op: 'ne', value: '2' })).toEqual([0, 2, 3])
+    expect(ask({ column: 'name', valueKind: 'text', op: 'notNull', value: '' })).toEqual([0, 1, 2, 3])
+  })
+
+  it('matches nothing for a filter on a column the copy does not hold', () => {
+    const copy = copyOf(rows)
+    const result = queryCopy(copy, {
+      filters: [{ id: 1, column: 'absent', valueKind: 'text', op: 'eq', value: 'alpha' }],
+    })
+
+    expect(result.count).toBe(0)
+  })
+
+  it('tests an extent against the precomputed row boxes and reports the bounds', () => {
+    const copy = copyOf(rows)
+    const result = queryCopy(copy, { extentBbox: [-1, -1, 6, 6] })
+
+    expect(result.rows).toEqual([0, 1])
+    expect(result.bounds).toEqual([0, 0, 5, 5])
+  })
+
+  it('leaves a row with no geometry out of every spatial test', () => {
+    const copy = copyOf(rows)
+
+    expect(queryCopy(copy, { extentBbox: [-180, -90, 180, 90] }).rows).toEqual([0, 1, 2])
+  })
+
+  it('tests a drawn area exactly, not by its box', () => {
+    const copy = copyOf([
+      { name: 'in', id: 1, geom: point(1, 1) },
+      // Inside the box of the triangle below, outside the triangle itself.
+      { name: 'out', id: 2, geom: point(9, 9) },
+    ])
+    const result = queryCopy(copy, { areaRing: [[0, 0], [10, 0], [0, 10], [0, 0]] })
+
+    expect(result.rows).toEqual([0])
+  })
+
+  it('ANDs the filters, the extent and the area together', () => {
+    const copy = copyOf(rows)
+    const result = queryCopy(copy, {
+      filters: [{ id: 1, column: 'name', valueKind: 'text', op: 'eq', value: 'alpha' }],
+      extentBbox: [-1, -1, 6, 6],
+    })
+
+    expect(result.rows).toEqual([0])
+  })
+
+  it('sorts the matching rows and keeps the read order on a tie', () => {
+    const copy = copyOf(rows)
+
+    expect(queryCopy(copy, { sort: { column: 'id', dir: 'desc' } }).rows).toEqual([3, 2, 1, 0])
+    expect(queryCopy(copy, { sort: { column: 'name', dir: 'asc' } }).rows).toEqual([0, 3, 1, 2])
+  })
+
+  it('ignores a sort on a column the copy does not hold', () => {
+    const copy = copyOf(rows)
+
+    expect(queryCopy(copy, { sort: { column: 'absent', dir: 'asc' } }).rows).toEqual([0, 1, 2, 3])
+  })
+
+  it('puts nulls first and compares dates as dates', () => {
+    expect(compareValues(null, 1)).toBe(-1)
+    expect(compareValues(new Date('2020-01-01'), new Date('2021-01-01'))).toBe(-1)
+    expect(compareValues(2n, 10n)).toBe(-1)
+  })
+})
+
+describe('matchText', () => {
+  const copy = copyOf([
+    { name: 'Amsterdam', id: 1, geom: null },
+    { name: 'Rotterdam', id: 22, geom: null },
+    { name: 'Utrecht', id: 3, geom: null },
+  ])
+
+  it('matches a prefix and a substring, ignoring case', () => {
+    expect(matchText(copy, 'name', 'ams')).toEqual([0])
+    expect(matchText(copy, 'name', 'DAM')).toEqual([0, 1])
+  })
+
+  it('searches every column when no column is named', () => {
+    expect(matchText(copy, null, '22')).toEqual([1])
+    expect(matchText(copy, 'all', 'trecht')).toEqual([2])
+  })
+
+  it('matches every row for empty text, which is an empty filter box', () => {
+    expect(matchText(copy, 'name', '  ')).toEqual([0, 1, 2])
+  })
+})
+
+describe('suggestDefaultBox', () => {
+  it('grows a box around the densest cluster to about the target rows', () => {
+    const suggestion = suggestDefaultBox(sourceOf(), { targetRows: 4 })
+
+    expect(suggestion).not.toBeNull()
+    expect(suggestion.estimatedRows).toBeGreaterThanOrEqual(4)
+    // One row group of the three, so a third of the collection's own extent.
+    expect(suggestion.bbox[2] - suggestion.bbox[0]).toBeLessThan(6)
+    expect(suggestion.collectionBbox).toEqual([0, 0, 11, 0])
+  })
+
+  it('refuses a box that would cover most of the collection', () => {
+    expect(suggestDefaultBox(sourceOf(), { targetRows: 11 })).toBeNull()
+  })
+
+  it('says nothing when the collection fits the target whole', () => {
+    expect(suggestDefaultBox(sourceOf(), { targetRows: 5000 })).toBeNull()
+  })
+
+  it('says nothing when the footers state no covering at all', () => {
+    const bare = geoSource()
+    bare.bboxMapping = null
+    bare.metadata = { num_rows: 12n, row_groups: [{ num_rows: 12n, columns: [] }] }
+
+    expect(suggestDefaultBox(sourceOf(bare), { targetRows: 4 })).toBeNull()
+  })
+
+  it('reads a cached partition extent for a partition it never opened', () => {
+    writeExtentCache('b.parquet', [100, 0, 101, 1])
+    const suggestion = suggestDefaultBox({
+      ...sourceOf(),
+      sources: null,
+      files: [geoSource(), 'b.parquet'],
+    }, { targetRows: 4 })
+
+    expect(suggestion).not.toBeNull()
+    // The far partition is in the collection extent and not in the box.
+    expect(suggestion.collectionBbox).toEqual([0, 0, 101, 1])
+    expect(suggestion.bbox[2]).toBeLessThan(100)
+  })
+})
+
+describe('estimateCopy', () => {
+  it('prices a bounded copy from the footers the caller already holds', () => {
+    const definition = createCopyDefinition({ geometry: { kind: GEOMETRY_EXTENT, bbox: [0, -1, 3, 1] } })
+    const estimate = estimateCopy(sourceOf(), definition)
+
+    // One row group of three survives the box, so four of twelve rows.
+    expect(estimate.rows).toBe(4)
+    expect(estimate.bytes).toBeGreaterThan(0)
+    expect(estimate.seconds).toBeGreaterThan(0)
+  })
+
+  it('prices the whole collection when no geometry bounds it', () => {
+    expect(estimateCopy(sourceOf(), createCopyDefinition()).rows).toBe(12)
+  })
+
+  it('prunes an unopened partition by its cached extent', () => {
+    writeExtentCache('b.parquet', [100, 0, 101, 1])
+    const definition = createCopyDefinition({ geometry: { kind: GEOMETRY_EXTENT, bbox: [0, -1, 3, 1] } })
+    const estimate = estimateCopy({
+      ...sourceOf(),
+      files: [geoSource(), 'b.parquet'],
+      partitions: 2,
+    }, definition)
+
+    expect(estimate.partitions).toBe(1)
+  })
+
+  it('throws for a signal the caller has already aborted', () => {
+    const controller = new AbortController()
+    controller.abort()
+
+    expect(() => estimateCopy(sourceOf(), createCopyDefinition(), { signal: controller.signal }))
+      .toThrow(/Aborted/)
+  })
+})
+
+describe('coversBbox and coversRing', () => {
+  const inside = createCopyDefinition({ geometry: { kind: GEOMETRY_EXTENT, bbox: [0, 0, 10, 10] } })
+
+  it('calls every question of an entire copy answerable', () => {
+    const copy = copyOf([{ name: 'a', id: 1, geom: point(1, 1) }], {
+      provenance: { scope: SCOPE_ENTIRE, complete: true },
+    })
+
+    expect(coversBbox(copy, [100, 100, 101, 101])).toBe(COVERS_INSIDE)
+  })
+
+  it('judges a subset copy against its own boundary', () => {
+    const copy = copyOf([{ name: 'a', id: 1, geom: point(1, 1) }], { definition: inside })
+
+    expect(coversBbox(copy, [1, 1, 2, 2])).toBe(COVERS_INSIDE)
+    expect(coversBbox(copy, [5, 5, 15, 15])).toBe(COVERS_PARTIAL)
+    expect(coversBbox(copy, [50, 50, 60, 60])).toBe(COVERS_OUTSIDE)
+    expect(coversRing(copy, [[1, 1], [2, 1], [2, 2], [1, 1]])).toBe(COVERS_INSIDE)
+  })
+
+  it('promises nothing for a sample copy, wherever its rows reach', () => {
+    const copy = copyOf([{ name: 'a', id: 1, geom: point(1, 1) }], {
+      provenance: { scope: SCOPE_SAMPLE, complete: false },
+    })
+
+    expect(coversBbox(copy, [0, 0, 2, 2])).toBe(COVERS_PARTIAL)
+    expect(coversBbox(copy, [50, 50, 60, 60])).toBe(COVERS_OUTSIDE)
+  })
+})
+
+describe('the local layer is fast enough to answer a keystroke', () => {
+  // A hundred thousand rows, which is the order of a working copy at the row
+  // ceiling. The bound asserted is generous: the measured figures on a laptop
+  // are a few milliseconds for the attribute pass and about twenty for the
+  // extent pass, and CI runs on a shared machine.
+  const COUNT = 100000
+  const BUDGET_MS = 500
+
+  function bigCopy() {
+    const rows = new Array(COUNT)
+    for (let at = 0; at < COUNT; at++) {
+      rows[at] = {
+        name: `name-${at % 997}`,
+        id: at,
+        geom: point(-180 + (at % 3600) / 10, -85 + (at % 1700) / 10),
+      }
+    }
+    return copyOf(rows)
+  }
+
+  it('filters, searches and sorts a hundred thousand rows inside the budget', () => {
+    const copy = bigCopy()
+
+    const attributeStart = performance.now()
+    const attribute = queryCopy(copy, {
+      filters: [{ id: 1, column: 'id', valueKind: 'number', op: 'gte', value: String(COUNT / 2) }],
+    })
+    const attributeMs = performance.now() - attributeStart
+
+    const extentStart = performance.now()
+    const extent = queryCopy(copy, { extentBbox: [0, 0, 90, 45] })
+    const extentMs = performance.now() - extentStart
+
+    const textStart = performance.now()
+    const text = matchText(copy, 'name', 'name-1')
+    const textMs = performance.now() - textStart
+
+    const sortStart = performance.now()
+    const sorted = queryCopy(copy, { sort: { column: 'name', dir: 'desc' } })
+    const sortMs = performance.now() - sortStart
+
+    expect(attribute.count).toBe(COUNT / 2)
+    expect(extent.count).toBeGreaterThan(0)
+    expect(text.length).toBeGreaterThan(0)
+    expect(sorted.count).toBe(COUNT)
+
+    // eslint-disable-next-line no-console -- the numbers are the point of this test
+    console.log(`workingCopy 100k rows: attribute ${attributeMs.toFixed(1)} ms, `
+      + `extent ${extentMs.toFixed(1)} ms, text ${textMs.toFixed(1)} ms, sort ${sortMs.toFixed(1)} ms`)
+
+    expect(attributeMs).toBeLessThan(BUDGET_MS)
+    expect(extentMs).toBeLessThan(BUDGET_MS)
+    expect(textMs).toBeLessThan(BUDGET_MS)
+    expect(sortMs).toBeLessThan(BUDGET_MS * 2)
+  })
+})
