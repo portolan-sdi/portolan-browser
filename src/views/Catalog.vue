@@ -90,10 +90,11 @@
             :mapApi="sceneMapApi"
             :drawing="drawing && drawingSource === 'iceberg'" :hoveredFeature="hoveredFeatureFor('iceberg')"
             @zoom-to-bbox="zoomToBbox"
-            @highlight-bbox="highlightBbox" @page-change="setIcebergView" @query-start="clearMapForQuery" @query-failed="restoreMapAfterQuery"
+            @highlight-bbox="highlightBbox" @query-start="clearMapForQuery" @query-failed="restoreMapAfterQuery"
             @rows-change="onRowsChange('iceberg', $event)"
             @area-overlay="onAreaOverlay('iceberg', $event)"
-            @vue:unmounted="forgetArea('iceberg')"
+            @copy-overlay="onAreaOverlay('iceberg-copy', $event)"
+            @vue:unmounted="forgetArea('iceberg'); forgetArea('iceberg-copy')"
             @request-show-on-map="onRequestShowOnMap"
             @draw-area="startDraw('iceberg', $event)"
             @zoom-to-results="zoomToResults"
@@ -537,11 +538,6 @@ export default defineComponent({
     },
     restoreMapAfterQuery() {
       this.$refs.mapView?.restoreAfterQuery?.();
-    },
-    setIcebergView(view) {
-      if (this.$refs.mapView?.setIcebergView) {
-        this.$refs.mapView.setIcebergView(view);
-      }
     },
     onSceneFootprintClick(ids) {
       this.sceneClick = { ids, seq: (this.sceneClick?.seq ?? 0) + 1 };

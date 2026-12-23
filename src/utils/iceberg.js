@@ -703,6 +703,11 @@ export function estimateIcebergCopy(snapshot, definition = null) {
  * @param options.maxRows Hard row ceiling, for the table and the sort.
  * @param options.targetRows Rows the read aims for, for a labelled sample.
  * @param options.onProgress Called with `{ bytes, rows }` after each batch.
+ * @param options.onBatch Called with `{ rows, refs, geometries }` after each
+ *   batch: the rows of that batch alone, in the shape `createWorkingCopy`
+ *   takes. A caller with nothing on screen yet builds a copy from the batches
+ *   as they land, so a long read fills the table instead of spinning over an
+ *   empty one. The arrays belong to the caller, which may keep them.
  * @returns `{ copy, geoInfo, fields, droppedFeatures }`. `copy` is a working
  *   copy as `createWorkingCopy` builds it, with every geometry in lon/lat.
  *   `geoInfo` is `{ geometryColumn, crs, crsDefinition }`, which the caller
@@ -722,6 +727,7 @@ export async function fetchIcebergWorkingCopy(url, {
   maxRows = WORKING_COPY_MAX_ROWS,
   targetRows = null,
   onProgress = null,
+  onBatch = null,
 } = {}) {
   const { tableUrl, resolver, metadata } = await openTable(url, signal);
   const snapshot = pinnedSnapshot(metadata, snapshotId);
@@ -774,6 +780,11 @@ export async function fetchIcebergWorkingCopy(url, {
 
   for await (const batch of streamRowBatches(result, { batchRows: 1024 })) {
     if (signal?.aborted) {throw abortError();}
+    // Where this batch starts in the copy, so the rows it adds can be handed
+    // over on their own. A slice and never a spread: a batch is a thousand
+    // rows here, and a caller that spread one into a call would pass one
+    // argument per row.
+    const batchStart = rows.length;
     for (const row of batch) {
       if (rows.length >= limit) {rowLimited = true; break;}
       if (totalBytes >= budget) {byteLimited = true; break;}
@@ -816,6 +827,13 @@ export async function fetchIcebergWorkingCopy(url, {
       geometries.push(shape);
     }
     onProgress?.({ bytes: totalBytes, rows: rows.length });
+    if (onBatch && rows.length > batchStart) {
+      onBatch({
+        rows: rows.slice(batchStart),
+        refs: rows.slice(batchStart).map((_, at) => ({ file: url, index: batchStart + at })),
+        geometries: geometries.slice(batchStart),
+      });
+    }
     if (rowLimited || byteLimited) {break;}
   }
 
