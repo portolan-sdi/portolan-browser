@@ -177,6 +177,7 @@
       :drawnRing="dialogDrawnRing"
       :preferGeometry="dialogPreferGeometry"
       :estimate="dialogEstimate"
+      :estimateBound="dialogEstimate?.bound ?? 'exact'"
       :tier="dialogTier"
       :busy="copyFetching"
       @change="onDialogChange"

@@ -15,7 +15,6 @@
           <button
             type="button"
             class="chip-label"
-            :disabled="isExtent(condition)"
             :title="chipTitle(condition)"
             :aria-expanded="editing === condition.id ? 'true' : 'false'"
             @click="onChipClick(condition)"
@@ -442,7 +441,13 @@ export default {
     // which is where it was made. The captured extent is not editable at all:
     // it is a box the reader took, and taking another is one click away.
     onChipClick(condition) {
-      if (this.isExtent(condition)) {return;}
+      // The extent chip has no editor: its box is the map's own view. The
+      // label is the largest part of the chip, so a reader aiming for the box
+      // hits it, and a dead label read as a dead chip. It toggles instead.
+      if (this.isExtent(condition)) {
+        this.toggle(condition);
+        return;
+      }
       if (this.isArea(condition)) {
         this.adding = null;
         this.closeEditor();

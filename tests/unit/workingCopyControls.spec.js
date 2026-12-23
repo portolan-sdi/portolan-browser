@@ -168,6 +168,27 @@ describe('WorkingCopyDialog bounds an estimate it cannot make exact', () => {
     expect(wrapper.find('.working-copy-estimate').text()).toContain('At most 501 rows')
   })
 
+  /**
+   * Past the ceiling an exact estimate rules the copy out, so "everything" is
+   * a button that cannot work. An upper bound rules nothing out: a copy of one
+   * area of an Iceberg table can sit far under a ceiling the snapshot summary
+   * puts it over, and the reader is the one who knows their area.
+   */
+  it('offers everything past the ceiling when the estimate is only a bound', () => {
+    const huge = { rows: 9e6, bytes: 9e9, totalBytes: 9e9, seconds: 900 }
+    const wrapper = dialog({ estimate: huge, estimateBound: 'upper', tier: 'ceiling' })
+
+    expect(wrapper.text()).toContain('Get everything anyway')
+    expect(wrapper.text()).toContain('Get the first rows')
+  })
+
+  it('offers only the first rows past a ceiling it knows exactly', () => {
+    const huge = { rows: 9e6, bytes: 9e9, totalBytes: 9e9, seconds: 900 }
+    const wrapper = dialog({ estimate: huge, estimateBound: 'exact', tier: 'ceiling' })
+
+    expect(wrapper.text()).not.toContain('Get everything anyway')
+  })
+
   it('offers no area fieldset when there is no area to choose between', () => {
     const wrapper = dialog({ estimate, hasGeometry: false, canUseGeometry: false })
 

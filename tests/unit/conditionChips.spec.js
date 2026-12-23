@@ -384,12 +384,22 @@ describe('ConditionChips', () => {
   })
 
   describe('the captured extent chip', () => {
-    it('cannot be edited, and says what it holds', () => {
+    it('says what it holds', () => {
       const wrapper = chips({ modelValue: [extent()] })
 
-      const label = wrapper.find('.chip-label')
-      expect(label.attributes('disabled')).toBeDefined()
-      expect(label.attributes('title')).toBe(en.query.chips.currentExtentChip)
+      expect(wrapper.find('.chip-label').attributes('title')).toBe(en.query.chips.currentExtentChip)
+    })
+
+    /**
+     * It has no editor: its box is the map's own view, so there is nothing to
+     * type. The label is the largest part of the chip, and a reader aiming for
+     * the box hits it. Dead, it read as a dead chip, so it toggles the box.
+     */
+    it('toggles the box from its label', async () => {
+      const wrapper = chips({ modelValue: [extent()] })
+
+      await wrapper.find('.chip-label').trigger('click')
+      expect(lastModel(wrapper)).toEqual([extent({ enabled: false })])
     })
 
     // The reader took this box themselves, so they can drop it themselves.
