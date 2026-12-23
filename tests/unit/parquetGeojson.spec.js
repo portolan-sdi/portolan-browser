@@ -21,6 +21,7 @@ vi.mock('hyparquet-compressors', () => ({ compressors: {} }))
 
 import { asyncBufferFromUrl, parquetMetadataAsync, parquetRead, parquetSchema } from 'hyparquet'
 import {
+  clearParquetReadCache,
   createLonLatTransform,
   loadGeoJsonFromParquet,
   reprojectGeometry,
@@ -144,6 +145,8 @@ function mockParquetFile({ numRows, rows = [], crs = null, geo = true, columns =
 describe('loadGeoJsonFromParquet', () => {
   beforeEach(() => {
     vi.clearAllMocks()
+    // A footer is parsed once per URL and kept, so each test starts from nothing.
+    clearParquetReadCache()
   })
 
   it('returns exceeded without reading data when over the cap', async () => {
@@ -570,6 +573,8 @@ describe('loadGeoJsonFromParquet over a query', () => {
 
   beforeEach(() => {
     vi.clearAllMocks()
+    // A footer is parsed once per URL and kept, so each test starts from nothing.
+    clearParquetReadCache()
     asyncBufferFromUrl.mockResolvedValue(mockBuffer(MAX_MAP_PARQUET_BYTES + 1))
     parquetMetadataAsync.mockResolvedValue(metadata)
     parquetSchema.mockReturnValue({ children: ['geometry', 'name', 'id'].map(name => ({ element: { name } })) })
@@ -638,6 +643,8 @@ describe('loadGeoJsonFromParquet over a query', () => {
 describe('loadGeoJsonFromParquet reprojection', () => {
   beforeEach(() => {
     vi.clearAllMocks()
+    // A footer is parsed once per URL and kept, so each test starts from nothing.
+    clearParquetReadCache()
   })
 
   const closeTo = (actual, expected) => {
@@ -1227,6 +1234,8 @@ describe('declared lon/lat CRSs are passed through, not reprojected', () => {
 describe('decoded-GeoJSON geometry handling (hyparquet >= 1.25)', () => {
   beforeEach(() => {
     vi.clearAllMocks()
+    // A footer is parsed once per URL and kept, so each test starts from nothing.
+    clearParquetReadCache()
   })
 
   it('getBboxForRow computes the bbox from a decoded geometry object', async () => {
@@ -1280,6 +1289,8 @@ describe('bboxFromGeoJson', () => {
 describe('readMirrorRowTotal', () => {
   beforeEach(() => {
     vi.clearAllMocks()
+    // A footer is parsed once per URL and kept, so each test starts from nothing.
+    clearParquetReadCache()
   })
 
   const mirror = ({ counts, columns = ['table:row_count'], byteLength = 34424 }) => mockParquetFile({
@@ -1334,6 +1345,8 @@ describe('loadMirrorFootprints', () => {
 
   beforeEach(() => {
     vi.clearAllMocks()
+    // A footer is parsed once per URL and kept, so each test starts from nothing.
+    clearParquetReadCache()
   })
 
   const row = (id, links) => ({ geometry: POLYGON, id, links })

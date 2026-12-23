@@ -20,7 +20,7 @@ vi.mock('hyparquet-compressors', () => ({ compressors: {} }))
 
 import { parquetRead } from 'hyparquet'
 import { countWorkingSet, estimateWorkingSet, readRowGeometries, readWorkingSet } from '../../src/utils/parquetWorkingSet.js'
-import { FOOTER_FETCH_BYTES } from '../../src/utils/parquet.js'
+import { clearParquetReadCache, FOOTER_FETCH_BYTES } from '../../src/utils/parquet.js'
 
 // Two partitions of twelve rows in three row groups of four. In partition A
 // rows 1, 2, 6 and 9 are named 'hit'; in partition B rows 0 and 11 are.
@@ -64,6 +64,9 @@ const hit = [{ id: 1, column: 'name', kind: 'text', op: 'eq', value: 'hit' }]
 
 beforeEach(() => {
   vi.clearAllMocks()
+  // The three readers share one read cache, which outlives a test: without this
+  // the second test over the same file and query counts the reads of the first.
+  clearParquetReadCache()
   parquetRead.mockImplementation(async (opts) => {
     const table = TABLES[opts.file.url]
     opts.onComplete(table.slice(opts.rowStart, opts.rowEnd)

@@ -163,6 +163,19 @@ export const PARQUET_FOOTER_INVALID = 'footerInvalid';
 export const PARQUET_BYTE_BUDGET = 'byteBudget';
 
 /**
+ * The rejection every read path throws when its signal is aborted.
+ *
+ * Here rather than in the reader, so the read cache and the loader throw the one
+ * rejection every consumer already knows without the cache importing the reader
+ * it is called from. Re-exported by utils/parquet.js.
+ */
+export function abortError() {
+  const err = new Error('Aborted');
+  err.name = 'AbortError';
+  return err;
+}
+
+/**
  * An error a caller can act on: `code` is one of the constants above, and the
  * remaining fields carry the numbers a message needs (`bytes`, `maxBytes`).
  */

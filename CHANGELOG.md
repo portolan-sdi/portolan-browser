@@ -112,6 +112,10 @@ Portolan Browser 0.1.0 forked from upstream 5.1.0-dev.
 - The footer says what the working set is: "Showing all 4,812 rows" when the run read the whole result,
   or "Showing the first 5,000 of 50,000+ rows" when it stopped short. **Fetch all** beside it reads the
   rest, up to the `maxQueryRows` ceiling.
+- One query run reads the file once. The rows, the count and the map share one read cache, so the columns a
+  filter tests move once rather than three times, and the rows take those columns from the test that already
+  read them. A file's metadata footer is parsed once per address. A spatial filter over a 9 MB GeoParquet
+  partition made three ranged reads of about 9 MB each and now makes one.
 - A click on a column header orders the working set. A GeoParquet preview orders the rows it holds, which
   costs no read. An Iceberg preview orders them in the statement it sends, because its set can be part of
   the result and the order of a part is not the order of the table. An **SQL** section under the table
