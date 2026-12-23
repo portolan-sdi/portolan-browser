@@ -753,31 +753,35 @@ The decoded size of a default working copy, in bytes (`52428800`, which is 50 MB
 
 A working copy is the set of rows the browser keeps in memory.
 The fetch of a copy is the only network action the preview takes.
-Every filter, sort and count after that runs over those rows, so the answer arrives inside a keystroke.
+Every filter, sort and count after that runs over those rows.
+The result appears inside a keystroke.
 
 The budget counts every column the copy fetches, the geometry column and the attribute columns alike.
-The Parquet footer states the uncompressed size of each column for each row group, so the read knows the cost before it decodes anything.
+The Parquet footer states the uncompressed size of each column for each row group.
+The read prices the fetch from those figures before it decodes anything.
 A budget on the geometry column alone priced a table of points far too low, because geometry is the smallest column in such a table.
 
 A collection that fits this budget comes down whole, and the preview then calls the copy the entire dataset.
-Past the budget the copy covers one area, the map draws the boundary of that area, and the control states the row count.
-Where the row-group statistics name no area, the copy is the first rows that fit the budget.
+Past the budget the copy covers one area.
+The map draws the boundary of that area, and the control states the row count.
+Where the row-group statistics state no area, the copy is the first rows that fit the budget.
 The label then states both figures, as in "sample of the first 350,990 rows (48 MB)".
 
 The estimate in the update dialog is coarse on a file of few row groups.
-A read prunes by row group, so the estimate counts every row of every group the area touches.
+A read prunes by row group.
+The estimate counts every row of every group the area touches.
 The Czech place-name table states 438,738 rows in five row groups.
 The dialog estimated 352,256 rows for an area whose read returned 113,188.
 
-A feature stays whole in the copy when its bounding box touches the area.
-One member of a MultiPoint feature can therefore draw outside the boundary the map shows.
+The copy keeps a feature whole when the feature's bounding box touches the area.
+One member of a MultiPoint feature can then draw outside the boundary the map shows.
 The row belongs in the copy because part of it falls inside the area, and the read keeps every part of a row it took.
 
 An Iceberg table bounds its copy by the same budget, with two differences.
-Its size is measured as the read decodes, because an Iceberg table states no decoded size anywhere.
-Its estimate is an upper bound, because a snapshot summary counts the whole table and says nothing about where its rows are.
+The read measures the size as it decodes, because an Iceberg table states no decoded size anywhere.
+The estimate is an upper bound, because a snapshot summary counts the whole table and says nothing about where its rows are.
 The update dialog says "at most" for such a figure rather than "about".
-An Iceberg table over the budget also opens on a labelled sample rather than on a suggested area, because no Iceberg statistic names a place.
+An Iceberg table over the budget also opens on a labelled sample rather than on a suggested area, because no Iceberg statistic states a location.
 
 Must be a positive whole number. Any other value falls back to the default.
 
@@ -802,7 +806,8 @@ The row ceiling on one working copy (`500000` by default).
 
 Bytes decide what a copy covers, and this number is a safety rail for the table and the sort.
 Most collections never meet it.
-A filter over 500,000 rows takes about 16 ms and a sort over them takes about 234 ms, so the rail sits where a keystroke still answers.
+A filter over 500,000 rows takes about 16 ms and a sort over them takes about 234 ms.
+At this count the preview still updates inside a keystroke.
 
 Must be a positive whole number. Any other value falls back to the default.
 
