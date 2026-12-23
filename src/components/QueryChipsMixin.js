@@ -8,10 +8,11 @@
 //   says something else, the Run button says so, and the rows stay: a draft is
 //   not a reason to take away an answer.
 // - The area. "Current extent" captures the camera as a chip, "Draw an area"
-//   turns a dragged rectangle into one, and at most one of them is in effect —
-//   two areas would both have to hold, which is an intersection nobody asked
-//   for. The one in effect is outlined on the map (see maps/QueryAreaOverlay),
-//   because an area the reader cannot see is a filter they cannot check.
+//   turns a dragged rectangle into one, and at most one of them exists — two
+//   areas would both have to hold, which is an intersection nobody asked for.
+//   Choosing again replaces the chip the bar holds, whichever kind it was. The
+//   one in effect is outlined on the map (see maps/QueryAreaOverlay), because
+//   an area the reader cannot see is a filter they cannot check.
 // - "Show on map". The map keeps showing what the collection publishes until
 //   the reader says otherwise. Their first explicit Run is plainly them asking
 //   about their own rows, so this asks the page to tick the box with
@@ -137,9 +138,41 @@ export default {
       ));
     },
 
-    // The reader pressed Run.
+    // The reader pressed Run. A "Current extent" chip means the view they are
+    // looking at now, so the run reads the camera again first: running a box
+    // the map has moved away from would answer a question nobody is asking.
     runRequested(options = {}) {
+      this.refreshExtentCondition();
       return this.runQuery(options);
+    },
+
+    /**
+     * Re-capture the camera into the enabled "Current extent" chip, if there is
+     * one. Called as a run starts, synchronously, so a map that is mid-move
+     * still answers with where it is at this moment. The chip's stored box and
+     * its outline (through `activeArea`) both follow, so the box on screen
+     * after the run is the box that ran. A drawn area is the reader's own
+     * shape and is never recaptured; a chip they switched off asked for
+     * nothing and gets nothing.
+     */
+    refreshExtentCondition() {
+      const conditions = this.query?.conditions ?? [];
+      const held = conditions.find(c => isExtent(c) && isEnabledCondition(c));
+      if (!held) {return;}
+      // Through `normalizeBbox`, as in `captureExtent`: a view that crosses
+      // the antimeridian keeps its west edge east of its east edge.
+      const box = normalizeBbox(this.mapApi?.getBounds?.());
+      if (!box) {return;}
+      const same = Array.isArray(held.bbox) && held.bbox.length === box.length
+        && box.every((v, i) => v === held.bbox[i]);
+      if (same) {return;}
+      // Not through `applyConditions`: this is part of the run the reader just
+      // asked for, not an edit, so it must not clear the notices a forced
+      // "Run anyway" is answering.
+      this.query = {
+        ...this.query,
+        conditions: conditions.map(c => (c.id === held.id ? { ...c, bbox: box } : c)),
+      };
     },
 
     /**
@@ -179,12 +212,18 @@ export default {
       // the chip holds such a view as it is. See `isCompleteCondition`.
       const box = normalizeBbox(this.mapApi?.getBounds?.());
       if (!box) {return false;}
-      // One "Current extent" chip, never a row of chips that all read the same.
-      // A second capture is the reader saying the area is this one now.
+      // One geometry chip, never a row of them. A capture replaces whatever
+      // area stood, extent or drawn: it is the reader saying the area is this
+      // one now, and a replace always produces a chip that is in effect.
       const conditions = this.query?.conditions ?? [];
-      const held = conditions.find(isExtent);
+      const held = conditions.find(isSpatial);
       this.applyConditions(held
-        ? conditions.map(c => (c.id === held.id ? { ...c, column, bbox: box, enabled: true } : c))
+        ? conditions.map(c => {
+          if (c.id !== held.id) {return c;}
+          return isExtent(c)
+            ? { ...c, column, bbox: box, enabled: true }
+            : createExtentCondition(column, box);
+        })
         : [...conditions, createExtentCondition(column, box)]);
       return true;
     },
@@ -198,9 +237,18 @@ export default {
       const column = this.geometryColumnForQuery;
       if (!ring || !column) {return false;}
       const conditions = this.query?.conditions ?? [];
-      const editing = id !== null && conditions.some(c => c.id === id);
-      this.applyConditions(editing
-        ? conditions.map(c => (c.id === id ? { ...c, column, ring, enabled: true } : c))
+      // One geometry chip: the named one, else whatever area stood. Drawing
+      // over a captured extent replaces the extent chip, so the bar never
+      // holds two areas that would both have to match.
+      const held = (id !== null && conditions.find(c => c.id === id))
+        || conditions.find(isSpatial);
+      this.applyConditions(held
+        ? conditions.map(c => {
+          if (c.id !== held.id) {return c;}
+          return isArea(c)
+            ? { ...c, column, ring, enabled: true }
+            : createAreaCondition(column, ring);
+        })
         : [...conditions, createAreaCondition(column, ring)]);
       return true;
     },

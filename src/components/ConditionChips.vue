@@ -111,17 +111,19 @@
       </li>
       <!-- Filtering by area is its own adder, not an entry at the bottom of the
            field list: an area is a different kind of question from a column
-           test, and the reader asks it on the map. -->
+           test, and the reader asks it on the map. One geometry chip at most,
+           so once the bar holds one the adder offers to edit it: the menu's
+           choices then replace that chip rather than adding another. -->
       <li v-if="showGeometry" class="chip-item">
         <button
           type="button"
           class="chip chip-add chip-add-geometry"
           :disabled="!canAddGeometry"
           :aria-expanded="adding === 'geometry' ? 'true' : 'false'"
-          :title="geometryNote || $t('query.chips.addGeometry')"
+          :title="geometryNote || geometryAdderLabel"
           @click="toggleAdd('geometry')"
         >
-          + {{ $t('query.chips.addGeometry') }}
+          {{ heldGeometry ? geometryAdderLabel : `+ ${geometryAdderLabel}` }}
         </button>
         <div v-if="adding === 'geometry'" class="chip-popover chip-geometry-menu">
           <button type="button" class="chip-field chip-use-extent" @click="useExtent">
@@ -272,6 +274,18 @@ export default {
     };
   },
   computed: {
+    // The one geometry chip the bar holds, or null. At most one exists: the
+    // adder's menu replaces it rather than adding a second, so the button says
+    // "Edit geometry" while it stands and "Add geometry" again once it is
+    // removed.
+    heldGeometry() {
+      return this.modelValue.find(condition => this.isSpatial(condition)) ?? null;
+    },
+    geometryAdderLabel() {
+      return this.heldGeometry
+        ? this.$t('query.chips.editGeometry')
+        : this.$t('query.chips.addGeometry');
+    },
     matchingColumns() {
       const text = this.search.trim().toLowerCase();
       if (!text) {return this.columns;}
@@ -420,11 +434,13 @@ export default {
       this.$emit('use-extent');
     },
     // The reader asked to draw an area, or to stop drawing one. The map owns
-    // the drawing; this says that they asked, and for which chip. A null id
-    // means a new area.
+    // the drawing; this says that they asked, and for which chip. A held drawn
+    // area is redrawn in place, so the map can start from the rectangle it is;
+    // a null id means a new area, which replaces a held extent all the same.
     drawArea() {
       this.adding = null;
-      this.$emit('draw-area', null);
+      const held = this.heldGeometry;
+      this.$emit('draw-area', held && this.isArea(held) ? held.id : null);
     },
     setOperator(condition, op) {
       const operators = this.operatorsFor(condition);

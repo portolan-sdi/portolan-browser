@@ -504,6 +504,7 @@
     "useThisData": "Use this data"
   },
   "parquet": {
+    "atGeometryBudget": "The shapes of this set reach {size}, which is as much as this browser draws at once, so it cannot grow.",
     "checkingExtents": "Checking the partition extents...",
     "checkingExtentsOf": "Checking the extent of {checked} of {count} partition... | Checking the extents of {checked} of {count} partitions...",
     "chooseFile": "Choose the file to show",
@@ -523,7 +524,6 @@
     "loadingData": "Loading data...",
     "loadingFileDetails": "Loading file details...",
     "loadingMetadata": "Loading metadata...",
-    "mapFeatureCap": "The map draws the first {count} rows of the set.",
     "networkError": "Unable to preview: cross-origin access not allowed or network error.",
     "parquetDataPreview": "Parquet table",
     "partitionedData": "Partitioned data | Partitioned data ({count} file) | Partitioned data ({count} files)",
@@ -587,6 +587,7 @@
       "drawnArea": "Drawn area",
       "drawnAreaHelp": "Draw this area again on the map.",
       "edit": "Edit the filter {label}",
+      "editGeometry": "Edit geometry",
       "enable": "Use the filter {label}",
       "geometryCrsUnknown": "The geometry is in {crs}. Filter by area is unavailable.",
       "geometryOutsideCrs": "The area you drew is outside the ground {crs} covers, so it cannot filter this data.",
