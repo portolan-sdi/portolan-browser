@@ -52,10 +52,36 @@ export function globToRegExp(pattern) {
 }
 
 /**
+ * The names of the columns a collection partitions on, from its
+ * `partition:keys`.
+ *
+ * The field is written as a list of `{ name, type, description }` objects —
+ * which is what every published collection carries, from
+ * `[{"name": "country_iso3", …}]` on vida/dre-atlas to `[{"name": "state", …}]`
+ * on the FEMA flood layer — but a list of bare names reads the same way, and so
+ * does a single name. Anything else gives an empty list, so a caller that
+ * prunes on the keys prunes nothing rather than wrongly.
+ */
+export function partitionKeyNames(partitionKeys) {
+  const list = Array.isArray(partitionKeys) ? partitionKeys : [partitionKeys];
+  return list
+    .map((key) => {
+      if (typeof key === 'string') {return key.trim();}
+      const name = key && typeof key === 'object' ? key.name : null;
+      return typeof name === 'string' ? name.trim() : '';
+    })
+    .filter(name => name !== '');
+}
+
+/**
  * The partition metadata of a STAC object, or null when it declares no glob.
  *
  * Read through `getMetadata`, so an item inherits the fields its collection
  * declares once, which is how portolan-cli writes them.
+ *
+ * `keys` is `partition:keys` exactly as the object declares it, and `keyNames`
+ * the column names read out of it (see `partitionKeyNames`), which is what
+ * `prunePartitions` in utils/partitionPrune.js takes.
  */
 export function readPartitionMetadata(stacObject) {
   const read = field => stacObject?.getMetadata?.(field);
@@ -63,10 +89,12 @@ export function readPartitionMetadata(stacObject) {
   if (typeof glob !== 'string' || glob === '') {
     return null;
   }
+  const keys = read('partition:keys') ?? null;
   return {
     glob,
     scheme: read('partition:scheme') ?? null,
-    keys: read('partition:keys') ?? null,
+    keys,
+    keyNames: partitionKeyNames(keys),
     fileCount: read('partition:file_count') ?? null,
   };
 }

@@ -35,6 +35,41 @@ describe('ShowOnMapToggle', () => {
     expect(wrapper.find('.show-on-map-state').text()).toBe('(Showing query)')
   })
 
+  // The map used to claim the PMTiles while the layer held a query with
+  // nothing in it, which read as the box having done nothing at all.
+  it('says the rows are reading while the run is in flight', () => {
+    const wrapper = toggle({
+      assets: [table, pmtiles], modelValue: true, showingQuery: false, drawnRows: -1,
+    })
+    expect(wrapper.find('.show-on-map-state').text()).toBe('(Loading rows)')
+  })
+
+  // A result on the map with no shape in it is the map's own notice to give,
+  // and it gives it with the numbers behind it (see MapView.vectorNoticeText).
+  // Two messages about one empty map is one too many.
+  it('leaves an empty result on the map to the map notice', () => {
+    const wrapper = toggle({
+      assets: [table, pmtiles], modelValue: true, showingQuery: true, drawnRows: 0,
+    })
+    expect(wrapper.find('.show-on-map-state').text()).toBe('(Showing query)')
+  })
+
+  // Nothing of the read reached the map at all, which is what a failed read
+  // leaves behind. The map posts no notice for that, so the box says it.
+  it('says there is nothing to show when nothing reached the map', () => {
+    const wrapper = toggle({
+      assets: [table, pmtiles], modelValue: true, showingQuery: false, drawnRows: 0,
+    })
+    expect(wrapper.find('.show-on-map-state').text()).toBe('(Nothing to show)')
+  })
+
+  it('says the tiles again once the reader clears the box, rows or not', () => {
+    const wrapper = toggle({
+      assets: [table, pmtiles], modelValue: false, showingQuery: false, drawnRows: -1,
+    })
+    expect(wrapper.find('.show-on-map-state').text()).toBe('(Currently showing PMTiles)')
+  })
+
   it('says the PMTiles when the box is clear, whatever the map drew before', () => {
     const wrapper = toggle({ assets: [table, pmtiles], modelValue: false, showingQuery: true })
     expect(wrapper.find('.show-on-map-state').text()).toBe('(Currently showing PMTiles)')

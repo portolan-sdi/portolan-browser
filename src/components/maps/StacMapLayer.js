@@ -20,6 +20,7 @@ import {
   withAssetEmptiness,
 } from '../../utils/renders.js';
 import { orderedRenderLayers } from '../../utils/renderOrder.js';
+import { acceptMultiGeometries, unbandGeojsonLayer } from '../../utils/portolanStyles.js';
 import { isHttpZarrHref, isZarrAsset } from '../../utils/zarrSource.js';
 import { fetchableAssetHref } from '../../utils/fetchableHref.js';
 import { registerGeostationary } from '../../utils/projGeostationary.js';
@@ -585,6 +586,19 @@ export default class StacMapLayer {
     this._icebergOffset = 0;
     this._icebergWhere = '';
     this._icebergSnapshotId = '';
+    // The ORDER BY the preview read the table with, already compiled. The map
+    // and the table are two reads of one engine, so an incomplete set ordered
+    // one way and drawn the other shows different rows in the two places.
+    this._icebergOrderBy = '';
+    // The rows the preview holds now, which says whether the map draws a
+    // query at all. Recorded whether or not the box is set, so the box can
+    // draw the set the preview already has (see setQueryRows).
+    this._icebergResult = null;
+    // Rows of the table the map draws. The preview scrolls, and the map grows
+    // with it, so this follows the rows the preview holds rather than staying
+    // at one page. Capped by MAX_ICEBERG_MAP_ROWS, as every read of the table
+    // is. Part of the view key: more rows are other rows to draw.
+    this._icebergMaxRows = MAX_ICEBERG_MAP_ROWS;
     this._icebergDrawnView = this._icebergViewKey();
     this._icebergPageSeq = 0;
     // The conditions of a GeoParquet query, as the viewer builds them. An empty
@@ -592,6 +606,13 @@ export default class StacMapLayer {
     // `_autoStac` is the STAC object when autoLoadVisualAssets chose the assets,
     // so a query can redraw with the assets the new priority picks.
     this._parquetConditions = [];
+    // The working set a GeoParquet preview last handed over: the rows of one
+    // explicit query run, as a FeatureCollection the viewer built, with the
+    // generation that names the run. Null means no query is on the map. The
+    // map draws this collection as it is — it reads no file of its own, so a
+    // working set that spans partitions, or that no condition narrowed, draws
+    // as readily as a filtered one.
+    this._parquetResult = null;
     // The URLs of the table and the file that the data previews show. See
     // preferredVisualAssets.
     this._icebergTarget = null;
@@ -618,6 +639,19 @@ export default class StacMapLayer {
     // same query zooms again. A failed rerun keeps the camera, and so does a
     // redraw while the rerun reads, such as a basemap switch.
     this._refitQuery = false;
+    // The rows the map draws for the current query, as the FeatureCollection
+    // the last draw or refresh put in the source. "Zoom to results" reads its
+    // bounds, which no spatial aggregate of the engine gives us.
+    this._drawnQueryCollection = null;
+    // What the shapes of the drawn query cost the browser, as the Iceberg
+    // loader measured them. Null when no Iceberg read has answered. The
+    // preview reads it to decide whether its set may grow (see
+    // MAX_GEOMETRY_BYTES), because an Iceberg table states no geometry size a
+    // reader could charge a budget against before it reads.
+    this._queryGeometryBytes = null;
+    // The feature the pointer or a hovered row marks, by feature id, so the
+    // state can be cleared before the next one is set.
+    this._hoveredQueryFeature = null;
     this._autoStac = null;
     this._overlayEpoch = 0;
     this._glStyleLayerIds = [];
@@ -650,6 +684,27 @@ export default class StacMapLayer {
   expectStyleFields() {
     if (this._styleFieldsReady) {return;}
     this._styleFieldsReady = new Promise(resolve => { this._resolveStyleFields = resolve; });
+  }
+
+  // The attribute names the collection's styles read. A data preview asks for
+  // them so the features it hands over carry the properties the active style
+  // paints by, and no more: a working set of thirty thousand rows times every
+  // column of a wide table is a copy of the table nobody looks at.
+  styleFields() {
+    return [...this._styleFields];
+  }
+
+  /**
+   * Resolves once the field set is settled, for a caller that builds features
+   * for the map and needs to know which attributes to carry.
+   *
+   * A data preview can hand over a working set before MapView has read the
+   * collection's styles, which it does on mount. The features would then carry
+   * no attributes at all and every data-driven expression in the style would
+   * paint its fallback. Waiting here costs nothing once the fields are known.
+   */
+  awaitStyleFields() {
+    return this._styleFieldsReady ?? Promise.resolve();
   }
 
   // The union of attribute names referenced by the collection's styles (see
@@ -967,7 +1022,9 @@ export default class StacMapLayer {
     // them before the chunk resolves.
     const fields = this._styleFields;
     const offset = this._icebergOffset;
+    const maxRows = this._icebergMaxRows;
     const where = this._icebergWhere;
+    const orderBy = this._icebergOrderBy;
     const snapshotOverride = this._icebergSnapshotId;
     const conditions = this._parquetConditions;
     // `kind` picks the loader. Both resolve to the same result shape, so the
@@ -980,7 +1037,9 @@ export default class StacMapLayer {
         // The snapshot the reader chose, else the one the collection names.
         snapshotId: snapshotOverride || icebergField(asset, 'iceberg:current_snapshot_id'),
         offset,
+        maxRows,
         where,
+        orderBy,
       }))
       : this._loadParquetDeps().then(deps => deps.loadGeoJsonFromParquet(url, {
         signal: controller.signal,
@@ -1045,6 +1104,13 @@ export default class StacMapLayer {
   // The data preview says that the table holds more rows.
   async _addParquetAssets(parquetAssets, epoch, kind = 'parquet') {
     const iceberg = kind === 'iceberg';
+    // A GeoParquet query draws the rows the preview handed over, not a read of
+    // its own. The preview has the working set in hand, with the geometry of
+    // every row, so reading the file again would be the same bytes twice and
+    // would answer for one partition where the set may span many.
+    if (!iceberg && this._parquetResult && this._queryFormat() === 'parquet') {
+      return this._drawParquetResult(epoch, parquetAssets);
+    }
     const urlOf = iceberg ? icebergMetadataUrl : fetchableAssetHref;
     const label = iceberg ? 'Iceberg' : 'GeoParquet';
     if (parquetAssets.length === 0) {
@@ -1206,6 +1272,8 @@ export default class StacMapLayer {
           : result.featureCollection.features.length;
         drawnCollection = result.featureCollection;
         drawnQueryKey = readQueryKey;
+        this._drawnQueryCollection = result.featureCollection;
+        this._queryGeometryBytes = result.geometryBytes ?? null;
         rendered++;
       } catch (err) {
         if (err?.name === 'AbortError') {
@@ -1252,12 +1320,111 @@ export default class StacMapLayer {
     return rendered > 0;
   }
 
+  /**
+   * Draw the working set a GeoParquet preview handed over.
+   *
+   * One source, whatever the assets are: the rows are the answer, and which
+   * asset they came from is already settled by the time the preview reports
+   * them. An empty set still draws, so the map says "no rows here" rather than
+   * keep the rows of the run before.
+   */
+  _drawParquetResult(epoch, parquetAssets = []) {
+    const collection = this._parquetResult?.featureCollection;
+    if (!collection || epoch !== this._overlayEpoch) {return false;}
+    const sourceId = 'stac-parquet-0';
+    const url = this._parquetResult.url ?? '';
+    // The layer picker names the overlay. The rows came from a file, and when
+    // an asset names that file the reader knows it by the asset's title. A
+    // partition of a glob names no asset, so it falls back to the format.
+    const asset = parquetAssets.find(one => fetchableAssetHref(one) === url);
+    this._overlayAssetMeta.push({
+      title: asset?.title || asset?.getKey?.() || asset?.key || 'GeoParquet 1',
+      sourceId,
+      key: url,
+    });
+    this._addOverlaySource(sourceId, { type: 'geojson', data: collection });
+    this._addDefaultVectorLayers(sourceId, [], { useSourceLayer: false });
+    this._drawnQueryCollection = collection;
+    // Fewer shapes than rows: the reader ran a query, got rows, and the map
+    // shows less than the table. It has to say so, and with the numbers — a
+    // map that is blank or thin under a full table reads as a broken map.
+    const drawn = collection.features.length;
+    const rows = Number(this._parquetResult.loadedRows ?? drawn);
+    // A set with no rows in it is a query that matched nothing, and the footer
+    // under the table says so. "The query found rows, and none of them has a
+    // shape to draw" beside "No row matched" is the map contradicting the
+    // table, and one of the two has to be wrong.
+    if (rows > 0 && drawn < rows) {
+      this._postNotice({
+        format: 'geoparquet', reason: VECTOR_NOTICE_NO_GEOMETRY_IN_ROWS, drawn, rows,
+      });
+    }
+    this._fitQueryResult('parquet', collection, this._queryResultKey());
+    this._unbandGeojsonSource(sourceId, collection);
+    return true;
+  }
+
+  /**
+   * Free the zoom bands of a collection's own style over a GeoJSON source.
+   *
+   * The style is applied before any row lands, so `applyGlStyle` cannot see
+   * what geometry the set holds and leaves every band alone. The bands exist
+   * for the collection's tile pyramid, which generalizes a polygon to a point
+   * at a low zoom, and GeoJSON holds the real geometry at every zoom. Once the
+   * rows are on the source the bands can be judged, and the ones that would
+   * leave a zoom blank are freed.
+   *
+   * Each layer's own band is kept, so a later set with both halves of a
+   * handoff gets the style back as its author wrote it.
+   *
+   * @param {string} sourceId the GeoJSON source the working set is on
+   * @param {object} collection the set itself, which names the geometry types
+   */
+  _unbandGeojsonSource(sourceId, collection) {
+    if (!this.map?.getStyle || !this.map.setLayerZoomRange) {return;}
+    const present = new Set();
+    for (const feature of collection?.features ?? []) {
+      if (feature?.geometry?.type) {present.add(feature.geometry.type);}
+    }
+
+    // The band each layer was authored with. A layer the style re-adds comes
+    // back with its own band, which is the one to judge, so the record is
+    // refreshed whenever the live band is not one this method set.
+    this._styleBands ??= new Map();
+    const mine = this.map.getStyle().layers.filter(one => one.source === sourceId);
+    const authored = mine.map((one) => {
+      const kept = this._styleBands.get(one.id);
+      const freedEarlier = kept
+        && (one.minzoom ?? 0) === 0 && (one.maxzoom ?? 24) === 24
+        && (kept.minzoom !== undefined || kept.maxzoom !== undefined);
+      if (!freedEarlier) {
+        this._styleBands.set(one.id, { minzoom: one.minzoom, maxzoom: one.maxzoom });
+      }
+      return { ...one, ...this._styleBands.get(one.id) };
+    });
+
+    for (const layer of authored) {
+      const freed = unbandGeojsonLayer(layer, authored, present);
+      const live = this.map.getLayer?.(layer.id);
+      if (!live) {continue;}
+      // setLayerZoomRange takes the whole range, so the authored band is what
+      // restores a layer this freed for an earlier set.
+      const min = freed.minzoom ?? 0;
+      const max = freed.maxzoom ?? 24;
+      if (live.minzoom === min && live.maxzoom === max) {continue;}
+      this.map.setLayerZoomRange?.(layer.id, min, max);
+    }
+  }
+
   // The one string that names a view: a page, of a snapshot, under a filter.
   // The page is a number, the snapshot id holds digits, and the filter is text
   // that may hold anything. It comes last, and the separators come before it,
   // so two views cannot share a key.
   _icebergViewKey() {
-    return `${this._icebergOffset}|${this._icebergSnapshotId}|${this._icebergWhere}`;
+    return [
+      this._icebergOffset, this._icebergMaxRows, this._icebergSnapshotId,
+      this._icebergOrderBy, this._icebergWhere,
+    ].join('|');
   }
 
   // The format of the query that the map draws in place of its usual order,
@@ -1266,10 +1433,15 @@ export default class StacMapLayer {
   _queryFormat() {
     if (!this._queriesShown()) {return null;}
     if (this._lastQueried === 'iceberg') {
-      return this._icebergWhere || this._icebergSnapshotId ? 'iceberg' : null;
+      // A set the reader asked for is a query whether or not a condition
+      // narrowed it, exactly as a GeoParquet working set is. Keying off the
+      // filter alone meant an unconditioned Iceberg set could never draw.
+      return this._icebergResult || this._icebergWhere || this._icebergSnapshotId ? 'iceberg' : null;
     }
     if (this._lastQueried === 'parquet') {
-      return this._parquetConditions.length > 0 ? 'parquet' : null;
+      // A working set is a query whether or not a condition narrowed it: the
+      // reader asked for these rows, and they are what the map draws.
+      return this._parquetResult ? 'parquet' : null;
     }
     return null;
   }
@@ -1279,10 +1451,13 @@ export default class StacMapLayer {
   _queryResultKey() {
     const format = this._queryFormat();
     if (format === 'iceberg') {
-      return `iceberg|${this._icebergTarget ?? ''}|${this._icebergSnapshotId}|${this._icebergWhere}`;
+      return [
+        'iceberg', this._icebergTarget ?? '', this._icebergSnapshotId,
+        this._icebergOrderBy, this._icebergWhere,
+      ].join('|');
     }
     if (format === 'parquet') {
-      return `parquet|${this._parquetTarget ?? ''}|${conditionsKey(this._parquetConditions)}`;
+      return `parquet|${this._parquetResult?.generation ?? ''}`;
     }
     return null;
   }
@@ -1295,6 +1470,11 @@ export default class StacMapLayer {
   // that the reader has since changed do not move the map.
   _fitQueryResult(format, collection, readKey) {
     if (this._queryFormat() !== format) {return;}
+    // A run is in flight and this is not its result. A redraw can put the
+    // previous result back on the map — after a basemap switch, say — and
+    // fitting to it would move the camera away from the area the reader is
+    // waiting on rows for.
+    if (this._queryPending) {return;}
     const key = this._queryResultKey();
     if (readKey !== key) {return;}
     if (key === this._fittedQueryKey && !this._refitQuery) {return;}
@@ -1313,6 +1493,12 @@ export default class StacMapLayer {
     } catch (e) {
       console.warn('Map fit to the query result failed', e);
     }
+  }
+
+  // The format of the query the map draws, for a caller that has to tell which
+  // of two previews a drawn shape belongs to. Null when the map draws no query.
+  queryFormat() {
+    return this._queryFormat();
   }
 
   // Whether a query draws on the map: the "Show on map" box is set, or there
@@ -1338,8 +1524,10 @@ export default class StacMapLayer {
     const next = Boolean(show);
     if (next === this._showQueries) {return Promise.resolve();}
     this._showQueries = next;
-    // A result that shows again gets a new zoom.
+    // A result that shows again gets a new zoom, and nothing holds it back.
     this._fittedQueryKey = null;
+    // The sources that carried the mark are about to be replaced either way.
+    this._hoveredQueryFeature = null;
     return this._onQueryChanged(this._queryFormat());
   }
 
@@ -1395,6 +1583,10 @@ export default class StacMapLayer {
     this._clearedForQuery = true;
     // The result of this run arms the zoom. See _takeRerun.
     this._queryPending = true;
+    // The rows are off the map, so there is nothing left to zoom to or to mark.
+    this._drawnQueryCollection = null;
+    this._queryGeometryBytes = null;
+    this._hoveredQueryFeature = null;
     this._abortInflightParquet();
     this._postNotice(null);
     this._removeCogLayers();
@@ -1431,61 +1623,205 @@ export default class StacMapLayer {
   //
   // `url` is the metadata URL of the table that the preview shows. When the
   // collection has more than one table, the map draws the same one.
-  setIcebergView({ offset = 0, where = '', snapshotId = '', url = null } = {}) {
+  setIcebergView({ offset = 0, where = '', snapshotId = '', orderBy = '', url = null } = {}) {
     const nextOffset = Math.max(0, Number(offset) || 0);
     const nextWhere = typeof where === 'string' ? where.trim() : '';
     const nextSnapshot = snapshotId ? String(snapshotId) : '';
+    const nextOrderBy = typeof orderBy === 'string' ? orderBy.trim() : '';
     const nextTarget = url || this._icebergTarget;
     const retarget = nextTarget !== this._icebergTarget;
     const rerun = this._takeRerun();
-    // A new filter or snapshot is a query, and the map draws its result. A page
-    // is not a query, so it does not change what the map draws.
+    // A new filter, snapshot or order is a query, and the map draws its
+    // result. A page is not a query, so it does not change what the map draws.
+    // The order counts because it runs before the LIMIT: over a set that is
+    // part of the result, ordering it another way picks other rows.
     // A query run that the map cleared for is a query too, even with the same
     // filter, so a rerun draws this table again after a GeoParquet query.
-    if (this._clearedForQuery || rerun || nextWhere !== this._icebergWhere || nextSnapshot !== this._icebergSnapshotId) {
+    const sameQuery = nextWhere === this._icebergWhere
+      && nextSnapshot === this._icebergSnapshotId
+      && nextOrderBy === this._icebergOrderBy;
+    if (this._clearedForQuery || rerun || !sameQuery || this._icebergResult) {
       this._queried('iceberg');
     }
-    if (!this._clearedForQuery && !rerun && !retarget && nextOffset === this._icebergOffset && nextWhere === this._icebergWhere
-      && nextSnapshot === this._icebergSnapshotId) {
+    if (!this._clearedForQuery && !rerun && !retarget && sameQuery && nextOffset === this._icebergOffset) {
       return Promise.resolve();
     }
     this._icebergOffset = nextOffset;
     this._icebergWhere = nextWhere;
     this._icebergSnapshotId = nextSnapshot;
+    this._icebergOrderBy = nextOrderBy;
     this._icebergTarget = nextTarget;
     // The result of a rerun zooms the map again.
     if (rerun) {this._refitQuery = this._queryFormat() === 'iceberg';}
     return this._onQueryChanged('iceberg', { retarget });
   }
 
-  // The reader ran or cleared a query on a GeoParquet file. `conditions` are the
-  // complete conditions of the query builder, and an empty list ends the query.
-  // `url` is the file that the preview read, so the map queries the same file.
-  //
-  // The end of a query also releases the pin on that file. The preview ends the
-  // query of the file it leaves when the reader selects another asset, and it
-  // reports the file it read, not the one it moves to. A pin that outlived the
-  // query would hold the map on the file the reader left, while the table below
-  // shows the new one. With no query and no pin, the map draws every GeoParquet
-  // asset again, which is what it draws before any query runs.
-  setParquetQuery(conditions = [], url = null) {
-    const next = completeConditions(conditions);
-    const nextTarget = next.length > 0 ? (url || this._parquetTarget) : null;
+  /**
+   * The working set a GeoParquet preview now holds, or null to end the query.
+   *
+   * `result` is `{ generation, featureCollection, url, conditions }`. The
+   * generation names one explicit query run: a run is the only thing that
+   * replaces the rows, so it is the whole identity of the result, and two runs
+   * with the same conditions are two results. Keying off it rather than off the
+   * conditions is what lets the map draw an unconditioned working set, and what
+   * makes a second Run of the same query redraw and refit rather than be taken
+   * for a no-op.
+   *
+   * `url` is the partition the preview opened, so preferredVisualAssets can
+   * pin the map to the same data. The end of a query releases that pin: the
+   * map then draws every GeoParquet asset again, which is what it draws before
+   * any query runs.
+   */
+  setParquetResult(result = null) {
     const rerun = this._takeRerun();
-    if (!this._clearedForQuery && !rerun && nextTarget === this._parquetTarget
-      && conditionsKey(next) === conditionsKey(this._parquetConditions)) {
-      return Promise.resolve();
-    }
-    // A new query, the end of one, or a rerun that the map cleared for draws
-    // the file under it.
-    if (this._clearedForQuery || rerun || conditionsKey(next) !== conditionsKey(this._parquetConditions)) {
-      this._queried('parquet');
-    }
-    this._parquetTarget = nextTarget;
-    this._parquetConditions = next;
-    // The result of a rerun zooms the map again.
-    if (rerun) {this._refitQuery = this._queryFormat() === 'parquet';}
+    const next = result ?? null;
+    const same = (next?.generation ?? null) === (this._parquetResult?.generation ?? null);
+    if (!this._clearedForQuery && !rerun && same) {return Promise.resolve();}
+    this._queried('parquet');
+    this._parquetResult = next;
+    this._parquetTarget = next?.url ?? null;
+    this._parquetConditions = completeConditions(next?.conditions ?? []);
     return this._onQueryChanged('parquet');
+  }
+
+  /**
+   * The working set a data preview now holds, which one explicit query run
+   * produced.
+   *
+   * The "Show on map" box decides whether the set draws, not whether it is
+   * recorded: a GeoParquet set is kept either way, so the box can draw the set
+   * the preview already holds instead of waiting for the next run. Without
+   * tiles there is nothing else the map could draw, so the rows of a freshly
+   * opened preview go on it at once (see _queriesShown).
+   *
+   * `payload` is what the previews emit as `rows-change`: `{ url, loadedRows }`
+   * plus `{ generation, featureCollection, conditions }` for GeoParquet and
+   * `{ where, snapshotId }` for Iceberg.
+   */
+  setQueryRows(format, payload = {}) {
+    if (format === 'iceberg') {
+      // Recorded before the box is consulted. The set the preview holds is a
+      // set whether or not the map is drawing it, so ticking the box later can
+      // draw the set that is already there instead of waiting for a new run.
+      const previous = this._icebergResult;
+      this._icebergResult = payload.loadedRows === undefined ? this._icebergResult : payload;
+      if (!this._queriesShown()) {return Promise.resolve();}
+      const rows = Math.min(Math.max(0, Number(payload.loadedRows) || 0) || MAX_ICEBERG_MAP_ROWS, MAX_ICEBERG_MAP_ROWS);
+      const capMoved = rows !== this._icebergMaxRows;
+      this._icebergMaxRows = rows;
+      const view = this.setIcebergView({
+        offset: 0,
+        where: payload.where ?? '',
+        snapshotId: payload.snapshotId ?? '',
+        orderBy: payload.orderBy ?? '',
+        url: payload.url ?? null,
+      });
+      // A result the preview just reported refreshes the page in place, even
+      // when setIcebergView saw nothing new in it. The result is the identity,
+      // never the row count: once a run fills the ceiling the count sits there
+      // for every run, and a cap that stopped moving must not stop the map. A
+      // moved cap alone refreshes too, for a payload that carried no set of
+      // its own.
+      const fresh = this._icebergResult !== previous || capMoved;
+      return fresh ? view.then(() => this._refreshIcebergPage()) : view;
+    }
+    // A working set with nothing drawable in it still ends the query: the map
+    // must not keep the rows of the run before as if they answered this one.
+    if (!payload.featureCollection) {return this.setParquetResult(null);}
+    return this.setParquetResult({
+      generation: payload.generation ?? null,
+      featureCollection: payload.featureCollection,
+      url: payload.url ?? null,
+      conditions: payload.conditions ?? [],
+      // The rows the preview holds, which may be more than the shapes it could
+      // hand over. See _drawParquetResult.
+      loadedRows: Number(payload.loadedRows ?? 0) || payload.featureCollection.features.length,
+    });
+  }
+
+  /**
+   * What the shapes of the drawn query cost, in bytes, or null when nothing
+   * measured them.
+   *
+   * Only the Iceberg loader reports this. A GeoParquet working set charges the
+   * same budget from the file footers while it reads, so its preview needs no
+   * measurement after the fact.
+   */
+  queryGeometryBytes() {
+    return this._queryGeometryBytes;
+  }
+
+  // The bounds of the rows the map draws for the current query, or null when it
+  // draws no query or the rows carry no geometry.
+  queryResultBbox() {
+    if (!this._queryFormat()) {return null;}
+    return featureCollectionBbox(this._drawnQueryCollection);
+  }
+
+  /**
+   * Move the map to show every row of the query it draws. This is the "Zoom to
+   * results" button of a data preview; the automatic zoom after a query is
+   * _fitQueryResult, which fits the same bounds and fires once per result.
+   * Returns whether the map moved.
+   */
+  zoomToQueryResult() {
+    const bbox = this.queryResultBbox();
+    if (!bbox) {return false;}
+    try {
+      this._fitBbox(bbox, undefined, { overview: false });
+    } catch (e) {
+      console.warn('Map fit to the query result failed', e);
+      return false;
+    }
+    // The reader asked for this view, so it is the one the result has been
+    // fitted to. Without this a later redraw of the same result would fit it
+    // again over whatever they did next.
+    this._fittedQueryKey = this._queryResultKey();
+    return true;
+  }
+
+  // The source ids that draw the rows of a query, for the pointer and the
+  // feature state. Empty while the map draws no query.
+  queryLayerIds() {
+    const format = this._queryFormat();
+    if (!format) {return [];}
+    const prefix = `stac-${format}-`;
+    return this._overlayAssetMeta
+      .filter(meta => meta.sourceId.startsWith(prefix))
+      .flatMap(meta => this._overlayLayerIdsBySource.get(meta.sourceId) ?? [])
+      .filter(id => this.map?.getLayer?.(id));
+  }
+
+  /**
+   * Mark one row of the query result on the map, by the feature id the loaders
+   * give a row — its position in the file for GeoParquet, in the result for
+   * Iceberg. Null clears the mark.
+   *
+   * The mark is a feature state, which the default vector layers paint (see
+   * _addDefaultVectorLayers). A collection with its own GL style paints
+   * whatever that style says, so there the state is set and nothing shows.
+   */
+  setQueryFeatureHover(id) {
+    const next = id === null || id === undefined ? null : id;
+    if (next === this._hoveredQueryFeature) {return;}
+    const format = this._queryFormat();
+    const sources = format
+      ? this._overlayAssetMeta.filter(meta => meta.sourceId.startsWith(`stac-${format}-`)).map(meta => meta.sourceId)
+      : [];
+    for (const sourceId of sources) {
+      if (!this.map?.getSource?.(sourceId)) {continue;}
+      try {
+        if (this._hoveredQueryFeature !== null) {
+          this.map.removeFeatureState({ source: sourceId, id: this._hoveredQueryFeature }, 'hover');
+        }
+        if (next !== null) {
+          this.map.setFeatureState({ source: sourceId, id: next }, { hover: true });
+        }
+      } catch (e) {
+        console.warn('Failed to mark the query feature', e);
+      }
+    }
+    this._hoveredQueryFeature = next;
   }
 
   async _refreshIcebergPage() {
@@ -1515,6 +1851,8 @@ export default class StacMapLayer {
         if (!current()) {return;}
         this.map.getSource(meta.sourceId)?.setData(result.featureCollection);
         this._icebergDrawnView = view;
+        this._drawnQueryCollection = result.featureCollection;
+        this._queryGeometryBytes = result.geometryBytes ?? null;
         this._fitQueryResult('iceberg', result.featureCollection, viewQueryKey);
         // The notice of the rows before these is out of date. Say again, below,
         // if these rows hold no geometry either.
@@ -1832,6 +2170,14 @@ export default class StacMapLayer {
       if (meta) {meta.layerNames = layerNames;}
     }
     const colors = ['#4163cc', '#cc6341', '#41cc63', '#cc41a8', '#ccb341'];
+    // A row of a data preview and its shape on the map are the same thing seen
+    // twice, so pointing at either marks the other. The mark is a feature
+    // state, which only a geojson source can carry an id for — a tiled source
+    // has no stable id per feature — so only the query sources get this paint.
+    // `marked` wraps a paint value in the state check; see setQueryFeatureHover.
+    const marked = useSourceLayer
+      ? (normal) => normal
+      : (normal, highlight) => ['case', ['boolean', ['feature-state', 'hover'], false], highlight, normal];
 
     for (let j = 0; j < names.length; j++) {
       const sourceLayer = names[j];
@@ -1848,8 +2194,8 @@ export default class StacMapLayer {
         ...sourceLayerSpec,
         filter: ['==', '$type', 'Polygon'],
         paint: {
-          'fill-color': color,
-          'fill-opacity': 0.3,
+          'fill-color': marked(color, '#ffc800'),
+          'fill-opacity': marked(0.3, 0.6),
         },
       });
       this._trackOverlayLayer(sourceId, fillLayerId);
@@ -1861,8 +2207,8 @@ export default class StacMapLayer {
         ...sourceLayerSpec,
         filter: ['any', ['==', '$type', 'LineString'], ['==', '$type', 'Polygon']],
         paint: {
-          'line-color': color,
-          'line-width': 1,
+          'line-color': marked(color, '#c89600'),
+          'line-width': marked(1, 3),
         },
       });
       this._trackOverlayLayer(sourceId, lineLayerId);
@@ -1874,10 +2220,10 @@ export default class StacMapLayer {
         ...sourceLayerSpec,
         filter: ['==', '$type', 'Point'],
         paint: {
-          'circle-radius': 3,
-          'circle-color': color,
-          'circle-stroke-color': '#fff',
-          'circle-stroke-width': 0.5,
+          'circle-radius': marked(3, 7),
+          'circle-color': marked(color, '#ffc800'),
+          'circle-stroke-color': marked('#fff', '#c89600'),
+          'circle-stroke-width': marked(0.5, 2),
         },
       });
       this._trackOverlayLayer(sourceId, pointLayerId);
@@ -2982,7 +3328,6 @@ export default class StacMapLayer {
   _fitBbox(bbox, padding = { top: 50, bottom: 50, left: 50, right: 60 }, { overview = true } = {}) {
     if (!this.map || typeof this.map.fitBounds !== 'function') {return;}
     const bounds = [[bbox[0], bbox[1]], [bbox[2], bbox[3]]];
-
     // For global/near-global data, fitBounds lands at z0–1 where the world
     // repeats and vertical panning is locked. Start 2 levels in: compute the
     // fit camera and jump there with a higher zoom.
@@ -3567,6 +3912,13 @@ export default class StacMapLayer {
         layerSpec = { ...layer, source: mappedSource };
         if (isGeojsonSource(mappedSource)) {
           delete layerSpec['source-layer'];
+          // A vector tile has no multi geometries, so a style authored against
+          // the collection's tiles tests for `Polygon` and means multipolygons
+          // too. The same data as GeoJSON reports `MultiPolygon`, and the
+          // layer would then draw nothing at all.
+          if (layerSpec.filter !== undefined) {
+            layerSpec.filter = acceptMultiGeometries(layerSpec.filter);
+          }
         }
       }
 
@@ -3605,6 +3957,15 @@ export default class StacMapLayer {
       const layerNames = this._overlayAssetMeta.find(m => m.sourceId === sourceId)?.layerNames;
       if (layerNames) {
         this._addDefaultVectorLayers(sourceId, layerNames);
+      }
+    }
+
+    // The style's own zoom bands come back with the style, so the working set
+    // the map already draws has to free them again. A collection's style is
+    // applied after the rows land, not before.
+    for (const sourceId of styledSourceIds) {
+      if (isGeojsonSource(sourceId)) {
+        this._unbandGeojsonSource(sourceId, this._drawnQueryCollection);
       }
     }
 

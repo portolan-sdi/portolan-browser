@@ -58,8 +58,10 @@ describe('rangeCheckedFetch', () => {
       status: 206, headers: { 'Content-Range': 'bytes 0-99/1000' },
     })
     const checked = rangeCheckedFetch(async () => answer)
+    const got = await checked('https://example.test/x.parquet', rangedInit('bytes=0-99'))
 
-    expect(await checked('https://example.test/x.parquet', rangedInit('bytes=0-99'))).toBe(answer)
+    expect(got.status).toBe(206)
+    expect((await got.arrayBuffer()).byteLength).toBe(100)
   })
 
   it('accepts an open-ended range, which hyparquet sends for a read to the end', async () => {
@@ -67,8 +69,76 @@ describe('rangeCheckedFetch', () => {
       status: 206, headers: { 'Content-Range': 'bytes 992-999/1000' },
     })
     const checked = rangeCheckedFetch(async () => answer)
+    const got = await checked('https://example.test/x.parquet', rangedInit('bytes=992-'))
 
-    expect(await checked('https://example.test/x.parquet', rangedInit('bytes=992-'))).toBe(answer)
+    expect((await got.arrayBuffer()).byteLength).toBe(8)
+  })
+
+  // The Source Cooperative gateway answers a few of the ranges of a
+  // multi-partition scan with an empty body, under load and at random. One
+  // retry of that range has always answered in full.
+  describe('a short body', () => {
+    // A 206 whose Content-Range is right and whose body is `bytes` long.
+    const partial = (start, end, bytes, total = 1000) => new Response(new ArrayBuffer(bytes), {
+      status: 206, headers: { 'Content-Range': `bytes ${start}-${end}/${total}` },
+    })
+
+    it('is read again, and the second answer stands', async () => {
+      const serve = vi.fn()
+        .mockResolvedValueOnce(partial(0, 99, 0))
+        .mockResolvedValueOnce(partial(0, 99, 100))
+      const checked = rangeCheckedFetch(serve)
+
+      const got = await checked('https://example.test/x.parquet', rangedInit('bytes=0-99'))
+
+      expect((await got.arrayBuffer()).byteLength).toBe(100)
+      expect(serve).toHaveBeenCalledTimes(2)
+    })
+
+    it('is asked for in halves on the second retry', async () => {
+      const ranges = []
+      const serve = vi.fn(async (url, init) => {
+        const asked = new Headers(init.headers).get('Range')
+        ranges.push(asked)
+        if (asked === 'bytes=0-99') {return partial(0, 99, 0)}
+        const [start, end] = /bytes=(\d+)-(\d+)/.exec(asked).slice(1).map(Number)
+        return partial(start, end, end - start + 1)
+      })
+      const checked = rangeCheckedFetch(serve)
+
+      const got = await checked('https://example.test/x.parquet', rangedInit('bytes=0-99'))
+
+      expect((await got.arrayBuffer()).byteLength).toBe(100)
+      expect(ranges).toEqual(['bytes=0-99', 'bytes=0-99', 'bytes=0-49', 'bytes=50-99'])
+    })
+
+    it('is a failure once the retries are spent', async () => {
+      const serve = vi.fn(async (url, init) => {
+        const [start, end] = /bytes=(\d+)-(\d+)/
+          .exec(new Headers(init.headers).get('Range')).slice(1).map(Number)
+        return partial(start, end, 0)
+      })
+      const checked = rangeCheckedFetch(serve)
+
+      await expect(checked('https://example.test/x.parquet', rangedInit('bytes=0-99')))
+        .rejects.toMatchObject({ code: PARQUET_RANGE_MISMATCH })
+      // The first read, one retry of the whole range, and two halves.
+      expect(serve).toHaveBeenCalledTimes(4)
+    })
+
+    it('stops at once when the read is aborted part way through the retries', async () => {
+      const abort = new AbortController()
+      const serve = vi.fn(async () => {
+        abort.abort()
+        return partial(0, 99, 0)
+      })
+      const checked = rangeCheckedFetch(serve)
+      const init = { ...rangedInit('bytes=0-99'), signal: abort.signal }
+
+      await expect(checked('https://example.test/x.parquet', init))
+        .rejects.toMatchObject({ name: 'AbortError' })
+      expect(serve).toHaveBeenCalledTimes(1)
+    })
   })
 })
 

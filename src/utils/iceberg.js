@@ -127,6 +127,15 @@ function whereClause(where) {
   return condition ? ` WHERE (${condition})` : '';
 }
 
+// The ORDER BY part of a query. `order` is already a compiled expression, such
+// as `"name" ASC`, so it is interpolated as it stands: the caller that compiled
+// it owns the quoting. An empty order adds nothing, which leaves the scan in
+// manifest order.
+function orderClause(order) {
+  const expression = typeof order === 'string' ? order.trim() : '';
+  return expression ? ` ORDER BY ${expression}` : '';
+}
+
 // A column's type as text. A nested type (struct, list, map) is an object in
 // the metadata, so its kind stands in for it.
 function typeLabel(type) {
@@ -185,6 +194,33 @@ function integersAsStyleValues(features, columns) {
 // Pin the snapshot the STAC metadata names, but only when the table still has
 // it. A table that is re-uploaded can drop old snapshots, and a stale pin must
 // not turn a readable table into an error.
+// The positions of a GeoJSON coordinate array, counted without touching each
+// number: a leaf is an array whose first element is a number.
+function positionCount(coordinates) {
+  if (!Array.isArray(coordinates) || coordinates.length === 0) {return 0;}
+  if (typeof coordinates[0] === 'number') {return 1;}
+  let total = 0;
+  for (const part of coordinates) {total += positionCount(part);}
+  return total;
+}
+
+/**
+ * Roughly what one geometry costs the browser, in bytes.
+ *
+ * An Iceberg table states no per-row geometry size anywhere a reader can see
+ * before it reads, so the size is measured from the shape itself: nine bytes of
+ * header and sixteen bytes a position, which is what the same shape occupies as
+ * WKB. That is the number the GeoParquet side charges to the geometry budget,
+ * so the two formats compare.
+ */
+export function geometryByteSize(geometry) {
+  if (!geometry) {return 0;}
+  if (geometry.type === 'GeometryCollection') {
+    return (geometry.geometries ?? []).reduce((sum, part) => sum + geometryByteSize(part), 0);
+  }
+  return 9 + positionCount(geometry.coordinates) * 16;
+}
+
 function pinnedSnapshot(metadata, declared) {
   if (typeof declared !== 'string' && typeof declared !== 'number') {return undefined;}
   const id = String(declared);
@@ -266,7 +302,12 @@ function totalRecords(metadata, snapshotId) {
  * draws the page of the preview table on screen. A row with a null geometry
  * counts toward `maxRows` and draws nothing, so a sparse table can yield fewer
  * features than rows. `where` is a SQL condition that filters the rows first.
- * An aborted `signal` rejects with an `AbortError`.
+ * `orderBy` is an ORDER BY expression the caller has already compiled, such as
+ * `"name" ASC` from `orderByToSql`, and it is interpolated as it stands. It
+ * must be the order the preview ran, because the engine sorts the whole
+ * filtered table before the LIMIT: with another order, or with none, the same
+ * `offset` and `maxRows` select other rows and the map would draw rows the
+ * table does not list. An aborted `signal` rejects with an `AbortError`.
  *
  * Throws when the table has no geometry column (the error carries
  * `noticeReason`), when its CRS cannot be shown, or on a fetch or parse error.
@@ -283,6 +324,7 @@ export async function loadGeoJsonFromIceberg(url, {
   maxRows = MAX_ICEBERG_MAP_ROWS,
   offset = 0,
   where = '',
+  orderBy = '',
 } = {}) {
   const { tableUrl, resolver, metadata } = await openTable(url, signal);
   const snapshot = pinnedSnapshot(metadata, snapshotId);
@@ -336,14 +378,16 @@ export async function loadGeoJsonFromIceberg(url, {
 
   const source = await icebergDataSource({ tableUrl, metadata, snapshotId: snapshot, resolver });
   // There is no filter on the geometry: the rows must be the same rows the
-  // preview table shows for this page.
+  // preview table shows for this page. The order is the preview's too, because
+  // the engine sorts before the LIMIT and so the order picks the rows.
   const query = `SELECT ${[geometry.name, ...attributeColumns].map(quote).join(', ')} `
-    + `FROM t${whereClause(where)} LIMIT ${maxRows} OFFSET ${offset}`;
+    + `FROM t${whereClause(where)}${orderClause(orderBy)} LIMIT ${maxRows} OFFSET ${offset}`;
   const result = await icebergQuery({ tables: { t: source }, query, resolver, signal });
 
   const features = [];
   const delivered = new Set();
   let droppedFeatures = 0;
+  let geometryBytes = 0;
   let rowsRead = 0;
   let lastYield = Date.now();
 
@@ -379,7 +423,11 @@ export async function loadGeoJsonFromIceberg(url, {
           delivered.add(name);
         }
       }
-      features.push({ type: 'Feature', geometry: shape, properties });
+      // The row's position in the table under this filter and order, which is
+      // how the preview knows a row too. MapLibre needs a feature id for
+      // `setFeatureState`, so this is also what links a row to its shape.
+      geometryBytes += geometryByteSize(shape);
+      features.push({ type: 'Feature', id: offset + rowsRead - 1, geometry: shape, properties });
     }
     if (rowsRead >= maxRows) {break;}
   }
@@ -397,6 +445,10 @@ export async function loadGeoJsonFromIceberg(url, {
     missingFields: [...absentColumns, ...unusableColumns].sort(),
     reprojectedFrom: transform ? crs : null,
     droppedFeatures,
+    // What the shapes of this page cost the browser, measured rather than
+    // declared. The preview reads it back to decide whether the set may grow
+    // (see MAX_GEOMETRY_BYTES).
+    geometryBytes,
   };
 }
 
@@ -454,9 +506,13 @@ function toCell(value, isGeometry) {
  * has none, or when a position delete count is not known to be exact.
  *
  * Reads `maxRows` rows in table order, starting after the first `offset` rows,
- * so a caller can page through the whole table. The order is stable for one
- * metadata file, because the query has no `ORDER BY` and the scan walks the data
- * files in manifest order. Page one (`offset` 0) holds the same rows that
+ * so a caller can page through the whole table. Without `orderBy` the order is
+ * stable for one metadata file, because the scan walks the data files in
+ * manifest order. `orderBy` is an ORDER BY expression the caller has already
+ * compiled, such as `"name" ASC` from `orderByToSql`; it is interpolated as it
+ * stands. The engine then sorts the whole filtered table before the LIMIT, so
+ * paging stays stable across pages in the reader's own order. Page one
+ * (`offset` 0) holds the same rows that
  * `loadGeoJsonFromIceberg` reads for the map. `fields` lists every column of the
  * table in schema order, the geometry column included, with its type, for the
  * query tab. `totalKnown` says whether `totalRows` is exact. It is false
@@ -476,6 +532,7 @@ export async function loadIcebergRows(url, {
   maxRows = MAX_ICEBERG_PREVIEW_ROWS,
   offset = 0,
   where = '',
+  orderBy = '',
 } = {}) {
   const { tableUrl, resolver, metadata } = await openTable(url, signal);
   const snapshot = pinnedSnapshot(metadata, snapshotId);
@@ -487,7 +544,8 @@ export async function loadIcebergRows(url, {
   const columns = names.filter(name => name !== primary?.name);
 
   const source = await icebergDataSource({ tableUrl, metadata, snapshotId: snapshot, resolver });
-  const query = `SELECT ${names.map(quote).join(', ')} FROM t${whereClause(where)} LIMIT ${maxRows} OFFSET ${offset}`;
+  const query = `SELECT ${names.map(quote).join(', ')} FROM t${whereClause(where)}${orderClause(orderBy)}`
+    + ` LIMIT ${maxRows} OFFSET ${offset}`;
   const result = await icebergQuery({ tables: { t: source }, query, resolver, signal });
 
   const rows = [];
@@ -521,6 +579,53 @@ export async function loadIcebergRows(url, {
     // row. Null for any other CRS, where the code alone is enough.
     crsDefinition: primary ? projjsonDefinition(metadata, primary.crs) : null,
   };
+}
+
+/**
+ * Count the rows of an Iceberg table that a condition matches.
+ *
+ * Returns `{ count, exact }`. `exact` says whether the count is the real one:
+ * a count the engine computed always is, and a count read from the snapshot
+ * summary is only when the summary can account for every deleted row (see
+ * `liveRowCount`).
+ *
+ * Without a `where` the count comes from the snapshot summary and no query
+ * runs, so the whole call is one small metadata read. `count` is then null when
+ * the writer left `total-records` out, and `exact` is false.
+ *
+ * With a `where` the engine counts, through the same data source the row read
+ * uses. icebird's COUNT(*) has a fast path that prunes whole manifests, so a
+ * filtered count over a large table need not scan every data file.
+ *
+ * `snapshotId` counts the table as it was at that snapshot (time travel), like
+ * `loadIcebergRows`. An aborted `signal` rejects with an `AbortError`.
+ */
+export async function countIcebergRows(url, { signal, snapshotId, where = '' } = {}) {
+  const { tableUrl, resolver, metadata } = await openTable(url, signal);
+  const snapshot = pinnedSnapshot(metadata, snapshotId);
+
+  const condition = whereClause(where);
+  if (!condition) {
+    const { rows, known } = totalRecords(metadata, snapshot);
+    return { count: rows, exact: known };
+  }
+
+  const source = await icebergDataSource({ tableUrl, metadata, snapshotId: snapshot, resolver });
+  const query = `SELECT COUNT(*) AS n FROM t${condition}`;
+  const result = await icebergQuery({ tables: { t: source }, query, resolver, signal });
+
+  for await (const batch of streamRowBatches(result, { batchRows: 1 })) {
+    if (signal?.aborted) {throw abortError();}
+    const [row] = batch;
+    if (!row) {continue;}
+    // The engine may count in a 64-bit integer, which arrives as a BigInt.
+    // `Number` takes either, and a row count fits a JavaScript number long
+    // before it reaches the safe limit.
+    return { count: Number(row.n), exact: true };
+  }
+  // An aggregate always yields a row, but a source that yields none has counted
+  // nothing rather than failed.
+  return { count: 0, exact: true };
 }
 
 /**

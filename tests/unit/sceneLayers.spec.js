@@ -362,7 +362,7 @@ describe('MapView scene interaction', () => {
     }
     for (const name of [
       '_sceneFeaturesAt', '_setupSceneInteraction', 'setSceneFootprints', 'addSceneLayer',
-      'removeSceneLayer', 'clearSceneLayers', 'hasSceneLayer', 'getBoundsArray',
+      'removeSceneLayer', 'clearSceneLayers', 'hasSceneLayer', 'getBoundsArray', 'readBounds',
     ]) {
       vm[name] = MapView.methods[name].bind(vm)
     }

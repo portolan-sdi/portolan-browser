@@ -30,21 +30,43 @@
           ref="mapView" :stac="data" :showQueries="showQueryOnMap" @query-shown="mapShowsQuery = $event"
           :assets="selectedAssets" externalStyleControl hoverCard
           @changed="dataChanged"
+          @area-drawn="onAreaDrawn" @draw-cancel="cancelDraw"
+          @feature-hover="onFeatureHover"
         />
       </template>
       <template #drawer>
         <div v-if="hasAssets" class="data-previews">
           <ParquetViewer
+            ref="parquetViewer"
             v-model:showOnMap="showQueryOnMap" :showingQuery="mapShowsQuery" :assets="assets"
+            :mapApi="previewMapApi"
+            :drawing="drawing && drawingSource === 'parquet'" :hoveredFeature="hoveredFeatureFor('parquet')"
             @zoom-to-bbox="zoomToBbox"
             @highlight-bbox="highlightBbox"
-            @query-change="setParquetQuery" @query-start="clearMapForQuery"
+            @query-start="clearMapForQuery"
             @query-failed="restoreMapAfterQuery"
+            @rows-change="onRowsChange('parquet', $event)"
+            @area-overlay="onAreaOverlay('parquet', $event)"
+            @vue:unmounted="forgetArea('parquet')"
+            @request-show-on-map="onRequestShowOnMap"
+            @draw-area="startDraw('parquet', $event)"
+            @zoom-to-results="zoomToResults"
+            @highlight-feature="onHighlightFeature"
           />
           <IcebergViewer
+            ref="icebergViewer"
             v-model:showOnMap="showQueryOnMap" :showingQuery="mapShowsQuery" :assets="assets"
+            :mapApi="previewMapApi"
+            :drawing="drawing && drawingSource === 'iceberg'" :hoveredFeature="hoveredFeatureFor('iceberg')"
             @zoom-to-bbox="zoomToBbox"
             @highlight-bbox="highlightBbox" @page-change="setIcebergView" @query-start="clearMapForQuery" @query-failed="restoreMapAfterQuery"
+            @rows-change="onRowsChange('iceberg', $event)"
+            @area-overlay="onAreaOverlay('iceberg', $event)"
+            @vue:unmounted="forgetArea('iceberg')"
+            @request-show-on-map="onRequestShowOnMap"
+            @draw-area="startDraw('iceberg', $event)"
+            @zoom-to-results="zoomToResults"
+            @highlight-feature="onHighlightFeature"
           />
         </div>
       </template>
@@ -58,6 +80,7 @@ import { mapState, mapGetters } from 'vuex';
 import EntityPanel from '../components/panel/EntityPanel.vue';
 import SplitLayout from '../components/layout/SplitLayout.vue';
 import ShowAssetLinkMixin from '../components/ShowAssetLinkMixin';
+import QueryMapMixin from './QueryMapMixin';
 import { addSchemaToDocument, createItemSchema } from '../schema-org';
 
 export default defineComponent({
@@ -71,17 +94,19 @@ export default defineComponent({
     ParquetViewer: defineAsyncComponent(() => import('../components/ParquetViewer.vue'))
   },
   mixins: [
-    ShowAssetLinkMixin
+    ShowAssetLinkMixin,
+    QueryMapMixin
   ],
-  data() {
-    return {
-      // The "Show on map" box of the data previews, which both previews share.
-      showQueryOnMap: false,
-      // The map draws a query result now, in place of the tiles.
-      mapShowsQuery: false
-    };
-  },
   computed: {
+    // What the data previews may ask of the map. The extent chip reads the
+    // view through it, which is all a preview needs of a map on an item page.
+    previewMapApi() {
+      return {
+        getBounds: () => this.$refs.mapView?.getBoundsArray?.() ?? null,
+        styleFields: () => this.$refs.mapView?.queryStyleFields?.() ?? [],
+        queryGeometryBytes: () => this.$refs.mapView?.queryGeometryBytes?.() ?? null,
+      };
+    },
     ...mapState(['data']),
     ...mapGetters(['collectionLink', 'parentLink'])
   },
@@ -104,9 +129,17 @@ export default defineComponent({
     this.tab = this.tabIds.map;
   },
   beforeUnmount() {
-    clearTimeout(this.parquetQueryTimer);
+    this.stopPendingRows();
   },
   methods: {
+    // The data previews, which QueryMapMixin drives. They are this page's own
+    // template refs, so naming them is the page's job.
+    previewFor(format) {
+      return format === 'iceberg' ? this.$refs.icebergViewer : this.$refs.parquetViewer;
+    },
+    previewRefs() {
+      return [this.$refs.parquetViewer, this.$refs.icebergViewer].filter(Boolean);
+    },
     // The map is the whole stage, and the thumbnails sit in the Files tab.
     // Showing a thumbnail scrolls to them. Any other asset goes on the map.
     showAsset(asset) {
@@ -133,34 +166,6 @@ export default defineComponent({
     setIcebergView(view) {
       if (this.$refs.mapView?.setIcebergView) {
         this.$refs.mapView.setIcebergView(view);
-      }
-    },
-    setParquetQuery(query) {
-      if (this.$refs.mapView?.setParquetQuery) {
-        this.$refs.mapView.setParquetQuery(query);
-        return;
-      }
-      // MapView loads as its own chunk, which can resolve after the data
-      // preview sends its first query. Hold the query for the map.
-      this.pendingParquetQuery = { query };
-      this.sendPendingParquetQuery();
-    },
-    sendPendingParquetQuery(tries = 40) {
-      clearTimeout(this.parquetQueryTimer);
-      if (!this.pendingParquetQuery) {
-        return;
-      }
-      const map = this.$refs.mapView;
-      if (map?.setParquetQuery) {
-        const { query } = this.pendingParquetQuery;
-        this.pendingParquetQuery = null;
-        map.setParquetQuery(query);
-      }
-      else if (tries > 0) {
-        this.parquetQueryTimer = setTimeout(() => this.sendPendingParquetQuery(tries - 1), 50);
-      }
-      else {
-        this.pendingParquetQuery = null;
       }
     },
     highlightBbox({ bbox, crs, crsDefinition }) {

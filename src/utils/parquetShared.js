@@ -24,15 +24,110 @@ function configuredCap(value, fallback) {
   return Number.isInteger(number) && number > 0 ? number : fallback;
 }
 
-// Row cap for the table preview in ParquetViewer: ten pages of the table.
-// The table reads every column, so on a wide file each row costs far more
-// than on the map, which reads only the geometry and the styled fields.
-// Configurable as `maxTableRows` (see docs/options.md).
-export const MAX_ROWS = configuredCap(CONFIG.maxTableRows, 1000);
+// How many matching rows one query run aims to bring back. The reader asks for
+// a query, the query answers with a working set, and the table and the map both
+// show that one set of rows. This is a target and not a cap: the read stops
+// once it has this many, but it finishes the row group it is in, because the
+// bytes of that group are already paid for.
+// Configurable as `queryTargetRows` (see docs/options.md).
+export const QUERY_TARGET_ROWS = configuredCap(CONFIG.queryTargetRows, 5000);
 
-// Feature-count cap for rendering a GeoParquet directly on the map. Beyond
-// this the whole-file download and main-thread decode get expensive; MapLibre
-// handles the rendering itself fine (geojson-vt tiles client-side).
+// The hard ceiling on one working set, "Fetch all" included. Past this the
+// browser holds more rows than it can sort and draw, so the read stops even in
+// the middle of a row group.
+// Configurable as `maxQueryRows` (see docs/options.md).
+export const MAX_QUERY_ROWS = configuredCap(CONFIG.maxQueryRows, 100000);
+
+// The decoded geometry one working set may hold, in bytes.
+//
+// A row count alone is a poor bound on a working set: 100,000 points are a few
+// megabytes, and 10,000 coastline polygons are hundreds. So the read charges
+// the geometry column's own uncompressed size, which the parquet footer states
+// per row group, and stops before the group that would cross this budget.
+// The set is then short of the result, exactly as it is at `maxQueryRows`.
+//
+// 128 MB, because the browser holds that geometry about three times over: the
+// decoded column, the GeoJSON the map builds from it, and the tile index
+// MapLibre builds from that. GeoJSON arrays of JavaScript numbers cost several
+// times the packed bytes they come from, so 128 MB of column is already close
+// to a gigabyte of live heap, which is as much as a desktop tab carries before
+// the renderer dies. Points and small polygons never reach it, so the budget
+// binds only on the reads that would otherwise freeze the tab.
+// Configurable as `maxGeometryBytes` (see docs/options.md).
+export const MAX_GEOMETRY_BYTES = configuredCap(CONFIG.maxGeometryBytes, 128 * 1024 * 1024);
+
+// Row cap for the table preview in ParquetViewer and the Iceberg viewer.
+// An alias of `queryTargetRows`: one query run brings back one working set, and
+// the table shows exactly the rows that set holds. `maxTableRows` stays as the
+// older spelling and still wins when a deployment sets it.
+// Configurable as `maxTableRows` (see docs/options.md).
+export const MAX_ROWS = configuredCap(CONFIG.maxTableRows, QUERY_TARGET_ROWS);
+
+// How fast a query reads, for the estimate a warning is built on. Deliberately
+// pessimistic: a parquet read is many ranged requests over a CDN, and the
+// number exists to warn before a long wait, not to predict one.
+export const ESTIMATED_BYTES_PER_SECOND = 5 * 1024 * 1024;
+
+// A read the reader should be warned about before it starts.
+export const SLOW_QUERY_SECONDS = 15;
+
+// What opening one partition costs in time, whatever it then reads. A scan
+// over a partitioned collection pays this for every partition: two ranged
+// requests to find and read the footer, and the round trips dominate them.
+// A collection of 58 partitions therefore costs about a minute before a single
+// row is read, which is a wait worth warning about.
+//
+// One second, from the runs that were measured. A drawn-area scan over the 58
+// partitions of vida/dre-atlas took 40 to 90 seconds, against the 18 seconds
+// that 0.3 predicted. The round trips queue behind the request budget the whole
+// read shares, so they do not overlap the way a single partition's do.
+export const PARTITION_OPEN_SECONDS = 1;
+
+// What "Fetch all" may spend, against the ordinary budget of one working set.
+// A reader who asks for every matching row has said that the wait is worth it;
+// the multiple is what still stands between that and a tab the browser kills.
+export const FETCH_ALL_BYTE_FACTOR = 4;
+
+/**
+ * Roughly what a read of `bytes` costs: `{ bytes, seconds, slow }`.
+ *
+ * `bytes` is the compressed size of the columns the query tests and selects,
+ * over the row groups it will read, which is what the caller totals from the
+ * file footers. `seconds` is that at ESTIMATED_BYTES_PER_SECOND plus the time
+ * to open `partitions` of them, and `slow` says the wait passes
+ * SLOW_QUERY_SECONDS.
+ *
+ * The partition term is what makes a wide scan honest. Pruning can take every
+ * row group of a collection out of a query and leave almost no bytes to read,
+ * and the browser still opens every partition to find that out. Bytes alone
+ * would then call a minute of round trips instant.
+ *
+ * Dependency-free on purpose, so a component can warn before it loads a reader.
+ */
+export function estimateRead({
+  bytes, partitions = 1, bytesPerSecond = ESTIMATED_BYTES_PER_SECOND,
+} = {}) {
+  const total = Number(bytes);
+  const rate = Number(bytesPerSecond) > 0 ? Number(bytesPerSecond) : ESTIMATED_BYTES_PER_SECOND;
+  const opens = Number.isFinite(Number(partitions)) ? Math.max(1, Number(partitions)) : 1;
+  const overhead = opens * PARTITION_OPEN_SECONDS;
+  if (!Number.isFinite(total) || total < 0) {
+    return { bytes: 0, seconds: overhead, slow: overhead > SLOW_QUERY_SECONDS };
+  }
+  const seconds = total / rate + overhead;
+  return { bytes: total, seconds, slow: seconds > SLOW_QUERY_SECONDS };
+}
+
+// Feature-count cap for rendering a GeoParquet or an Iceberg table directly on
+// the map, which is what the map does when no tile asset is linked and no query
+// has run. Beyond this the whole-file download and main-thread decode get
+// expensive; MapLibre handles the rendering itself fine (geojson-vt tiles
+// client-side). The map refuses such a file and says so, rather than draw part
+// of it.
+//
+// A query result is not bounded by this. One query run makes one working set,
+// the table and the map both show that whole set, and MAX_GEOMETRY_BYTES is
+// what bounds it.
 // Configurable as `maxMapFeatures` (see docs/options.md).
 export const MAX_MAP_FEATURES = configuredCap(CONFIG.maxMapFeatures, 10000);
 
@@ -91,6 +186,19 @@ export const PARQUET_FOOTER_TOO_LARGE = 'footerTooLarge';
 export const PARQUET_FOOTER_INVALID = 'footerInvalid';
 /** A read would have passed its byte budget. */
 export const PARQUET_BYTE_BUDGET = 'byteBudget';
+
+/**
+ * The rejection every read path throws when its signal is aborted.
+ *
+ * Here rather than in the reader, so the read cache and the loader throw the one
+ * rejection every consumer already knows without the cache importing the reader
+ * it is called from. Re-exported by utils/parquet.js.
+ */
+export function abortError() {
+  const err = new Error('Aborted');
+  err.name = 'AbortError';
+  return err;
+}
 
 /**
  * An error a caller can act on: `code` is one of the constants above, and the
