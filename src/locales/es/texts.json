@@ -612,6 +612,7 @@
       "atLeast": "{count}+",
       "fetchAll": "Traer todas",
       "fetchAllHelp": "Lee todas las filas que coinciden. Un resultado grande tarda más.",
+      "fetchAllRunning": "Una consulta está leyendo. Espera a que termine y luego lee el resto.",
       "first": "Mostrando las primeras {loaded} de {total} filas",
       "firstMore": "Mostrando la primera fila. Puede haber más coincidencias. | Mostrando las primeras {loaded} filas. Puede haber más coincidencias.",
       "matched": "Ninguna fila coincidió | {count} fila coincidió | {count} filas coincidieron"
