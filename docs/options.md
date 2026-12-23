@@ -725,15 +725,22 @@ A row count alone bounds a working set poorly.
 So a query run also charges the geometry column's own uncompressed size, which the Parquet footer states per row group, and it stops before the row group that would cross this budget.
 The set is then short of the result, exactly as it is at [maxQueryRows](#maxqueryrows).
 The footer says so, and "Fetch all" is not on offer, because the rows it would add are the rows the budget refused.
-The first row group always completes, whatever it costs, so a query never answers with an empty table over data the reader can see.
+The first row group always completes, whatever it costs.
+The table then shows rows for the data the reader can see.
 
-The default is 128 MB because the browser holds that geometry about three times over: the decoded column, the GeoJSON the map builds from it, and the tile index MapLibre builds from that.
+The default is 128 MB because the browser stores that geometry about three times over.
+The decoded column is the first copy.
+The GeoJSON that the map builds from the column is the second.
+MapLibre then indexes that GeoJSON into tiles.
 GeoJSON arrays of JavaScript numbers cost several times the packed bytes they come from, so 128 MB of column is already close to a gigabyte of live heap.
-That is as much as a desktop tab carries before the renderer dies.
-Points and small polygons never reach the budget, so it binds only on the reads that would otherwise freeze the tab.
+The browser stops a desktop tab that uses much more memory than that.
+Points and small polygons stay far under the budget.
+The budget stops only the reads that would freeze the tab.
 
-An Iceberg table states no per-row geometry size before a read, so there the figure is measured from the shapes the map received.
-The budget then governs growth: the first run goes through, and "Fetch all" stops once the shapes on the map reach the budget.
+An Iceberg table states no per-row geometry size before a read, so there the figure is measured from the geometry the map received.
+The budget then limits growth only.
+The first run completes at any cost.
+"Fetch all" stops once the geometry on the map uses the full budget.
 
 Must be a positive whole number. Any other value falls back to the default.
 

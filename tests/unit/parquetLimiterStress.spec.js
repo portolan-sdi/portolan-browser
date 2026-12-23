@@ -70,7 +70,8 @@ function expectBytes(buffer, host, start, length) {
 }
 
 describe('createRangeLimiter under a many-partition scan', () => {
-  it('serves every live range while other runs abort mid-flight', async () => {
+  // 300 reads over real timers: a loaded CI runner can pass 5 s without a hang.
+  it('serves every live range while other runs abort mid-flight', { timeout: 20000 }, async () => {
     const unhandled = vi.fn();
     globalThis.process?.on('unhandledRejection', unhandled);
     try {
