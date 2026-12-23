@@ -45,10 +45,12 @@ Portolan Browser 0.1.0 forked from upstream 5.1.0-dev.
   collection's tiles until they set "Show on map", and their first query run sets it for them, once. The map
   then fits the set on every run, so the view matches the rows the table shows.
 - "Zoom to results" beside the box moves the map to show every row the query found.
-- "Add geometry" filters a query by an area. "Current extent" takes the map view at the moment of the click,
-  and "Draw an area" puts the map into a drawing mode where a drag draws a rectangle and Escape leaves it.
-  Either way the area becomes a chip, and the map outlines it for as long as the chip is on, so the reader
-  sees the area they query. One area filters at a time.
+- "Add geometry" filters a query by an area. "Current extent" follows the map: each run takes the view at
+  that moment and moves the outline to it. "Draw an area" puts the map into a drawing mode where a drag
+  draws a rectangle and Escape leaves it. A drawn area stays where the reader drew it. Either way the area
+  becomes a chip, and the map outlines it for as long as the chip is on, so the reader sees the area they
+  query. One geometry chip exists at a time. With a chip on, the button reads "Edit geometry", and a new
+  choice replaces the chip.
 - A query over a partitioned collection reads every partition. A default run stops at the first partitions
   that fill its row target, and says how many it read. An area or a filter scans them all, and the engine
   skips a partition whose own box misses the area.
