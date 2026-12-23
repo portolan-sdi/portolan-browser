@@ -335,6 +335,21 @@ describe('ParquetTable', () => {
         await button.trigger('click')
         expect(wrapper.emitted('fetch-all')).toHaveLength(1)
       })
+
+      // The footer counts the set that stands, and a run in flight is already
+      // replacing it. A press then aborts that run and reads the same rows
+      // again, which is how a reader loses a minute of scanning and gets the
+      // count they started with.
+      it('does not offer the press while a run reads', async () => {
+        const wrapper = factory(100, { totalRows: 2500, canFetchAll: true, running: true })
+        const button = wrapper.find('.parquet-fetch-all')
+
+        expect(button.attributes('disabled')).toBeDefined()
+        expect(button.attributes('title')).toBe(en.query.footer.fetchAllRunning)
+
+        await button.trigger('click')
+        expect(wrapper.emitted('fetch-all')).toBeUndefined()
+      })
     })
 
     it('carries the column picker, counting what the table shows', () => {

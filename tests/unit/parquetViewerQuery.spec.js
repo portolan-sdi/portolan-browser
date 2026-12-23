@@ -50,7 +50,7 @@ const tableStub = {
   props: [
     'columns', 'rows', 'fields', 'totalRows', 'loadedRows', 'sort', 'totalExact', 'counting',
     'complete', 'sorting', 'partitionNote', 'canFetchAll', 'budgetNote', 'queryKey', 'storageKey',
-    'hoveredIndex',
+    'hoveredIndex', 'running',
   ],
   emits: ['sort', 'fetch-all', 'hover-row'],
   template: '<div class="parquet-table-stub" />',
@@ -502,6 +502,38 @@ describe('ParquetViewer: one run, one working set', () => {
         maxRows: MAX_QUERY_ROWS,
         maxBytes: MAX_WORKING_SET_BYTES * FETCH_ALL_BYTE_FACTOR,
       })
+    })
+
+    // The run in flight is already reading more of this result. A second
+    // "Fetch all" over it aborts a scan that is minutes in, and the rows that
+    // come back are the ones the footer counted before. The table is told a
+    // run reads, so the press is not on offer, and the press itself is a
+    // no-op for anything that reaches the method another way.
+    it('leaves the run in flight alone', async () => {
+      partial()
+      const wrapper = viewer()
+      await flushPromises()
+
+      const held = deferred()
+      readWorkingSet.mockImplementation(() => held.promise)
+      wrapper.vm.fetchAll()
+      await nextTick()
+      expect(wrapper.vm.running).toBe(true)
+      const reads = readWorkingSet.mock.calls.length
+      const abort = wrapper.vm.runAbort
+      expect(wrapper.findComponent({ name: 'ParquetTable' }).props('running')).toBe(true)
+
+      await wrapper.vm.fetchAll()
+      await nextTick()
+
+      expect(readWorkingSet.mock.calls).toHaveLength(reads)
+      expect(wrapper.vm.runAbort).toBe(abort)
+      expect(abort.signal.aborted).toBe(false)
+      expect(wrapper.vm.running).toBe(true)
+
+      held.resolve(workingSet({ rows: [{ id: 1 }, { id: 2 }, { id: 3 }], complete: true }))
+      await flushPromises()
+      expect(wrapper.vm.workingSet.rows).toHaveLength(3)
     })
 
     // The whole result is the number the estimate has to be about, so the

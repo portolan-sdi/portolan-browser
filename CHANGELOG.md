@@ -175,6 +175,10 @@ Portolan Browser 0.1.0 forked from upstream 5.1.0-dev.
 
 ### Fixed
 
+- "Fetch all" is dead while a run reads. The count beside it belongs to the set that stands, and the run
+  in flight is already replacing that set, so a press aborted a scan minutes into its work and answered
+  with the rows the footer counted before it. The button is greyed out with a note that says to wait,
+  and the run keeps reading.
 - A query run that could not finish no longer takes the rows with it. The rows of the last run that
   answered stay on the table, in the footer and on the map, and a banner says why the reader did not get
   the ones they asked for. A run that matched nothing says "0 rows matched" rather than bend "showing all"
