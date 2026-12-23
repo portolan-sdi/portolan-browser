@@ -319,6 +319,91 @@ describe('ParquetViewer: the copy a collection opens with', () => {
     wrapper.unmount()
   })
 
+  // A reader who opens a large collection waits for it. The rows reach the
+  // table as they decode rather than all at the end.
+  it('shows the rows of the first copy as the read decodes them', async () => {
+    const slow = deferred()
+    const first = spread(4)
+    readWorkingSet.mockImplementation(async ({ onProgress }) => {
+      onProgress?.({
+        rows: first.length,
+        partitionsScanned: 1,
+        partitionsTotal: 1,
+        bytes: 1024,
+        batch: { rows: first, indexes: first.map((_, index) => ({ file: A, index })) },
+      })
+      return slow.promise
+    })
+    const wrapper = viewer()
+    await flushPromises()
+
+    // Still reading, and the table already lists what came back.
+    expect(wrapper.vm.copyFetching).toBe(true)
+    expect(wrapper.vm.copy.rows).toHaveLength(4)
+    expect(tableProps(wrapper).rows).toHaveLength(4)
+
+    slow.resolve(readOf({ rows: spread(9) }))
+    await flushPromises()
+
+    // The finished copy replaces the part of it the table showed.
+    expect(wrapper.vm.copy.rows).toHaveLength(9)
+    expect(wrapper.vm.copy.provenance.scope).toBe('entire')
+    wrapper.unmount()
+  })
+
+  // One row group can be a hundred thousand rows. An append that spread such a
+  // batch into a call passed one argument per row and overran the stack, which
+  // is how the GeoNames gazetteer of 172,694 places failed.
+  it('takes a batch of a hundred thousand rows without overrunning the stack', async () => {
+    const batch = spread(150000)
+    readWorkingSet.mockImplementation(async ({ onProgress }) => {
+      onProgress?.({
+        rows: batch.length,
+        partitionsScanned: 1,
+        partitionsTotal: 1,
+        bytes: 1024,
+        batch: { rows: batch, indexes: batch.map((_, index) => ({ file: A, index })) },
+      })
+      return readOf({ rows: batch })
+    })
+    const wrapper = viewer()
+    await flushPromises()
+
+    expect(wrapper.vm.copyError).toBeNull()
+    expect(wrapper.vm.copy.rows).toHaveLength(150000)
+    wrapper.unmount()
+  })
+
+  // Those rows were never a copy. A reader who stops the opening read is left
+  // with no copy at all, not with a label describing a fetch that did not run.
+  it('drops the part-read rows when the reader stops the first fetch', async () => {
+    const slow = deferred()
+    const first = spread(4)
+    readWorkingSet.mockImplementation(async ({ onProgress }) => {
+      onProgress?.({
+        rows: first.length,
+        partitionsScanned: 1,
+        partitionsTotal: 1,
+        bytes: 1024,
+        batch: { rows: first, indexes: first.map((_, index) => ({ file: A, index })) },
+      })
+      return slow.promise
+    })
+    const wrapper = viewer()
+    await flushPromises()
+    expect(wrapper.vm.copy.rows).toHaveLength(4)
+
+    wrapper.vm.cancelCopy()
+    await flushPromises()
+
+    expect(wrapper.vm.copy).toBeNull()
+    expect(wrapper.emitted('query-failed')).toBeTruthy()
+    slow.resolve(readOf())
+    await flushPromises()
+    expect(wrapper.vm.copy).toBeNull()
+    wrapper.unmount()
+  })
+
   it('shares one request budget with every partition the preview opens', async () => {
     const wrapper = viewer()
     await flushPromises()

@@ -231,6 +231,17 @@ import QuerySql from './QuerySql.vue';
 import ShowOnMapToggle from './ShowOnMapToggle.vue';
 import WorkingCopyControl from './WorkingCopyControl.vue';
 
+// Add every item of `items` to `into`, in place.
+//
+// Not `into.push(...items)`. A batch of a working copy can be a whole row group
+// of a hundred thousand rows, and spreading an array that long into a call
+// passes one argument per item, which overruns the JavaScript stack. The GeoNames
+// gazetteer of 172,694 places failed exactly there.
+function append(into, items) {
+  for (let at = 0; at < items.length; at++) {into.push(items[at]);}
+  return into;
+}
+
 /**
  * One attribute of a row, as a map feature's property.
  *
@@ -1211,9 +1222,9 @@ export default {
           onBatch: streaming
             ? (batch) => {
               if (copyId !== this.copyId) {return;}
-              partial.rows.push(...batch.rows);
-              partial.refs.push(...batch.refs);
-              partial.geometries.push(...batch.geometries);
+              append(partial.rows, batch.rows);
+              append(partial.refs, batch.refs);
+              append(partial.geometries, batch.geometries);
               this.takeCopy(createWorkingCopy({
                 definition,
                 rows: partial.rows,
