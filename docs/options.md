@@ -92,6 +92,9 @@ The override order for the configuration is:
   - [maxQueryRows](#maxqueryrows)
   - [maxTableRows](#maxtablerows)
   - [maxGeometryBytes](#maxgeometrybytes)
+  - [workingCopyBytes](#workingcopybytes)
+  - [workingCopyMaxBytes](#workingcopymaxbytes)
+  - [workingCopyMaxRows](#workingcopymaxrows)
   - [maxMapFeatures](#maxmapfeatures)
   - [crs](#crs)
   - [getMapSourceOptions](#getmapsourceoptions)
@@ -741,6 +744,45 @@ An Iceberg table states no per-row geometry size before a read, so there the fig
 The budget then limits growth only.
 The first run completes at any cost.
 "Fetch all" stops once the geometry on the map uses the full budget.
+
+Must be a positive whole number. Any other value falls back to the default.
+
+<!-- vale Portolan-Mechanics.Headings = NO -->
+### workingCopyBytes
+<!-- vale Portolan-Mechanics.Headings = YES -->
+
+The decoded geometry a default working copy holds, in bytes (`52428800`, which is 50 MB, by default).
+
+A working copy is the set of rows the browser has in memory.
+The fetch of a copy is the only network action the preview takes.
+Every filter, sort and count after that runs over those rows, so the answer arrives inside a keystroke.
+
+A collection whose geometry fits this budget comes down whole.
+The preview then calls the copy the entire dataset.
+Past the budget the copy covers one area, the map draws the boundary of that area, and the footer states the row count.
+
+Must be a positive whole number. Any other value falls back to the default.
+
+<!-- vale Portolan-Mechanics.Headings = NO -->
+### workingCopyMaxBytes
+<!-- vale Portolan-Mechanics.Headings = YES -->
+
+The decoded geometry a working copy holds when the reader asks for the whole definition anyway (`268435456`, which is 256 MB, by default).
+
+The update dialog offers this choice for a definition over [workingCopyBytes](#workingcopybytes).
+Past this ceiling the dialog offers the first rows only.
+
+Must be a positive whole number. Any other value falls back to the default.
+
+<!-- vale Portolan-Mechanics.Headings = NO -->
+### workingCopyMaxRows
+<!-- vale Portolan-Mechanics.Headings = YES -->
+
+The row ceiling on one working copy (`250000` by default).
+
+The byte budget binds first on most collections.
+This number binds on a collection of small geometries, such as a table of points.
+Past it the browser holds more rows than it filters inside a keystroke.
 
 Must be a positive whole number. Any other value falls back to the default.
 

@@ -56,6 +56,31 @@ export const MAX_QUERY_ROWS = configuredCap(CONFIG.maxQueryRows, 100000);
 // Configurable as `maxGeometryBytes` (see docs/options.md).
 export const MAX_GEOMETRY_BYTES = configuredCap(CONFIG.maxGeometryBytes, 128 * 1024 * 1024);
 
+// The decoded geometry a default working copy may hold, in bytes.
+//
+// A working copy is the rows a reader has local, and the only network action a
+// viewer takes (see utils/workingCopy.js). A collection whose geometry fits
+// this comes down whole, and the reader then filters it with no further read at
+// all. Past it the copy is a real geometry-bounded subset, and the reader is
+// told so.
+//
+// 50 MB, which is what MAX_MAP_PARQUET_BYTES already allows one file to spend,
+// and about the point where the fetch stays under the fifteen seconds that
+// SLOW_QUERY_SECONDS calls slow.
+// Configurable as `workingCopyBytes` (see docs/options.md).
+export const WORKING_COPY_BYTES = configuredCap(CONFIG.workingCopyBytes, 50 * 1024 * 1024);
+
+// The ceiling on a copy the reader asked for anyway, over the default budget.
+//
+// The dialog offers "get everything anyway" when a definition is over
+// WORKING_COPY_BYTES, and these two numbers are where that offer stops. Past
+// them the browser holds more than it can filter inside a keystroke, which is
+// the one promise the whole model rests on.
+// Configurable as `workingCopyMaxBytes` and `workingCopyMaxRows`
+// (see docs/options.md).
+export const WORKING_COPY_MAX_BYTES = configuredCap(CONFIG.workingCopyMaxBytes, 256 * 1024 * 1024);
+export const WORKING_COPY_MAX_ROWS = configuredCap(CONFIG.workingCopyMaxRows, 250000);
+
 // Row cap for the table preview in ParquetViewer and the Iceberg viewer.
 // An alias of `queryTargetRows`: one query run brings back one working set, and
 // the table shows exactly the rows that set holds. `maxTableRows` stays as the

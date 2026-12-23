@@ -55,6 +55,7 @@ import {
   MAX_MAP_PARQUET_BYTES,
   MAX_QUERY_ROWS,
   QUERY_TARGET_ROWS,
+  WORKING_COPY_MAX_ROWS,
 } from './parquetShared.js';
 import { createRangeLimiter } from './parquetTransport.js';
 
@@ -160,7 +161,13 @@ export async function readWorkingSet({
 } = {}) {
   const list = (files ?? []).filter(entry => toUrl(entry));
   const pool = limiter ?? createRangeLimiter();
-  const ceiling = Math.max(1, Math.min(maxRows, MAX_QUERY_ROWS));
+  // The absolute ceiling any one read may reach. Two deployments' numbers meet
+  // here: MAX_QUERY_ROWS bounds a query run, and WORKING_COPY_MAX_ROWS bounds a
+  // working copy the reader asked for anyway, which is the larger of the two.
+  // A caller still gets what it asked for and no more, because `maxRows`
+  // defaults to MAX_QUERY_ROWS: only a caller that names a higher number passes
+  // the query ceiling.
+  const ceiling = Math.max(1, Math.min(maxRows, Math.max(MAX_QUERY_ROWS, WORKING_COPY_MAX_ROWS)));
   const target = Math.max(1, Math.min(targetRows, ceiling));
 
   const rows = [];
