@@ -23,8 +23,16 @@ import { locationPrefix, patchedResolver } from './icebirdPatches/index.js';
 import { cachedResolver, sharedForTable } from './icebergReadCache.js';
 import { MAX_ICEBERG_MAP_ROWS, MAX_ICEBERG_PREVIEW_ROWS, splitMetadataUrl } from './icebergShared.js';
 import {
+  estimateRead,
   VECTOR_NOTICE_CRS_NONE, VECTOR_NOTICE_CRS_SRID, VECTOR_NOTICE_NO_GEOMETRY,
+  WORKING_COPY_BYTES, WORKING_COPY_MAX_ROWS,
 } from './parquetShared.js';
+import { conditionsToSql } from './queryBuilder.js';
+import { GEOMETRY_NONE, projectConditions } from './queryShape.js';
+import {
+  createCopyDefinition, createProvenance, createWorkingCopy, definitionConditions,
+  definitionIsEmpty, SCOPE_ENTIRE, SCOPE_SAMPLE, SCOPE_SUBSET,
+} from './workingCopy.js';
 
 export { MAX_ICEBERG_MAP_ROWS, MAX_ICEBERG_PREVIEW_ROWS };
 export { createDomainGuard, createLonLatTransform, reprojectGeometry };
@@ -316,32 +324,28 @@ function totalRecords(metadata, snapshotId) {
  * outside the transform's usable domain are dropped and counted in
  * `droppedFeatures`, as in the GeoParquet loader.
  */
-export async function loadGeoJsonFromIceberg(url, {
-  signal,
-  fields = [],
-  geometryColumn: preferredColumn,
-  snapshotId,
-  maxRows = MAX_ICEBERG_MAP_ROWS,
-  offset = 0,
-  where = '',
-  orderBy = '',
-} = {}) {
-  const { tableUrl, resolver, metadata } = await openTable(url, signal);
-  const snapshot = pinnedSnapshot(metadata, snapshotId);
-  // The columns of the snapshot that is read, which may not be the current ones.
-  const schema = schemaForSnapshot(metadata, snapshot);
+/**
+ * The geometry column of a snapshot's schema, with everything that puts its
+ * shapes in lon/lat: `{ name, crs, crsDefinition, transform, guard }`.
+ *
+ * Null when the schema declares no geometry column at all. That is a fact about
+ * the table and not a failure, so the caller decides what it means: the map
+ * cannot draw such a table, and a working copy of it answers every attribute
+ * question and no spatial one.
+ *
+ * Throws when the column names a CRS the browser cannot build a transform for.
+ * The error carries `noticeReason`, because the geometries would otherwise land
+ * near 0/0 and a shape in the wrong place is worse than no shape.
+ */
+async function openGeometry(metadata, schema, preferredColumn, signal) {
   const geometries = geometryColumns(schema);
-  const geometry = geometries.find(c => c.name === preferredColumn) ?? geometries[0];
-  if (!geometry) {
-    throw Object.assign(new Error('Iceberg table has no geometry column'), {
-      noticeReason: VECTOR_NOTICE_NO_GEOMETRY,
-    });
-  }
+  const column = geometries.find(c => c.name === preferredColumn) ?? geometries[0];
+  if (!column) {return null;}
 
   // OGC:CRS84 and EPSG:4326 are lon/lat already. Any other CRS is reprojected
   // when proj4 can resolve its authority code. Otherwise the geometries would
   // land near 0/0, so refusing is the right answer.
-  const crs = geometry.crs === 'CRS84' ? 'OGC:CRS84' : geometry.crs;
+  const crs = column.crs === 'CRS84' ? 'OGC:CRS84' : column.crs;
   // A `projjson:<property>` CRS carries its definition in a table property, so
   // the definition is already here. Any other CRS names only an authority code.
   // proj4 knows a few codes, and the definition of any other EPSG code loads
@@ -369,7 +373,36 @@ export async function loadGeoJsonFromIceberg(url, {
       recommend,
     });
   }
-  const guard = transform ? createDomainGuard(crs, crsDefinition) : null;
+  return {
+    name: column.name,
+    crs,
+    crsDefinition,
+    transform,
+    guard: transform ? createDomainGuard(crs, crsDefinition) : null,
+  };
+}
+
+export async function loadGeoJsonFromIceberg(url, {
+  signal,
+  fields = [],
+  geometryColumn: preferredColumn,
+  snapshotId,
+  maxRows = MAX_ICEBERG_MAP_ROWS,
+  offset = 0,
+  where = '',
+  orderBy = '',
+} = {}) {
+  const { tableUrl, resolver, metadata } = await openTable(url, signal);
+  const snapshot = pinnedSnapshot(metadata, snapshotId);
+  // The columns of the snapshot that is read, which may not be the current ones.
+  const schema = schemaForSnapshot(metadata, snapshot);
+  const geometry = await openGeometry(metadata, schema, preferredColumn, signal);
+  if (!geometry) {
+    throw Object.assign(new Error('Iceberg table has no geometry column'), {
+      noticeReason: VECTOR_NOTICE_NO_GEOMETRY,
+    });
+  }
+  const { crs, transform, guard } = geometry;
 
   const known = new Set((schema.fields ?? []).map(f => f.name));
   const requested = fields.filter(name => name !== geometry.name);
@@ -582,6 +615,251 @@ export async function loadIcebergRows(url, {
 }
 
 /**
+ * Roughly what one decoded value costs the browser, in bytes.
+ *
+ * The budget a working copy is held to counts every column it fetches, and an
+ * Iceberg table states no decoded size anywhere, so the size is measured as the
+ * rows arrive. The figures are the shape of a value in a JavaScript engine: two
+ * bytes a character of text plus a header, eight for a number, a bigint or a
+ * moment in time. They are approximate on purpose. What they have to be is
+ * honest about the order of magnitude, so a wide table of text is not priced
+ * like a narrow table of integers.
+ */
+function valueByteSize(value) {
+  if (value === null || value === undefined) {return 0;}
+  switch (typeof value) {
+    case 'string': return 2 * value.length + 8;
+    case 'number': case 'bigint': return 8;
+    case 'boolean': return 4;
+    default: break;
+  }
+  if (value instanceof Date) {return 8;}
+  if (value instanceof Uint8Array) {return value.byteLength;}
+  return 32;
+}
+
+/**
+ * How much larger a data file is once the browser holds it decoded.
+ *
+ * A snapshot summary states `total-files-size-in-bytes`, which is the
+ * compressed size on object storage. The budget bounds what the browser holds,
+ * which is larger. Three is a round number and not a measurement: it decides
+ * only which copy a preview opens with, and the read itself enforces the real
+ * bound by counting the bytes it decodes. An estimate that is low therefore
+ * costs a reader nothing worse than a copy that stops at its budget and says
+ * so.
+ */
+export const ICEBERG_DECODE_FACTOR = 3;
+
+/**
+ * What a working copy of one snapshot would cost: `{ rows, bytes, totalBytes,
+ * seconds, slow, bound }`, or null when the summary cannot say.
+ *
+ * Pure and synchronous, over the summary figures `summarizeSnapshots` already
+ * read from `metadata.json`. The update dialog recomputes it on every keystroke,
+ * so it must never touch the network.
+ *
+ * `bound` is 'exact' for the whole snapshot and 'upper' for a definition that
+ * narrows it. A summary counts the table and says nothing about where its rows
+ * are, so a copy of one area of it costs no more than this and usually far
+ * less. Saying "about" of such a figure would be a number the reader could not
+ * trust; saying "at most" is one they can.
+ *
+ * @param snapshot `{ rows, bytes }` from `summarizeSnapshots`.
+ * @param definition The proposed definition. See `createCopyDefinition`.
+ */
+export function estimateIcebergCopy(snapshot, definition = null) {
+  const rows = Number(snapshot?.rows);
+  const bytes = Number(snapshot?.bytes);
+  if (!Number.isFinite(rows) || rows < 0 || !Number.isFinite(bytes) || bytes < 0) {return null;}
+  const read = estimateRead({ bytes, partitions: 1 });
+  return {
+    rows,
+    bytes,
+    totalBytes: bytes * ICEBERG_DECODE_FACTOR,
+    seconds: read.seconds,
+    slow: read.slow,
+    bound: definitionIsEmpty(definition ?? createCopyDefinition()) ? 'exact' : 'upper',
+  };
+}
+
+/**
+ * Read a working copy of an Iceberg table: the rows a reader holds locally, and
+ * the only network action the preview takes.
+ *
+ * Every question asked of the copy afterwards — a typed filter, an extent chip
+ * that follows the map, a sort, a count — is arithmetic over the arrays this
+ * returns. See utils/workingCopy.js for the model.
+ *
+ * @param url The table's `metadata.json`.
+ * @param options.definition What the copy is to hold. See
+ *   `createCopyDefinition`. Its geometry is in lon/lat and is reprojected into
+ *   the column's own units on its way into the SQL.
+ * @param options.geometryColumn The column the collection names as its primary
+ *   geometry, or undefined for the first geometry column of the schema.
+ * @param options.snapshotId Read the table as it was at that snapshot. An id
+ *   the table does not have is ignored.
+ * @param options.budget Decoded bytes the copy may hold, over every column.
+ * @param options.maxRows Hard row ceiling, for the table and the sort.
+ * @param options.targetRows Rows the read aims for, for a labelled sample.
+ * @param options.onProgress Called with `{ bytes, rows }` after each batch.
+ * @returns `{ copy, geoInfo, fields, droppedFeatures }`. `copy` is a working
+ *   copy as `createWorkingCopy` builds it, with every geometry in lon/lat.
+ *   `geoInfo` is `{ geometryColumn, crs, crsDefinition }`, which the caller
+ *   needs to compile a shape of its own.
+ *
+ * A table with no geometry column yields a copy all the same: its geometries
+ * are all null, so every spatial test answers nothing, and `provenance.reason`
+ * is GEOMETRY_NONE. Attribute filtering over such a table is exactly as instant
+ * as over any other, which is the honest shape of a table with no shapes in it.
+ */
+export async function fetchIcebergWorkingCopy(url, {
+  signal,
+  definition = null,
+  geometryColumn: preferredColumn,
+  snapshotId,
+  budget = WORKING_COPY_BYTES,
+  maxRows = WORKING_COPY_MAX_ROWS,
+  targetRows = null,
+  onProgress = null,
+} = {}) {
+  const { tableUrl, resolver, metadata } = await openTable(url, signal);
+  const snapshot = pinnedSnapshot(metadata, snapshotId);
+  const schema = schemaForSnapshot(metadata, snapshot);
+  const geometry = await openGeometry(metadata, schema, preferredColumn, signal);
+  const geoInfo = {
+    geometryColumn: geometry?.name ?? null,
+    crs: geometry?.crs ?? null,
+    crsDefinition: geometry?.crsDefinition ?? null,
+  };
+  const copyDefinition = definition ?? createCopyDefinition();
+
+  // The copy's own geometry reaches the SQL in the column's own units. A reader
+  // draws in lon/lat, and a lon/lat ring over a column of eastings matches no
+  // row at all, so the shape is reprojected before it compiles.
+  const shaped = projectConditions(
+    definitionConditions(copyDefinition, geoInfo.geometryColumn), geoInfo,
+  );
+  if (!shaped.ok) {
+    throw Object.assign(new Error(`Iceberg area does not fit ${geoInfo.crs ?? 'the table CRS'}`), {
+      shapeReason: shaped.reason,
+      crs: geoInfo.crs,
+    });
+  }
+  const where = conditionsToSql(shaped.conditions);
+
+  const names = (schema.fields ?? []).map(f => f.name);
+  const columns = names.filter(name => name !== geoInfo.geometryColumn);
+  const otherGeometries = new Set(
+    geometryColumns(schema).map(c => c.name).filter(name => name !== geoInfo.geometryColumn),
+  );
+  const limit = Math.max(0, Math.min(Number(maxRows) || 0, targetRows ?? maxRows));
+
+  const source = await icebergDataSource({ tableUrl, metadata, snapshotId: snapshot, resolver });
+  // One row past the limit, which is how the copy knows whether it holds every
+  // row of its own definition. The engine answers a LIMIT and says nothing
+  // about what it left behind, and a copy that cannot tell a complete answer
+  // from a truncated one cannot be honest about either.
+  const query = `SELECT ${names.map(quote).join(', ')} FROM t${whereClause(where)} LIMIT ${limit + 1}`;
+  const result = await icebergQuery({ tables: { t: source }, query, resolver, signal });
+
+  const rows = [];
+  const geometries = [];
+  let geometryBytes = 0;
+  let totalBytes = 0;
+  let byteLimited = false;
+  let rowLimited = false;
+  let droppedFeatures = 0;
+  let lastYield = Date.now();
+
+  for await (const batch of streamRowBatches(result, { batchRows: 1024 })) {
+    if (signal?.aborted) {throw abortError();}
+    for (const row of batch) {
+      if (rows.length >= limit) {rowLimited = true; break;}
+      if (totalBytes >= budget) {byteLimited = true; break;}
+      const raw = geoInfo.geometryColumn ? row[geoInfo.geometryColumn] ?? null : null;
+      if (raw instanceof Uint8Array || raw instanceof ArrayBuffer) {
+        throw new Error('Iceberg geometry column was not decoded');
+      }
+      // Reprojection is a per-position proj4 call. Hand the event loop back
+      // periodically so the page stays responsive and an abort can interrupt.
+      if (geometry?.transform && Date.now() - lastYield >= REPROJECT_YIELD_MS) {
+        // eslint-disable-next-line no-await-in-loop -- yielding to the event loop is the point
+        await new Promise(resolve => { setTimeout(resolve, 0); });
+        if (signal?.aborted) {throw abortError();}
+        lastYield = Date.now();
+      }
+      let shape = null;
+      if (raw) {
+        shape = geometry.transform ? reprojectGeometry(raw, geometry.transform, geometry.guard) : raw;
+        // Outside the ground the transform covers. The row stays, with no
+        // shape: it is a row of the table, and dropping it would make the
+        // table disagree with the count beside it.
+        if (shape === null) {droppedFeatures++;}
+      }
+      const held = {};
+      let rowBytes = 0;
+      for (const name of columns) {
+        // A geometry in a column other than the primary one becomes its type
+        // name. Its coordinates would fill a cell, and a reader filters on what
+        // they can see.
+        const value = otherGeometries.has(name)
+          ? row[name]?.type ?? null
+          : row[name] ?? null;
+        held[name] = value;
+        rowBytes += valueByteSize(value);
+      }
+      const shapeBytes = geometryByteSize(shape);
+      geometryBytes += shapeBytes;
+      totalBytes += rowBytes + shapeBytes;
+      rows.push(held);
+      geometries.push(shape);
+    }
+    onProgress?.({ bytes: totalBytes, rows: rows.length });
+    if (rowLimited || byteLimited) {break;}
+  }
+
+  const complete = !rowLimited && !byteLimited;
+  const whole = definitionIsEmpty(copyDefinition);
+  // The snapshot's own stated count is the better total for a copy no filter
+  // narrows: the read reports what it matched, which is what it read.
+  const stated = whole ? totalRecords(metadata, snapshot) : { rows: null, known: false };
+  // A geometry bounds the copy, so the copy is that area whether or not the
+  // budget cut it short. Without one there is nothing to show and nothing to
+  // promise, so a short read is a sample and says so.
+  let scope = SCOPE_SAMPLE;
+  if (copyDefinition.geometry) {scope = SCOPE_SUBSET;}
+  else if (complete) {scope = whole ? SCOPE_ENTIRE : SCOPE_SUBSET;}
+
+  return {
+    copy: createWorkingCopy({
+      definition: copyDefinition,
+      rows,
+      columns,
+      // The table is the file, and a row's identity in it is its position under
+      // this definition. There are no partitions to tell apart.
+      refs: rows.map((_, index) => ({ file: url, index })),
+      geometries,
+      provenance: createProvenance({
+        complete,
+        scope,
+        geometryBytes,
+        totalBytes,
+        rowCount: rows.length,
+        totalRows: stated.rows ?? rows.length,
+        totalRowsExact: stated.rows === null ? complete : stated.known,
+        partitionsScanned: 1,
+        byteLimited,
+        reason: geometry ? null : GEOMETRY_NONE,
+      }),
+    }),
+    geoInfo,
+    fields: schemaFields(schema),
+    droppedFeatures,
+  };
+}
+
+/**
  * Count the rows of an Iceberg table that a condition matches.
  *
  * Returns `{ count, exact }`. `exact` says whether the count is the real one:
@@ -712,8 +990,9 @@ function snapshotTags(metadata) {
  * rows with position deletes and leaves them in `total-records`, so the live
  * count is `total-records` minus `total-position-deletes`. An equality delete
  * hides rows by value, and the summary cannot say how many, so `total-records`
- * stands in for it there. `files` is `total-data-files`. Each is null when the
- * writer left the summary field out. `current` marks the table's current
+ * stands in for it there. `files` is `total-data-files`, and `bytes` is
+ * `total-files-size-in-bytes`, the compressed size of those files on storage.
+ * Each is null when the writer left the summary field out. `current` marks the table's current
  * snapshot. `fields` lists the columns of the table at that snapshot, because
  * a snapshot can have a schema other than the current one.
  *
@@ -738,6 +1017,10 @@ export function summarizeSnapshots(metadata, url = null) {
       // records; `liveRowCount` clamps, so this never prints a negative count.
       rows: liveRowCount(summary).rows,
       files: summaryCount(summary, 'total-data-files'),
+      // What the snapshot's data files occupy on storage, compressed, which is
+      // the only size an Iceberg table states before anything reads it. The
+      // preview prices a working copy from it (see `estimateIcebergCopy`).
+      bytes: summaryCount(summary, 'total-files-size-in-bytes'),
       current: currentId !== null && String(snapshot['snapshot-id']) === currentId,
       // The columns of the table at this snapshot, for the query builder.
       fields: schemaFields(schemaForSnapshot(metadata, snapshot['snapshot-id'])),
