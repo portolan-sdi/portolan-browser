@@ -91,12 +91,19 @@
            footer counts rows; this says where they are from. -->
       <span v-if="partitionNote" class="parquet-partition-note">{{ partitionNote }}</span>
       <!-- The reader can have the rest. Offered where the shortfall is stated,
-           because that is where they notice it. -->
+           because that is where they notice it.
+
+           Dead while a run reads. The count beside it belongs to the set that
+           stands, and the run in flight is already replacing that set: a press
+           aborts a scan that can be minutes in and answers with the rows the
+           footer counted before it. Dead rather than hidden, so the footer
+           does not jump on every run. -->
       <button
         v-if="canFetchAll"
         type="button"
         class="btn btn-sm btn-link parquet-fetch-all p-0"
-        :title="$t('query.footer.fetchAllHelp')"
+        :disabled="running"
+        :title="running ? $t('query.footer.fetchAllRunning') : $t('query.footer.fetchAllHelp')"
         @click="$emit('fetch-all')"
       >
         {{ $t('query.footer.fetchAll') }}
@@ -196,6 +203,13 @@ export default {
     },
     // The reader can ask for every matching row.
     canFetchAll: {
+      type: Boolean,
+      default: false
+    },
+    // A run is reading the next working set. The rows and the count on screen
+    // are the set it replaces, so "Fetch all" asks about a set that is on its
+    // way out and the press is not on offer.
+    running: {
       type: Boolean,
       default: false
     },

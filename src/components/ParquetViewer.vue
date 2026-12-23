@@ -124,6 +124,7 @@
             :partitionNote="partitionNote"
             :budgetNote="footerNote"
             :canFetchAll="canFetchAll"
+            :running="running"
             :queryKey="queryKey"
             :storageKey="columnStorageKey"
             :hoveredIndex="hoveredRow"
@@ -1117,7 +1118,14 @@ export default {
     },
 
     // "Fetch all" in the footer, and under the cost warning.
+    //
+    // Never over a run in flight. That run is already reading the set the
+    // footer describes, and starting another aborts it: the reader loses every
+    // partition it scanned and gets back the count they pressed the button to
+    // grow. The footer greys the press out, and this keeps the rule where the
+    // run is made.
     fetchAll() {
+      if (this.running) {return;}
       return this.runRequested({ all: true });
     },
 

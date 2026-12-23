@@ -209,6 +209,10 @@ imagery collection, and gives a shared link a preview card.
   deletes showed `total-records` as its size, for example 1,002 rows where 501 are live, and the preview then
   offered an empty page. A snapshot with equality deletes shows a row range, because its summary cannot give
   the live count.
+- "Fetch all" is dead while a run reads. The count beside it belongs to the set that stands, and the run
+  in flight is already replacing that set, so a press aborted a scan minutes into its work and answered
+  with the rows the footer counted before it. The button is greyed out with a note that says to wait,
+  and the run keeps reading.
 - A query run that could not finish no longer takes the rows with it. The rows of the last run that
   answered stay on the table, in the footer and on the map, and a banner says why the reader did not get
   the ones they asked for. A run that matched nothing says "0 rows matched" rather than bend "showing all"

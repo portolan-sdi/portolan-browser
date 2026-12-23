@@ -90,6 +90,7 @@
                 :budgetNote="rowCapNote"
                 :counting="counting"
                 :canFetchAll="canFetchAll"
+                :running="loading"
                 :queryKey="queryKey"
                 :storageKey="columnStorageKey"
                 :hoveredIndex="hoveredRow"
