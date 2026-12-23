@@ -65,7 +65,8 @@ export default class QueryAreaOverlay {
   }
 
   // The layers go on top of whatever draws now, so a filled vector layer
-  // cannot hide the outline of the area it was filtered by.
+  // cannot hide the outline of the area it was filtered by. A layer the map
+  // gains later still lands above them, so see `raise`.
   _ensureLayers() {
     if (!this.map?.getSource) {return false;}
     if (this.map.getSource(this._sourceId)) {return true;}
@@ -112,6 +113,33 @@ export default class QueryAreaOverlay {
         },
       }
       : { type: 'FeatureCollection', features: [] });
+    this.raise();
+  }
+
+  /**
+   * Put the outline back on top of every layer the map holds.
+   *
+   * `_ensureLayers` adds the outline above what draws at that moment, and that
+   * is not enough. A reader draws the area first and runs the query second, so
+   * the rows of the result become layers *after* the outline and cover it. On a
+   * dense result that is tens of thousands of marks over the one shape that
+   * says which area the rows answer for, and the reader then reads a correct
+   * answer as a filter that did nothing: a named place is one row whose
+   * geometry may be a MultiPoint hundreds of kilometres long, so a river that
+   * reaches into the area draws its whole course outside it.
+   *
+   * Called whenever the ring is set and after a query result is drawn.
+   */
+  raise() {
+    if (!this.map?.moveLayer) {return;}
+    for (const id of [this._fillLayerId, this._lineLayerId]) {
+      if (!this.map.getLayer?.(id)) {continue;}
+      try {
+        this.map.moveLayer(id);
+      } catch {
+        // The style is going away. The outline goes with it.
+      }
+    }
   }
 
   /** Draw the ring again after a style change took the source with it. */

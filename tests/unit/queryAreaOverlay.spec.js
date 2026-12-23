@@ -18,6 +18,15 @@ function createFakeMap() {
     addLayer(spec) {layers.set(spec.id, spec);},
     getLayer: id => layers.get(id),
     removeLayer(id) {layers.delete(id);},
+    // MapLibre draws the layers in order, last on top, and `moveLayer` with no
+    // `before` puts one at the end. A Map keeps insertion order, so taking the
+    // entry out and putting it back is the same move.
+    moveLayer(id) {
+      const spec = layers.get(id)
+      if (!spec) {throw new Error(`no layer ${id}`)}
+      layers.delete(id)
+      layers.set(id, spec)
+    },
   }
 }
 
@@ -190,6 +199,46 @@ describe('the outline of the area a query filters by', () => {
 
     expect(() => bare.setRing(RING)).not.toThrow()
   })
+
+  // The reader draws the area first and runs the query second, so the rows of
+  // the result are layers the map gains after the outline. Left where it was,
+  // the outline sits under tens of thousands of marks and the reader has
+  // nothing to check the answer against. A named place can be one row whose
+  // geometry runs hundreds of kilometres, so a correct result does draw outside
+  // the area, and the outline is what says the area was applied.
+  it('goes back on top of a result drawn after it', () => {
+    overlay.setRing(RING, 'area')
+    map.addLayer({ id: 'query-rows', type: 'circle', source: 'query' })
+
+    overlay.raise()
+
+    expect([...map.layers.keys()]).toEqual([
+      'query-rows', 'query-area-parquet-fill', 'query-area-parquet-line',
+    ])
+  })
+
+  it('draws on top whenever the ring is set', () => {
+    map.addLayer({ id: 'query-rows', type: 'circle', source: 'query' })
+    overlay.setRing(RING, 'area')
+
+    expect([...map.layers.keys()].at(-1)).toBe('query-area-parquet-line')
+  })
+
+  it('raises nothing when no chip asked for an outline', () => {
+    map.addLayer({ id: 'query-rows', type: 'circle', source: 'query' })
+
+    expect(() => overlay.raise()).not.toThrow()
+    expect([...map.layers.keys()]).toEqual(['query-rows'])
+  })
+
+  // The style is going away under it, which is not a reason to fail the draw
+  // that follows.
+  it('survives a map whose style refuses the move', () => {
+    overlay.setRing(RING, 'area')
+    map.moveLayer = () => {throw new Error('style is gone')}
+
+    expect(() => overlay.raise()).not.toThrow()
+  })
 })
 
 // The outline is drawn inside the area, and the question is not. A reader who
@@ -248,7 +297,10 @@ describe('the map view holds the outlines of the previews', () => {
   const view = () => {
     const map = createFakeMap()
     const vm = { map, stacLayer: null, _areaRings: new Map(), _areaOverlays: null }
-    for (const name of ['setQueryArea', 'clearQueryAreas', 'restoreQueryAreas', 'onBasemapChanged']) {
+    for (const name of [
+      'setQueryArea', 'clearQueryAreas', 'restoreQueryAreas', 'onBasemapChanged',
+      'raiseQueryAreas', 'refreshAfterQuery',
+    ]) {
       vm[name] = MapView.methods[name].bind(vm)
     }
     return { vm, map }
@@ -305,5 +357,30 @@ describe('the map view holds the outlines of the previews', () => {
     await vm.onBasemapChanged()
 
     expect(map.getSource('query-area-parquet').data).toEqual(polygon(RING))
+  })
+
+  // The rows of a result reach the map after the outline does, so the refresh
+  // that follows a result is where the outlines go back on top.
+  it('lifts every outline back over a result the map just drew', () => {
+    const { vm, map } = view()
+    vm.setQueryArea('parquet', RING, 'area')
+    vm.setQueryArea('iceberg', RING, 'area')
+    map.addLayer({ id: 'query-rows', type: 'circle', source: 'query' })
+
+    vm.refreshAfterQuery()
+
+    expect([...map.layers.keys()]).toEqual([
+      'query-rows',
+      'query-area-parquet-fill', 'query-area-parquet-line',
+      'query-area-iceberg-fill', 'query-area-iceberg-line',
+    ])
+  })
+
+  it('refreshes after a result when no preview outlines an area', () => {
+    const { vm, map } = view()
+    map.addLayer({ id: 'query-rows', type: 'circle', source: 'query' })
+
+    expect(() => vm.refreshAfterQuery()).not.toThrow()
+    expect([...map.layers.keys()]).toEqual(['query-rows'])
   })
 })
