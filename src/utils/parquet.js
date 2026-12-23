@@ -221,6 +221,14 @@ function detectGeometryInfo(metadata, columnNames) {
     return {
       geometryColumn: primaryColumn,
       bboxMapping,
+      // The file's own extent, as the `geo` key states it: four numbers, or six
+      // for a 3D file, of which the first two and the fourth and fifth are the
+      // horizontal ones. Reported only as a list of numbers; whose units they
+      // are is the caller's question, because GeoParquet's own wording on a
+      // column in a projected CRS leaves it open (see utils/partitionExtent.js).
+      fileBbox: Array.isArray(columnMeta?.bbox) && columnMeta.bbox.every(Number.isFinite)
+        ? columnMeta.bbox
+        : null,
       crs,
       crsDefinition,
     };
@@ -485,6 +493,7 @@ export async function loadParquetMetadata(url, { signal, limiter = null } = {}) 
     totalRows,
     geometryColumn: geoInfo?.geometryColumn || null,
     bboxMapping: standaloneBbox,
+    fileBbox: geoInfo?.fileBbox || null,
     crs: geoInfo?.crs || null,
     crsDefinition: geoInfo?.crsDefinition || null,
   };
@@ -594,6 +603,34 @@ function groupStatistics(group, path) {
 }
 
 /**
+ * The bounding box of one row group, from its covering statistics, or null when
+ * the statistics do not state one.
+ *
+ * `[xmin, ymin, xmax, ymax]`, in the units the geometry column holds. Null for a
+ * file with no covering, a group with a missing chunk, or a statistic the writer
+ * left out. The union of these boxes over a file's groups is the file's extent,
+ * which is what prunes a whole partition (see utils/partitionExtent.js).
+ *
+ * @param group One entry of `metadata.row_groups`.
+ * @param bboxMapping The covering paths, as loadParquetMetadata reports them.
+ */
+export function rowGroupBbox(group, bboxMapping) {
+  if (!group || !bboxMapping) {return null;}
+  const bound = (path, key) => {
+    const value = Number(groupStatistics(group, path)?.[key]);
+    return Number.isFinite(value) ? value : null;
+  };
+  // The group's own bounding box: the lowest xmin and ymin of its rows, and
+  // the highest xmax and ymax.
+  const xmin = bound(bboxMapping.xmin, 'min_value');
+  const ymin = bound(bboxMapping.ymin, 'min_value');
+  const xmax = bound(bboxMapping.xmax, 'max_value');
+  const ymax = bound(bboxMapping.ymax, 'max_value');
+  if (xmin === null || ymin === null || xmax === null || ymax === null) {return null;}
+  return [xmin, ymin, xmax, ymax];
+}
+
+/**
  * Whether a row group can be skipped for a bbox, judged from the statistics of
  * its covering columns.
  *
@@ -611,24 +648,16 @@ function groupStatistics(group, path) {
  * @param bbox The query box, `[xmin, ymin, xmax, ymax]`.
  */
 export function rowGroupMissesBbox(group, bboxMapping, bbox) {
-  if (!group || !bboxMapping || !Array.isArray(bbox) || bbox.length !== 4) {return false;}
+  if (!Array.isArray(bbox) || bbox.length !== 4) {return false;}
   const [queryXmin, queryYmin, queryXmax, queryYmax] = bbox;
   // A box that crosses the antimeridian is written with its west edge east of
   // its east edge, which is two boxes rather than one. Comparing it as a single
   // interval would prune every group, so such a box prunes nothing and the
   // conditions do the filtering.
   if (queryXmin > queryXmax) {return false;}
-  const bound = (path, key) => {
-    const value = Number(groupStatistics(group, path)?.[key]);
-    return Number.isFinite(value) ? value : null;
-  };
-  // The group's own bounding box: the lowest xmin and ymin of its rows, and
-  // the highest xmax and ymax.
-  const xmin = bound(bboxMapping.xmin, 'min_value');
-  const ymin = bound(bboxMapping.ymin, 'min_value');
-  const xmax = bound(bboxMapping.xmax, 'max_value');
-  const ymax = bound(bboxMapping.ymax, 'max_value');
-  if (xmin === null || ymin === null || xmax === null || ymax === null) {return false;}
+  const bounds = rowGroupBbox(group, bboxMapping);
+  if (!bounds) {return false;}
+  const [xmin, ymin, xmax, ymax] = bounds;
   return xmin > queryXmax || xmax < queryXmin || ymin > queryYmax || ymax < queryYmin;
 }
 

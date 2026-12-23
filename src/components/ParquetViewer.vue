@@ -183,6 +183,7 @@ import { sortRowValues } from '../utils/rowSort';
 import { formatBytes } from '../utils/format';
 import { readPartitionMetadata } from '../utils/partitionList';
 import { prunePartitions } from '../utils/partitionPrune';
+import { prunePartitionsByExtent } from '../utils/partitionExtent';
 import { isLoadableIcebergAsset } from '../utils/icebergShared';
 import {
   attributeColumns, completeConditions, CONDITION_AREA, CONDITION_EXTENT, createQueryState,
@@ -967,10 +968,37 @@ export default {
       // states a matching value, and the rest cannot hold a matching row. On a
       // collection keyed by country this is the difference between opening one
       // partition and opening fifty-eight.
-      const { files: kept, pruned } = prunePartitions(
+      const { files: kept, pruned: keyPruned } = prunePartitions(
         files, conditions, readPartitionMetadata(this.partitionContext)?.keyNames,
       );
       files = kept;
+      let pruned = keyPruned;
+      // A drawn area prunes too, from each partition's own extent. The path
+      // states nothing a box can be compared with, so the extents come from the
+      // footers, once per file and cached after that. Without this a box over
+      // one country opens every partition of the collection in file order and
+      // the read cap stops the scan before it reaches the country.
+      if (shaped.bbox && files.length > 1) {
+        const runSeq = this.runId;
+        this.running = true;
+        this.progress = this.$t('parquet.checkingExtents');
+        // No limiter of the preview's: the pass reads a 64 KB footer per
+        // partition and nothing else, so it is given its own wider request
+        // budget (see utils/partitionExtent.js) and the scan has not started.
+        const spatial = await prunePartitionsByExtent(files, shaped.bbox, {
+          onProgress: ({ checked, total }) => {
+            if (this.runId !== runSeq) {return;}
+            this.progress = this.$t('parquet.checkingExtentsOf', {
+              checked: Number(checked).toLocaleString(this.$i18n.locale),
+              count: Number(total).toLocaleString(this.$i18n.locale),
+            }, total);
+          },
+        });
+        // A run started while the footers were read owns the preview now.
+        if (this.runId !== runSeq) {return;}
+        files = spatial.files;
+        pruned += spatial.pruned;
+      }
       // The partitions this run covers, which is what its set is complete
       // against. Pruning takes partitions out because they cannot hold a
       // matching row, so a scan of the one that survives is the whole answer.

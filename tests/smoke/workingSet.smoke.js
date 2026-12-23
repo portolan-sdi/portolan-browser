@@ -5,6 +5,7 @@ import { describe, expect, it } from 'vitest'
 import { expandPartitionGlob } from '../../src/utils/partitionList.js'
 import { loadParquetMetadata, rowGroupMissesBbox } from '../../src/utils/parquet.js'
 import { prunePartitions } from '../../src/utils/partitionPrune.js'
+import { clearExtentCache, prunePartitionsByExtent } from '../../src/utils/partitionExtent.js'
 import { createRangeLimiter } from '../../src/utils/parquetTransport.js'
 import { canQueryGeometry, projectConditions } from '../../src/utils/queryShape.js'
 import { countWorkingSet, estimateWorkingSet, readWorkingSet } from '../../src/utils/parquetWorkingSet.js'
@@ -227,6 +228,44 @@ describe('dre-atlas, a drawn area over every partition', () => {
       'seconds', (Date.now() - started) / 1000)
     expect(result.rows.length).toBeGreaterThan(0)
     expect(result.scanned.partitions).toBe(1)
+  })
+
+  // The same answer again, this time for a reader who drew a box rather than
+  // typed a country. The extents come from the footers, so the scan opens the
+  // partitions the box touches and no others. See issue #195.
+  it('opens the partitions a drawn box touches and no others', async () => {
+    clearExtentCache()
+    const files = await expandPartitionGlob(DRE_GLOB, DRE_SCHEMES)
+    const limiter = createRangeLimiter()
+    // A box over the middle of Zimbabwe.
+    const conditions = extent([29, -20, 31, -18])
+    const shaped = projectConditions(conditions, { geometryColumn: 'geometry', crs: null })
+
+    const started = Date.now()
+    const { files: kept, pruned, checked } = await prunePartitionsByExtent(files, shaped.bbox)
+    const prunedIn = (Date.now() - started) / 1000
+    console.log('dre extent prune', 'kept', kept.map(url => url.split('/').at(-1)),
+      'pruned', pruned, 'with extents', checked, 'seconds', prunedIn)
+    expect(kept.length).toBeLessThan(5)
+    expect(checked).toBe(files.length)
+
+    // The second query over the same collection reads no footer at all.
+    const warm = Date.now()
+    const again = await prunePartitionsByExtent(files, shaped.bbox)
+    console.log('dre extent prune, cached', 'seconds', (Date.now() - warm) / 1000)
+    expect(again.files).toEqual(kept)
+    expect(Date.now() - warm).toBeLessThan(1000)
+
+    const read = Date.now()
+    const result = await readWorkingSet({ files: kept, conditions, targetRows: 5000, limiter })
+    console.log('dre drawn box rows', result.rows.length,
+      'partitions scanned', result.scanned.partitions,
+      'bytes', result.scanned.bytes, 'seconds', (Date.now() - read) / 1000)
+    expect(result.rows.length).toBeGreaterThan(0)
+    expect(result.scanned.partitions).toBe(kept.length)
+    // The read cap no longer cuts the drawn area short.
+    expect(result.overBytes).toBeUndefined()
+    limiter.release()
   })
 })
 

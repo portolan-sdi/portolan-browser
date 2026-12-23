@@ -504,6 +504,8 @@
     "useThisData": "Use this data"
   },
   "parquet": {
+    "checkingExtents": "Checking the partition extents...",
+    "checkingExtentsOf": "Checking the extent of {checked} of {count} partition... | Checking the extents of {checked} of {count} partitions...",
     "chooseFile": "Choose the file to show",
     "columnsButton": "Columns ({shown} of {total})",
     "columnsHideAll": "Hide all",

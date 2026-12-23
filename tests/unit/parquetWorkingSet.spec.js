@@ -301,6 +301,22 @@ describe('estimateWorkingSet', () => {
     // rows that come back.
     expect(estimate.bytes).toBe(33 * 1024 * 1024 + 10 * FOOTER_FETCH_BYTES)
   })
+
+  it('counts only the partitions a prune leaves', () => {
+    const sources = [source('a.parquet', { name: 1024 * 1024, id: 1024 * 1024 })]
+    // The same query over the same sample: fifty-eight partitions before a
+    // spatial prune, and the two whose extent touches the drawn box after it.
+    const whole = estimateWorkingSet({ sources, conditions: hit, targetRows: 12, partitions: 58 })
+    const pruned = estimateWorkingSet({ sources, conditions: hit, targetRows: 12, partitions: 2 })
+
+    expect(whole.footerBytes).toBe(58 * FOOTER_FETCH_BYTES)
+    expect(pruned.footerBytes).toBe(2 * FOOTER_FETCH_BYTES)
+    // Three groups of 1 MB of `name` over the two partitions that survive,
+    // plus `id` for the rows that come back.
+    expect(pruned.bytes).toBe(9 * 1024 * 1024 + 2 * FOOTER_FETCH_BYTES)
+    expect(pruned.rows).toBe(24)
+    expect(pruned.seconds).toBeLessThan(whole.seconds)
+  })
 })
 
 describe('readRowGeometries', () => {
