@@ -23,6 +23,10 @@
  * canvas rather than as a shape in the data. A few per cent in is unmistakably
  * a rectangle on the map. The inset is the drawing's alone: the chip keeps the
  * box it captured, and the rows answer for that box.
+ *
+ * The inset belongs to a captured extent and to nothing else. A hand-drawn
+ * area is already a shape in the data, at a place the reader chose, and an
+ * inset would put its outline beside the rectangle they drew. See `setRing`.
  */
 export const AREA_INSET = 0.04;
 
@@ -57,6 +61,7 @@ export default class QueryAreaOverlay {
     this._fillLayerId = `${sourceId}-fill`;
     this._lineLayerId = `${sourceId}-line`;
     this._ring = null;
+    this._origin = 'extent';
   }
 
   // The layers go on top of whatever draws now, so a filled vector layer
@@ -86,19 +91,25 @@ export default class QueryAreaOverlay {
   /**
    * The ring to outline, as closed lon/lat positions, or null for none.
    *
-   * The ring is kept as it came and drawn inset (see `AREA_INSET`), so a
-   * later `restore()` insets the captured ring once rather than the drawing
-   * again.
+   * `origin` says where the ring came from: `'extent'` for a captured view,
+   * which is drawn inset (see `AREA_INSET`), or `'area'` for a hand-drawn
+   * shape, which is drawn exactly where the reader drew it. The ring is kept
+   * as it came either way, so a later `restore()` insets a captured ring once
+   * rather than the drawing again.
    */
-  setRing(ring) {
+  setRing(ring, origin = 'extent') {
     this._ring = ring ?? null;
+    this._origin = origin;
     if (!this._ensureLayers()) {return;}
     const source = this.map.getSource(this._sourceId);
     if (!source) {return;}
     source.setData(this._ring
       ? {
         type: 'Feature', properties: {},
-        geometry: { type: 'Polygon', coordinates: [insetRing(this._ring)] },
+        geometry: {
+          type: 'Polygon',
+          coordinates: [origin === 'extent' ? insetRing(this._ring) : this._ring],
+        },
       }
       : { type: 'FeatureCollection', features: [] });
   }
@@ -106,7 +117,7 @@ export default class QueryAreaOverlay {
   /** Draw the ring again after a style change took the source with it. */
   restore() {
     if (!this._ring) {return;}
-    this.setRing(this._ring);
+    this.setRing(this._ring, this._origin);
   }
 
   destroy() {

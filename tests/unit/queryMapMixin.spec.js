@@ -21,7 +21,7 @@ const mapStub = record => ({
   methods: {
     getBoundsArray() {return record.bounds;},
     setQueryRows(format, payload) {record.rows.push([format, payload]);},
-    setQueryArea(format, ring) {record.areas.push([format, ring]);},
+    setQueryArea(format, ring, origin) {record.areas.push([format, ring, origin ?? null]);},
     startAreaDraw(bbox) {record.draws.push(['start', bbox]);},
     stopAreaDraw() {record.draws.push(['stop']);},
     zoomToQueryResult() {record.zooms += 1;},
@@ -100,13 +100,17 @@ describe('the page keeps the map and the previews describing one thing', () => {
   })
 
   describe('the area a preview filters by', () => {
-    it('outlines the area of the enabled chip', () => {
+    it('outlines the area of the enabled chip, with its origin', () => {
       const { vm, mapView } = page()
       const ring = [[0, 0], [1, 0], [1, 1], [0, 1], [0, 0]]
 
-      vm.onAreaOverlay('parquet', ring)
+      vm.onAreaOverlay('parquet', { ring, origin: 'extent' })
+      vm.onAreaOverlay('iceberg', { ring, origin: 'area' })
 
-      expect(mapView.areas).toEqual([['parquet', ring]])
+      expect(mapView.areas).toEqual([
+        ['parquet', ring, 'extent'],
+        ['iceberg', ring, 'area'],
+      ])
     })
 
     it('takes the outline off when the chip goes', () => {
@@ -114,7 +118,7 @@ describe('the page keeps the map and the previews describing one thing', () => {
 
       vm.onAreaOverlay('parquet', null)
 
-      expect(mapView.areas).toEqual([['parquet', null]])
+      expect(mapView.areas).toEqual([['parquet', null, null]])
     })
 
     it('takes the outline off with the preview that asked for it', () => {
@@ -122,7 +126,7 @@ describe('the page keeps the map and the previews describing one thing', () => {
 
       vm.forgetArea('iceberg')
 
-      expect(mapView.areas).toEqual([['iceberg', null]])
+      expect(mapView.areas).toEqual([['iceberg', null, null]])
     })
   })
 

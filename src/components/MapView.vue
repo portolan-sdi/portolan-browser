@@ -1167,11 +1167,14 @@ export default {
 
     /**
      * Outline the area a data preview filters by, for as long as its chip is
-     * in effect. `ring` is closed lon/lat positions, or null for none. One
-     * overlay per preview, so both previews can show their own.
+     * in effect. `ring` is closed lon/lat positions, or null for none.
+     * `origin` is where the ring came from: 'extent' for a captured view,
+     * which draws inset, or 'area' for a hand-drawn shape, which draws
+     * exactly where it was drawn (see maps/QueryAreaOverlay). One overlay per
+     * preview, so both previews can show their own.
      */
-    setQueryArea(format, ring) {
-      if (ring) {this._areaRings.set(format, ring);}
+    setQueryArea(format, ring, origin = 'extent') {
+      if (ring) {this._areaRings.set(format, { ring, origin });}
       else {this._areaRings.delete(format);}
       if (!this.map) {return;}
       this._areaOverlays ??= new Map();
@@ -1181,7 +1184,7 @@ export default {
         overlay = new QueryAreaOverlay(this.map, { sourceId: `query-area-${format}` });
         this._areaOverlays.set(format, overlay);
       }
-      overlay.setRing(ring);
+      overlay.setRing(ring, origin);
     },
 
     // The map this drew on is going away with its style.
@@ -1193,7 +1196,7 @@ export default {
     // A new map carries none of the old one's sources, and the chips that
     // asked for these outlines are still as they were.
     restoreQueryAreas() {
-      for (const [format, ring] of this._areaRings) {this.setQueryArea(format, ring);}
+      for (const [format, { ring, origin }] of this._areaRings) {this.setQueryArea(format, ring, origin);}
     },
 
     // --- Drawing an area to filter by -------------------------------------

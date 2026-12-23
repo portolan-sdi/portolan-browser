@@ -1695,10 +1695,11 @@ export default class StacMapLayer {
       // Recorded before the box is consulted. The set the preview holds is a
       // set whether or not the map is drawing it, so ticking the box later can
       // draw the set that is already there instead of waiting for a new run.
+      const previous = this._icebergResult;
       this._icebergResult = payload.loadedRows === undefined ? this._icebergResult : payload;
       if (!this._queriesShown()) {return Promise.resolve();}
       const rows = Math.min(Math.max(0, Number(payload.loadedRows) || 0) || MAX_ICEBERG_MAP_ROWS, MAX_ICEBERG_MAP_ROWS);
-      const grew = rows !== this._icebergMaxRows;
+      const capMoved = rows !== this._icebergMaxRows;
       this._icebergMaxRows = rows;
       const view = this.setIcebergView({
         offset: 0,
@@ -1707,9 +1708,14 @@ export default class StacMapLayer {
         orderBy: payload.orderBy ?? '',
         url: payload.url ?? null,
       });
-      // The same query with more rows is not a new view to setIcebergView —
-      // only the row cap moved, and it refreshes the page in place.
-      return grew ? view.then(() => this._refreshIcebergPage()) : view;
+      // A result the preview just reported refreshes the page in place, even
+      // when setIcebergView saw nothing new in it. The result is the identity,
+      // never the row count: once queryTargetRows fills maxMapFeatures the
+      // count sits at the cap for every run, and a cap that stopped moving
+      // must not stop the map. A moved cap alone refreshes too, for a payload
+      // that carried no set of its own.
+      const fresh = this._icebergResult !== previous || capMoved;
+      return fresh ? view.then(() => this._refreshIcebergPage()) : view;
     }
     // A working set with nothing drawable in it still ends the query: the map
     // must not keep the rows of the run before as if they answered this one.

@@ -4632,7 +4632,7 @@ describe('MapView footprint navigation', () => {
     expect(vm._footprintClickBound).toBe(false)
     expect(vm._sceneInteractionBound).toBe(false)
     expect(vm._footprintCursorLayers.size).toBe(0)
-    expect(vm._areaRings.get('parquet')).toBe(ring)
+    expect(vm._areaRings.get('parquet')).toEqual({ ring, origin: 'extent' })
     expect(vm._areaOverlays.get('parquet')).not.toBe(firstOverlay)
     expect(vm._areaOverlays.get('parquet').map).toBe(maps[1])
     // Each map starts out knowing of no mosaic: whether one draws is a fact

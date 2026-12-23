@@ -54,32 +54,42 @@ export default {
       if (this.appliedKey === null) {return key !== conditionsKey([]);}
       return this.appliedKey !== key;
     },
-    // The area in effect, as a closed lon/lat ring, or null. One chip at a
-    // time, so the first enabled spatial chip is the answer.
-    activeAreaRing() {
+    // The area in effect, as `{ ring, origin }`, or null. `ring` is a closed
+    // lon/lat ring. `origin` says what made it — 'extent' for a captured view,
+    // 'area' for a hand-drawn shape — because the two draw differently: the
+    // outline of a captured extent stands a little inside the box (see
+    // maps/QueryAreaOverlay), and a drawn shape sits exactly where it was
+    // drawn. One chip at a time, so the first enabled spatial chip is the
+    // answer.
+    activeArea() {
       const condition = (this.query?.conditions ?? [])
         .find(c => isSpatial(c) && isEnabledCondition(c));
       if (!condition) {return null;}
-      if (isArea(condition)) {return closedRing(condition.ring);}
+      if (isArea(condition)) {
+        const ring = closedRing(condition.ring);
+        return ring && { ring, origin: 'area' };
+      }
       const box = normalizeBbox(condition.bbox);
       if (!box) {return null;}
       // A box that wraps the antimeridian is two boxes. The outline follows the
       // half the camera is nearer to, which is the half the reader drew.
-      return ringFromBbox(splitBbox(box)[0]);
+      return { ring: ringFromBbox(splitBbox(box)[0]), origin: 'extent' };
     },
-    // What the outline draws, as text. The ring itself is a new array whenever
+    // What the outline draws, as text. The area itself is a new object whenever
     // any chip changes, so watching it would redraw the outline on every
     // keystroke in an unrelated filter. The area has changed when it says
     // something else.
     activeAreaKey() {
-      return this.activeAreaRing === null ? null : JSON.stringify(this.activeAreaRing);
+      return this.activeArea === null
+        ? null
+        : JSON.stringify([this.activeArea.origin, this.activeArea.ring]);
     },
   },
   watch: {
     activeAreaKey: {
       immediate: true,
       handler() {
-        this.$emit('area-overlay', this.activeAreaRing);
+        this.$emit('area-overlay', this.activeArea);
       },
     },
   },

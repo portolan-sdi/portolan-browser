@@ -645,7 +645,7 @@ describe('IcebergViewer', () => {
       await nextTick()
 
       expect(wrapper.find('.chip-spatial .chip-label').text()).toBe('Current extent')
-      expect(wrapper.emitted('area-overlay').at(-1)).toEqual([VIEW_RING])
+      expect(wrapper.emitted('area-overlay').at(-1)).toEqual([{ ring: VIEW_RING, origin: 'extent' }])
       // A chip is a draft. The area is read when the reader presses Run.
       expect(loadIcebergRows).toHaveBeenCalledTimes(1)
       expect(wrapper.vm.queryDirty).toBe(true)

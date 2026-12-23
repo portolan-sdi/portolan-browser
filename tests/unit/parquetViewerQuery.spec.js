@@ -988,7 +988,8 @@ describe('ParquetViewer: add geometry', () => {
 
     wrapper.vm.captureExtent()
     await nextTick()
-    const ring = wrapper.emitted('area-overlay').at(-1)[0]
+    const { ring, origin } = wrapper.emitted('area-overlay').at(-1)[0]
+    expect(origin).toBe('extent')
     expect(ring[0]).toEqual([-10, -5])
     expect(ring.at(-1)).toEqual(ring[0])
 

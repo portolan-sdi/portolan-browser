@@ -74,6 +74,25 @@ describe('the outline of the area a query filters by', () => {
     expect(drawn.at(-1)).toEqual(drawn[0])
   })
 
+  // The inset belongs to the captured extent alone: it is what turns a frame
+  // around the canvas into a shape on the map. A hand-drawn area already is a
+  // shape on the map, so it goes exactly where the reader drew it.
+  it('draws a hand-drawn area exactly where it was drawn', () => {
+    overlay.setRing(RING, 'area')
+
+    expect(map.getSource('query-area-parquet').data).toEqual(polygon(RING))
+  })
+
+  it('keeps a hand-drawn area in place through a style change', () => {
+    overlay.setRing(RING, 'area')
+    map.sources.clear()
+    map.layers.clear()
+
+    overlay.restore()
+
+    expect(map.getSource('query-area-parquet').data).toEqual(polygon(RING))
+  })
+
   // The inset is the drawing's alone. A ring kept as it came is insetted once
   // whenever it is drawn again, not insetted again each time.
   it('keeps the area it was given, however often it draws it', () => {
@@ -182,10 +201,10 @@ describe('the area the chip captured and the area the map draws', () => {
       geometryColumnForQuery: 'geometry',
       mapApi: { getBounds: () => box },
     }
-    for (const name of ['captureExtent', 'applyConditions', 'reconcileAreas', 'clearRunNotices']) {
+    for (const name of ['captureExtent', 'setDrawnArea', 'applyConditions', 'reconcileAreas', 'clearRunNotices']) {
       vm[name] = QueryChipsMixin.methods[name].bind(vm)
     }
-    vm.ring = () => QueryChipsMixin.computed.activeAreaRing.call(vm)
+    vm.area = () => QueryChipsMixin.computed.activeArea.call(vm)
     return vm
   }
 
@@ -195,14 +214,31 @@ describe('the area the chip captured and the area the map draws', () => {
     const overlay = new QueryAreaOverlay(map, { sourceId: 'query-area-parquet' })
 
     vm.captureExtent()
-    overlay.setRing(vm.ring())
+    const area = vm.area()
+    overlay.setRing(area.ring, area.origin)
 
     // The chip, which is what the query reads, holds the box as captured.
     expect(vm.query.conditions).toHaveLength(1)
     expect(vm.query.conditions[0].bbox).toEqual([0, 0, 10, 10])
-    expect(bounds(vm.ring())).toEqual([0, 0, 10, 10])
+    expect(area.origin).toBe('extent')
+    expect(bounds(area.ring)).toEqual([0, 0, 10, 10])
     // The drawing, and only the drawing, stands inside it.
     expect(map.getSource('query-area-parquet').data).toEqual(polygon(DRAWN))
+  })
+
+  // A hand-drawn area is not a captured frame: the reader put the rectangle
+  // where they meant it, so the outline lands on it, not inside it.
+  it('draws a hand-drawn area on the rectangle the reader drew', () => {
+    const vm = preview([0, 0, 10, 10])
+    const map = createFakeMap()
+    const overlay = new QueryAreaOverlay(map, { sourceId: 'query-area-parquet' })
+
+    vm.setDrawnArea(RING)
+    const area = vm.area()
+    overlay.setRing(area.ring, area.origin)
+
+    expect(area.origin).toBe('area')
+    expect(map.getSource('query-area-parquet').data).toEqual(polygon(RING))
   })
 })
 
@@ -236,15 +272,17 @@ describe('the map view holds the outlines of the previews', () => {
     expect(vm._areaRings.size).toBe(0)
   })
 
-  // The rings outlive the map, because the chips do. The overlays do not.
-  it('remembers the rings when the map goes', () => {
+  // The rings outlive the map, because the chips do. The overlays do not. The
+  // origin travels with the ring, so the next map insets a captured extent
+  // and nothing else.
+  it('remembers the rings and their origins when the map goes', () => {
     const { vm } = view()
-    vm.setQueryArea('parquet', RING)
+    vm.setQueryArea('parquet', RING, 'area')
 
     vm.clearQueryAreas()
 
     expect(vm._areaOverlays).toBeNull()
-    expect(vm._areaRings.get('parquet')).toBe(RING)
+    expect(vm._areaRings.get('parquet')).toEqual({ ring: RING, origin: 'area' })
   })
 
   it('draws the outlines again after a basemap change', async () => {
@@ -256,5 +294,16 @@ describe('the map view holds the outlines of the previews', () => {
     await vm.onBasemapChanged()
 
     expect(map.getSource('query-area-parquet').data).toEqual(polygon(DRAWN))
+  })
+
+  it('keeps a hand-drawn area where it was drawn across a basemap change', async () => {
+    const { vm, map } = view()
+    vm.setQueryArea('parquet', RING, 'area')
+    map.sources.clear()
+    map.layers.clear()
+
+    await vm.onBasemapChanged()
+
+    expect(map.getSource('query-area-parquet').data).toEqual(polygon(RING))
   })
 })

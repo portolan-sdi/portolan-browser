@@ -14,6 +14,7 @@ vi.mock('pmtiles', () => {
 
 import StacMapLayer from '../../src/components/maps/StacMapLayer.js'
 import { VECTOR_NOTICE_NO_GEOMETRY_IN_ROWS } from '../../src/utils/parquetShared.js'
+import { MAX_ICEBERG_MAP_ROWS } from '../../src/utils/icebergShared.js'
 
 // A MapLibre map reduced to what the query path touches. Its geojson sources
 // carry `setData`, because MapLibre gives no other way to read one back.
@@ -544,6 +545,32 @@ describe('the rows of a data preview on the map', () => {
       // The first entry is the draw that setAssets made before the preview had
       // said anything, at the loader's own cap.
       expect(calls.map(o => o.maxRows).slice(-2)).toEqual([100, 200])
+    })
+
+    // With queryTargetRows at or above maxMapFeatures, every run fills the
+    // map's row cap, so the count never moves again. The result is the
+    // identity of a run, never the count: a new result redraws the page even
+    // when the cap sits where it sat.
+    it('redraws for a new result once the row count sits at the cap', async () => {
+      injectIceberg(layer, () => ({
+        exceeded: false, featureCollection: collectionOf(2), totalRows: MAX_ICEBERG_MAP_ROWS,
+      }))
+      layer.setShowQueries(true)
+      await layer.setAssets([icebergAsset()])
+      await layer.setQueryRows('iceberg', {
+        url: 'https://example.com/table/metadata/v1.metadata.json',
+        where: 'x > 1', snapshotId: '', loadedRows: MAX_ICEBERG_MAP_ROWS,
+      })
+      const source = map.getSource('stac-iceberg-0')
+      const drawsBefore = source.setData.mock.calls.length
+
+      // The same view, reported again by a new run: the count cannot grow.
+      await layer.setQueryRows('iceberg', {
+        url: 'https://example.com/table/metadata/v1.metadata.json',
+        where: 'x > 1', snapshotId: '', loadedRows: MAX_ICEBERG_MAP_ROWS,
+      })
+
+      expect(source.setData.mock.calls.length).toBeGreaterThan(drawsBefore)
     })
   })
 })
