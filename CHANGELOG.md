@@ -69,10 +69,13 @@ imagery collection, and gives a shared link a preview card.
 
 ### Changed
 
-- The Earth basemaps come from the Portolan tile service at `tiles.portolan-sdi.org`. Light, Positron and Dark
-  replace the three CARTO styles. The Satellite basemap keeps Esri World Imagery, and the Portolan hybrid style
-  now draws roads, boundaries and labels over it. A basemap can name an `underlay` raster source, which the map
-  adds below the style's first layer that is not a background. See [basemaps](docs/basemaps.md).
+- The Earth basemaps come from the Portolan tile service at `tiles.portolan-sdi.org`. Paper, Positron and Dark
+  replace the three CARTO styles. The default is Portolan Paper, a cartography made for this interface. Every
+  neutral on the map is the interface ink `#1B1A17` over its paper `#F6F5F1`, at the same opacities the
+  interface uses for its own hairlines. The map holds no accent blue, so a STAC footprint reads as data. Labels
+  are Inter, the interface typeface. The Satellite basemap keeps Esri World Imagery and draws the matching
+  Portolan Paper Hybrid overlay on top. A basemap can name an `underlay` raster source, which the map adds
+  below the style's first layer that is not a background. See [basemaps](docs/basemaps.md).
 - A catalog page shows its child catalogs directly below the description. The links, the providers and the
   metadata move to a rail on the right, and each link is one line with an icon for its relation type. A button
   on the rail collapses it, and the browser remembers the choice. Below 1100 px the page is one column: the

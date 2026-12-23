@@ -33,10 +33,13 @@ It supports providing different basemaps per celestial body (e.g. Earth, Moon, M
 
 The default basemaps are:
 
-- For the Earth they are four styles. Light, Positron and Dark come from the
-  [Portolan tile service](https://tiles.portolan-sdi.org/basemaps/). Satellite draws
-  Esri World Imagery under the Portolan hybrid style, which draws roads,
-  boundaries and labels only. See [underlay](#underlay).
+- For the Earth they are four styles. Paper, Positron and Dark come from the
+  [Portolan tile service](https://tiles.portolan-sdi.org/basemaps/). Paper is the
+  default. It uses the cartography of this interface. Every neutral is one ink
+  over one warm paper. No token uses the accent blue, so data drawn in it
+  stands out. The labels are Inter. Satellite draws Esri World
+  Imagery under Portolan Paper Hybrid, which draws roads, boundaries and labels
+  only. See [underlay](#underlay).
 - For the other celestial bodies it is USGS Planetary Maps as WMS in EPSG:4326
 
 > The paragraph above describes Portolan Browser. Upstream STAC Browser defaults to

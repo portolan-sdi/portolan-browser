@@ -25,12 +25,16 @@ describe('basemap configuration', () => {
   it('serves every Earth vector style from tiles.portolan-sdi.org', () => {
     const urls = earth.map(b => b.url)
     expect(urls).toEqual([
-      'https://tiles.portolan-sdi.org/basemaps/styles/portolan-light.json',
+      'https://tiles.portolan-sdi.org/basemaps/styles/portolan-paper.json',
       'https://tiles.portolan-sdi.org/basemaps/styles/portolan-positron.json',
       'https://tiles.portolan-sdi.org/basemaps/styles/portolan-dark.json',
-      'https://tiles.portolan-sdi.org/basemaps/styles/portolan-hybrid.json',
+      'https://tiles.portolan-sdi.org/basemaps/styles/portolan-paper-hybrid.json',
     ])
   })
+
+  it('names the paper cartography as the default', () => {
+    expect(earth[0].title).toBe('Paper');
+  });
 
   it('pins no tile build in a style URL', () => {
     for (const basemap of earth) {
