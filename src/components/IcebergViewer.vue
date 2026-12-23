@@ -223,7 +223,7 @@
       :preferGeometry="dialogPreferGeometry"
       :estimate="dialogEstimate"
       :tier="dialogTier"
-      estimateBound="upper"
+      :estimateBound="dialogEstimate?.bound ?? 'upper'"
       :busy="copyFetching"
       @change="onDialogChange"
       @draw="onDialogDraw"

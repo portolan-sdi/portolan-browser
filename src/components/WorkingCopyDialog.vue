@@ -57,7 +57,7 @@
           {{ $t('query.copy.getFirst') }}
         </b-button>
         <b-button
-          v-if="tier === 'over'"
+          v-if="offerEverything"
           variant="outline-warning"
           :disabled="busy"
           @click="fetch('everything')"
@@ -214,6 +214,19 @@ export default {
       }
       options.push({ value: 'none', label: this.$t('query.copy.geometryNone') });
       return options;
+    },
+    /**
+     * Whether "Get everything anyway" is on offer.
+     *
+     * Over the default budget it always is. Past the ceiling it is too, when
+     * the estimate is only an upper bound: a bound the source cannot tighten
+     * is not knowledge that the copy will not fit. An Iceberg snapshot summary
+     * counts the whole table, so a copy of one area of it can sit far under a
+     * ceiling the estimate puts it over, and the reader must be able to ask.
+     */
+    offerEverything() {
+      if (this.tier === 'over') {return true;}
+      return this.tier === 'ceiling' && this.estimateBound === 'upper';
     },
     seconds() {
       return Math.max(1, Math.ceil(Number(this.estimate?.seconds) || 0))
