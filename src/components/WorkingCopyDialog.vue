@@ -7,7 +7,10 @@
   >
     <p class="working-copy-intro">{{ $t('query.copy.dialogIntro') }}</p>
 
-    <fieldset class="working-copy-geometry">
+    <!-- Hidden when there is no area to choose between. A table with no
+         geometry column offers "No area" and nothing else, and a fieldset of
+         one radio invites the reader to make a choice they do not have. -->
+    <fieldset v-if="geometryOptions.length > 1" class="working-copy-geometry">
       <legend class="working-copy-legend">{{ $t('query.copy.geometryLegend') }}</legend>
       <div v-for="option in geometryOptions" :key="option.value" class="form-check">
         <input
@@ -156,6 +159,21 @@ export default {
       type: Object,
       default: null
     },
+    /**
+     * How well the estimate describes the definition on screen: 'exact' for a
+     * figure the source's own statistics answer for, 'upper' for a ceiling.
+     *
+     * GeoParquet footers state row groups and their covering boxes, so an
+     * estimate there follows the definition. An Iceberg snapshot summary
+     * counts the whole table and says nothing about where its rows are, so a
+     * copy of one area of it costs no more than the figure and usually far
+     * less. Calling such a number "about" would be a number the reader could
+     * not trust; calling it "at most" is one they can.
+     */
+    estimateBound: {
+      type: String,
+      default: 'exact'
+    },
     // 'under', 'over' or 'ceiling'. See the three outcomes above.
     tier: {
       type: String,
@@ -203,7 +221,10 @@ export default {
     },
     estimateText() {
       if (!this.estimate) {return this.$t('query.copy.estimateUnknown');}
-      return this.$t('query.copy.estimate', {
+      const key = this.estimateBound === 'upper'
+        ? 'query.copy.estimateUpper'
+        : 'query.copy.estimate';
+      return this.$t(key, {
         rows: Math.max(0, Math.round(Number(this.estimate.rows) || 0)).toLocaleString(this.$i18n.locale),
         size: formatBytes(Number(this.estimate.totalBytes ?? this.estimate.bytes) || 0, this.$i18n.locale),
         seconds: this.seconds,

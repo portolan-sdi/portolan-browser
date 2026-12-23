@@ -604,6 +604,7 @@
       "entireSized": "Copia de trabajo: conjunto de datos completo · {count} fila · {size} | Copia de trabajo: conjunto de datos completo · {count} filas · {size}",
       "estimate": "Unas {rows} filas · unos {size} · unos {seconds} s",
       "estimateUnknown": "Se desconoce el tamaño de esta copia.",
+      "estimateUpper": "Como máximo {rows} filas · como máximo {size} · hasta {seconds} s",
       "failed": "La copia de trabajo no terminó: {message}. Las filas de abajo son de la copia anterior.",
       "filtersLegend": "Filtros",
       "footerMatch": "{count} de {total} filas coinciden",
