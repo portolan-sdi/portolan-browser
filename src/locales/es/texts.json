@@ -532,6 +532,7 @@
     "shapesOverBudget": "Las formas se detuvieron en {size}, por lo que el mapa dibuja parte del conjunto.",
     "showTable": "Mostrar la tabla",
     "stoppedAtBudget": "La lectura se detuvo en {size}, que es cuanto lee este navegador de los archivos de una vez.",
+    "stoppedUncovered": "La lectura se detuvo en {size}, antes de {count} de las {total} particiones. Parte de su área no está cubierta. «Traer todas» lee el resto.",
     "unreadableNote": "Nada de esto se puede filtrar, ordenar ni mostrar en el mapa mientras no se pueda leer el archivo, por lo que la barra de consulta está oculta.",
     "zoomToFeature": "Acercar a la entidad"
   },
@@ -604,11 +605,12 @@
     "false": "falso",
     "footer": {
       "all": "Mostrando la única fila | Mostrando las {count} filas",
-      "atCeiling": "Este es el máximo de filas que guarda este navegador. Aumenta maxQueryRows en la configuración para obtener más.",
+      "atCeiling": "Este es el máximo de filas que carga este navegador de una vez.",
       "atLeast": "{count}+",
       "fetchAll": "Traer todas",
       "fetchAllHelp": "Lee todas las filas que coinciden. Un resultado grande tarda más.",
       "first": "Mostrando las primeras {loaded} de {total} filas",
+      "firstMore": "Mostrando la primera fila. Puede haber más coincidencias. | Mostrando las primeras {loaded} filas. Puede haber más coincidencias.",
       "matched": "Ninguna fila coincidió | {count} fila coincidió | {count} filas coincidieron"
     },
     "loadingRows": "(Cargando filas)",

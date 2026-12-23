@@ -306,9 +306,11 @@ export default {
      * What the rows on screen are, said in one line.
      *
      * The table holds exactly the rows the last run produced, so the footer has
-     * only two things to say. The run read every matching row, and these are
-     * all of them. Or it stopped at the target, and these are the first of
-     * more, with "M+" where the total is itself a lower bound.
+     * only three things to say. The run read every matching row, and these are
+     * all of them. Or it stopped at the target, and these are the first of a
+     * known total, with "M+" where that total is itself a lower bound. Or
+     * nothing above the rows in hand is known at all, and the line says only
+     * that more may match.
      *
      * A total that is only a lower bound never makes the count complete. The
      * run says whether it read everything; a count that is still open, or that
@@ -324,6 +326,13 @@ export default {
       }
       if (this.complete || (this.totalExact && this.loadedRows >= this.totalRows)) {
         return this.$t('query.footer.all', { count: format(this.loadedRows) }, this.loadedRows);
+      }
+      // A lower bound that is no higher than the rows in hand says nothing
+      // about the rest of the result, and "the first 2,384 of 2,384+ rows"
+      // makes a reader read it twice. The count that is known is the rows, and
+      // what is not known is whether more match.
+      if (!this.totalExact && this.loadedRows >= this.totalRows) {
+        return this.$t('query.footer.firstMore', { loaded: format(this.loadedRows) }, this.loadedRows);
       }
       const total = this.totalExact
         ? format(this.totalRows)

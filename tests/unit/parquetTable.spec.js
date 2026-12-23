@@ -278,10 +278,17 @@ describe('ParquetTable', () => {
     })
 
     // The table holds as many rows as the total names, but the total is only a
-    // lower bound, so "all" would be a claim nothing supports.
+    // lower bound, so "all" would be a claim nothing supports. "100 of 100+" is
+    // not a thing to say either: the number on both sides of "of" is the same
+    // number, and the reader has to work out what the "+" is doing there.
     it('does not claim every row for a total the count never finished', () => {
       expect(countText(factory(100, { totalExact: false })))
-        .toBe('Showing the first 100 of 100+ rows')
+        .toBe('Showing the first 100 rows. More may match.')
+    })
+
+    it('counts the set against a lower bound that is above it', () => {
+      expect(countText(factory(100, { totalRows: 2500, totalExact: false })))
+        .toBe('Showing the first 100 of 2,500+ rows')
     })
 
     it('spins while the count is outstanding', async () => {

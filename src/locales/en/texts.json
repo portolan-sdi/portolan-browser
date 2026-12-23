@@ -532,6 +532,7 @@
     "shapesOverBudget": "The shapes stopped at {size}, so the map draws part of the set.",
     "showTable": "Show the table",
     "stoppedAtBudget": "The read stopped at {size}, which is as much of the files as this browser reads at once.",
+    "stoppedUncovered": "The read stopped at {size}, before {count} of the {total} partitions. Part of your area is not covered. \"Fetch all\" reads the rest.",
     "unreadableNote": "Nothing here can be filtered, sorted or mapped until the file can be read, so the query bar is hidden.",
     "zoomToFeature": "Zoom to feature"
   },
@@ -604,11 +605,12 @@
     "false": "false",
     "footer": {
       "all": "Showing all {count} row | Showing all {count} rows",
-      "atCeiling": "This is as many rows as this browser holds. Raise maxQueryRows in the configuration for more.",
+      "atCeiling": "This is as many rows as this browser loads at once.",
       "atLeast": "{count}+",
       "fetchAll": "Fetch all",
       "fetchAllHelp": "Read every matching row. A large result takes longer.",
       "first": "Showing the first {loaded} of {total} rows",
+      "firstMore": "Showing the first row. More may match. | Showing the first {loaded} rows. More may match.",
       "matched": "No row matched | {count} row matched | {count} rows matched"
     },
     "loadingRows": "(Loading rows)",

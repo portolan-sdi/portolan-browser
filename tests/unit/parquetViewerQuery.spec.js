@@ -512,6 +512,50 @@ describe('ParquetViewer: one run, one working set', () => {
       expect(wrapper.findComponent({ name: 'ParquetTable' }).props('budgetNote'))
         .toContain('83.9 MB')
     })
+
+    // A byte-capped scan over a drawn area stops part way down the partition
+    // list, which is alphabetical. The partitions it never opened hold part of
+    // the area the reader drew, and the map then draws one corner of it. The
+    // bytes alone do not say that.
+    it('says that a stopped scan leaves part of the drawn area uncovered', async () => {
+      const area = {
+        id: 2, kind: 'extent', enabled: true, column: 'geometry', bbox: [30, -18, 34, -9],
+      }
+      readWorkingSet.mockResolvedValue(workingSet({
+        complete: false,
+        overBytes: 105 * 1024 * 1024,
+        partitions: 34,
+        unopened: ['https://data.test/zmb.parquet', 'https://data.test/zwe.parquet'],
+      }))
+      const wrapper = viewer()
+      await flushPromises()
+
+      await runQuery(wrapper, [area])
+      await flushPromises()
+
+      const note = wrapper.findComponent({ name: 'ParquetTable' }).props('budgetNote')
+      expect(note).toContain('2')
+      expect(note).toContain('not covered')
+      // The allowance "Fetch all" raises is what reads the rest, so it stays on
+      // offer.
+      expect(wrapper.findComponent({ name: 'ParquetTable' }).props('canFetchAll')).toBe(true)
+    })
+
+    // Without a spatial condition the partitions that were not opened cost the
+    // reader rows, not ground, and the count already says the set is short.
+    it('says nothing about coverage when the query has no area', async () => {
+      readWorkingSet.mockResolvedValue(workingSet({
+        complete: false, overBytes: 105 * 1024 * 1024, unopened: ['https://data.test/z.parquet'],
+      }))
+      const wrapper = viewer()
+      await flushPromises()
+
+      await runQuery(wrapper)
+      await flushPromises()
+
+      expect(wrapper.findComponent({ name: 'ParquetTable' }).props('budgetNote'))
+        .not.toContain('not covered')
+    })
   })
 
   describe('the row count under the table', () => {
@@ -556,9 +600,9 @@ describe('ParquetViewer: one run, one working set', () => {
 
       // The table is on screen while the count is still scanning. Nobody has
       // counted the matches yet, so an exact total would be a claim the viewer
-      // cannot make.
+      // cannot make, and so would a lower bound of the rows in hand.
       expect(wrapper.find('.parquet-counting').exists()).toBe(true)
-      expect(wrapper.find('.parquet-row-count').text()).toBe('Showing the first 1 of 1+ rows')
+      expect(wrapper.find('.parquet-row-count').text()).toBe('Showing the first row. More may match.')
 
       count.resolve({ count: 57, exact: true })
       await flushPromises()
@@ -614,7 +658,7 @@ describe('ParquetViewer: one run, one working set', () => {
 
       expect(wrapper.vm.matchCount).toBeNull()
       expect(wrapper.vm.totalExact).toBe(false)
-      expect(wrapper.find('.parquet-row-count').text()).toBe('Showing the first 1 of 1+ rows')
+      expect(wrapper.find('.parquet-row-count').text()).toBe('Showing the first row. More may match.')
       expect(wrapper.find('.parquet-error').exists()).toBe(false)
     })
 
