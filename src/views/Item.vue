@@ -47,7 +47,8 @@
             @query-failed="restoreMapAfterQuery"
             @rows-change="onRowsChange('parquet', $event)"
             @area-overlay="onAreaOverlay('parquet', $event)"
-            @vue:unmounted="forgetArea('parquet')"
+            @copy-overlay="onAreaOverlay('parquet-copy', $event)"
+            @vue:unmounted="forgetArea('parquet'); forgetArea('parquet-copy')"
             @request-show-on-map="onRequestShowOnMap"
             @draw-area="startDraw('parquet', $event)"
             @zoom-to-results="zoomToResults"
@@ -105,6 +106,9 @@ export default defineComponent({
         getBounds: () => this.$refs.mapView?.getBoundsArray?.() ?? null,
         styleFields: () => this.$refs.mapView?.queryStyleFields?.() ?? [],
         queryGeometryBytes: () => this.$refs.mapView?.queryGeometryBytes?.() ?? null,
+        // The live extent filter follows the camera, so it hears about every
+        // view the camera settles in. Returns the unsubscribe.
+        onSettled: handler => this.$refs.mapView?.onSettled?.(handler) ?? (() => {}),
       };
     },
     ...mapState(['data']),

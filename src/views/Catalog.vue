@@ -77,7 +77,8 @@
             @query-failed="restoreMapAfterQuery"
             @rows-change="onRowsChange('parquet', $event)"
             @area-overlay="onAreaOverlay('parquet', $event)"
-            @vue:unmounted="forgetArea('parquet')"
+            @copy-overlay="onAreaOverlay('parquet-copy', $event)"
+            @vue:unmounted="forgetArea('parquet'); forgetArea('parquet-copy')"
             @request-show-on-map="onRequestShowOnMap"
             @draw-area="startDraw('parquet', $event)"
             @zoom-to-results="zoomToResults"
@@ -267,6 +268,9 @@ export default defineComponent({
         hasScene: id => Boolean(this.$refs.mapView?.hasSceneLayer?.(id)),
         clearScenes: () => this.$refs.mapView?.clearSceneLayers?.(),
         zoomToBbox: bbox => this.$refs.mapView?.zoomToBbox?.(bbox, 'EPSG:4326'),
+        // The live extent filter follows the camera, so it hears about every
+        // view the camera settles in. Returns the unsubscribe.
+        onSettled: handler => this.$refs.mapView?.onSettled?.(handler) ?? (() => {}),
       };
     },
     ...mapState(['data', 'apiCatalogPriority', 'apiItemsLink', 'apiItemsPagination', 'apiItemsNumberMatched', 'nextCollectionsLink', 'stateQueryParameters', 'uiLanguage']),
