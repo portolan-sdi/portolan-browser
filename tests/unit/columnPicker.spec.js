@@ -34,6 +34,13 @@ describe('ColumnPicker', () => {
       .toBe('Columns (2 of 3)')
   })
 
+  // A column the table shows whatever the choice says — the geometry, whose
+  // cell is the zoom button — is a column of the table, so the count holds it.
+  it('counts the columns the table shows outside the choice', () => {
+    expect(picker({ hidden: ['name'], alwaysShown: 1 }).find('.column-picker-toggle').text())
+      .toBe('Columns (3 of 4)')
+  })
+
   it('opens and shuts, and says so to a screen reader', async () => {
     const wrapper = picker()
     const toggle = wrapper.find('.column-picker-toggle')
@@ -214,6 +221,16 @@ describe('ParquetTable columns', () => {
     const wrapper = await open(table())
 
     expect(names(wrapper)).toEqual(['id', 'name', 'bbox'])
+  })
+
+  // The count has to describe the table. It left the geometry column out of
+  // both halves, so a file of 27 columns read "Columns (25 of 26)" under a
+  // panel that said 27.
+  it('counts every column of the table, the geometry one included', () => {
+    const wrapper = table()
+
+    expect(headers(wrapper)).toHaveLength(3)
+    expect(wrapper.find('.column-picker-toggle').text()).toBe('Columns (3 of 4)')
   })
 
   it('hides a column the reader unchecks, and keeps the choice for the table', async () => {

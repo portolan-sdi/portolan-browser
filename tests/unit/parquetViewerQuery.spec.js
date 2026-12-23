@@ -286,6 +286,21 @@ describe('ParquetViewer: one run, one working set', () => {
       expect(wrapper.find('.parquet-error').text()).toContain('boom')
     })
 
+    // The sentence the message goes into ends it. A transport failure writes a
+    // sentence of its own, and the banner read "...with 0 bytes.. The rows".
+    it('ends the failure sentence once', async () => {
+      const wrapper = viewer()
+      await flushPromises()
+      readWorkingSet.mockRejectedValueOnce(new Error('The server answered with 0 bytes.'))
+
+      await runQuery(wrapper)
+      await flushPromises()
+
+      const text = wrapper.find('.parquet-error').text()
+      expect(text).toContain('0 bytes. The rows below')
+      expect(text).not.toContain('..')
+    })
+
     // A run that cannot finish answers nothing, and the rows of the run that
     // did answer are still the rows of the last query that did. They stay: on
     // the table, in the footer, and on the map.

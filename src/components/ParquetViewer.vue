@@ -1056,7 +1056,9 @@ export default {
         // answered, so they stay: on the table, in the footer and on the map.
         // This says why the reader did not get the ones they asked for.
         this.queryError = this.transportMessage(err)
-          || this.$t('query.run.failed', { message: err.message });
+          // Without the trim the banner reads "...with 0 bytes.. The rows": the
+          // message ends its own sentence, and so does the one it goes into.
+          || this.$t('query.run.failed', { message: String(err.message ?? '').replace(/\.+$/, '') });
         if (this.workingSet) {
           // The map was emptied for this run. The set that still stands goes
           // back on it, as a result of its own: the map keys a result off the

@@ -511,6 +511,30 @@ body {
       max-height: none;
     }
 
+    // The SQL disclosure belongs to the drawer, not to the table. Opened, its
+    // height used to come out of the table pane, which left one or two rows
+    // under it: the reader asked how the rows were read and lost the rows. It
+    // takes its height from the drawer's own scroll area now, with a body that
+    // scrolls when the statement is long.
+    .query-sql {
+      flex: 0 0 auto;
+    }
+
+    .query-sql-body {
+      max-height: 11rem;
+      overflow: auto;
+    }
+
+    // A few rows stay under an open disclosure. The floor applies only while
+    // one is open, so a drawer dragged short with the disclosure shut keeps the
+    // behaviour above.
+    &:has(.query-sql-body) {
+      .parquet-table-area,
+      .iceberg-table-area {
+        min-height: 9rem;
+      }
+    }
+
     th {
       font-family: var(--pb-mono);
       font-size: 0.75rem;
