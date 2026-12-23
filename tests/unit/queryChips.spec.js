@@ -33,7 +33,8 @@ const attribute = () => ({ ...createAttributeCondition('name', 'string'), value:
 const typeOf = condition => condition.kind
 const extentOf = list => list.find(c => typeOf(c) === CONDITION_EXTENT)
 const areaOf = list => list.find(c => typeOf(c) === CONDITION_AREA)
-const overlays = wrapper => (wrapper.emitted('area-overlay') ?? []).map(call => call[0])
+const overlays = wrapper => (wrapper.emitted('area-overlay') ?? []).map(call => call[0]?.ring ?? null)
+const origins = wrapper => (wrapper.emitted('area-overlay') ?? []).map(call => call[0]?.origin ?? null)
 
 describe('the box of a drawn rectangle', () => {
   it('closes the ring of the box the drawing tool hands back', () => {
@@ -378,6 +379,8 @@ describe('the outline of the area in effect', () => {
     const wrapper = host([extent([1, 2, 3, 4])])
 
     expect(overlays(wrapper)).toEqual([[[1, 2], [3, 2], [3, 4], [1, 4], [1, 2]]])
+    // A captured extent says so, because only a captured extent draws inset.
+    expect(origins(wrapper)).toEqual(['extent'])
   })
 
   it('draws the ring of a drawn area', async () => {
@@ -386,6 +389,8 @@ describe('the outline of the area in effect', () => {
     await wrapper.vm.$nextTick()
 
     expect(overlays(wrapper).at(-1)).toEqual(ringFromBbox([1, 2, 3, 4]))
+    // A drawn area says so, so the map draws it exactly where it was drawn.
+    expect(origins(wrapper).at(-1)).toBe('area')
   })
 
   it('takes the outline away when the reader unticks the chip', async () => {

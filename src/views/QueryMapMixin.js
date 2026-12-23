@@ -104,10 +104,12 @@ export default {
 
     // --- The area a preview filters by --------------------------------------
 
-    // The outline of the area one preview's enabled chip holds, or null when it
-    // has none. Drawn for exactly as long as the chip is in effect.
-    onAreaOverlay(format, ring) {
-      this.$refs.mapView?.setQueryArea?.(format, ring ?? null);
+    // The outline of the area one preview's enabled chip holds, as
+    // `{ ring, origin }`, or null when it has none. Drawn for exactly as long
+    // as the chip is in effect. The origin rides along because only a captured
+    // extent draws inset: a hand-drawn area sits where it was drawn.
+    onAreaOverlay(format, area) {
+      this.$refs.mapView?.setQueryArea?.(format, area?.ring ?? null, area?.origin);
     },
     // A preview is gone from the page, and its outline goes with it.
     forgetArea(format) {
