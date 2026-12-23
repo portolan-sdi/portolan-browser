@@ -63,7 +63,7 @@ const asset = (key, href) => ({ getKey: () => key, href, title: key })
 const tableStub = {
   name: 'ParquetTable',
   props: [
-    'columns', 'rows', 'fields', 'totalRows', 'loadedRows', 'sort', 'totalExact', 'complete',
+    'columns', 'rows', 'fields', 'sort',
     'partitionNote', 'budgetNote', 'footerCount', 'queryKey', 'storageKey', 'hoveredIndex',
   ],
   emits: ['sort', 'hover-row', 'select-row', 'zoom-to-feature'],
@@ -527,12 +527,12 @@ describe('ParquetViewer: the live tier', () => {
 
   it('filters the moment a chip is added, and reads nothing', async () => {
     const wrapper = await liveViewer()
-    expect(tableProps(wrapper).loadedRows).toBe(20)
+    expect(wrapper.vm.view.count).toBe(20)
 
     wrapper.vm.conditions = [filterOn('id', 'gt', '14')]
     await nextTick()
 
-    expect(tableProps(wrapper).loadedRows).toBe(5)
+    expect(wrapper.vm.view.count).toBe(5)
     expect(readWorkingSet).not.toHaveBeenCalled()
     wrapper.unmount()
   })
@@ -545,11 +545,11 @@ describe('ParquetViewer: the live tier', () => {
 
     chips.vm.$emit('update:modelValue', [filterOn('id', 'gt', '1')])
     await nextTick()
-    expect(tableProps(wrapper).loadedRows).toBe(18)
+    expect(wrapper.vm.view.count).toBe(18)
 
     chips.vm.$emit('update:modelValue', [filterOn('id', 'gt', '18')])
     await nextTick()
-    expect(tableProps(wrapper).loadedRows).toBe(1)
+    expect(wrapper.vm.view.count).toBe(1)
 
     expect(readWorkingSet).not.toHaveBeenCalled()
     wrapper.unmount()
@@ -562,7 +562,7 @@ describe('ParquetViewer: the live tier', () => {
     wrapper.vm.conditions = []
     await nextTick()
 
-    expect(tableProps(wrapper).loadedRows).toBe(20)
+    expect(wrapper.vm.view.count).toBe(20)
     expect(readWorkingSet).not.toHaveBeenCalled()
     wrapper.unmount()
   })
@@ -588,7 +588,7 @@ describe('ParquetViewer: the live tier', () => {
     expect(chips[0].enabled).toBe(false)
     // Off, so it filters nothing: a reader who has just opened a collection
     // sees every row the copy holds.
-    expect(tableProps(wrapper).loadedRows).toBe(20)
+    expect(wrapper.vm.view.count).toBe(20)
     expect(wrapper.vm.liveExtentBbox).toBeNull()
     wrapper.unmount()
   })
@@ -601,7 +601,7 @@ describe('ParquetViewer: the live tier', () => {
     await nextTick()
 
     // Rows 3 to 7 sit inside the view; row 2 and row 8 do not.
-    expect(tableProps(wrapper).loadedRows).toBe(5)
+    expect(wrapper.vm.view.count).toBe(5)
     expect(readWorkingSet).not.toHaveBeenCalled()
     wrapper.unmount()
   })
@@ -611,12 +611,12 @@ describe('ParquetViewer: the live tier', () => {
     const wrapper = await liveViewer(spread(20), { mapApi: map })
     wrapper.vm.conditions = wrapper.vm.query.conditions.map(c => ({ ...c, enabled: true }))
     await nextTick()
-    expect(tableProps(wrapper).loadedRows).toBe(5)
+    expect(wrapper.vm.view.count).toBe(5)
 
     map.moveTo([11.5, -1, 15.5, 1])
     await nextTick()
 
-    expect(tableProps(wrapper).loadedRows).toBe(4)
+    expect(wrapper.vm.view.count).toBe(4)
     expect(readWorkingSet).not.toHaveBeenCalled()
     wrapper.unmount()
   })
@@ -660,7 +660,7 @@ describe('ParquetViewer: the live tier', () => {
     await nextTick()
 
     expect(map.settled.size).toBe(0)
-    expect(tableProps(wrapper).loadedRows).toBe(20)
+    expect(wrapper.vm.view.count).toBe(20)
     wrapper.unmount()
   })
 

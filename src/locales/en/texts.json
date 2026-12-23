@@ -641,14 +641,7 @@
     },
     "false": "false",
     "footer": {
-      "all": "Showing all {count} row | Showing all {count} rows",
-      "atLeast": "{count}+",
-      "fetchAll": "Fetch all",
-      "fetchAllHelp": "Read every matching row. A large result takes longer.",
-      "fetchAllRunning": "A query is reading. Wait for it to finish, then read the rest.",
-      "first": "Showing the first {loaded} of {total} rows",
-      "firstMore": "Showing the first row. More may match. | Showing the first {loaded} rows. More may match.",
-      "matched": "No row matched | {count} row matched | {count} rows matched"
+      "all": "Showing all {count} row | Showing all {count} rows"
     },
     "loadingRows": "(Loading rows)",
     "noColumns": "This table has no columns that a query can filter.",

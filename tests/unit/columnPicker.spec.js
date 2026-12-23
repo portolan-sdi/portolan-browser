@@ -193,8 +193,6 @@ describe('ParquetTable columns', () => {
       columns: ['id', 'name', 'bbox', 'geometry'],
       fields: [{ name: 'id', type: 'long' }, { name: 'name', type: 'string' }],
       rows: [[1, 'a', null, null]],
-      totalRows: 1,
-      loadedRows: 1,
       geometryColumn: 'geometry',
       storageKey: 'collection|data',
       ...props,

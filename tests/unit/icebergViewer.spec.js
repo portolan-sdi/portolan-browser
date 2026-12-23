@@ -134,8 +134,8 @@ const i18n = () => createI18n({ legacy: true, locale: 'en', messages: { en } })
 const tableStub = {
   name: 'ParquetTable',
   props: [
-    'columns', 'rows', 'fields', 'totalRows', 'loadedRows', 'complete', 'geometryColumn', 'sort',
-    'totalExact', 'footerCount', 'budgetNote', 'queryKey', 'storageKey', 'hoveredIndex',
+    'columns', 'rows', 'fields', 'geometryColumn', 'sort',
+    'footerCount', 'budgetNote', 'queryKey', 'storageKey', 'hoveredIndex',
   ],
   emits: ['sort', 'hover-row', 'select-row', 'zoom-to-feature'],
   template: '<div class="table-stub" />',
@@ -187,6 +187,10 @@ const mapOf = (view = VIEW) => {
     settled: handlers,
   }
 }
+
+// The streamed rows of a first copy land on the next frame, at most once per
+// frame, so a test that reads them waits for one.
+const frame = () => new Promise(resolve => requestAnimationFrame(() => resolve()))
 
 const deferred = () => {
   let resolve, reject
@@ -331,7 +335,6 @@ describe('IcebergViewer', () => {
       await filterBy(wrapper, 'name', 'eq', 'beta')
 
       expect(parquetTable(wrapper).props('footerCount')).toBe('1 of 3 rows match')
-      expect(parquetTable(wrapper).props('totalExact')).toBe(true)
     })
 
     it('names the copy as the denominator once the copy is not the whole table', async () => {
@@ -698,6 +701,45 @@ describe('IcebergViewer', () => {
 
       expect(wrapper.find('.iceberg-error').text()).toContain('the copy you had')
       expect(parquetTable(wrapper).props('rows')).toHaveLength(3)
+    })
+
+    /**
+     * The loader states this one in English and names the CRS, because only
+     * the preview has a locale. Said raw it read "Iceberg area does not fit
+     * EPSG:5514" in every language, under a heading about loading data.
+     */
+    it('says a shape the table CRS cannot hold in the reader\'s language', async () => {
+      fetchIcebergWorkingCopy.mockRejectedValue(Object.assign(
+        new Error('Iceberg area does not fit EPSG:5514'),
+        { shapeReason: 'outside', crs: 'EPSG:5514' },
+      ))
+      const wrapper = viewer()
+      await settle()
+
+      expect(wrapper.find('.iceberg-error').text())
+        .toContain('The area you drew is outside the ground EPSG:5514 covers')
+      expect(wrapper.find('.iceberg-error').text()).not.toContain('does not fit')
+    })
+
+    // There is no copy behind this read, so the banner promises nothing about
+    // the rows below it. There are none.
+    it('says nothing about a copy the reader had when none stands', async () => {
+      const slow = deferred()
+      fetchIcebergWorkingCopy.mockImplementation(async (url, { onBatch }) => {
+        onBatch?.({ rows: [{ id: 1 }], refs: [{ file: 'f', index: 0 }], geometries: [null] })
+        return slow.promise
+      })
+      const wrapper = viewer()
+      await settle()
+      await frame()
+      await settle()
+      expect(parquetTable(wrapper).props('rows')).toHaveLength(1)
+
+      slow.reject(new Error('gone'))
+      await settle()
+
+      expect(wrapper.find('.iceberg-error').text()).toContain('could not finish')
+      expect(wrapper.find('.iceberg-error').text()).not.toContain('the copy you had')
     })
 
     it('shows no failure when a read comes back aborted', async () => {

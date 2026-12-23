@@ -106,62 +106,29 @@ describe('Spanish GeoParquet localization', () => {
     props: {
       columns: ['id', 'geometry'],
       rows: Array.from({ length: 101 }, (_, i) => [i, null]),
-      totalRows: 25000,
-      loadedRows: 101,
       geometryColumn: 'geometry',
       ...props,
     },
     global: { plugins: [localization()] },
   })
 
-  // The working set is the whole result, so the footer counts it and claims
-  // nothing further.
-  // Zero is not a count the "Showing all" wording bends around: in Spanish it
-  // reads "las 0 filas". A query that matched nothing says so.
-  it.each([[0, 'Ninguna fila coincidió'], [1, 'Mostrando la única fila'], [2, 'Mostrando las 2 filas']])(
-    'translates the footer count when the working set is the whole result, for %i rows',
-    (count, label) => {
-      const wrapper = table({
-        rows: Array.from({ length: count }, (_, i) => [i, null]),
-        totalRows: count,
-        loadedRows: count,
-        complete: true,
-      })
-      expect(wrapper.find('.parquet-row-count').text()).toBe(label)
-      wrapper.unmount()
-    }
-  )
-
-  it('translates and formats a footer count over a part of the result', () => {
-    const wrapper = table({ loadedRows: 10000, totalRows: 25000 })
-    expect(wrapper.find('.parquet-row-count').text()).toBe('Mostrando las primeras 10.000 de 25.000 filas')
+  // The parent writes the count, so the footer states it as it stands. The
+  // Spanish of that sentence is tested where the preview builds it.
+  it('says what the preview says about the rows', () => {
+    const wrapper = table({ footerCount: 'Mostrando las 101 filas' })
+    expect(wrapper.find('.parquet-row-count').text()).toBe('Mostrando las 101 filas')
     wrapper.unmount()
   })
 
-  it('marks a count the byte budget cut short as a lower bound', () => {
-    const wrapper = table({ loadedRows: 101, totalRows: 25000, totalExact: false })
-    expect(wrapper.find('.parquet-row-count').text()).toBe('Mostrando las primeras 101 de 25.000+ filas')
-    wrapper.unmount()
-  })
-
-  // The two statements the footer makes beside the count: which part of a
-  // partitioned collection the rows came from, and the offer of the rest.
-  it('translates the partition note and the offer of every matching row', () => {
-    const wrapper = table({
-      partitionNote: 'de 3 de 54 particiones',
-      canFetchAll: true,
-    })
+  // Which part of a partitioned collection the rows came from, beside the count.
+  it('translates the partition note', () => {
+    const wrapper = table({ partitionNote: 'de 3 de 54 particiones' })
     expect(wrapper.find('.parquet-partition-note').text()).toBe('de 3 de 54 particiones')
-    const fetchAll = wrapper.find('.parquet-fetch-all')
-    expect(fetchAll.text()).toBe('Traer todas')
-    expect(fetchAll.attributes('title'))
-      .toBe('Lee todas las filas que coinciden. Un resultado grande tarda más.')
     wrapper.unmount()
   })
 
-  it('translates the footer count, the column picker and the zoom label', () => {
+  it('translates the column picker and the zoom label', () => {
     const wrapper = table()
-    expect(wrapper.find('.parquet-row-count').text()).toBe('Mostrando las primeras 101 de 25.000 filas')
     // The fixture offers one column to choose. The geometry is the zoom
     // button, which the reader cannot hide, and the count holds it.
     expect(wrapper.find('.column-picker-toggle').text()).toBe('Columnas (2 de 2)')

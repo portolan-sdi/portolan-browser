@@ -1122,12 +1122,6 @@ export default {
       this.pulseExtent(bounds);
     },
 
-    // The data preview paged or filtered an Iceberg table. The map draws the new rows.
-    async setIcebergView(view) {
-      await this.stacLayer?.setIcebergView?.(view);
-      this.refreshAfterQuery();
-    },
-
     // A query starts in the data preview. The map drops its old data until the answer comes.
     clearForQuery() {
       this.stacLayer?.clearForQuery?.();
@@ -1157,13 +1151,6 @@ export default {
     // can carry exactly those properties on the features it hands over.
     queryStyleFields() {
       return this.stacLayer?.styleFields?.() ?? [];
-    },
-
-    // What the shapes of the drawn query cost the browser, or null when
-    // nothing measured them. The Iceberg preview reads it to decide whether
-    // its working set may grow.
-    queryGeometryBytes() {
-      return this.stacLayer?.queryGeometryBytes?.() ?? null;
     },
 
     // "Zoom to results" in a data preview. Returns whether the map moved.
