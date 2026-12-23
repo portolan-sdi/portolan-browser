@@ -751,15 +751,29 @@ Must be a positive whole number. Any other value falls back to the default.
 ### workingCopyBytes
 <!-- vale Portolan-Mechanics.Headings = YES -->
 
-The decoded geometry a default working copy holds, in bytes (`52428800`, which is 50 MB, by default).
+The decoded size of a default working copy, in bytes (`52428800`, which is 50 MB, by default).
 
-A working copy is the set of rows the browser has in memory.
+A working copy is the set of rows the browser keeps in memory.
 The fetch of a copy is the only network action the preview takes.
 Every filter, sort and count after that runs over those rows, so the answer arrives inside a keystroke.
 
-A collection whose geometry fits this budget comes down whole.
-The preview then calls the copy the entire dataset.
-Past the budget the copy covers one area, the map draws the boundary of that area, and the footer states the row count.
+The budget counts every column the copy fetches, the geometry column and the attribute columns alike.
+The Parquet footer states the uncompressed size of each column for each row group, so the read knows the cost before it decodes anything.
+A budget on the geometry column alone priced a table of points far too low, because geometry is the smallest column in such a table.
+
+A collection that fits this budget comes down whole, and the preview then calls the copy the entire dataset.
+Past the budget the copy covers one area, the map draws the boundary of that area, and the control states the row count.
+Where the row-group statistics name no area, the copy is the first rows that fit the budget.
+The label then states both figures, as in "sample of the first 350,990 rows (48 MB)".
+
+The estimate in the update dialog is coarse on a file of few row groups.
+A read prunes by row group, so the estimate counts every row of every group the area touches.
+The Czech place-name table states 438,738 rows in five row groups.
+The dialog estimated 352,256 rows for an area whose read returned 113,188.
+
+A feature stays whole in the copy when its bounding box touches the area.
+One member of a MultiPoint feature can therefore draw outside the boundary the map shows.
+The row belongs in the copy because part of it falls inside the area, and the read keeps every part of a row it took.
 
 Must be a positive whole number. Any other value falls back to the default.
 
@@ -767,7 +781,9 @@ Must be a positive whole number. Any other value falls back to the default.
 ### workingCopyMaxBytes
 <!-- vale Portolan-Mechanics.Headings = YES -->
 
-The decoded geometry a working copy holds when the reader asks for the whole definition anyway (`268435456`, which is 256 MB, by default).
+The decoded size of a working copy when the reader asks for the whole definition anyway (`268435456`, which is 256 MB, by default).
+
+This budget counts the same columns [workingCopyBytes](#workingcopybytes) counts.
 
 The update dialog offers this choice for a definition over [workingCopyBytes](#workingcopybytes).
 Past this ceiling the dialog offers the first rows only.
@@ -778,11 +794,11 @@ Must be a positive whole number. Any other value falls back to the default.
 ### workingCopyMaxRows
 <!-- vale Portolan-Mechanics.Headings = YES -->
 
-The row ceiling on one working copy (`250000` by default).
+The row ceiling on one working copy (`500000` by default).
 
-The byte budget binds first on most collections.
-This number binds on a collection of small geometries, such as a table of points.
-Past it the browser holds more rows than it filters inside a keystroke.
+Bytes decide what a copy covers, and this number is a safety rail for the table and the sort.
+Most collections never meet it.
+A filter over 500,000 rows takes about 16 ms and a sort over them takes about 234 ms, so the rail sits where a keystroke still answers.
 
 Must be a positive whole number. Any other value falls back to the default.
 
