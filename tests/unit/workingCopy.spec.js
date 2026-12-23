@@ -45,6 +45,7 @@ import {
   matchText,
   queryCopy,
   suggestDefaultBox,
+  workingCopyColumns,
 } from '../../src/utils/workingCopy.js'
 
 // A point at `[lon, lat]`, which is what hyparquet hands back for a geometry
@@ -73,7 +74,11 @@ const TABLE = Array.from({ length: 12 }, (_, i) => ({
 
 const TABLES = { 'a.parquet': TABLE }
 
-function geoMetadata(geometryBytes = 100, attributeBytes = 10) {
+// `decoded` names the uncompressed size of the geometry column apart from its
+// compressed one. The two budgets a read answers to count different things —
+// `maxBytes` the bytes fetched and `maxDecodedBytes` the bytes kept — so a
+// fixture that keeps them equal cannot tell which of them stopped a read.
+function geoMetadata(geometryBytes = 100, attributeBytes = 10, decoded = null) {
   return {
     num_rows: 12n,
     row_groups: [0, 1, 2].map(at => ({
@@ -83,7 +88,7 @@ function geoMetadata(geometryBytes = 100, attributeBytes = 10) {
           meta_data: {
             path_in_schema: ['geom'],
             total_compressed_size: BigInt(geometryBytes),
-            total_uncompressed_size: BigInt(geometryBytes),
+            total_uncompressed_size: BigInt(decoded ?? geometryBytes),
           },
         },
         {
@@ -106,28 +111,32 @@ function geoMetadata(geometryBytes = 100, attributeBytes = 10) {
         {
           meta_data: {
             path_in_schema: ['bbox', 'xmin'],
-            total_compressed_size: 0n,
+            total_compressed_size: 8n,
+            total_uncompressed_size: 8n,
             statistics: { min_value: at * 4, max_value: at * 4 + 3 },
           },
         },
         {
           meta_data: {
             path_in_schema: ['bbox', 'ymin'],
-            total_compressed_size: 0n,
+            total_compressed_size: 8n,
+            total_uncompressed_size: 8n,
             statistics: { min_value: 0, max_value: 0 },
           },
         },
         {
           meta_data: {
             path_in_schema: ['bbox', 'xmax'],
-            total_compressed_size: 0n,
+            total_compressed_size: 8n,
+            total_uncompressed_size: 8n,
             statistics: { min_value: at * 4, max_value: at * 4 + 3 },
           },
         },
         {
           meta_data: {
             path_in_schema: ['bbox', 'ymax'],
-            total_compressed_size: 0n,
+            total_compressed_size: 8n,
+            total_uncompressed_size: 8n,
             statistics: { min_value: 0, max_value: 0 },
           },
         },
@@ -139,12 +148,13 @@ function geoMetadata(geometryBytes = 100, attributeBytes = 10) {
 // A partition the caller already has open, which is what readWorkingSet takes
 // in place of a URL so no transport runs in the test.
 function geoSource(url = 'a.parquet', {
-  geometryBytes = 100, attributeBytes = 10, columnNames = ['name', 'id', 'geom'],
+  geometryBytes = 100, attributeBytes = 10, decoded = null,
+  columnNames = ['name', 'id', 'geom'],
 } = {}) {
   return {
     url,
     file: { url },
-    metadata: geoMetadata(geometryBytes, attributeBytes),
+    metadata: geoMetadata(geometryBytes, attributeBytes, decoded),
     columnNames,
     geometryColumn: 'geom',
     bboxMapping: { xmin: 'bbox.xmin', ymin: 'bbox.ymin', xmax: 'bbox.xmax', ymax: 'bbox.ymax' },
@@ -359,6 +369,83 @@ describe('fetchWorkingCopy', () => {
     // that replace it.
     expect(batches.flatMap(batch => batch.geometries)).toEqual(copy.geometries)
     expect(batches[0].rows[0]).toEqual({ name: 'even', id: 0 })
+  })
+
+  /**
+   * The copy's budget is the only byte ceiling the copy meets.
+   *
+   * `readWorkingSet` carries a second budget, over the compressed bytes a scan
+   * fetches, and it defaults to the same 50 MB a copy is allowed to hold. The
+   * two count different things: a read that fetches 120 MB to keep 30 bytes is
+   * well inside a 50 MB copy and three times over a 50 MB transfer. So a copy
+   * stopped after one row group of one partition, reported the bytes it kept as
+   * the figure it stopped at, and left its stated budget looking untouched. A
+   * reader saw "stopped at 6.6 MB" beside a 50 MB allowance and rows missing
+   * from inside the boundary the map had drawn for them.
+   */
+  it('completes a read whose transfer dwarfs the bytes the copy keeps', async () => {
+    // 40 MB a row group over the wire, ten bytes of it decoded. Three groups
+    // cost 120 MB to fetch, which is past the transfer budget, and 30 bytes to
+    // hold, which is nothing at all against the copy's own.
+    const source = sourceOf(geoSource('a.parquet', {
+      geometryBytes: 40 * 1024 * 1024, attributeBytes: 0, decoded: 10,
+    }))
+    const copy = await fetchWorkingCopy(source, createCopyDefinition())
+
+    expect(copy.rows).toHaveLength(12)
+    expect(copy.provenance.complete).toBe(true)
+    expect(copy.provenance.byteLimited).toBe(false)
+    // The figure the reader is shown is what the copy holds, and nothing else.
+    expect(copy.provenance.totalBytes).toBe(30)
+  })
+
+  /**
+   * The row rail says so, in its own words.
+   *
+   * A geometry bounds this copy, so the map draws its boundary, and the
+   * boundary reads as a promise about every row inside it. A read the rail cut
+   * short cannot keep that promise, and `byteLimited` is the wrong word for it:
+   * a copy the budget cut short grows when the reader spends more bytes.
+   */
+  it('marks a copy the row rail cut short, apart from a budget', async () => {
+    const definition = createCopyDefinition({
+      geometry: { kind: GEOMETRY_EXTENT, bbox: [-1, -1, 20, 1] },
+    })
+    const copy = await fetchWorkingCopy(sourceOf(), definition, { maxRows: 5 })
+
+    expect(copy.rows).toHaveLength(5)
+    expect(copy.provenance).toMatchObject({
+      complete: false, scope: SCOPE_SUBSET, rowLimited: true, byteLimited: false,
+    })
+  })
+
+  // A complete read says neither.
+  it('marks a copy no rail and no budget stopped', async () => {
+    const copy = await fetchWorkingCopy(sourceOf(), createCopyDefinition())
+
+    expect(copy.provenance).toMatchObject({ rowLimited: false, byteLimited: false })
+  })
+
+  /**
+   * The covering struct is not fetched and not charged.
+   *
+   * `createWorkingCopy` computes a box per row from the geometry itself, so the
+   * `bbox` struct a GeoParquet covering writes buys the copy nothing. On a table
+   * of points it is four doubles a row against one shape, which is budget the
+   * reader paid for rows they could have had.
+   */
+  it('leaves the covering struct out of the columns it reads and charges', async () => {
+    const entry = geoSource('a.parquet', { columnNames: ['name', 'id', 'bbox', 'geom'] })
+    const copy = await fetchWorkingCopy(sourceOf(entry), createCopyDefinition())
+
+    const asked = parquetRead.mock.calls.flatMap(([options]) => options.columns)
+    expect(asked).not.toContain('bbox')
+    expect(copy.columns).not.toContain('bbox')
+    // The same list, before the read, for a caller that labels a partial copy.
+    expect(workingCopyColumns(sourceOf(entry))).toEqual(copy.columns)
+    // Three row groups of 100 bytes of geometry and 20 of attributes. The four
+    // covering chunks are 8 bytes each and none of them is here.
+    expect(copy.provenance.totalBytes).toBe(360)
   })
 
   // The shapes are not known per batch when they have to be read by identity
@@ -584,6 +671,70 @@ describe('estimateCopy', () => {
     // the entire dataset.
     expect(estimate.totalBytes).toBe(360 * 58)
   })
+
+  /**
+   * A box outside every opened partition still prices the copy.
+   *
+   * This is what a drawn box over a hive-partitioned atlas is on a first visit:
+   * the preview has one partition open, the box lands in another, and every row
+   * group of the open one is pruned out of the estimate. The dialog then offered
+   * "about 0 rows · about 0 B" for an area the reader could see data in, and
+   * the only honest reading of that figure was that the box held nothing.
+   *
+   * A partition the box rules out is no sample of the partitions it does not. So
+   * the spatial part is dropped and the opened partitions are priced whole,
+   * which is a ceiling and says so.
+   */
+  it('prices a box that misses every partition it has open, from the ones it has', () => {
+    // The opened partition covers x 0 to 11; the cached one covers x 100 to 103
+    // and is where the box lands.
+    writeExtentCache('b.parquet', [100, 0, 103, 1])
+    const definition = createCopyDefinition({
+      geometry: { kind: GEOMETRY_EXTENT, bbox: [100, -1, 103, 1] },
+    })
+    const estimate = estimateCopy({
+      ...sourceOf(), files: [geoSource(), 'b.parquet'], partitions: 2,
+    }, definition)
+
+    expect(estimate.partitions).toBe(1)
+    expect(estimate.rows).toBeGreaterThan(0)
+    expect(estimate.totalBytes).toBeGreaterThan(0)
+    expect(estimate.bound).toBe('upper')
+  })
+
+  // The other half of the prune: a partition the box rules out is taken out of
+  // the lane count whether or not the caller had it open.
+  it('prunes an opened partition the box rules out', () => {
+    writeExtentCache('b.parquet', [100, 0, 103, 1])
+    const definition = createCopyDefinition({
+      geometry: { kind: GEOMETRY_EXTENT, bbox: [100, -1, 103, 1] },
+    })
+    const estimate = estimateCopy({
+      ...sourceOf(), files: [geoSource(), 'b.parquet'], partitions: 58,
+    }, definition)
+
+    // One of the 58 states an extent that misses the box. The other 57 state
+    // none, so they are kept: a partition whose extent is unknown is opened.
+    expect(estimate.partitions).toBe(57)
+  })
+
+  /**
+   * How to read the figure.
+   *
+   * A read nothing narrows is counted exactly from the footers. Once a filter
+   * narrows it the read keeps the matching share of each row group it opens and
+   * the footers can only total whole groups, so the figure is a ceiling. The
+   * read charges `groupDecoded * taken / inGroup` and no covering statistic says
+   * what `taken` will be, so no selectivity is knowable before the read.
+   */
+  it('says whether the figure is a count or a ceiling', () => {
+    const definition = createCopyDefinition({ geometry: { kind: GEOMETRY_EXTENT, bbox: [0, -1, 3, 1] } })
+
+    expect(estimateCopy(sourceOf(), createCopyDefinition()).bound).toBe('exact')
+    expect(estimateCopy(sourceOf(), definition).bound).toBe('upper')
+  })
+})
+
 })
 
 describe('coversBbox and coversRing', () => {
@@ -598,12 +749,45 @@ describe('coversBbox and coversRing', () => {
   })
 
   it('judges a subset copy against its own boundary', () => {
-    const copy = copyOf([{ name: 'a', id: 1, geom: point(1, 1) }], { definition: inside })
+    const copy = copyOf([{ name: 'a', id: 1, geom: point(1, 1) }], {
+      definition: inside,
+      provenance: { scope: SCOPE_SUBSET, complete: true },
+    })
 
     expect(coversBbox(copy, [1, 1, 2, 2])).toBe(COVERS_INSIDE)
     expect(coversBbox(copy, [5, 5, 15, 15])).toBe(COVERS_PARTIAL)
     expect(coversBbox(copy, [50, 50, 60, 60])).toBe(COVERS_OUTSIDE)
     expect(coversRing(copy, [[1, 1], [2, 1], [2, 2], [1, 1]])).toBe(COVERS_INSIDE)
+  })
+
+  /**
+   * A subset copy the read cut short covers nothing, not even its own boundary.
+   *
+   * The boundary is drawn on the map and reads as a promise about every row
+   * inside it. A copy stopped by the byte budget or by the row rail holds the
+   * first part of that area, so a question wholly inside the boundary is still
+   * a question the copy cannot answer: the count it would give has no qualifier
+   * and the rows behind it are missing. Partial is the truth, and it is what
+   * puts the Update offer in front of the reader.
+   */
+  it('degrades a subset copy the read cut short to partial', () => {
+    const copy = copyOf([{ name: 'a', id: 1, geom: point(1, 1) }], {
+      definition: inside,
+      provenance: { scope: SCOPE_SUBSET, complete: false, rowLimited: true },
+    })
+
+    expect(coversBbox(copy, [1, 1, 2, 2])).toBe(COVERS_PARTIAL)
+    expect(coversBbox(copy, [50, 50, 60, 60])).toBe(COVERS_OUTSIDE)
+  })
+
+  // An entire copy is the whole collection however the read reached it, so its
+  // answer never degrades.
+  it('keeps an entire copy inside', () => {
+    const copy = copyOf([{ name: 'a', id: 1, geom: point(1, 1) }], {
+      provenance: { scope: SCOPE_ENTIRE, complete: false },
+    })
+
+    expect(coversBbox(copy, [100, 100, 101, 101])).toBe(COVERS_INSIDE)
   })
 
   it('promises nothing for a sample copy, wherever its rows reach', () => {

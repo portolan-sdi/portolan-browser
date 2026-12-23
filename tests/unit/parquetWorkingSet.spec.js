@@ -21,6 +21,7 @@ vi.mock('hyparquet-compressors', () => ({ compressors: {} }))
 import { parquetRead } from 'hyparquet'
 import { countWorkingSet, estimateWorkingSet, readRowGeometries, readWorkingSet } from '../../src/utils/parquetWorkingSet.js'
 import { clearParquetReadCache, FOOTER_FETCH_BYTES } from '../../src/utils/parquet.js'
+import { clearExtentCache, readExtentCache } from '../../src/utils/partitionExtent.js'
 
 // Two partitions of twelve rows in three row groups of four. In partition A
 // rows 1, 2, 6 and 9 are named 'hit'; in partition B rows 0 and 11 are.
@@ -111,6 +112,36 @@ function wideSource(url, { geometry, attribute }) {
   }
 }
 
+// A partition whose row groups state covering statistics, so its own extent
+// can be read from its footer. Group 0 holds x 0 to 3, group 1 x 4 to 7 and
+// group 2 x 8 to 11, which makes the file's extent [0, 0, 11, 1].
+function geoBoxSource(url) {
+  const bound = (name, min, max) => ({
+    meta_data: {
+      path_in_schema: ['bbox', name],
+      total_compressed_size: 0n,
+      statistics: { min_value: min, max_value: max },
+    },
+  })
+  return {
+    ...source(url),
+    columnNames: ['name', 'id', 'geom'],
+    geometryColumn: 'geom',
+    bboxMapping: { xmin: 'bbox.xmin', ymin: 'bbox.ymin', xmax: 'bbox.xmax', ymax: 'bbox.ymax' },
+    metadata: {
+      num_rows: 12n,
+      row_groups: [0, 1, 2].map(at => ({
+        num_rows: 4n,
+        columns: [
+          chunk('geom', 10), chunk('name', 10), chunk('id', 10),
+          bound('xmin', at * 4, at * 4 + 3), bound('ymin', 0, 1),
+          bound('xmax', at * 4, at * 4 + 3), bound('ymax', 0, 1),
+        ],
+      })),
+    },
+  }
+}
+
 const hit = [{ id: 1, column: 'name', kind: 'text', op: 'eq', value: 'hit' }]
 
 beforeEach(() => {
@@ -162,6 +193,17 @@ describe('readWorkingSet over one partition', () => {
 
     expect(result.rows).toHaveLength(2)
     expect(result.complete).toBe(false)
+    // The rail and a budget call for different words from the caller: a set the
+    // budget cut short grows when the reader spends more bytes, and a set the
+    // rail cut short is as large as this browser sorts and draws.
+    expect(result.cappedByRows).toBe(true)
+    expect(result.cappedByBytes).toBeUndefined()
+  })
+
+  it('says nothing about the rail for a set that reached the end of the file', async () => {
+    const result = await readWorkingSet({ files: [source('a.parquet')] })
+
+    expect(result.cappedByRows).toBeUndefined()
   })
 
   it('reports a set that ends exactly on the target as complete', async () => {
@@ -370,6 +412,40 @@ describe('estimateWorkingSet', () => {
     expect(pruned.bytes).toBe(9 * 1024 * 1024 + 2 * FOOTER_FETCH_BYTES)
     expect(pruned.rows).toBe(24)
     expect(pruned.seconds).toBeLessThan(whole.seconds)
+  })
+
+  /**
+   * How to read `rows` and `decodedBytes`.
+   *
+   * The read keeps the matching share of each row group it opens
+   * (`groupDecoded * taken / inGroup`), and the footers can only total whole
+   * groups. No covering statistic says how many rows of a group a box or a
+   * value matches, so a filtered figure is a ceiling and nothing better is
+   * knowable before the read. A caller that called it "about" would give the
+   * reader a number they could not trust.
+   */
+  it('calls an unfiltered figure a count and a filtered one a ceiling', () => {
+    const sources = [source('a.parquet', { name: 1024, id: 1024 })]
+
+    expect(estimateWorkingSet({ sources }).bound).toBe('exact')
+    expect(estimateWorkingSet({ sources, conditions: hit }).bound).toBe('upper')
+  })
+})
+
+describe('the scan and the partition-extent cache', () => {
+  /**
+   * Every footer the scan opens is cached as that partition's extent.
+   *
+   * The footer is the only thing an extent costs, and the scan has it in hand.
+   * An estimate that runs later prunes by the cache, so without this seed a
+   * dialog prices a drawn box against the one partition a preview had open —
+   * and a box outside that partition reads "about 0 rows".
+   */
+  it('remembers the extent of every partition it opens', async () => {
+    clearExtentCache()
+    await readWorkingSet({ files: [geoBoxSource('a.parquet')] })
+
+    expect(readExtentCache('a.parquet')).toEqual({ bbox: [0, 0, 11, 1] })
   })
 })
 

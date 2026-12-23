@@ -223,6 +223,10 @@ export function definitionConditions(definition, geometryColumn = null) {
  * @param options.totalRowsExact Whether `totalRows` is a count or a floor.
  * @param options.partitionsScanned Partitions the read opened.
  * @param options.byteLimited The byte budget stopped the read.
+ * @param options.rowLimited The row rail stopped the read. Distinct from
+ *   `byteLimited` because the two call for different words: a copy the budget
+ *   cut short grows if the reader spends more bytes, and a copy the rail cut
+ *   short is as large as this browser filters inside one keystroke.
  * @param options.reason Why a shape was not applied, from
  *   utils/queryShape.js, or null.
  *
@@ -240,11 +244,12 @@ export function createProvenance({
   totalRowsExact = false,
   partitionsScanned = 0,
   byteLimited = false,
+  rowLimited = false,
   reason = null,
 } = {}) {
   return {
     complete, scope, geometryBytes, totalBytes, rowCount, totalRows, totalRowsExact,
-    partitionsScanned, byteLimited, reason,
+    partitionsScanned, byteLimited, rowLimited, reason,
   };
 }
 
@@ -359,16 +364,61 @@ function firstColumnNames(files) {
   return null;
 }
 
+// The top-level columns a GeoParquet covering occupies, when it is a struct.
+//
+// A covering states a path per bound, `["bbox", "xmin"]` for the struct every
+// Portolan writer emits. The copy computes a box per row from the geometry
+// itself (see `createWorkingCopy`), so fetching the struct buys nothing and
+// costs the reader budget: on a table of points it is four doubles a row
+// against one shape. A covering over four flat columns — `["xmin"]` and its
+// siblings — is left alone: those are columns of the table, the reader can see
+// them, and dropping them would take data off the screen.
+function coveringStructColumns(sources) {
+  const named = new Set();
+  for (const source of sources ?? []) {
+    const mapping = typeof source === 'object' ? source?.bboxMapping : null;
+    for (const path of Object.values(mapping ?? {})) {
+      const segments = typeof path === 'string' ? path.split('.') : [];
+      if (segments.length > 1) {named.add(segments[0]);}
+    }
+  }
+  return named;
+}
+
 // The columns one read asks for, the geometry column included. `readWorkingSet`
 // defaults to every column *but* the geometry, because the table does not show
 // it; a working copy needs it, because every local spatial test reads it. Named
 // columns let the geometry ride along in the same span as the rest of the row,
 // which is one read instead of two.
+//
+// The same list prices the read and fills it, so the budget charges exactly the
+// columns that are fetched.
 function copyColumns(source, geometryColumn) {
   const named = source?.columns ?? firstColumnNames(source?.files);
   if (!named || named.length === 0) {return null;}
-  const base = named.filter(name => name !== geometryColumn);
+  const covering = coveringStructColumns(source?.sources ?? source?.files);
+  const base = named.filter(name => name !== geometryColumn && !covering.has(name));
   return geometryColumn ? [...base, geometryColumn] : base;
+}
+
+/**
+ * The columns a copy of `source` will hold, in order, geometry excluded.
+ *
+ * What `fetchWorkingCopy` reports as the finished copy's `columns`, available
+ * before the read. A caller that builds a partial copy from streamed batches
+ * needs it: the copy leaves the geometry and the covering struct out, so a
+ * partial labelled with every column of the file shows columns its rows do not
+ * carry and then loses them when the finished copy lands.
+ *
+ * @param source The same `{ files, sources, geoInfo, columns }` the fetch takes.
+ * @returns The column names, or an empty list when the source names none, in
+ *   which case the read takes every column the partition has but the geometry
+ *   and the caller learns the list from the copy.
+ */
+export function workingCopyColumns(source) {
+  const geometryColumn = source?.geoInfo?.geometryColumn ?? null;
+  const named = copyColumns(source, geometryColumn);
+  return (named ?? []).filter(name => name !== geometryColumn);
 }
 
 // A row without its geometry column. The geometry lives in its own array, in
@@ -386,6 +436,7 @@ function provenanceOf(result, definition, source) {
   const byteLimited = result.cappedByBytes === true
     || result.cappedByGeometry === true
     || result.overBytes !== undefined;
+  const rowLimited = result.cappedByRows === true;
   const bounded = Boolean(definition?.geometry);
   const complete = result.complete === true;
   // A geometry bounds the copy, so the copy is that area whether or not the
@@ -410,6 +461,7 @@ function provenanceOf(result, definition, source) {
     totalRowsExact: useStated ? true : result.totalMatched?.exact === true,
     partitionsScanned: result.scanned?.partitions ?? 0,
     byteLimited,
+    rowLimited,
     reason: result.reason ?? null,
   });
 }
@@ -469,6 +521,24 @@ export async function fetchWorkingCopy(source, definition, {
     targetRows: targetRows ?? maxRows,
     maxRows,
     maxDecodedBytes: budget,
+    // The copy's budget is the only byte ceiling it meets.
+    //
+    // `readWorkingSet` also carries a transfer budget, and it defaults to the
+    // same 50 MB the map allows one file. That number counts the compressed
+    // bytes a scan fetches, which on a spatial filter is the whole geometry
+    // column of every surviving row group — mostly bytes the read then throws
+    // away. So a copy whose answer was 3.5 MB stopped after two of four
+    // surviving partitions, reported the 3.5 MB it kept as the figure it
+    // stopped at, and left its stated 50 MB budget looking untouched: two
+    // ceilings of the same size counting different things, only one of which
+    // the reader was ever told about.
+    //
+    // The read is bounded three other ways. The partition list is pruned to
+    // the files that can hold a matching row, `maxDecodedBytes` bounds what
+    // the copy keeps, and `maxRows` is the rail behind both. What the scan
+    // reads to find those rows is the cost of the question the reader asked,
+    // and the estimate they approved already counted it.
+    maxBytes: Number.POSITIVE_INFINITY,
     onProgress: onProgress || streams
       ? (event) => {
         if (streams && event?.batch) {
@@ -1055,9 +1125,22 @@ export function suggestDefaultBox(source, {
 // Estimates
 // ---------------------------------------------------------------------------
 
+// The extent of one file entry in the data's own CRS, from its own footer when
+// the caller has it open and from the cache when it does not.
+function extentOf(entry) {
+  if (typeof entry === 'string') {return readExtentCache(entry)?.bbox ?? null;}
+  return entry?.metadata ? extentOfSource(entry) : readExtentCache(entry?.url)?.bbox ?? null;
+}
+
 /**
  * What a copy would cost: `{ rows, bytes, totalBytes, seconds, slow,
- * footerBytes, partitions }`.
+ * footerBytes, partitions, bound }`.
+ *
+ * `bound` is 'exact' or 'upper'. A read nothing narrows is counted exactly from
+ * the footers; once a filter narrows it the read keeps the matching share of
+ * each row group and the footers can only total whole groups, so the figures
+ * are a ceiling. The dialog says "about" of the first and "at most" of the
+ * second.
  *
  * `bytes` is what the read moves over the network, compressed. `totalBytes` is
  * what the browser then holds, decoded, over every column the copy fetches, and
@@ -1103,15 +1186,35 @@ export function estimateCopy(source, definition, {
   // extent is measured in. One projection serves every partition: the CRS
   // belongs to the collection, not to the file.
   const shaped = projectConditions(conditions, geoInfo);
-  const unopened = files.filter(entry => typeof entry === 'string');
+  // Every partition the box rules out, opened or not. An opened one states its
+  // own extent; an unopened one states the extent a footer pass cached for it,
+  // and every footer the engine opens is cached (see `openPartition`), so a
+  // collection the reader has fetched from once prunes here for nothing.
   const pruned = shaped.bbox
-    ? unopened.filter(url => partitionMissesBbox(readExtentCache(url)?.bbox ?? null, shaped.bbox)).length
+    ? files.filter(entry => partitionMissesBbox(extentOf(entry), shaped.bbox)).length
     : 0;
   const lanes = Math.max(1, partitions - pruned);
-
+  // The opened partitions the box can still touch. These are the sample the
+  // estimate is drawn from, and a partition the box rules out is no sample of
+  // the ones it does not.
+  const sample = shaped.bbox
+    ? opened.filter(entry => !partitionMissesBbox(extentOf(entry), shaped.bbox))
+    : opened;
+  // Nothing opened survives the box, so the footers in hand say nothing about
+  // the partitions that hold the answer. A box over Zimbabwe prices itself
+  // against the Angola partition a preview opened, every row group of which the
+  // box prunes, and the dialog then offers "about 0 rows · about 0 B" for an
+  // area the reader can see data in.
+  //
+  // So the spatial part is dropped and the opened partitions are priced whole.
+  // That is the one honest sample left: a partition the box survives is a
+  // partition the box reaches into, and the copy costs no more than all of it.
+  // `bound` carries the warning, and the attribute filters still apply, because
+  // those prune by value and a value prunes the same way in every partition.
+  const blind = sample.length === 0 && opened.length > 0;
   const estimate = estimateWorkingSet({
-    sources: opened,
-    conditions,
+    sources: blind ? opened : sample,
+    conditions: blind ? completeConditions(definition?.filters ?? []) : conditions,
     columns: copyColumns(source, geometryColumn),
     targetRows,
     partitions: lanes,
@@ -1126,7 +1229,7 @@ export function estimateCopy(source, definition, {
   // unfiltered estimate pins the read's own lane count to one, and taking that
   // for the decoded size would price a collection of 58 partitions at the size
   // of its first one.
-  const openedCount = Math.max(1, opened.length);
+  const openedCount = Math.max(1, blind ? opened.length : sample.length || opened.length);
   return {
     rows: estimate.rows,
     bytes: estimate.bytes,
@@ -1135,6 +1238,10 @@ export function estimateCopy(source, definition, {
     slow: estimate.slow,
     footerBytes: estimate.footerBytes,
     partitions: lanes,
+    // 'exact' or 'upper'. See `estimateWorkingSet`. A figure drawn from
+    // partitions the box never touched is an upper bound whatever else is true,
+    // so the dialog says "at most" and a reader can act on it.
+    bound: blind ? 'upper' : estimate.bound,
   };
 }
 
@@ -1169,7 +1276,13 @@ export function coversRing(copy, ring) {
     return intersectsGeometry(reach, asked) ? COVERS_PARTIAL : COVERS_OUTSIDE;
   }
   if (evaluateSpatialFunc({ funcName: 'ST_CONTAINS', args: [boundary, asked] }) === true) {
-    return COVERS_INSIDE;
+    // The boundary covers the question, so the copy answers it — but only if the
+    // copy holds every row inside that boundary. A read the budget or the row
+    // rail cut short holds part of its own area, and inside is then a promise it
+    // cannot keep: the reader would get a count with no qualifier over rows that
+    // are missing. Partial says the copy reaches here and does not cover it,
+    // which is the truth and is what makes the reader offer an Update.
+    return copy.provenance?.complete === false ? COVERS_PARTIAL : COVERS_INSIDE;
   }
   return intersectsGeometry(boundary, asked) ? COVERS_PARTIAL : COVERS_OUTSIDE;
 }
