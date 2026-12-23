@@ -354,6 +354,72 @@ export function createWorkingCopy({
   };
 }
 
+/**
+ * A copy with one batch of rows added to it, for a read that streams.
+ *
+ * The copy a long read fills is rebuilt on every batch unless something extends
+ * it: 58 partitions of a thousand batches each cost a thousand allocations of
+ * the whole box array and a thousand passes over every row already held, which
+ * is quadratic in the rows and is what makes a streaming first copy stall. This
+ * extends the arrays the copy already has instead.
+ *
+ * @param copy The copy to extend, or null to start one from this batch.
+ * @param batch `{ rows, refs, geometries }` for the new rows alone, in lon/lat
+ *   and stripped exactly as the finished copy holds them — the shape
+ *   `fetchWorkingCopy`'s and `fetchIcebergWorkingCopy`'s `onBatch` hands over.
+ * @param options.definition The copy's definition, for the first batch.
+ * @param options.columns The columns a row carries, for the first batch.
+ * @param options.fields The schema, for the first batch. See `createWorkingCopy`.
+ * @param options.provenance What the copy is now. Without one the provenance the
+ *   copy already has carries over with `rowCount` brought up to date, which is
+ *   what a caller that only wants a longer copy means.
+ * @returns A **new** copy object over the **same** arrays, grown in place.
+ *
+ * The returned object is new so a watcher sees the copy change; the arrays
+ * inside it are the ones that were passed in, so no caller may keep a reference
+ * to an older copy's arrays and expect them to stand still. `bboxes` grows
+ * geometrically, at twice the length it needs, so a read of a million rows
+ * reallocates about twenty times instead of once a batch. Its length is
+ * therefore the capacity and not the row count: read it at `index * 4` and take
+ * the row count from `rows.length`, exactly as `copyBboxAt` does.
+ */
+export function appendToWorkingCopy(copy, batch, {
+  definition = null, columns = null, fields = null, provenance = null,
+} = {}) {
+  const added = batch?.rows ?? [];
+  if (!copy) {
+    return createWorkingCopy({
+      definition,
+      columns: columns ?? [],
+      fields,
+      rows: [...added],
+      refs: [...(batch?.refs ?? [])],
+      geometries: [...(batch?.geometries ?? [])],
+      provenance,
+    });
+  }
+  const from = copy.rows.length;
+  const to = from + added.length;
+  for (let at = 0; at < added.length; at++) {
+    copy.rows.push(added[at]);
+    copy.refs.push(batch?.refs?.[at] ?? null);
+    copy.geometries.push(batch?.geometries?.[at] ?? null);
+  }
+  let { bboxes } = copy;
+  if (bboxes.length < to * 4) {
+    const grown = new Float64Array(Math.max(to * 4, bboxes.length * 2));
+    grown.set(bboxes);
+    bboxes = grown;
+  }
+  const bounds = fillBoxes(bboxes, copy.geometries, from, to, copy.bounds);
+  return {
+    ...copy,
+    bboxes,
+    bounds,
+    provenance: provenance ?? { ...copy.provenance, rowCount: copy.rows.length },
+  };
+}
+
 
 /** The lon/lat box of the row at `index`, or null when it has no geometry. */
 export function copyBboxAt(copy, index) {

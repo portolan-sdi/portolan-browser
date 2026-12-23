@@ -31,10 +31,12 @@ import {
   SCOPE_SUBSET,
   WORKING_COPY_BYTES,
   WORKING_COPY_MAX_ROWS,
+  appendToWorkingCopy,
   compareValues,
   coversBbox,
   coversRing,
   createCopyDefinition,
+  createProvenance,
   createWorkingCopy,
   definitionBbox,
   definitionConditions,
@@ -735,6 +737,91 @@ describe('estimateCopy', () => {
   })
 })
 
+describe('appendToWorkingCopy', () => {
+  // The batches a streaming read hands over, each in the shape `onBatch` uses.
+  function batch(from, count) {
+    return {
+      rows: Array.from({ length: count }, (_, at) => ({ name: 'n', id: from + at })),
+      refs: Array.from({ length: count }, (_, at) => ({ file: 'a.parquet', index: from + at })),
+      geometries: Array.from({ length: count }, (_, at) => point(from + at, 1)),
+    }
+  }
+
+  it('starts a copy from the first batch when there is none', () => {
+    const copy = appendToWorkingCopy(null, batch(0, 2), { columns: ['name', 'id'] })
+
+    expect(copy.rows).toHaveLength(2)
+    expect(copy.columns).toEqual(['name', 'id'])
+    expect([...copy.bboxes.slice(0, 4)]).toEqual([0, 1, 0, 1])
+  })
+
+  /**
+   * The boxes of every row land at that row's own offset, across a growth.
+   *
+   * `bboxes` grows geometrically, so an append reallocates and copies. A box
+   * written at the wrong offset after a reallocation sends a row's extent test
+   * to another row's shape, which is the one failure the whole local layer is
+   * built to avoid — and it would show up only as rows quietly missing from a
+   * filter.
+   */
+  it('keeps every row box at its own offset through the growth', () => {
+    let copy = appendToWorkingCopy(null, batch(0, 1), { columns: ['name', 'id'] })
+    for (let from = 1; from < 50; from++) {copy = appendToWorkingCopy(copy, batch(from, 1))}
+
+    expect(copy.rows).toHaveLength(50)
+    // Reallocated rather than grown one row at a time.
+    expect(copy.bboxes.length).toBeGreaterThan(50 * 4)
+    for (let at = 0; at < 50; at++) {
+      expect([...copy.bboxes.slice(at * 4, at * 4 + 4)]).toEqual([at, 1, at, 1])
+      expect(copy.refs[at]).toEqual({ file: 'a.parquet', index: at })
+    }
+    expect(copy.bounds).toEqual([0, 1, 49, 1])
+  })
+
+  // The same copy a rebuild would have made. The append path is an optimization
+  // and must answer identically, or a streamed copy and a finished one would
+  // disagree about the rows between them.
+  it('builds the copy a rebuild would have built', () => {
+    const all = batch(0, 6)
+    let appended = null
+    for (let from = 0; from < 6; from += 2) {
+      appended = appendToWorkingCopy(appended, batch(from, 2), { columns: ['name', 'id'] })
+    }
+    const rebuilt = createWorkingCopy({ columns: ['name', 'id'], ...all })
+
+    expect(appended.rows).toEqual(rebuilt.rows)
+    expect(appended.refs).toEqual(rebuilt.refs)
+    expect(appended.geometries).toEqual(rebuilt.geometries)
+    expect([...appended.bboxes.slice(0, 24)]).toEqual([...rebuilt.bboxes])
+    expect(appended.bounds).toEqual(rebuilt.bounds)
+  })
+
+  it('brings the row count up to date and leaves the rest of the provenance', () => {
+    const first = appendToWorkingCopy(null, batch(0, 2), {
+      columns: ['name', 'id'],
+      provenance: createProvenance({ scope: SCOPE_SAMPLE, rowCount: 2, complete: false }),
+    })
+    const grown = appendToWorkingCopy(first, batch(2, 3))
+
+    expect(grown.provenance).toMatchObject({ scope: SCOPE_SAMPLE, rowCount: 5, complete: false })
+  })
+
+  // A new object over the same arrays, so a watcher sees the copy change.
+  it('returns a new copy object', () => {
+    const first = appendToWorkingCopy(null, batch(0, 1), { columns: ['name', 'id'] })
+    const grown = appendToWorkingCopy(first, batch(1, 1))
+
+    expect(grown).not.toBe(first)
+    expect(grown.rows).toBe(first.rows)
+  })
+
+  it('leaves the copy alone for an empty batch', () => {
+    const first = appendToWorkingCopy(null, batch(0, 2), { columns: ['name', 'id'] })
+    const grown = appendToWorkingCopy(first, { rows: [], refs: [], geometries: [] })
+
+    expect(grown.rows).toHaveLength(2)
+    expect(grown.bounds).toEqual(first.bounds)
+  })
 })
 
 describe('coversBbox and coversRing', () => {
