@@ -56,13 +56,19 @@ export const MAX_QUERY_ROWS = configuredCap(CONFIG.maxQueryRows, 100000);
 // Configurable as `maxGeometryBytes` (see docs/options.md).
 export const MAX_GEOMETRY_BYTES = configuredCap(CONFIG.maxGeometryBytes, 128 * 1024 * 1024);
 
-// The decoded geometry a default working copy may hold, in bytes.
+// The decoded size a default working copy may hold, in bytes.
 //
 // A working copy is the rows a reader has local, and the only network action a
-// viewer takes (see utils/workingCopy.js). A collection whose geometry fits
-// this comes down whole, and the reader then filters it with no further read at
-// all. Past it the copy is a real geometry-bounded subset, and the reader is
-// told so.
+// viewer takes (see utils/workingCopy.js). A collection that fits this comes
+// down whole, and the reader then filters it with no further read at all. Past
+// it the copy is a real geometry-bounded subset, and the reader is told so.
+//
+// The budget counts **every column the copy fetches**, the geometry and the
+// attributes together, because all of them sit in the browser's memory and all
+// of them travel over the network. A geometry-only budget priced points far too
+// low: a table of 438,738 named places states 18 MB of shapes and 60 MB in
+// total, so a geometry count called it small and the row ceiling then cut it to
+// a quarter of itself for no reason the reader could see.
 //
 // 50 MB, which is what MAX_MAP_PARQUET_BYTES already allows one file to spend,
 // and about the point where the fetch stays under the fifteen seconds that
@@ -76,10 +82,16 @@ export const WORKING_COPY_BYTES = configuredCap(CONFIG.workingCopyBytes, 50 * 10
 // WORKING_COPY_BYTES, and these two numbers are where that offer stops. Past
 // them the browser holds more than it can filter inside a keystroke, which is
 // the one promise the whole model rests on.
+//
+// The row number is a safety rail and not the bound a reader meets. Bytes
+// decide the scope of a copy; this stops the table and the sort from taking on
+// more rows than one keystroke can walk. 500,000 rows sort in about a second on
+// a laptop, so a copy of points can reach its whole byte budget before the rail
+// binds.
 // Configurable as `workingCopyMaxBytes` and `workingCopyMaxRows`
 // (see docs/options.md).
 export const WORKING_COPY_MAX_BYTES = configuredCap(CONFIG.workingCopyMaxBytes, 256 * 1024 * 1024);
-export const WORKING_COPY_MAX_ROWS = configuredCap(CONFIG.workingCopyMaxRows, 250000);
+export const WORKING_COPY_MAX_ROWS = configuredCap(CONFIG.workingCopyMaxRows, 500000);
 
 // Row cap for the table preview in ParquetViewer and the Iceberg viewer.
 // An alias of `queryTargetRows`: one query run brings back one working set, and

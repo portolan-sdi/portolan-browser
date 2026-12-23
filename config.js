@@ -49,7 +49,7 @@ export default {
   maxGeometryBytes: 134217728,
   workingCopyBytes: 52428800,
   workingCopyMaxBytes: 268435456,
-  workingCopyMaxRows: 250000,
+  workingCopyMaxRows: 500000,
   buildTileUrlTemplate: null,
   tileServerUrl: "https://tiles.portolan-sdi.org",
   tileServerFallbackToPmtiles: true,
