@@ -206,15 +206,12 @@
   },
   "iceberg": {
     "dataPreview": "Iceberg table",
-    "fetchAllFailed": "Could not read the rest of the result: {message}. The rows below are the ones that loaded. Press \"Fetch all\" to try again.",
     "loadFailed": "Failed to load Iceberg data: {message}",
-    "loadingRows": "Loading rows...",
     "query": {
       "dropped": "This snapshot has no column for {count} condition of the query, so the query no longer uses it. | This snapshot has no columns for {count} conditions of the query, so the query no longer uses them.",
       "droppedSort": "This snapshot has no column {column}, so the table is no longer sorted by it.",
       "snapshot": "Snapshot"
     },
-    "rowCap": "the preview stops at {count} rows",
     "snapshots": {
       "collection": "collection",
       "committed": "Committed",
@@ -504,7 +501,6 @@
     "useThisData": "Use this data"
   },
   "parquet": {
-    "atGeometryBudget": "The shapes of this set reach {size}, which is as much as this browser draws at once, so it cannot grow.",
     "chooseFile": "Choose the file to show",
     "columnsButton": "Columns ({shown} of {total})",
     "columnsHideAll": "Hide all",
@@ -526,7 +522,6 @@
     "partitionedData": "Partitioned data | Partitioned data ({count} file) | Partitioned data ({count} files)",
     "rangeIgnored": "Unable to preview: the server sent the whole file instead of the part the preview asked for, so the preview stopped rather than download it.",
     "retry": "Retry",
-    "rowCount": "{count} row | {count} rows",
     "rowsRegion": "Table rows",
     "showTable": "Show the table",
     "unreadableNote": "Nothing here can be filtered, sorted or mapped until the file can be read, so the query bar is hidden.",
