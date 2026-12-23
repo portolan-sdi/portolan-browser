@@ -56,9 +56,14 @@ export const SLOW_QUERY_SECONDS = 15;
 // What opening one partition costs in time, whatever it then reads. A scan
 // over a partitioned collection pays this for every partition: two ranged
 // requests to find and read the footer, and the round trips dominate them.
-// A collection of 58 partitions therefore costs about 17 seconds before a
-// single row is read, which is a wait worth warning about.
-export const PARTITION_OPEN_SECONDS = 0.3;
+// A collection of 58 partitions therefore costs about a minute before a single
+// row is read, which is a wait worth warning about.
+//
+// One second, from the runs that were measured. A drawn-area scan over the 58
+// partitions of vida/dre-atlas took 40 to 90 seconds, against the 18 seconds
+// that 0.3 predicted. The round trips queue behind the request budget the whole
+// read shares, so they do not overlap the way a single partition's do.
+export const PARTITION_OPEN_SECONDS = 1;
 
 // What "Fetch all" may spend, against the ordinary budget of one working set.
 // A reader who asks for every matching row has said that the wait is worth it;

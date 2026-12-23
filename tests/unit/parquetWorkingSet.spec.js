@@ -247,7 +247,7 @@ describe('estimateWorkingSet', () => {
     // 60 MB at 5 MB/s is 12 seconds, and one partition opens before it.
     expect(estimate.bytes).toBe(60 * 1024 * 1024 + FOOTER_FETCH_BYTES)
     expect(estimate.footerBytes).toBe(FOOTER_FETCH_BYTES)
-    expect(estimate.seconds).toBeCloseTo(12.31, 2)
+    expect(estimate.seconds).toBeCloseTo(13.01, 2)
     expect(estimate.slow).toBe(false)
     expect(estimate.rows).toBe(24)
   })
@@ -265,6 +265,9 @@ describe('estimateWorkingSet', () => {
     expect(estimate.footerBytes).toBe(60 * FOOTER_FETCH_BYTES)
     expect(estimate.bytes - estimate.footerBytes).toBeLessThan(1024)
     expect(estimate.slow).toBe(true)
+    // One second per partition, from the scans that were measured. A box drawn
+    // over the 58 partitions of vida/dre-atlas took 40 to 90 seconds.
+    expect(estimate.seconds).toBeGreaterThan(60)
   })
 
   it('warns once the read passes fifteen seconds', () => {

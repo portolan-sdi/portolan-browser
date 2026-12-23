@@ -389,6 +389,19 @@ describe('ParquetViewer: one run, one working set', () => {
       expect(wrapper.find('.chip-error').exists()).toBe(false)
     })
 
+    it('rounds the wait up, so the number is never under the one the reader gets', async () => {
+      const wrapper = viewer()
+      await flushPromises()
+      estimateWorkingSet.mockReturnValue({
+        bytes: 57 * 1000 * 1000, seconds: 40.2, slow: true, rows: 400000,
+      })
+
+      await runQuery(wrapper)
+      await flushPromises()
+
+      expect(wrapper.find('.chip-warning-text').text()).toContain('41 seconds')
+    })
+
     it('runs it anyway when the reader says so, and then warns no more', async () => {
       const wrapper = viewer()
       await flushPromises()
