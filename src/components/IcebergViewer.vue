@@ -238,7 +238,7 @@ import { BCollapse, BBadge, BTabs, BTab } from 'bootstrap-vue-next';
 import BIconChevronDown from '~icons/bi/chevron-down';
 import { estimateIcebergCopy, fetchIcebergWorkingCopy, loadIcebergSnapshots } from '../utils/iceberg';
 import { icebergField, icebergMetadataUrl, isLoadableIcebergAsset } from '../utils/icebergShared';
-import { isParquetAsset, QUERY_TARGET_ROWS } from '../utils/parquetShared';
+import { isParquetAsset } from '../utils/parquetShared';
 import { formatBytes } from '../utils/format';
 import {
   attributeColumns, completeConditions, conditionType, createExtentCondition, createQueryState,
@@ -426,7 +426,7 @@ export default {
       drawnFeatures: null,
       // The live question asked of the copy: chips and an order. Nothing here
       // reads a file.
-      query: createQueryState({ limit: QUERY_TARGET_ROWS }),
+      query: createQueryState({ limit: null }),
       validationError: null,
       // The geometry column of the copy and the CRS its shapes were read from.
       // The copy itself holds lon/lat.
@@ -707,11 +707,25 @@ export default {
     appliedShape() {
       return markRaw(projectConditions(this.appliedConditions, this.geoInfo));
     },
+    /**
+     * The row cap the disclosed statement carries, or null for none.
+     *
+     * A live view answers over rows the browser already holds, so there is no
+     * cap to disclose: the statement above a filtered table ran with no LIMIT
+     * at all. A copy that a rail stopped short is the exception. Its rows are
+     * the first N of its definition, so the statement states that N and a
+     * reader who runs it elsewhere gets the same rows.
+     */
+    sqlLimit() {
+      const provenance = this.copy?.provenance ?? null;
+      if (!provenance || provenance.complete !== false) {return null;}
+      return this.copy.rows.length || null;
+    },
     sql() {
       return queryToSql({
         conditions: this.appliedConditions,
         sort: this.query.sort,
-        limit: this.query.limit,
+        limit: this.sqlLimit,
       }, {
         table: this.sqlSource(),
         columns: this.copy?.columns ?? null,
@@ -876,7 +890,7 @@ export default {
       this.unwatchMap();
       // Another table has other columns, so the question asked of the one
       // before ends with it.
-      this.query = createQueryState({ limit: QUERY_TARGET_ROWS });
+      this.query = createQueryState({ limit: null });
       this.validationError = null;
       this.dialogOpen = false;
       this.dialogDrawnRing = null;
