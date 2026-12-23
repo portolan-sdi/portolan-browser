@@ -206,15 +206,12 @@
   },
   "iceberg": {
     "dataPreview": "Tabla Iceberg",
-    "fetchAllFailed": "No se pudo leer el resto del resultado: {message}. Las filas de abajo son las que se cargaron. Pulsa «Obtener todo» para volver a intentarlo.",
     "loadFailed": "No se pudieron cargar los datos Iceberg: {message}",
-    "loadingRows": "Cargando filas...",
     "query": {
       "dropped": "Esta instantánea no tiene la columna de {count} condición de la consulta, así que la consulta ya no la usa. | Esta instantánea no tiene las columnas de {count} condiciones de la consulta, así que la consulta ya no las usa.",
       "droppedSort": "Esta instantánea no tiene la columna {column}, así que la tabla ya no se ordena por ella.",
       "snapshot": "Instantánea"
     },
-    "rowCap": "la vista previa se detiene en {count} filas",
     "snapshots": {
       "collection": "colección",
       "committed": "Registrada",
@@ -504,7 +501,6 @@
     "useThisData": "Usar estos datos"
   },
   "parquet": {
-    "atGeometryBudget": "Las formas de este conjunto alcanzan {size}, que es cuanto dibuja este navegador de una vez, por lo que no puede crecer.",
     "chooseFile": "Elegir el archivo que se muestra",
     "columnsButton": "Columnas ({shown} de {total})",
     "columnsHideAll": "Ocultar todas",
@@ -526,7 +522,6 @@
     "partitionedData": "Datos particionados | Datos particionados ({count} archivo) | Datos particionados ({count} archivos)",
     "rangeIgnored": "No se puede mostrar la vista previa: el servidor envió el archivo completo en lugar de la parte que pidió la vista previa, así que la vista previa se detuvo en vez de descargarlo.",
     "retry": "Reintentar",
-    "rowCount": "{count} fila | {count} filas",
     "rowsRegion": "Filas de la tabla",
     "showTable": "Mostrar la tabla",
     "unreadableNote": "Nada de esto se puede filtrar, ordenar ni mostrar en el mapa mientras no se pueda leer el archivo, por lo que la barra de consulta está oculta.",

@@ -128,7 +128,7 @@
                 @sort="setSort"
               />
             </div>
-            <QuerySql :sql="sql" />
+            <QuerySql :sql="sql" :reprojected="sqlReprojected" />
           </template>
           <!-- Before the first copy there is no table to put a loader over. -->
           <div v-else-if="copyFetching && !error" class="iceberg-loading">
@@ -249,6 +249,7 @@ import {
   COVERS_INSIDE, COVERS_OUTSIDE, GEOMETRY_AREA, GEOMETRY_EXTENT,
   SCOPE_ENTIRE, SCOPE_SAMPLE, WORKING_COPY_BYTES, WORKING_COPY_MAX_BYTES, WORKING_COPY_MAX_ROWS,
 } from '../utils/workingCopy';
+import { projectConditions } from '../utils/queryShape.js';
 import QueryChipsMixin from './QueryChipsMixin';
 import ConditionChips from './ConditionChips.vue';
 import QuerySql from './QuerySql.vue';
@@ -680,6 +681,9 @@ export default {
       const bounding = definitionConditions(this.copy?.definition, this.geoInfo.geometryColumn);
       return [...bounding, ...completeConditions(this.query.conditions)];
     },
+    appliedShape() {
+      return markRaw(projectConditions(this.appliedConditions, this.geoInfo));
+    },
     sql() {
       return queryToSql({
         conditions: this.appliedConditions,
@@ -688,7 +692,17 @@ export default {
       }, {
         table: this.sqlSource(),
         columns: this.copy?.columns ?? null,
+        // The predicate a read would actually execute. For a column in metres
+        // the chips compare a lon/lat ring against a column of eastings, which
+        // matches no row in any other engine, so disclosing it would hand the
+        // reader a statement that cannot work.
+        projectedConditions: this.appliedShape?.conditions ?? null,
       });
+    },
+    // The CRS the applied shapes were reprojected into, for the note beside
+    // the statement. Null when the column is already lon/lat.
+    sqlReprojected() {
+      return this.appliedShape?.reprojected ?? null;
     },
     // The snapshot a fetch uses when the reader picks none. This matches the
     // loader, which pins the snapshot the collection names when the table still
@@ -1128,8 +1142,11 @@ export default {
       this.snapshotId = next;
       this.error = null;
       // Another snapshot is another table as far as the copy is concerned, so
-      // the rows on screen go and the new ones stream in behind them.
+      // the rows on screen go and the new ones stream in behind them. The
+      // reader asked for this, so the map is emptied for it: the opening fetch
+      // of the new copy is the preview's own and says nothing to the map.
       this.setCopy(null);
+      this.$emit('query-start');
       return this.openDefaultCopy();
     },
     // A snapshot can lack a column of the question, because a table can drop or
