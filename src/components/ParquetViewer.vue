@@ -701,12 +701,27 @@ export default {
     this.countAbort?.abort();
   },
   methods: {
-    // The FROM of the statement the disclosure shows: the file itself, so the
-    // statement is one a reader can run in another tool. A quote in a URL is
-    // doubled, because the statement is text a reader may paste anywhere.
+    /**
+     * The FROM of the statement the disclosure shows: the files themselves, so
+     * the statement is one a reader can run in another tool.
+     *
+     * Every partition the run scanned, not the first of them. A scan over a
+     * partitioned collection answers from all of the partitions it opened, and
+     * a FROM that named only the first described a statement whose rows are a
+     * fraction of the ones above it. The list is the run's own, so a run the
+     * byte budget stopped names the partitions it reached and no more.
+     *
+     * A quote in a URL is doubled, because the statement is text a reader may
+     * paste anywhere.
+     */
     sqlSource() {
-      const url = this.fileUrl;
-      return url ? `'${String(url).replaceAll('\'', '\'\'')}'` : 'data';
+      const quote = url => `'${String(url).replaceAll('\'', '\'\'')}'`;
+      const scanned = this.workingSet?.files ?? [];
+      if (scanned.length > 1) {
+        return `read_parquet([${scanned.map(quote).join(', ')}])`;
+      }
+      const url = scanned[0] ?? this.fileUrl;
+      return url ? quote(url) : 'data';
     },
 
     openScenes() {
@@ -1149,6 +1164,9 @@ export default {
         geometries,
         complete: result.complete && everyPartition,
         scanned: result.scanned,
+        // The partitions the run read, which the statement under the table
+        // names in its FROM.
+        files: (result.sources ?? []).map(source => source?.url).filter(Boolean),
         // What the run asked, so the footer describes the set and not the
         // draft the reader has moved on to.
         filtered: conditions.length > 0,
