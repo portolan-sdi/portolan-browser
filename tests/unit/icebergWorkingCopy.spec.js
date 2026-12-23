@@ -152,6 +152,10 @@ describe('fetchIcebergWorkingCopy', () => {
     expect(copy.rows).toHaveLength(2)
     expect(copy.provenance.complete).toBe(false)
     expect(copy.provenance.scope).toBe(SCOPE_SAMPLE)
+    // The rail and the budget are different facts about the copy, so the
+    // provenance keeps them apart.
+    expect(copy.provenance.rowLimited).toBe(true)
+    expect(copy.provenance.byteLimited).toBe(false)
   })
 
   it('stops at the byte budget and says so', async () => {

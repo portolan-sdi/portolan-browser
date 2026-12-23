@@ -47,6 +47,7 @@ import {
   rowGroupMissesBbox,
   uncompressedBytesByGroup,
 } from './parquet.js';
+import { extentOfSource, writeExtentCache } from './partitionExtent.js';
 import { completeConditions, conditionColumns } from './queryBuilder.js';
 import { canQueryGeometry, projectConditions } from './queryShape.js';
 import {
@@ -93,14 +94,25 @@ function toUrl(entry) {
  *
  * An entry that already carries `file` and `metadata` is taken as it is, which
  * is how a caller hands over the file a preview already has open.
+ *
+ * Every footer this reads also seeds the partition-extent cache. The footer is
+ * the only thing an extent costs, the scan has it in hand, and an estimate that
+ * runs later prunes by that cache (see utils/partitionExtent.js). Without the
+ * seed a dialog over a partitioned collection prices a drawn box against the one
+ * partition the preview had open, and a box outside that partition then reads
+ * "about 0 rows".
  */
 async function openPartition(entry, { signal, limiter }) {
   const url = toUrl(entry);
   if (typeof entry === 'object' && entry?.file && entry?.metadata) {
-    return { ...entry, url };
+    const source = { ...entry, url };
+    if (url) {writeExtentCache(url, extentOfSource(source));}
+    return source;
   }
   const loaded = await loadParquetMetadata(url, { signal, limiter });
-  return { ...loaded, url };
+  const source = { ...loaded, url };
+  if (url) {writeExtentCache(url, extentOfSource(source));}
+  return source;
 }
 
 // The columns a row of the working set carries: what the caller asked for, or
@@ -130,7 +142,14 @@ function wantedColumns({ columns, columnNames, geometryColumn, tested }) {
  * @param options.targetRows Matched rows the read aims for. It finishes the row
  *   group that reaches the target and keeps every row of it.
  * @param options.maxRows Hard ceiling. The one place a row group is cut short.
- * @param options.maxBytes Byte budget over every partition together.
+ * @param options.maxBytes Compressed bytes the read may **fetch**, over every
+ *   partition together. This bounds the transfer and not the answer: a spatial
+ *   filter reads the whole geometry column of every surviving row group to find
+ *   its matches, and most of those bytes are then thrown away. A caller whose
+ *   budget is the size of the answer (a working copy) passes
+ *   `Number.POSITIVE_INFINITY` here and bounds the answer with
+ *   `maxDecodedBytes`, because a reader told "50 MB" cannot act on a second
+ *   50 MB ceiling that counts something else.
  * @param options.maxGeometryBytes Decoded geometry the set may hold. The read
  *   stops before the row group that would carry it past this, and the first
  *   row group is exempt.
@@ -149,7 +168,7 @@ function wantedColumns({ columns, columnNames, geometryColumn, tested }) {
  *   makes its own, so every partition it opens shares one request budget.
  * @returns `{ rows, indexes, columns, totalMatched, scanned, complete,
  *   sources, unopened, reprojected, geometryColumn, reason, overBytes,
- *   cappedByGeometry, cappedByBytes }`.
+ *   cappedByGeometry, cappedByBytes, cappedByRows }`.
  *   `rows` are row objects and `indexes` their `{ file, index }` identities,
  *   in the order they were read. `totalMatched` is `{ count, exact }`, exact
  *   only when the whole file set was scanned. `complete` says the working set
@@ -286,9 +305,11 @@ export async function readWorkingSet({
     // read fetches, decoded. A working copy charges this and not the geometry
     // alone, because the attributes of a wide table of points outweigh their
     // shapes several times over.
-    const decodedBytes = Number.isFinite(maxDecodedBytes)
-      ? uncompressedBytesByGroup(metadata, wanted)
-      : null;
+    //
+    // Totalled whatever the budget is. `scanned.decodedBytes` is the size of the
+    // answer, which is the figure a caller states to the reader, so a read with
+    // no decoded budget must still report it rather than report nothing.
+    const decodedBytes = uncompressedBytesByGroup(metadata, wanted);
 
     /**
      * Charge bytes to the one budget, and say whether to read on.
@@ -447,6 +468,10 @@ export async function readWorkingSet({
     // The caller states the size the copy reached, so the reader reads "the
     // first 350,990 rows (48 MB)" rather than a bare count.
     ...(stopped === 'decoded' ? { cappedByBytes: true } : {}),
+    // The row rail stopped it. A geometry-bounded copy that meets this holds
+    // part of its own boundary, and the caller must say so: the boundary is
+    // drawn on the map and reads as a promise about every row inside it.
+    ...(stopped === 'rows' ? { cappedByRows: true } : {}),
   };
 }
 
@@ -518,7 +543,7 @@ export async function countWorkingSet({
 
 /**
  * What a query over a file set is likely to cost: `{ bytes, seconds, slow,
- * rows, footerBytes, decodedBytes }`.
+ * rows, footerBytes, decodedBytes, bound }`.
  *
  * The estimate models the read that `readWorkingSet` actually runs, from the
  * footers alone, so a caller can warn before a long wait rather than after it:
@@ -638,6 +663,17 @@ export function estimateWorkingSet({
     // scan covers and how many it opened, so it scales this itself rather than
     // inherit `lanes`, which an unfiltered read pins to one.
     decodedBytes,
+    // How to read `rows` and `decodedBytes`.
+    //
+    // 'exact' for a read nothing narrows: the footers count every row and every
+    // byte the copy will hold. 'upper' once a filter narrows it, because the
+    // read keeps the matching share of each row group it opens
+    // (`groupDecoded * taken / inGroup`) while the footers can only total the
+    // whole group. Covering statistics say where a group's rows are and never
+    // how many of them a box or a value matches, so no selectivity is
+    // knowable here. A figure called "about" would then be one the reader
+    // cannot trust; "at most" is one they can.
+    bound: filtered ? 'upper' : 'exact',
   };
 }
 

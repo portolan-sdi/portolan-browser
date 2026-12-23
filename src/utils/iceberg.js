@@ -873,6 +873,7 @@ export async function fetchIcebergWorkingCopy(url, {
         totalRowsExact: stated.rows === null ? complete : stated.known,
         partitionsScanned: 1,
         byteLimited,
+        rowLimited,
         reason: geometry ? null : GEOMETRY_NONE,
       }),
     }),
