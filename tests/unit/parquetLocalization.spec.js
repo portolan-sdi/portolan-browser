@@ -208,7 +208,7 @@ describe('Spanish GeoParquet localization', () => {
     // The fixture's read completes, so the copy is the whole dataset. There is
     // then nothing to update: every question is already answerable.
     expect(wrapper.find('.working-copy-label').text())
-      .toBe('Copia de trabajo: conjunto de datos completo (1 fila)')
+      .toBe('Copia de trabajo: conjunto de datos completo · 1 fila')
     expect(wrapper.find('.working-copy-update').exists()).toBe(false)
     expect(wrapper.find('.chip-add').text()).toBe('+ Añadir filtro')
     // No Run button: a chip over a working copy answers as it is typed.

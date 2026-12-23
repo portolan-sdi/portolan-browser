@@ -299,7 +299,7 @@ describe('IcebergViewer', () => {
     const wrapper = viewer()
     await settle()
 
-    expect(copyLabel(wrapper)).toContain('sample of the first 3 rows')
+    expect(copyLabel(wrapper)).toContain('sample · first 3 rows')
     expect(control(wrapper).props('canUpdate')).toBe(true)
     expect(parquetTable(wrapper).props('budgetNote')).toBe('The copy stopped at 4.1 KB.')
   })
