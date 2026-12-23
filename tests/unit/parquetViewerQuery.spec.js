@@ -743,6 +743,26 @@ describe('ParquetViewer: one run, one working set', () => {
       ].join('\n'))
     })
 
+    // A scan over a partitioned collection answers from every partition it
+    // opened. A FROM that names the first of them is a statement that answers
+    // with part of the rows above it, which is the one thing the disclosure
+    // must not do.
+    it('names every partition the run scanned', async () => {
+      readWorkingSet.mockResolvedValue(workingSet({
+        complete: false,
+        sources: [
+          { url: A, file: {}, metadata: { num_rows: 2 } },
+          { url: B, file: {}, metadata: { num_rows: 2 } },
+        ],
+      }))
+      const wrapper = viewer()
+      await flushPromises()
+      await runQuery(wrapper)
+      await flushPromises()
+
+      expect(await sqlText(wrapper)).toContain(`FROM read_parquet(['${A}', '${B}'])`)
+    })
+
     it('names a captured extent as a spatial filter in the statement', async () => {
       const wrapper = viewer({ mapApi: { getBounds: () => VIEW } })
       await flushPromises()
