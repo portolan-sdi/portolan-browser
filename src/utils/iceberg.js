@@ -659,32 +659,50 @@ export const ICEBERG_DECODE_FACTOR = 3;
  * read from `metadata.json`. The update dialog recomputes it on every keystroke,
  * so it must never touch the network.
  *
- * `bound` is 'exact' for the whole snapshot and 'upper' for a definition that
- * narrows it. A summary counts the table and says nothing about where its rows
- * are, so a copy of one area of it costs no more than this and usually far
- * less. Saying "about" of such a figure would be a number the reader could not
- * trust; saying "at most" is one they can.
+ * `bound` is 'exact' for the whole snapshot and 'upper' for a read that is
+ * narrowed, by a definition or by a row target. A summary counts the table and
+ * says nothing about where its rows are, so a copy of one area of it costs no
+ * more than this and usually far less. Saying "about" of such a figure would be
+ * a number the reader could not trust; saying "at most" is one they can.
+ *
+ * What the summary cannot price it does not price. A figure the writer left out,
+ * and a size of nothing stated for a table that holds rows, both answer null:
+ * "at most 0 B" reads as a copy that costs nothing, which is the one thing it
+ * cannot be.
+ *
+ * What it can respect, it respects. A row target bounds the read — the query
+ * carries it as a LIMIT — so the rows are that target and the bytes are the
+ * share of the table those rows are.
  *
  * @param snapshot `{ rows, bytes }` from `summarizeSnapshots`.
  * @param definition The proposed definition. See `createCopyDefinition`.
+ * @param options.targetRows Rows the read would stop at, or null for the whole
+ *   definition, which is the "everything anyway" figure.
  */
-export function estimateIcebergCopy(snapshot, definition = null) {
+export function estimateIcebergCopy(snapshot, definition = null, { targetRows = null } = {}) {
   // `summarizeSnapshots` reports null for a figure the writer left out, and
   // `Number(null)` is 0. Without this a table whose summary states no size
   // would be priced at nothing, and the dialog would offer "at most 0 B" for a
   // copy whose size it cannot know.
   if (snapshot?.rows == null || snapshot?.bytes == null) {return null;}
-  const rows = Number(snapshot.rows);
-  const bytes = Number(snapshot.bytes);
-  if (!Number.isFinite(rows) || rows < 0 || !Number.isFinite(bytes) || bytes < 0) {return null;}
+  const total = Number(snapshot.rows);
+  const stated = Number(snapshot.bytes);
+  if (!Number.isFinite(total) || total < 0 || !Number.isFinite(stated) || stated < 0) {return null;}
+  // A table that holds rows and states a size of nothing has a summary that
+  // cannot price it, exactly as one that states no size at all.
+  if (stated === 0 && total > 0) {return null;}
+  const limit = Number(targetRows) > 0 ? Math.min(Number(targetRows), total) : total;
+  const share = total > 0 ? limit / total : 1;
+  const bytes = stated * share;
   const read = estimateRead({ bytes, partitions: 1 });
+  const narrowed = !definitionIsEmpty(definition ?? createCopyDefinition()) || limit < total;
   return {
-    rows,
+    rows: limit,
     bytes,
     totalBytes: bytes * ICEBERG_DECODE_FACTOR,
     seconds: read.seconds,
     slow: read.slow,
-    bound: definitionIsEmpty(definition ?? createCopyDefinition()) ? 'exact' : 'upper',
+    bound: narrowed ? 'upper' : 'exact',
   };
 }
 
