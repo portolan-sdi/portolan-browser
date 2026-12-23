@@ -604,6 +604,7 @@
       "entireSized": "Working copy: entire dataset · {count} row · {size} | Working copy: entire dataset · {count} rows · {size}",
       "estimate": "About {rows} rows · about {size} · about {seconds} s",
       "estimateUnknown": "The size of this copy is unknown.",
+      "estimateUpper": "At most {rows} rows · at most {size} · up to {seconds} s",
       "failed": "The working copy could not finish: {message}. The rows below are from the copy you had.",
       "filtersLegend": "Filters",
       "footerMatch": "{count} of {total} rows match",
