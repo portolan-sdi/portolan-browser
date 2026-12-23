@@ -44,6 +44,11 @@ Portolan Browser 0.1.0 forked from upstream 5.1.0-dev.
 - A query over a partitioned collection reads every partition. A default run stops at the first partitions
   that fill its row target, and says how many it read. An area or a filter scans them all, and the engine
   skips a partition whose own box misses the area.
+- A drawn area over a partitioned collection opens the partitions the area touches and no others. The
+  browser reads each partition's extent from its footer, once, and keeps the extents in local storage, so a
+  later query over the same collection prunes without a request. A partition that states no extent is kept
+  and read. A box over Zimbabwe on the 58 partitions of `vida/dre-atlas` now opens three of them, and the
+  read allowance no longer stops the scan before it reaches the area.
 - Pointing at a row of a data preview marks its shape on the map, and pointing at a shape marks its row.
   A GeoParquet query reads the mark from the row's position in the file, so a filtered result still links
   each row to the shape it describes.

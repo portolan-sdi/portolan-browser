@@ -504,6 +504,8 @@
     "useThisData": "Usar estos datos"
   },
   "parquet": {
+    "checkingExtents": "Comprobando la extensión de las particiones...",
+    "checkingExtentsOf": "Comprobando la extensión de {checked} de {count} partición... | Comprobando la extensión de {checked} de {count} particiones...",
     "chooseFile": "Elegir el archivo que se muestra",
     "columnsButton": "Columnas ({shown} de {total})",
     "columnsHideAll": "Ocultar todas",
