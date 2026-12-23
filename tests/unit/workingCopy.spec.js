@@ -557,6 +557,14 @@ describe('estimateCopy', () => {
     expect(estimate.partitions).toBe(1)
   })
 
+  it('throws for a signal the caller has already aborted', () => {
+    const controller = new AbortController()
+    controller.abort()
+
+    expect(() => estimateCopy(sourceOf(), createCopyDefinition(), { signal: controller.signal }))
+      .toThrow(/Aborted/)
+  })
+
   // What the browser would store, decoded, over every column. The caller
   // compares this against the budget to decide whether a collection comes down
   // entire, so it must describe the whole collection.
