@@ -36,6 +36,14 @@ Portolan Browser 0.1.0 forked from upstream 5.1.0-dev.
   boundary drawn. `workingCopyBytes` and `workingCopyMaxBytes` set the two budgets in those terms, and
   `workingCopyMaxRows` rises to 500,000 and stays a safety rail for the table and the sort.
   See [options](docs/options.md).
+- An Iceberg preview reads a working copy too, with the same control, the same dialog and the same live
+  chips as a GeoParquet one. The preview reads the rows of one definition once and answers every filter,
+  sort and count over them, so the map and the table always show the same rows. Two honest differences
+  stand. The size of an Iceberg copy is measured as the read decodes, because an Iceberg table states no
+  decoded size. The dialog estimate is an upper bound and says "at most", because a snapshot summary
+  counts the whole table and says nothing about where its rows are. A table over the budget therefore
+  opens on a labelled sample rather than on a suggested area, and a table with no geometry column still
+  filters instantly on its attributes.
 - An **Update** beside that control opens a dialog that defines the next copy. The dialog takes an area
   (the current area, the map extent, a drawn rectangle, or none) and the same filter chips as the bar. It
   recomputes the size, the row count and the wait on every change, from statistics it already holds. Under

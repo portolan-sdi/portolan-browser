@@ -741,9 +741,7 @@ Points and small polygons stay far under the budget.
 The budget stops only the reads that would freeze the tab.
 
 An Iceberg table states no per-row geometry size before a read, so there the figure is measured from the geometry the map received.
-The budget then limits growth only.
-The first run completes at any cost.
-"Fetch all" stops once the geometry on the map uses the full budget.
+The budget then limits growth only, and the first read completes at any cost.
 
 Must be a positive whole number. Any other value falls back to the default.
 
@@ -774,6 +772,12 @@ The dialog estimated 352,256 rows for an area whose read returned 113,188.
 A feature stays whole in the copy when its bounding box touches the area.
 One member of a MultiPoint feature can therefore draw outside the boundary the map shows.
 The row belongs in the copy because part of it falls inside the area, and the read keeps every part of a row it took.
+
+An Iceberg table bounds its copy by the same budget, with two differences.
+Its size is measured as the read decodes, because an Iceberg table states no decoded size anywhere.
+Its estimate is an upper bound, because a snapshot summary counts the whole table and says nothing about where its rows are.
+The update dialog says "at most" for such a figure rather than "about".
+An Iceberg table over the budget also opens on a labelled sample rather than on a suggested area, because no Iceberg statistic names a place.
 
 Must be a positive whole number. Any other value falls back to the default.
 
