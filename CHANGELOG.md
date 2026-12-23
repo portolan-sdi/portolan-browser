@@ -21,6 +21,20 @@ Portolan Browser 0.1.0 forked from upstream 5.1.0-dev.
 
 ### Added
 
+- A GeoParquet preview holds a working copy: the rows the browser reads once, and the only network action
+  in the preview. A control above the chips says what the copy is. It states "entire dataset" when the
+  whole collection fits the budget, "this area" with a row count when one area of it does, and "sample of
+  the first N rows" when a byte budget stopped the read. A collection too large to hold whole opens on a
+  box the row-group statistics name, and the map outlines that boundary for as long as the copy lives.
+  Data too scattered for any box to name a place opens on a labelled sample instead of an invented box.
+- An **Update** beside that control opens a dialog that defines the next copy. The dialog takes an area
+  (the current area, the map extent, a drawn rectangle, or none) and the same filter chips as the bar. It
+  recomputes the size, the row count and the wait on every change, from statistics it already holds. Under
+  the budget it offers one button. Over it, it suggests a smaller area and offers both "Get the first rows"
+  and "Get everything anyway". Past the ceiling it offers the first rows alone and names the ceiling.
+- A notice above the table when the live extent or a drawn area reaches past the copy. It says that part
+  of the view is outside the copy, says so again in the empty state, and offers one action: update the
+  working copy to this area. A local filter never answers for ground the browser never read.
 - One query run makes one working set, and the table and the map both show the whole of it. The read
   charges the geometry column's uncompressed size against a budget and stops before the row group that
   would cross it, so a set of large polygons is bounded by what the browser can hold rather than by a row
@@ -114,14 +128,18 @@ Portolan Browser 0.1.0 forked from upstream 5.1.0-dev.
   rather than a form: each chip reads "field op value", a click reopens it, and a checkbox switches it off
   without removing it. Two buttons add one: "Add filter" for a column, "Add geometry" for an area.
   "Clear all" is still there, beside the chips.
-- A query runs when the reader presses **Run query**. An edit to a chip marks the query as edited and
-  leaves the rows on screen, so a draft never takes away an answer. Enter in a value box is Done and Run.
-  The only run the preview makes itself is the first one.
-- A run that would read a lot says so first. It names the bytes and the seconds, and offers "Run anyway"
-  beside it. A run that stops at its byte allowance says so where the footer counts the rows.
-- The footer says what the working set is: "Showing all 4,812 rows" when the run read the whole result,
-  or "Showing the first 5,000 of 50,000+ rows" when it stopped short. **Fetch all** beside it reads the
-  rest, up to the `maxQueryRows` ceiling.
+- A chip over a GeoParquet working copy answers as it is edited. Adding, editing or removing one filters
+  the rows the browser holds, in the same tick, and typing in a value box filters on every keystroke. An
+  **Extent** chip sits in the bar switched off. Switched on, it filters to the area the map shows and
+  follows the map on every move, with no request. A drawn area filters the copy the same way. A column
+  header still orders the view, and the order is instant too.
+- The footer of a GeoParquet preview counts exactly, and the copy is always the denominator: "3,214 of
+  17,335 rows match" over a copy of the whole dataset, and "3,214 of the 7,874 rows in the working copy
+  match" over a sample or an area. There is no "+", because the copy holds every row of its own
+  definition. An Iceberg preview keeps **Run query**, **Fetch all** and the wording of a read that stops
+  at a target.
+- A read the reader asks for replaces the copy whole. A read that fails, or that they cancel, leaves the
+  copy they had on the table and on the map, and says why above it.
 - One query run reads the file once. The rows, the count and the map share one read cache, so the columns a
   filter tests move once rather than three times, and the rows take those columns from the test that already
   read them. A file's metadata footer is parsed once per address. A spatial filter over a 9 MB GeoParquet
@@ -165,6 +183,12 @@ Portolan Browser 0.1.0 forked from upstream 5.1.0-dev.
 
 ### Removed
 
+- **Run query** from the GeoParquet preview, with the "Edited since the last run" state beside it. A chip
+  is the answer now, so there is nothing left to press.
+- **Fetch all** and the cost warning from the GeoParquet preview. The one place that talks about megabytes
+  and seconds is the working copy dialog, which is also the one place that reads.
+- "Showing the first N of M+" from the GeoParquet footer, and the note that a byte budget cut a count
+  short. A count over a working copy is exact.
 - The pager under a data preview. First, Previous, Next and Last are gone, and the table scrolls instead.
 - The text filter above a data preview. It filtered the rows the table held while the chips filter the
   file, and two filters that disagreed were one too many.
