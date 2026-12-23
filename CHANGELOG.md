@@ -19,6 +19,13 @@ Portolan Browser 0.1.0 forked from upstream 5.1.0-dev.
 
 ## [Unreleased][]
 
+## [0.3.0][] - 2026-12-23
+
+Third release of the Portolan fork, and the reference implementation for
+[Portolan 0.3](https://github.com/portolan-sdi/portolan-spec). The release moves raster
+rendering to the central tile server, adds Iceberg tables and a scene-by-scene search of an
+imagery collection, and gives a shared link a preview card.
+
 ### Added
 
 - The map zooms to fit the rows of a GeoParquet or Iceberg query when it draws them. A page of the same query
@@ -583,7 +590,8 @@ project this fork is based on. These version numbers are upstream's, not Portola
 For releases prior to v4.0.0, please refer to the
 [release notes in the GitHub Releases](https://github.com/radiantearth/stac-browser/releases).
 
-[Unreleased]: https://github.com/portolan-sdi/portolan-browser/compare/v0.2.0...HEAD
+[Unreleased]: https://github.com/portolan-sdi/portolan-browser/compare/v0.3.0...HEAD
+[0.3.0]: https://github.com/portolan-sdi/portolan-browser/releases/tag/v0.3.0
 [0.2.0]: https://github.com/portolan-sdi/portolan-browser/releases/tag/v0.2.0
 [0.1.0]: https://github.com/portolan-sdi/portolan-browser/releases/tag/v0.1.0
 [5.1.0]: https://github.com/radiantearth/stac-browser/compare/v5.1.0-rc.1...v5.1.0
