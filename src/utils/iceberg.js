@@ -669,8 +669,13 @@ export const ICEBERG_DECODE_FACTOR = 3;
  * @param definition The proposed definition. See `createCopyDefinition`.
  */
 export function estimateIcebergCopy(snapshot, definition = null) {
-  const rows = Number(snapshot?.rows);
-  const bytes = Number(snapshot?.bytes);
+  // `summarizeSnapshots` reports null for a figure the writer left out, and
+  // `Number(null)` is 0. Without this a table whose summary states no size
+  // would be priced at nothing, and the dialog would offer "at most 0 B" for a
+  // copy whose size it cannot know.
+  if (snapshot?.rows == null || snapshot?.bytes == null) {return null;}
+  const rows = Number(snapshot.rows);
+  const bytes = Number(snapshot.bytes);
   if (!Number.isFinite(rows) || rows < 0 || !Number.isFinite(bytes) || bytes < 0) {return null;}
   const read = estimateRead({ bytes, partitions: 1 });
   return {
