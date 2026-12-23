@@ -643,12 +643,6 @@ export default class StacMapLayer {
     // the last draw or refresh put in the source. "Zoom to results" reads its
     // bounds, which no spatial aggregate of the engine gives us.
     this._drawnQueryCollection = null;
-    // What the shapes of the drawn query cost the browser, as the Iceberg
-    // loader measured them. Null when no Iceberg read has answered. The
-    // preview reads it to decide whether its set may grow (see
-    // MAX_GEOMETRY_BYTES), because an Iceberg table states no geometry size a
-    // reader could charge a budget against before it reads.
-    this._queryGeometryBytes = null;
     // The feature the pointer or a hovered row marks, by feature id, so the
     // state can be cleared before the next one is set.
     this._hoveredQueryFeature = null;
@@ -1202,7 +1196,7 @@ export default class StacMapLayer {
         // shapes a second time and then be overwritten by the copy.
         const copied = kind === 'iceberg' ? this._icebergResult?.featureCollection ?? null : null;
         let result = copied
-          ? { featureCollection: copied, totalRows: copied.features.length, geometryBytes: null }
+          ? { featureCollection: copied, totalRows: copied.features.length }
           : this._readCachedParquet(cacheKey);
         // Only a fresh load should report dropped features: a basemap switch
         // re-runs setAssets against the cache, and re-warning there would
@@ -1279,7 +1273,6 @@ export default class StacMapLayer {
         drawnCollection = result.featureCollection;
         drawnQueryKey = readQueryKey;
         this._drawnQueryCollection = result.featureCollection;
-        this._queryGeometryBytes = result.geometryBytes ?? null;
         rendered++;
       } catch (err) {
         if (err?.name === 'AbortError') {
@@ -1597,7 +1590,6 @@ export default class StacMapLayer {
     this._queryPending = true;
     // The rows are off the map, so there is nothing left to zoom to or to mark.
     this._drawnQueryCollection = null;
-    this._queryGeometryBytes = null;
     this._hoveredQueryFeature = null;
     this._abortInflightParquet();
     this._postNotice(null);
@@ -1802,18 +1794,6 @@ export default class StacMapLayer {
     return this._onQueryChanged('iceberg', { retarget: !sameFetch });
   }
 
-  /**
-   * What the shapes of the drawn query cost, in bytes, or null when nothing
-   * measured them.
-   *
-   * Only the Iceberg loader reports this. A GeoParquet working set charges the
-   * same budget from the file footers while it reads, so its preview needs no
-   * measurement after the fact.
-   */
-  queryGeometryBytes() {
-    return this._queryGeometryBytes;
-  }
-
   // The bounds of the rows the map draws for the current query, or null when it
   // draws no query or the rows carry no geometry.
   queryResultBbox() {
@@ -1906,9 +1886,6 @@ export default class StacMapLayer {
         this.map.getSource(meta.sourceId)?.setData(held);
         this._icebergDrawnView = view;
         this._drawnQueryCollection = held;
-        // Nothing measured these shapes against a budget: the preview bounded
-        // its copy in decoded bytes before it ever reached the map.
-        this._queryGeometryBytes = null;
         this._fitQueryResult('iceberg', held, viewQueryKey);
         if (this._activeNotice?.format === 'iceberg') {this._postNotice(null);}
         if (held.features.length === 0) {
@@ -1932,7 +1909,6 @@ export default class StacMapLayer {
         this.map.getSource(meta.sourceId)?.setData(result.featureCollection);
         this._icebergDrawnView = view;
         this._drawnQueryCollection = result.featureCollection;
-        this._queryGeometryBytes = result.geometryBytes ?? null;
         this._fitQueryResult('iceberg', result.featureCollection, viewQueryKey);
         // The notice of the rows before these is out of date. Say again, below,
         // if these rows hold no geometry either.

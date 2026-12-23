@@ -28,8 +28,6 @@ const factory = (rowCount, { columns = ['id', 'name'], ...props } = {}) => {
     props: {
       columns,
       rows,
-      totalRows: rowCount,
-      loadedRows: rowCount,
       ...props,
     },
     global: { plugins: [createI18n({ legacy: true, locale: 'en', messages: { en } })] },
@@ -40,8 +38,6 @@ const cellTexts = wrapper =>
   wrapper.findAll('tbody tr.parquet-data-row td:first-child').map(td => td.text())
 
 const header = (wrapper, name) => wrapper.findAll('th').find(th => th.text().includes(name))
-
-const countText = wrapper => wrapper.find('.parquet-row-count').text()
 
 describe('ParquetTable', () => {
   // The regression this guards: a 134k-row × 140-column collection loads 10k
@@ -252,50 +248,12 @@ describe('ParquetTable', () => {
     })
   })
 
-  // The footer describes the working set and nothing else: the rows the table
-  // holds are the rows the last run produced.
+  // The footer describes the working copy and nothing else. The parent writes
+  // the count, because only the parent knows what the copy is.
   describe('the footer', () => {
-    it('counts the rows when the run read every one of them', () => {
-      expect(countText(factory(3))).toBe('Showing all 3 rows')
-      expect(countText(factory(1))).toBe('Showing all 1 row')
-    })
-
-    // The run itself says it is complete, so the count is the whole truth even
-    // where the total is a guess the table was handed.
-    it('trusts the run over the total it was given', () => {
-      expect(countText(factory(100, { totalRows: 9999, complete: true })))
-        .toBe('Showing all 100 rows')
-    })
-
-    it('says how much of the result the table holds when the run stopped short', () => {
-      expect(countText(factory(100, { totalRows: 2500 })))
-        .toBe('Showing the first 100 of 2,500 rows')
-    })
-
-    it('reads a total the count never finished as a lower bound', () => {
-      expect(countText(factory(100, { totalRows: 2500, totalExact: false })))
-        .toBe('Showing the first 100 of 2,500+ rows')
-    })
-
-    // The table holds as many rows as the total names, but the total is only a
-    // lower bound, so "all" would be a claim nothing supports. "100 of 100+" is
-    // not a thing to say either: the number on both sides of "of" is the same
-    // number, and the reader has to work out what the "+" is doing there.
-    it('does not claim every row for a total the count never finished', () => {
-      expect(countText(factory(100, { totalExact: false })))
-        .toBe('Showing the first 100 rows. More may match.')
-    })
-
-    it('counts the set against a lower bound that is above it', () => {
-      expect(countText(factory(100, { totalRows: 2500, totalExact: false })))
-        .toBe('Showing the first 100 of 2,500+ rows')
-    })
-
-    it('spins while the count is outstanding', async () => {
-      const wrapper = factory(3, { counting: true })
-      expect(wrapper.find('.parquet-counting').exists()).toBe(true)
-      await wrapper.setProps({ counting: false })
-      expect(wrapper.find('.parquet-counting').exists()).toBe(false)
+    it('says what the parent says about the rows', () => {
+      expect(factory(3, { footerCount: 'Showing all 3 rows' }).find('.parquet-row-count').text())
+        .toBe('Showing all 3 rows')
     })
 
     // A sort runs over the whole working set at once, which takes a moment on a
@@ -313,43 +271,9 @@ describe('ParquetTable', () => {
     })
 
     it('says beside the count why the run stopped short', () => {
-      const wrapper = factory(100, { totalRows: 2500, budgetNote: 'The read stopped at 52.4 MB.' })
+      const wrapper = factory(100, { budgetNote: 'The read stopped at 52.4 MB.' })
 
       expect(wrapper.find('.parquet-budget-note').text()).toBe('The read stopped at 52.4 MB.')
-    })
-
-    // The reader can have the rest of the result. The offer sits where the
-    // shortfall is stated, because that is where they notice it.
-    describe('fetch all', () => {
-      it('offers nothing while the table holds the whole result', () => {
-        expect(factory(3).find('.parquet-fetch-all').exists()).toBe(false)
-      })
-
-      it('asks the parent for every matching row', async () => {
-        const wrapper = factory(100, { totalRows: 2500, canFetchAll: true })
-        const button = wrapper.find('.parquet-fetch-all')
-
-        expect(button.text()).toBe('Fetch all')
-        expect(button.attributes('title')).toBe(en.query.footer.fetchAllHelp)
-
-        await button.trigger('click')
-        expect(wrapper.emitted('fetch-all')).toHaveLength(1)
-      })
-
-      // The footer counts the set that stands, and a run in flight is already
-      // replacing it. A press then aborts that run and reads the same rows
-      // again, which is how a reader loses a minute of scanning and gets the
-      // count they started with.
-      it('does not offer the press while a run reads', async () => {
-        const wrapper = factory(100, { totalRows: 2500, canFetchAll: true, running: true })
-        const button = wrapper.find('.parquet-fetch-all')
-
-        expect(button.attributes('disabled')).toBeDefined()
-        expect(button.attributes('title')).toBe(en.query.footer.fetchAllRunning)
-
-        await button.trigger('click')
-        expect(wrapper.emitted('fetch-all')).toBeUndefined()
-      })
     })
 
     it('carries the column picker, counting what the table shows', () => {

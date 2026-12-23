@@ -268,9 +268,11 @@ export default {
      * The chips answer as they are edited, over rows the browser already
      * holds, so the bar carries no Run button and no cost warning.
      *
-     * The GeoParquet preview is live over its working copy. The Iceberg
-     * preview still reads a file per run, so it keeps the button, and that is
-     * why this is a prop rather than the only behaviour.
+     * Both data previews are live over a working copy, and so is the copy
+     * dialog. The prop remains because a bar over rows that are not yet read
+     * would need the button back, and because the two spatial entries word
+     * themselves differently under it: a live extent follows the map, where a
+     * captured one is a box the reader took once.
      */
     live: {
       type: Boolean,

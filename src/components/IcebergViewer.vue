@@ -113,10 +113,6 @@
                 :columns="copy.columns"
                 :rows="tableRows"
                 :fields="shownFields"
-                :loadedRows="view.count"
-                :totalRows="copy.rows.length"
-                :complete="true"
-                :totalExact="true"
                 :footerCount="footerCountText"
                 :geometryColumn="geoInfo.geometryColumn"
                 :sort="query.sort"
@@ -1003,18 +999,30 @@ export default {
       } catch (err) {
         if (copyId !== this.copyId || isAbort(err, abort.signal)) {return;}
         console.error('IcebergViewer: the working copy failed', err);
+        // The trim keeps the banner from reading "...hung up.. The rows": the
+        // message ends its own sentence, and so does the one it goes into.
+        const reason = String(err.message ?? '').replace(/\.+$/, '');
+        // A shape the table's CRS cannot hold. The loader states it in English
+        // and names the CRS, so the preview says it in the reader's language.
+        const message = err.shapeReason
+          ? this.$t('query.chips.geometryOutsideCrs', { crs: err.crs || '?' })
+          : null;
         // A streamed copy is part of the read that just failed, not a copy the
         // reader had. It goes, so the banner's "the rows below are from the
         // copy you had" never describes rows from the failure itself.
-        if (streaming && this.copy) {this.setCopy(null);}
+        const streamedAway = streaming && Boolean(this.copy);
+        if (streamedAway) {this.setCopy(null);}
         if (this.copy) {
-          this.copyError = this.$t('query.copy.failed', {
-            message: String(err.message ?? '').replace(/\.+$/, ''),
-          });
+          this.copyError = message ?? this.$t('query.copy.failed', { message: reason });
           // The map was emptied for this fetch. The copy that still stands goes
           // back on it, as a result of its own.
           this.generation += 1;
           this.schedulePublish();
+        } else if (streamedAway || message) {
+          // No copy stands behind this one, so the banner says what failed and
+          // promises nothing about rows below it.
+          this.copyError = message ?? this.$t('query.copy.failedNoCopy', { message: reason });
+          this.$emit('query-failed');
         } else if (err.message?.includes('Failed to fetch') || err.message?.includes('NetworkError')) {
           this.error = this.$t('parquet.networkError');
           this.$emit('query-failed');

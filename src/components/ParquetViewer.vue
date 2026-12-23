@@ -134,10 +134,6 @@
             :columns="copy.columns"
             :rows="tableRows"
             :fields="columnFields"
-            :loadedRows="view.count"
-            :totalRows="copy.rows.length"
-            :complete="true"
-            :totalExact="true"
             :footerCount="footerCountText"
             :geometryColumn="geoInfo.geometryColumn"
             :bboxMapping="geoInfo.bboxMapping"
@@ -1290,14 +1286,17 @@ export default {
       } catch (err) {
         if (copyId !== this.copyId || abort.signal.aborted || err?.name === 'AbortError') {return;}
         console.error('ParquetViewer: the working copy failed', err);
-        this.copyError = this.transportMessage(err)
-          // Without the trim the banner reads "...with 0 bytes.. The rows": the
-          // message ends its own sentence, and so does the one it goes into.
-          || this.$t('query.copy.failed', { message: String(err.message ?? '').replace(/\.+$/, '') });
         // A streamed copy is part of the read that just failed, not a copy the
         // reader had. It goes, so the banner's "the rows below are from the copy
         // you had" never describes rows from the failure itself.
         if (streaming && this.copy) {this.setCopy(null);}
+        // Without the trim the banner reads "...with 0 bytes.. The rows": the
+        // message ends its own sentence, and so does the one it goes into. The
+        // key follows the clear above: with no copy left there are no rows
+        // below to send the reader to.
+        const reason = String(err.message ?? '').replace(/\.+$/, '');
+        this.copyError = this.transportMessage(err)
+          || this.$t(this.copy ? 'query.copy.failed' : 'query.copy.failedNoCopy', { message: reason });
         if (this.copy) {
           // The map was emptied for this fetch. The copy that still stands goes
           // back on it, as a result of its own: the map keys a result off the

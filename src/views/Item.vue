@@ -106,7 +106,6 @@ export default defineComponent({
       return {
         getBounds: () => this.$refs.mapView?.getBoundsArray?.() ?? null,
         styleFields: () => this.$refs.mapView?.queryStyleFields?.() ?? [],
-        queryGeometryBytes: () => this.$refs.mapView?.queryGeometryBytes?.() ?? null,
         // The live extent filter follows the camera, so it hears about every
         // view the camera settles in. Returns the unsubscribe, or null when
         // the page has no map yet. A no-op unsubscribe read as a live

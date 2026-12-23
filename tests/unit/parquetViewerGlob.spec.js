@@ -64,8 +64,7 @@ const viewer = (assets = []) => mount(ParquetViewer, {
       // Declares the props the tests read, which a generated stub does not.
       ParquetTable: {
         name: 'ParquetTable',
-        props: ['totalRows', 'loadedRows', 'totalExact', 'complete', 'partitionNote',
-          'footerCount'],
+        props: ['partitionNote', 'footerCount'],
         template: '<div class="parquet-table-stub" />',
       },
     },
@@ -252,7 +251,7 @@ describe('ParquetViewer glob resolution', () => {
     const wrapper = viewer([globAsset])
     await flushPromises()
     expect(copyTotal(wrapper)).toBe(133102683)
-    expect(tableProps(wrapper).loadedRows).toBe(5000)
+    expect(wrapper.vm.view.count).toBe(5000)
     expect(readMirrorRowTotal).not.toHaveBeenCalled()
     wrapper.unmount()
   })

@@ -623,22 +623,6 @@ describe('the rows of a data preview on the map', () => {
       expect(calls.at(-1).maxRows).toBe(rows)
     })
 
-    // An Iceberg table states no geometry size before a read, so the loader
-    // measures it and the preview reads the figure back to bound its set.
-    it('reports what the shapes of the drawn page cost', async () => {
-      injectIceberg(layer, () => ({
-        exceeded: false, featureCollection: collectionOf(2), totalRows: 2, geometryBytes: 4242,
-      }))
-      layer.setShowQueries(true)
-      await layer.setAssets([icebergAsset()])
-      await layer.setQueryRows('iceberg', {
-        url: 'https://example.com/table/metadata/v1.metadata.json',
-        where: 'x > 1', snapshotId: '', loadedRows: 2,
-      })
-
-      expect(layer.queryGeometryBytes()).toBe(4242)
-    })
-
     // The working copy of an Iceberg table, handed over as GeoJSON.
     const icebergCopy = (collection, gen) => ({
       url: 'https://example.com/table/metadata/v1.metadata.json',
