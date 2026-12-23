@@ -1679,6 +1679,14 @@ export default class StacMapLayer {
    * makes a second Run of the same query redraw and refit rather than be taken
    * for a no-op.
    *
+   * The collection is part of that identity. A live filter over a working copy
+   * keeps the generation and hands over fewer rows, which is a new view of one
+   * fetch rather than a new fetch. Judged on the generation alone, every such
+   * publish was dropped: the table filtered and the map kept all of the rows,
+   * so the footer counted a few thousand under a map of every shape the copy
+   * held. The generation still decides the refit, so narrowing the view leaves
+   * the camera where the reader put it.
+   *
    * `url` is the partition the preview opened, so preferredVisualAssets can
    * pin the map to the same data. The end of a query releases that pin: the
    * map then draws every GeoParquet asset again, which is what it draws before
@@ -1687,7 +1695,8 @@ export default class StacMapLayer {
   setParquetResult(result = null) {
     const rerun = this._takeRerun();
     const next = result ?? null;
-    const same = (next?.generation ?? null) === (this._parquetResult?.generation ?? null);
+    const same = (next?.generation ?? null) === (this._parquetResult?.generation ?? null)
+      && (next?.featureCollection ?? null) === (this._parquetResult?.featureCollection ?? null);
     if (!this._clearedForQuery && !rerun && same) {return Promise.resolve();}
     this._queried('parquet');
     this._parquetResult = next;
@@ -1764,14 +1773,21 @@ export default class StacMapLayer {
    * two fetches of the same definition are two results, and the second redraws
    * and refits. A live filter keeps the generation and only changes the rows,
    * which is why the collection itself is the data and the key is not.
+   *
+   * One fetch is one target, so a filter over it swaps the rows on the source
+   * that already draws them. A retarget tears every source and layer down and
+   * builds them again, and doing that per publish meant a reader who held a
+   * key in a filter chip tore the map down per keystroke.
    */
   setIcebergCollection(payload = {}) {
     const rerun = this._takeRerun();
     const next = payload.featureCollection ? payload : null;
     const held = this._icebergResult;
-    const same = next && held
+    const sameFetch = Boolean(next) && Boolean(held)
+      && (next.generation ?? null) !== null
       && (next.generation ?? null) === (held.generation ?? null)
-      && next.featureCollection === held.featureCollection;
+      && (next.url ?? null) === (this._icebergTarget ?? null);
+    const same = sameFetch && next.featureCollection === held.featureCollection;
     if (!this._clearedForQuery && !rerun && same) {return Promise.resolve();}
     this._icebergResult = next;
     this._icebergTarget = next?.url ?? null;
@@ -1783,7 +1799,7 @@ export default class StacMapLayer {
     this._icebergOrderBy = '';
     this._queried('iceberg');
     if (rerun) {this._refitQuery = this._queryFormat() === 'iceberg';}
-    return this._onQueryChanged('iceberg', { retarget: true });
+    return this._onQueryChanged('iceberg', { retarget: !sameFetch });
   }
 
   /**
