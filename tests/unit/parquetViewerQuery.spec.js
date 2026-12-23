@@ -922,6 +922,34 @@ describe('ParquetViewer: the SQL disclosure', () => {
     expect(wrapper.vm.sql).toContain('ORDER BY "id" DESC')
     wrapper.unmount()
   })
+
+  /**
+   * A live view runs no query, so it carries no cap.
+   *
+   * The statement inherited the preview's old working-set target and claimed a
+   * LIMIT 5000 that no read ever applied. A reader who ran it elsewhere got
+   * 5,000 rows where the table showed every row of the copy.
+   */
+  it('discloses no row cap over a copy it holds all of', async () => {
+    readWorkingSet.mockImplementation(async () => readOf({ rows: spread(11) }))
+    const wrapper = viewer()
+    await flushPromises()
+
+    expect(wrapper.vm.sql).not.toContain('LIMIT')
+    wrapper.unmount()
+  })
+
+  // A copy a rail stopped short holds the first N rows of its definition, and
+  // the statement says which N.
+  it('discloses the copy count as the cap when a rail stopped the read', async () => {
+    readWorkingSet.mockImplementation(async () => readOf({ rows: spread(37), complete: false }))
+    const wrapper = viewer()
+    await flushPromises()
+
+    expect(wrapper.vm.copy.provenance.complete).toBe(false)
+    expect(wrapper.vm.sql).toContain('LIMIT 37')
+    wrapper.unmount()
+  })
 })
 
 // ---------------------------------------------------------------------------
