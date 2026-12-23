@@ -323,7 +323,8 @@ export async function readWorkingSet({
      * that group and `overBytes` tells the caller the set is short.
      */
     const afford = (bytes) => {
-      if (!Number.isFinite(maxBytes)) {return true;}
+      // Always count, so progress can report bytes read even when the
+      // transfer budget is infinite, as it is for a working-copy fetch.
       scanned.bytes += Number(bytes ?? 0);
       if (scanned.bytes <= maxBytes) {return true;}
       stopped = 'bytes';
