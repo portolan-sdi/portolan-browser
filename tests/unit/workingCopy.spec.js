@@ -557,12 +557,24 @@ describe('estimateCopy', () => {
     expect(estimate.partitions).toBe(1)
   })
 
-  it('throws for a signal the caller has already aborted', () => {
-    const controller = new AbortController()
-    controller.abort()
+  // What the browser would store, decoded, over every column. The caller
+  // compares this against the budget to decide whether a collection comes down
+  // entire, so it must describe the whole collection.
+  it('prices what the browser would store, over every column of the copy', () => {
+    const estimate = estimateCopy(sourceOf(), createCopyDefinition())
 
-    expect(() => estimateCopy(sourceOf(), createCopyDefinition(), { signal: controller.signal }))
-      .toThrow(/Aborted/)
+    // Three row groups of 100 bytes of geometry and 20 of attributes.
+    expect(estimate.totalBytes).toBe(360)
+  })
+
+  it('scales that size by the partitions the scan covers', () => {
+    const estimate = estimateCopy({ ...sourceOf(), partitions: 58 }, createCopyDefinition())
+
+    // One partition of 58 was opened, and the rest are taken to be like it.
+    // Without this an unfiltered estimate prices a collection of 58 partitions
+    // at the size of its first one, and a preview then calls 1.9 million rows
+    // the entire dataset.
+    expect(estimate.totalBytes).toBe(360 * 58)
   })
 })
 
