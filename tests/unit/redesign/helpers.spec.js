@@ -6,7 +6,7 @@ import { firstSentence, formatBytes, formatCount, htmlToText } from '../../../sr
 import { summarizeFeature } from '../../../src/utils/hoverFeature.js'
 import { pickResourceLinks, sourceLink } from '../../../src/utils/resourceLinks.js'
 import { safeHref } from '../../../src/utils/safeHref.js'
-import { byLineParts, byLineText, formatDay, providerRoles } from '../../../src/utils/providers.js'
+import { byLineParts, byLineText, formatDay, formatVersion, providerRoles } from '../../../src/utils/providers.js'
 import { barTitle, watchLargeTitle } from '../../../src/utils/barTitle.js'
 
 const stac = (url, title) => ({ title, getAbsoluteUrl: () => url })
@@ -233,6 +233,22 @@ describe('providers', () => {
     expect(formatDay('2026-12-12', 'en-GB')).toBe('12 Dec 2026')
     expect(formatDay('not a date', 'en')).toBeNull()
     expect(formatDay(null, 'en')).toBeNull()
+  })
+})
+
+describe('formatVersion', () => {
+  // A FEMA collection at version 1.19 read "Current version Jan 19, 2001" in
+  // the panel: Date parses "1.19" as a month and a day, and fills the year in.
+  it('leaves a version number as the publisher wrote it', () => {
+    expect(formatVersion('1.19', 'en')).toBe('1.19')
+    expect(formatVersion('1.1', 'en')).toBe('1.1')
+    expect(formatVersion('v2', 'en')).toBe('v2')
+    expect(formatVersion(3, 'en')).toBe('3')
+  })
+
+  // Some publishers do version by the day of the release.
+  it('formats a version that is a date', () => {
+    expect(formatVersion('2026-12-12', 'en-GB')).toBe('12 Dec 2026')
   })
 })
 

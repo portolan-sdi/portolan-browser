@@ -80,7 +80,7 @@ import ResourceLinks from './ResourceLinks.vue';
 import UseThisData from './UseThisData.vue';
 import { primaryDataAsset } from '../../utils/assetGroups';
 import { pickResourceLinks, sourceLink } from '../../utils/resourceLinks';
-import { byLineParts, byLineText, formatDay, providerRoles } from '../../utils/providers';
+import { byLineParts, byLineText, formatDay, formatVersion, providerRoles } from '../../utils/providers';
 import { getIgnoredFields } from '../../ignored-metadata.js';
 import { getDisplayTitle } from '../../models/stac';
 import { formatCount } from '../../utils/format';
@@ -276,7 +276,11 @@ export default {
       }
       const version = this.meta('version');
       if (version) {
-        facts.push({ key: 'version', label: this.$t('panel.facts.version'), value: this.formatDate(version) || String(version) });
+        facts.push({
+          key: 'version',
+          label: this.$t('panel.facts.version'),
+          value: formatVersion(version, this.uiLanguage),
+        });
       }
       const license = this.meta('license');
       if (license) {

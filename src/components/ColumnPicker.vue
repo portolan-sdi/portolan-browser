@@ -8,7 +8,7 @@
       :aria-controls="panelId"
       @click="toggle"
     >
-      {{ $t('parquet.columnsButton', { shown: shownCount, total: columns.length }) }}
+      {{ $t('parquet.columnsButton', { shown: shownCount, total: columns.length + alwaysShown }) }}
     </button>
     <div
       v-if="open"
@@ -98,6 +98,15 @@ export default {
     customized: {
       type: Boolean,
       default: false
+    },
+    // Columns the table shows outside the choice, which the panel therefore
+    // does not offer: the geometry column, whose cell is the zoom button. They
+    // are columns of the table all the same, so the count on the trigger holds
+    // them. Without this the trigger said "25 of 26" under a details panel that
+    // said the file has 27 columns.
+    alwaysShown: {
+      type: Number,
+      default: 0
     }
   },
   emits: ['update:hidden', 'reset'],
@@ -116,7 +125,8 @@ export default {
       return new Set(this.hidden);
     },
     shownCount() {
-      return this.columns.filter(column => !this.hiddenSet.has(column.name)).length;
+      return this.columns.filter(column => !this.hiddenSet.has(column.name)).length
+        + this.alwaysShown;
     },
     matches() {
       const text = this.search.trim().toLowerCase();

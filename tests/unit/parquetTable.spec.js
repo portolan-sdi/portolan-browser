@@ -342,9 +342,10 @@ describe('ParquetTable', () => {
         columns: ['id', 'name', 'geometry'],
         geometryColumn: 'geometry',
       })
-      // The geometry is not on offer: its cell is the zoom button.
+      // The geometry is not on offer: its cell is the zoom button. It is a
+      // column of the table all the same, so the count holds it.
       expect(wrapper.find('.parquet-table-footer .column-picker-toggle').text())
-        .toBe('Columns (2 of 2)')
+        .toBe('Columns (3 of 3)')
     })
   })
 })

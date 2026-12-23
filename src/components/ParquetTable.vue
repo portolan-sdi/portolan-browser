@@ -107,6 +107,7 @@
         v-if="pickerColumns.length > 0"
         :columns="pickerColumns"
         :hidden="hiddenList"
+        :alwaysShown="geometryColumn ? 1 : 0"
         :customized="Boolean(storedColumns)"
         @update:hidden="setHidden"
         @reset="resetColumns"
