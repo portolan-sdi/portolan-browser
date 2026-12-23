@@ -71,6 +71,7 @@ import { extentOfSource, partitionMissesBbox, readExtentCache } from './partitio
 import {
   bboxFromRing,
   closedRing,
+  columnKind,
   completeConditions,
   conditionType,
   conditionValueKind,
@@ -253,6 +254,43 @@ export function createProvenance({
   };
 }
 
+// The kind of each column by name, from `[{ name, type }]` as the loaders
+// report it. An empty object when the caller states no schema, and then every
+// comparison falls back to the kind of the decoded value itself.
+function columnKinds(fields) {
+  const kinds = {};
+  for (const field of fields ?? []) {
+    const kind = field?.name ? columnKind(field.type) : null;
+    // Only the four kinds a comparison follows. A column the builder types as
+    // `other` is a column nothing here knows how to order, so it is left out
+    // and the decoded value answers for it.
+    if (kind === 'text' || kind === 'number' || kind === 'date' || kind === 'boolean') {
+      kinds[field.name] = kind;
+    }
+  }
+  return kinds;
+}
+
+// Write the lon/lat box of each geometry in `[from, to)` into `boxes`, at four
+// numbers a row, and return the bounds of those rows merged into `bounds`. A row
+// with no geometry carries NaN, which fails every overlap test.
+function fillBoxes(boxes, geometries, from, to, bounds) {
+  let merged = bounds;
+  for (let at = from; at < to; at++) {
+    const box = bboxFromGeoJson(geometries[at] ?? null);
+    if (box) {
+      boxes[at * 4] = box[0];
+      boxes[at * 4 + 1] = box[1];
+      boxes[at * 4 + 2] = box[2];
+      boxes[at * 4 + 3] = box[3];
+      merged = mergeBoxes(merged, box);
+    } else {
+      boxes.fill(Number.NaN, at * 4, at * 4 + 4);
+    }
+  }
+  return merged;
+}
+
 /**
  * A working copy: the rows, their geometry, and where they came from.
  *
@@ -264,12 +302,19 @@ export function createProvenance({
  *   `readWorkingSet` reports it.
  * @param options.geometries Each row's geometry as GeoJSON **in lon/lat**, or
  *   null for a row that has none. One entry per row.
+ * @param options.fields The columns and their types, as `[{ name, type }]`, from
+ *   the schema the caller holds. They decide how a sort compares a column: see
+ *   `compareValues`. Without them each comparison falls back to the kind of the
+ *   decoded value, which is right for every typed column and wrong only for a
+ *   column of a kind no value in it reveals.
  * @param options.provenance What the read was: see `createProvenance`.
- * @returns `{ definition, columns, rows, refs, geometries, bboxes, bounds,
- *   provenance }`.
+ * @returns `{ definition, columns, rows, refs, geometries, bboxes, kinds,
+ *   bounds, provenance }`.
  *
  * `bboxes` is a flat Float64Array of four numbers a row — west, south, east,
- * north, in lon/lat — computed once here. Every local extent test reads it, so
+ * north, in lon/lat — computed once here. It can be longer than the rows, because
+ * `appendToWorkingCopy` grows it geometrically, so the row count is
+ * `rows.length` and never `bboxes.length / 4`. Every local extent test reads it, so
  * it is the one number the hot path cannot afford to derive per keystroke, and
  * a flat typed array is what keeps 100,000 of them a single allocation. A row
  * with no geometry carries NaN, which fails every overlap test.
@@ -285,23 +330,12 @@ export function createWorkingCopy({
   columns = [],
   refs = [],
   geometries = [],
+  fields = null,
   provenance = null,
 } = {}) {
   const count = rows.length;
   const bboxes = new Float64Array(count * 4);
-  let bounds = null;
-  for (let at = 0; at < count; at++) {
-    const box = bboxFromGeoJson(geometries[at] ?? null);
-    if (box) {
-      bboxes[at * 4] = box[0];
-      bboxes[at * 4 + 1] = box[1];
-      bboxes[at * 4 + 2] = box[2];
-      bboxes[at * 4 + 3] = box[3];
-      bounds = mergeBoxes(bounds, box);
-    } else {
-      bboxes.fill(Number.NaN, at * 4, at * 4 + 4);
-    }
-  }
+  const bounds = fillBoxes(bboxes, geometries, 0, count, null);
   return {
     definition: definition ?? createCopyDefinition(),
     columns: [...columns],
@@ -309,6 +343,9 @@ export function createWorkingCopy({
     refs,
     geometries,
     bboxes,
+    // The kind of each column, from the schema the caller holds, for the rules
+    // a comparison follows. See `columnKinds` and `compareValues`.
+    kinds: columnKinds(fields),
     // The box around every row the copy holds. Not the same thing as the
     // definition's own box: a copy of one country's rows has a boundary the
     // reader drew and a bounds the data reaches, and the two differ.
@@ -360,6 +397,17 @@ function lonLatProjector(geoInfo) {
 function firstColumnNames(files) {
   for (const entry of files ?? []) {
     if (Array.isArray(entry?.columnNames) && entry.columnNames.length > 0) {return entry.columnNames;}
+  }
+  return null;
+}
+
+// The columns and their types, from what the caller states or from the first
+// opened partition that states any. A sort over the copy follows them, so that
+// a text column of digits orders as the SQL orders it.
+function copyFields(source) {
+  if (Array.isArray(source?.fields) && source.fields.length > 0) {return source.fields;}
+  for (const entry of [...(source?.sources ?? []), ...(source?.files ?? [])]) {
+    if (Array.isArray(entry?.columnFields) && entry.columnFields.length > 0) {return entry.columnFields;}
   }
   return null;
 }
@@ -585,6 +633,7 @@ export async function fetchWorkingCopy(source, definition, {
     columns: (result.columns ?? []).filter(name => name !== geometryColumn),
     refs: result.indexes,
     geometries: lonLat,
+    fields: copyFields(source),
     provenance: provenanceOf(result, definition, source),
   });
 }
@@ -694,6 +743,16 @@ function ascending(left, right) {
   return left < right ? -1 : 1;
 }
 
+// The kind a decoded value is, when no schema says. A parquet or Iceberg column
+// decodes to one JavaScript type, so the value names its own kind: a text column
+// holds strings whatever digits they spell.
+function valueKind(value) {
+  if (typeof value === 'number' || typeof value === 'bigint') {return 'number';}
+  if (value instanceof Date) {return 'date';}
+  if (typeof value === 'boolean') {return 'boolean';}
+  return 'text';
+}
+
 /**
  * The order of two values, with the rules the SQL engine applies: nulls first,
  * dates as dates, numbers as numbers and everything else as text.
@@ -701,16 +760,31 @@ function ascending(left, right) {
  * utils/rowSort.js does this through squirreling's own ORDER BY. A copy sorts
  * inside one keystroke, so it cannot await an engine, and these are the same
  * rules written out.
+ *
+ * `kind` is the column's own kind — 'number', 'date', 'boolean' or 'text' — as
+ * `columnKind` reports it from the schema. It decides the comparison, and the
+ * values never do: a text column of codes holds '10', '9', '007' and '7', every
+ * one of which parses as a number, and comparing them as numbers put '007'
+ * level with '7' and ordered the column 007, 7, 9, 10 where the engine orders
+ * it 007, 10, 7, 9. A sort that disagreed with the SQL beside it is the one
+ * failure this whole module exists to avoid. Without a `kind` the kind of the
+ * decoded values stands in, which is right for every typed column: the engine
+ * is given the same values and reads their types the same way.
  */
-export function compareValues(a, b) {
+export function compareValues(a, b, kind = null) {
   const aNull = a === null || a === undefined;
   const bNull = b === null || b === undefined;
   if (aNull && bNull) {return 0;}
   if (aNull) {return -1;}
   if (bNull) {return 1;}
-  const left = numberOf(a);
-  const right = numberOf(b);
-  if (left !== null && right !== null) {return ascending(left, right);}
+  const which = kind ?? (valueKind(a) === valueKind(b) ? valueKind(a) : 'text');
+  if (which === 'number' || which === 'date') {
+    const read = which === 'date' ? timeOf : numberOf;
+    const left = read(a);
+    const right = read(b);
+    if (left !== null && right !== null) {return ascending(left, right);}
+  }
+  if (which === 'boolean') {return ascending(Number(a === true), Number(b === true));}
   return ascending(String(textOf(a)), String(textOf(b)));
 }
 
@@ -766,7 +840,15 @@ function attributeTest(copy, condition) {
   if (kind === 'boolean') {
     const wanted = String(raw) === 'true';
     const equal = op !== OPERATORS.ne;
-    return index => (Boolean(rows[index][column]) === wanted) === equal;
+    return (index) => {
+      const value = rows[index][column];
+      // A null compares to nothing. `NULL = FALSE` and `NULL <> TRUE` are both
+      // NULL in SQL and neither matches, where `Boolean(null)` is false and
+      // matched both. A row with no value for the column is not a row whose
+      // value is false.
+      if (value === null || value === undefined) {return false;}
+      return (Boolean(value) === wanted) === equal;
+    };
   }
   if (kind === 'number' || kind === 'date') {
     const target = kind === 'date' ? timeOf(raw) : numberOf(raw);
@@ -780,7 +862,12 @@ function attributeTest(copy, condition) {
   }
   // Text, and anything the builder could not type. Equality on the text is what
   // the SQL does for both.
-  const target = String(raw ?? '');
+  //
+  // Trimmed, because `sqlValue` trims the literal it quotes. A reader who types
+  // a trailing space gets the rows whose value is the trimmed text from the
+  // engine, and an untrimmed target here got them none. The row's own value is
+  // never trimmed: the engine compares the column as the column stands.
+  const target = String(raw ?? '').trim();
   return (index) => {
     const text = textOf(rows[index][column]);
     if (text === null) {return false;}
@@ -885,8 +972,11 @@ export function queryCopy(copy, { filters = [], extentBbox = null, areaRing = nu
     const { column } = sort;
     const descending = sort.dir === 'desc';
     const values = copy.rows;
+    // The column's own kind, so a text column of digits orders as text, exactly
+    // as the SQL beside the table orders it. See `compareValues`.
+    const kind = copy.kinds?.[column] ?? null;
     rows.sort((a, b) => {
-      const order = compareValues(values[a][column], values[b][column]);
+      const order = compareValues(values[a][column], values[b][column], kind);
       // A tie keeps the read order, so a sort over a column of repeats does not
       // reshuffle the table on every keystroke.
       if (order === 0) {return a - b;}
