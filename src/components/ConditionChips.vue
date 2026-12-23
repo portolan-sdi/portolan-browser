@@ -127,8 +127,10 @@
         </button>
         <div v-if="adding === 'geometry'" class="chip-popover chip-geometry-menu">
           <button type="button" class="chip-field chip-use-extent" @click="useExtent">
-            <span>{{ $t('query.chips.currentExtent') }}</span>
-            <span class="chip-field-type">{{ $t('query.chips.currentExtentHelp') }}</span>
+            <span>{{ $t(live ? 'query.chips.mapExtent' : 'query.chips.currentExtent') }}</span>
+            <span class="chip-field-type">
+              {{ $t(live ? 'query.chips.mapExtentHelp' : 'query.chips.currentExtentHelp') }}
+            </span>
           </button>
           <button type="button" class="chip-field chip-draw-area" @click="drawArea">
             <span>{{ drawing ? $t('query.chips.cancelDraw') : $t('query.chips.drawArea') }}</span>
@@ -141,7 +143,10 @@
           {{ $t('query.chips.clearAll') }}
         </button>
       </li>
-      <li class="chip-item chip-run-item">
+      <!-- The Run button belongs to the model where a chip is a draft. Over a
+           working copy a chip is the answer: the filter runs as it is typed,
+           so there is nothing left to press. See the `live` prop. -->
+      <li v-if="!live" class="chip-item chip-run-item">
         <button
           type="button"
           class="btn btn-sm btn-primary chip-run"
@@ -164,7 +169,7 @@
     </ul>
     <!-- The read is going to be expensive. Not a refusal: the reader decides,
          and the numbers are what they decide on. -->
-    <div v-if="warning" class="chip-warning alert alert-warning mt-2 mb-0" role="alert">
+    <div v-if="warning && !live" class="chip-warning alert alert-warning mt-2 mb-0" role="alert">
       <span class="chip-warning-text">{{ warning }}</span>
       <button type="button" class="btn btn-sm btn-warning ms-2" @click="$emit('run', { force: true })">
         {{ $t('query.run.anyway') }}
@@ -259,6 +264,18 @@ export default {
     error: {
       type: String,
       default: null
+    },
+    /**
+     * The chips answer as they are edited, over rows the browser already
+     * holds, so the bar carries no Run button and no cost warning.
+     *
+     * The GeoParquet preview is live over its working copy. The Iceberg
+     * preview still reads a file per run, so it keeps the button, and that is
+     * why this is a prop rather than the only behaviour.
+     */
+    live: {
+      type: Boolean,
+      default: false
     }
   },
   emits: ['update:modelValue', 'run', 'cancel-warning', 'draw-area', 'use-extent'],
@@ -336,7 +353,10 @@ export default {
     // could hold.
     chipLabel(condition) {
       switch (conditionType(condition)) {
-        case CONDITION_EXTENT: return this.$t('query.chips.currentExtent');
+        // Over a working copy the extent chip is not a box the reader took
+        // once: it follows the map. "Current extent" would promise a snapshot.
+        case CONDITION_EXTENT:
+          return this.$t(this.live ? 'query.chips.mapExtent' : 'query.chips.currentExtent');
         case CONDITION_AREA: return this.$t('query.chips.drawnArea');
         default: break;
       }
@@ -345,7 +365,9 @@ export default {
       return `${condition.column} ${op} ${condition.value ?? ''}`.trim();
     },
     chipTitle(condition) {
-      if (this.isExtent(condition)) {return this.$t('query.chips.currentExtentChip');}
+      if (this.isExtent(condition)) {
+        return this.$t(this.live ? 'query.chips.mapExtentChip' : 'query.chips.currentExtentChip');
+      }
       if (this.isArea(condition)) {return this.$t('query.chips.drawnAreaHelp');}
       return this.$t('query.chips.edit', { label: this.chipLabel(condition) });
     },
@@ -389,7 +411,9 @@ export default {
     // button is asking them twice.
     doneAndRun() {
       this.closeEditor();
-      this.$emit('run');
+      // A live bar has already answered: the rows below changed as the value
+      // was typed, so Enter only puts the editor away.
+      if (!this.live) {this.$emit('run');}
     },
     toggleAdd(which) {
       this.closeEditor();

@@ -86,7 +86,7 @@
         v-if="counting || sorting" class="spinner-border spinner-border-sm text-primary parquet-counting"
         aria-hidden="true"
       />
-      <span class="parquet-row-count" role="status" aria-live="polite">{{ countText }}</span>
+      <span class="parquet-row-count" role="status" aria-live="polite">{{ footerCount ?? countText }}</span>
       <!-- Which part of a partitioned collection these rows came from. The
            footer counts rows; this says where they are from. -->
       <span v-if="partitionNote" class="parquet-partition-note">{{ partitionNote }}</span>
@@ -212,6 +212,19 @@ export default {
     running: {
       type: Boolean,
       default: false
+    },
+    /**
+     * What the footer says about the rows, when the parent says it better.
+     *
+     * The working-copy preview counts exactly, against the copy, and its
+     * sentence names the copy as the denominator. The table cannot derive
+     * that: it holds rows, not provenance. The Iceberg preview leaves this
+     * null and keeps `countText`, which describes a read that stopped at a
+     * target.
+     */
+    footerCount: {
+      type: String,
+      default: null
     },
     // Why the run stopped short of the result, when it did — a byte budget,
     // for instance. Shown beside the count.
