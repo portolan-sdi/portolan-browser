@@ -504,6 +504,7 @@
     "useThisData": "Usar estos datos"
   },
   "parquet": {
+    "atGeometryBudget": "Las formas de este conjunto alcanzan {size}, que es cuanto dibuja este navegador de una vez, por lo que no puede crecer.",
     "checkingExtents": "Comprobando la extensión de las particiones...",
     "checkingExtentsOf": "Comprobando la extensión de {checked} de {count} partición... | Comprobando la extensión de {checked} de {count} particiones...",
     "chooseFile": "Elegir el archivo que se muestra",
@@ -523,7 +524,6 @@
     "loadingData": "Cargando datos...",
     "loadingFileDetails": "Cargando los detalles del archivo...",
     "loadingMetadata": "Cargando metadatos...",
-    "mapFeatureCap": "El mapa dibuja las primeras {count} filas del conjunto.",
     "networkError": "No se puede mostrar la vista previa: el acceso entre orígenes no está permitido o hay un error de red.",
     "parquetDataPreview": "Tabla Parquet",
     "partitionedData": "Datos particionados | Datos particionados ({count} archivo) | Datos particionados ({count} archivos)",
@@ -587,6 +587,7 @@
       "drawnArea": "Área dibujada",
       "drawnAreaHelp": "Vuelve a dibujar esta área en el mapa.",
       "edit": "Editar el filtro {label}",
+      "editGeometry": "Editar geometría",
       "enable": "Usar el filtro {label}",
       "geometryCrsUnknown": "La geometría está en {crs}. No se puede filtrar por área.",
       "geometryOutsideCrs": "El área que dibujó está fuera del territorio que cubre {crs}, por lo que no puede filtrar estos datos.",

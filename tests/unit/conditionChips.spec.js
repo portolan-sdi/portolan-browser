@@ -214,6 +214,54 @@ describe('ConditionChips', () => {
       expect(wrapper.find('.chip-draw-area').text()).toBe('Stop drawing')
     })
 
+    // One geometry chip at most. While one stands, the adder offers to edit it,
+    // and its choices replace the chip rather than adding another.
+    it('says "Add geometry" without a geometry chip and "Edit geometry" with one', async () => {
+      const wrapper = chips({ showGeometry: true, canAddGeometry: true })
+      expect(wrapper.find('.chip-add-geometry').text()).toBe('+ Add geometry')
+
+      await wrapper.setProps({ modelValue: [extent()] })
+      expect(wrapper.find('.chip-add-geometry').text()).toBe('Edit geometry')
+
+      await wrapper.setProps({ modelValue: [area()] })
+      expect(wrapper.find('.chip-add-geometry').text()).toBe('Edit geometry')
+    })
+
+    it('offers to add again once the geometry chip is removed', async () => {
+      const wrapper = chips({ showGeometry: true, canAddGeometry: true, modelValue: [extent()] })
+      expect(wrapper.find('.chip-add-geometry').text()).toBe('Edit geometry')
+
+      await wrapper.find('.chip-remove').trigger('click')
+      await apply(wrapper)
+
+      expect(wrapper.find('.chip-add-geometry').text()).toBe('+ Add geometry')
+    })
+
+    // Redrawing starts from the rectangle the chip is, so the held area's id
+    // rides along. A held extent has no rectangle to start from: the drawn
+    // area replaces it in the mixin all the same.
+    it('names the held drawn area when the reader redraws', async () => {
+      const wrapper = chips({
+        showGeometry: true, canAddGeometry: true, canDrawArea: true, modelValue: [area()],
+      })
+      await openGeometry(wrapper)
+
+      await wrapper.find('.chip-draw-area').trigger('click')
+
+      expect(wrapper.emitted('draw-area')).toEqual([[area().id]])
+    })
+
+    it('names no chip when the held geometry is a captured extent', async () => {
+      const wrapper = chips({
+        showGeometry: true, canAddGeometry: true, canDrawArea: true, modelValue: [extent()],
+      })
+      await openGeometry(wrapper)
+
+      await wrapper.find('.chip-draw-area').trigger('click')
+
+      expect(wrapper.emitted('draw-area')).toEqual([[null]])
+    })
+
     // A CRS the browser cannot build a transform for. The adder says why rather
     // than letting the reader add a chip that can never match a row.
     it('is disabled, with the reason, when the geometry cannot be filtered', () => {

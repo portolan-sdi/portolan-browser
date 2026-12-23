@@ -999,7 +999,7 @@ describe('ParquetViewer: add geometry', () => {
     expect(wrapper.emitted('area-overlay').at(-1)).toEqual([null])
   })
 
-  it('keeps one area in effect at a time, newest first', async () => {
+  it('keeps one geometry chip, the newest choice replacing the last', async () => {
     const wrapper = viewer({ mapApi: { getBounds: () => VIEW } })
     await flushPromises()
     wrapper.vm.captureExtent()
@@ -1007,10 +1007,8 @@ describe('ParquetViewer: add geometry', () => {
     wrapper.vm.setDrawnArea([[0, 0], [1, 0], [1, 1], [0, 1], [0, 0]])
     await nextTick()
 
-    const enabled = wrapper.vm.conditions.filter(c => c.enabled !== false)
-    expect(enabled).toHaveLength(1)
-    expect(enabled[0].kind).toBe('area')
-    expect(wrapper.vm.conditions).toHaveLength(2)
+    expect(wrapper.vm.conditions).toHaveLength(1)
+    expect(wrapper.vm.conditions[0]).toMatchObject({ kind: 'area', enabled: true })
   })
 
   // The box the chip holds is in lon/lat and the engine compares it with the

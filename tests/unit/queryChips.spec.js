@@ -2,8 +2,8 @@ import { describe, it, expect, vi } from 'vitest'
 import { mount } from '@vue/test-utils'
 import QueryChipsMixin from '../../src/components/QueryChipsMixin.js'
 import {
-  CONDITION_AREA, CONDITION_EXTENT, bboxFromRing, conditionBbox, createAttributeCondition,
-  createExtentCondition, isCompleteCondition, ringFromBbox,
+  CONDITION_AREA, CONDITION_EXTENT, bboxFromRing, conditionBbox, createAreaCondition,
+  createAttributeCondition, createExtentCondition, isCompleteCondition, ringFromBbox,
 } from '../../src/utils/queryBuilder.js'
 
 // A stand-in for the two data previews: everything QueryChipsMixin asks of its
@@ -194,73 +194,45 @@ describe('asking the page to show the rows', () => {
   })
 })
 
-describe('one area at a time', () => {
+describe('one geometry chip at a time', () => {
   // Two areas would both have to hold, which is an intersection nobody asked
-  // for. The newest thing the reader did wins.
-  it('switches the captured extent off while an area is drawn', () => {
-    const wrapper = host([extent()])
+  // for. So the bar holds one geometry chip, and choosing again replaces it.
+  it('replaces a captured extent when an area is drawn', () => {
+    const wrapper = host([extent(), attribute()])
 
     expect(wrapper.vm.setDrawnArea(ringFromBbox([1, 2, 3, 4]))).toBe(true)
 
     const conditions = wrapper.vm.query.conditions
-    expect(extentOf(conditions).enabled).toBe(false)
+    expect(extentOf(conditions)).toBeUndefined()
     expect(areaOf(conditions)).toMatchObject({ column: 'geom', enabled: true })
+    expect(conditions.filter(c => typeOf(c) !== CONDITION_AREA)).toHaveLength(1)
   })
 
-  it('switches the drawn area off when the reader re-ticks the extent', () => {
-    const wrapper = host([extent()])
-    wrapper.vm.setDrawnArea(ringFromBbox([1, 2, 3, 4]))
-    const off = extentOf(wrapper.vm.query.conditions)
+  it('replaces a drawn area when the extent is captured', () => {
+    const wrapper = host([], { bounds: [1, 2, 3, 4] })
+    wrapper.vm.setDrawnArea(ringFromBbox([20, 20, 30, 30]))
 
-    wrapper.vm.applyConditions(wrapper.vm.query.conditions
-      .map(c => (c.id === off.id ? { ...c, enabled: true } : c)))
-
-    const conditions = wrapper.vm.query.conditions
-    expect(extentOf(conditions).enabled).toBe(true)
-    expect(areaOf(conditions).enabled).toBe(false)
-  })
-
-  // A preview with no area at all is a preview of the collection, which is a
-  // perfectly good thing to ask for. So nothing is switched back on by itself.
-  it('leaves the other chips alone when the reader unticks an area', () => {
-    const wrapper = host([extent()])
-    wrapper.vm.setDrawnArea(ringFromBbox([1, 2, 3, 4]))
-    const drawn = areaOf(wrapper.vm.query.conditions)
-
-    wrapper.vm.applyConditions(wrapper.vm.query.conditions
-      .map(c => (c.id === drawn.id ? { ...c, enabled: false } : c)))
-
-    const conditions = wrapper.vm.query.conditions
-    expect(areaOf(conditions).enabled).toBe(false)
-    expect(extentOf(conditions).enabled).toBe(false)
-  })
-
-  it('leaves the other chips alone when the reader removes an area', () => {
-    const wrapper = host([extent()])
-    wrapper.vm.setDrawnArea(ringFromBbox([1, 2, 3, 4]))
-    const drawn = areaOf(wrapper.vm.query.conditions)
-
-    wrapper.vm.applyConditions(wrapper.vm.query.conditions.filter(c => c.id !== drawn.id))
+    expect(wrapper.vm.captureExtent()).toBe(true)
 
     const conditions = wrapper.vm.query.conditions
     expect(areaOf(conditions)).toBeUndefined()
-    expect(extentOf(conditions).enabled).toBe(false)
+    expect(extentOf(conditions)).toMatchObject({ bbox: [1, 2, 3, 4], enabled: true })
+    expect(conditions).toHaveLength(1)
   })
 
-  // Reconciling reads the two lists, so the same conditions always reconcile to
-  // the same thing however often they are applied.
-  it('leaves a reconciled list alone when it is applied again', () => {
-    const wrapper = host([extent()])
+  // The reader switched the chip off and then chose an area again. The replace
+  // is them asking for this area, so the chip it leaves is in effect.
+  it('leaves an enabled chip when it replaces a disabled one', () => {
+    const wrapper = host([{ ...extent(), enabled: false }])
+
     wrapper.vm.setDrawnArea(ringFromBbox([1, 2, 3, 4]))
-    const once = wrapper.vm.query.conditions
 
-    wrapper.vm.applyConditions(once)
-
-    expect(wrapper.vm.query.conditions).toEqual(once)
+    expect(areaOf(wrapper.vm.query.conditions).enabled).toBe(true)
+    expect(wrapper.vm.query.conditions).toHaveLength(1)
   })
 
   it('redraws the chip the reader was editing rather than adding a second one', () => {
-    const wrapper = host([extent()])
+    const wrapper = host([])
     wrapper.vm.setDrawnArea(ringFromBbox([1, 2, 3, 4]))
     const drawn = areaOf(wrapper.vm.query.conditions)
 
@@ -271,8 +243,23 @@ describe('one area at a time', () => {
     expect(bboxFromRing(areas[0].ring)).toEqual([5, 6, 7, 8])
   })
 
+  // A host can still seed two spatial chips of its own. Enabling the second
+  // switches the first off rather than intersecting the two.
+  it('reconciles a seeded pair to the one the reader just enabled', () => {
+    const drawnChip = { ...createAreaCondition('geom', ringFromBbox([5, 6, 7, 8])), enabled: false }
+    const wrapper = host([extent(), drawnChip])
+    const drawn = wrapper.vm.query.conditions[1]
+
+    wrapper.vm.applyConditions(wrapper.vm.query.conditions
+      .map(c => (c.id === drawn.id ? { ...c, enabled: true } : c)))
+
+    const conditions = wrapper.vm.query.conditions
+    expect(conditions[0].enabled).toBe(false)
+    expect(conditions[1].enabled).toBe(true)
+  })
+
   it('offers the rectangle a chip holds, so editing starts from what it is', () => {
-    const wrapper = host([extent()])
+    const wrapper = host([])
     wrapper.vm.setDrawnArea(ringFromBbox([1, 2, 3, 4]))
     const drawn = areaOf(wrapper.vm.query.conditions)
 
@@ -331,17 +318,6 @@ describe('taking the area the map shows', () => {
     expect(held[0].bbox).toEqual([5, 6, 7, 8])
   })
 
-  it('switches a drawn area off, because it is the newer area', () => {
-    const wrapper = host([], { bounds: [1, 2, 3, 4] })
-    wrapper.vm.setDrawnArea(ringFromBbox([20, 20, 30, 30]))
-
-    wrapper.vm.captureExtent()
-
-    const conditions = wrapper.vm.query.conditions
-    expect(extentOf(conditions).enabled).toBe(true)
-    expect(areaOf(conditions).enabled).toBe(false)
-  })
-
   it('takes nothing without a geometry column to filter', () => {
     const wrapper = host([], { column: null })
 
@@ -362,6 +338,77 @@ describe('taking the area the map shows', () => {
     const wrapper = host([], { bounds: [170, -10, -170, 10] })
 
     wrapper.vm.captureExtent()
+
+    expect(extentOf(wrapper.vm.query.conditions).bbox).toEqual([170, -10, -170, 10])
+  })
+})
+
+// "Current extent" means the view the reader is looking at when they run, so
+// the run reads the camera again. Between captures the chip stays put (see
+// above); at the moment of a run it answers for where the map is now.
+describe('running with a current-extent chip', () => {
+  it('re-captures the camera for the run and stores it in the chip', () => {
+    const wrapper = host([extent([0, 0, 10, 10])], { bounds: [50, 50, 60, 60] })
+
+    wrapper.vm.runRequested()
+
+    expect(extentOf(wrapper.vm.query.conditions).bbox).toEqual([50, 50, 60, 60])
+    expect(wrapper.vm.runs).toHaveLength(1)
+  })
+
+  it('moves the outline to the box that ran', async () => {
+    const wrapper = host([extent([0, 0, 10, 10])], { bounds: [50, 50, 60, 60] })
+
+    wrapper.vm.runRequested()
+    await wrapper.vm.$nextTick()
+
+    expect(overlays(wrapper).at(-1)).toEqual(ringFromBbox([50, 50, 60, 60]))
+    expect(origins(wrapper).at(-1)).toBe('extent')
+  })
+
+  // The reader drew that shape themselves. A run must not move it.
+  it('never recaptures a drawn area', () => {
+    const wrapper = host([], { bounds: [50, 50, 60, 60] })
+    wrapper.vm.setDrawnArea(ringFromBbox([1, 2, 3, 4]))
+
+    wrapper.vm.runRequested()
+
+    expect(areaOf(wrapper.vm.query.conditions).ring).toEqual(ringFromBbox([1, 2, 3, 4]))
+  })
+
+  // A chip the reader switched off asks for nothing, so the run reads the map
+  // for nothing and the chip keeps the box it had.
+  it('leaves a disabled extent chip alone', () => {
+    const wrapper = host([{ ...extent([0, 0, 10, 10]), enabled: false }], { bounds: [50, 50, 60, 60] })
+
+    wrapper.vm.runRequested()
+
+    expect(extentOf(wrapper.vm.query.conditions).bbox).toEqual([0, 0, 10, 10])
+    expect(wrapper.vm.runs).toHaveLength(1)
+  })
+
+  it('keeps the chip and still runs when the map reports no box', () => {
+    const wrapper = host([extent([0, 0, 10, 10])], { bounds: null })
+
+    wrapper.vm.runRequested()
+
+    expect(extentOf(wrapper.vm.query.conditions).bbox).toEqual([0, 0, 10, 10])
+    expect(wrapper.vm.runs).toHaveLength(1)
+  })
+
+  it('leaves the conditions untouched when the camera has not moved', () => {
+    const wrapper = host([extent([0, 0, 10, 10])], { bounds: [0, 0, 10, 10] })
+    const before = wrapper.vm.query.conditions
+
+    wrapper.vm.runRequested()
+
+    expect(wrapper.vm.query.conditions).toBe(before)
+  })
+
+  it('keeps a recaptured view that crosses the antimeridian as the two sides it is', () => {
+    const wrapper = host([extent([0, 0, 10, 10])], { bounds: [170, -10, -170, 10] })
+
+    wrapper.vm.runRequested()
 
     expect(extentOf(wrapper.vm.query.conditions).bbox).toEqual([170, -10, -170, 10])
   })

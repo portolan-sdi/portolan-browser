@@ -662,7 +662,9 @@ describe('IcebergViewer', () => {
       expect(loadIcebergRows.mock.calls.at(-1)[1].where).toBe(VIEW_SQL)
     })
 
-    it('keeps the captured box when the map moves on', async () => {
+    // "Current extent" means the view at the moment of the run, so pressing
+    // Run reads the camera again and the chip follows the box that ran.
+    it('runs the box the map shows at the moment of the run', async () => {
       loadIcebergRows.mockResolvedValue(tableData())
       let bounds = VIEW
       const wrapper = viewer([geomAsset()], { mapApi: { getBounds: () => bounds } })
@@ -672,7 +674,9 @@ describe('IcebergViewer', () => {
       bounds = [1, 2, 3, 4]
       await press(wrapper)
 
-      expect(loadIcebergRows.mock.calls.at(-1)[1].where).toBe(VIEW_SQL)
+      expect(loadIcebergRows.mock.calls.at(-1)[1].where)
+        .toBe('ST_INTERSECTS("geom", ST_MAKEENVELOPE(1, 2, 3, 4))')
+      expect(wrapper.vm.conditions.find(c => c.kind === 'extent').bbox).toEqual([1, 2, 3, 4])
     })
 
     it('takes no chip when the map cannot say where it is looking', async () => {
@@ -716,8 +720,8 @@ describe('IcebergViewer', () => {
     })
 
     // Two areas would both have to hold, which is an intersection nobody asked
-    // for. The newest wins and the other chip stays, switched off.
-    it('keeps one area in effect at a time, the newest', async () => {
+    // for. The newest choice replaces the chip the bar held.
+    it('keeps one geometry chip, the newest choice replacing the last', async () => {
       loadIcebergRows.mockResolvedValue(tableData())
       const wrapper = viewer([geomAsset()], { mapApi: mapApi() })
       await flushPromises()
@@ -726,8 +730,8 @@ describe('IcebergViewer', () => {
       wrapper.vm.setDrawnArea(VIEW_RING)
       await press(wrapper)
 
-      expect(wrapper.vm.conditions).toHaveLength(2)
-      expect(wrapper.vm.conditions.filter(c => c.enabled !== false)).toHaveLength(1)
+      expect(wrapper.vm.conditions).toHaveLength(1)
+      expect(wrapper.vm.conditions[0].kind).toBe('area')
       expect(loadIcebergRows.mock.calls.at(-1)[1].where)
         .toBe('ST_INTERSECTS("geom", ST_GEOMFROMTEXT(\'POLYGON ((-10 -5, 10 -5, 10 5, -10 5, -10 -5))\'))')
     })
