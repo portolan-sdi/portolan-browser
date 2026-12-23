@@ -185,7 +185,7 @@ import { readPartitionMetadata } from '../utils/partitionList';
 import { prunePartitions } from '../utils/partitionPrune';
 import { isLoadableIcebergAsset } from '../utils/icebergShared';
 import {
-  attributeColumns, completeConditions, createQueryState,
+  attributeColumns, completeConditions, CONDITION_AREA, CONDITION_EXTENT, createQueryState,
   queryToSql, validateConditions,
 } from '../utils/queryBuilder';
 import {
@@ -1158,11 +1158,7 @@ export default {
       this.shownRunId = runId;
       this.appliedShape = markRaw(projectConditions(conditions, this.geoInfo));
       this.markApplied(conditions);
-      this.budgetNote = result.overBytes === undefined
-        ? null
-        : this.$t('parquet.stoppedAtBudget', {
-          size: formatBytes(result.overBytes, this.$i18n.locale),
-        });
+      this.budgetNote = this.shortReadNote(result, conditions);
       // The rows are in hand, so the table shows them. What follows is for the
       // map, and the reader is already reading.
       this.running = false;
@@ -1182,6 +1178,36 @@ export default {
       // missing.
       const spent = Number(result.scanned?.bytes ?? 0);
       await this.publishRows(abort, Math.max(maxBytes - spent, maxBytes * GEOMETRY_FLOOR_FRACTION));
+    },
+
+    /**
+     * Why a run stopped short of the result, for the note beside the count.
+     *
+     * The bytes alone are not the whole story on a spatial query. A scan over a
+     * partitioned collection opens the partitions in the order the listing
+     * gives, which is alphabetical and has nothing to do with the area the
+     * reader drew. A byte-capped run over a box across Malawi and Zambia read
+     * 34 of 58 partitions, never opened the Zambian one, and drew the
+     * Mozambique corner of the box. The reader has to be told that part of
+     * their area is not in the answer, not only that the read was large.
+     *
+     * Returns null for a run that read the whole result.
+     */
+    shortReadNote(result, conditions) {
+      if (result.overBytes === undefined) {return null;}
+      const size = formatBytes(result.overBytes, this.$i18n.locale);
+      const unopened = result.unopened?.length ?? 0;
+      const spatial = conditions.some(
+        condition => condition.kind === CONDITION_EXTENT || condition.kind === CONDITION_AREA,
+      );
+      if (unopened === 0 || !spatial) {
+        return this.$t('parquet.stoppedAtBudget', { size });
+      }
+      return this.$t('parquet.stoppedUncovered', {
+        size,
+        count: unopened.toLocaleString(this.$i18n.locale),
+        total: (this.runPartitions ?? this.partitionCount).toLocaleString(this.$i18n.locale),
+      });
     },
 
     /**
