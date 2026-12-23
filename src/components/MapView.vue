@@ -1199,6 +1199,13 @@ export default {
       for (const [format, { ring, origin }] of this._areaRings) {this.setQueryArea(format, ring, origin);}
     },
 
+    // The rows of a result are layers the map gained after the outlines, so
+    // they draw over them. The area a query filters by must stay visible over
+    // its own answer, or the reader cannot check the answer against it.
+    raiseQueryAreas() {
+      for (const overlay of this._areaOverlays?.values() ?? []) {overlay.raise();}
+    },
+
     // --- Drawing an area to filter by -------------------------------------
 
     /**
@@ -1276,6 +1283,9 @@ export default {
     // A query can swap tiles for a table, so the layer list and the empty
     // state may have changed.
     refreshAfterQuery() {
+      // Before the early return: a result that drew nothing still changed the
+      // layers of the map, and the outline belongs on top either way.
+      this.raiseQueryAreas();
       if (!this.stacLayer) {return;}
       this.empty = this.stacLayer.isEmpty();
       // Whether the map draws a query result now, for the note next to the
