@@ -18,6 +18,7 @@ vi.mock('../../src/utils/parquetTransport.js', async (importOriginal) => ({
 
 import { parquetMetadataAsync, parquetSchema } from 'hyparquet'
 import {
+  clearParquetReadCache,
   FOOTER_FETCH_BYTES,
   loadParquetMetadata,
   rowGroupMissesBbox,
@@ -45,6 +46,9 @@ function footer(covering) {
 
 beforeEach(() => {
   vi.clearAllMocks()
+  // A footer is parsed once per URL and the parse is kept, so a test that hands
+  // in a footer of its own starts from an empty cache.
+  clearParquetReadCache()
   parquetSchema.mockImplementation(() => ({
     children: COLUMNS.map(name => ({ element: { name, type: 'BYTE_ARRAY' } })),
   }))

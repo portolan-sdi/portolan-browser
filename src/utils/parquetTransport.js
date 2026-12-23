@@ -564,17 +564,25 @@ export async function probeFooterSize(file, window = TRAILER_BYTES) {
  * @param options.fetch The fetch to read through. Defaults to the global one.
  * @param options.limiter A `createRangeLimiter` several files share. Without
  *   one the file gets a limiter of its own.
+ * @param options.byteLength The size of the file, when the caller already knows
+ *   it. It saves the HEAD probe, which is the whole cost of opening a file
+ *   whose footer is already parsed (see the footer cache in
+ *   utils/parquetReadCache.js).
+ * @param options.footerChecked The footer of this URL has already been read and
+ *   found to fit the budget, so the trailer probe is skipped. Only a caller that
+ *   opened the same file before may say so.
  * @returns The AsyncBuffer to hand to hyparquet.
  */
 export async function openParquetFile(url, {
   signal, maxFooterBytes = MAX_FOOTER_BYTES, fetch: baseFetch, limiter = null,
-  footerWindow = TRAILER_BYTES,
+  footerWindow = TRAILER_BYTES, byteLength = null, footerChecked = false,
 } = {}) {
   // hyparquet spreads `requestInit` into both its byte-length probe and every
   // ranged fetch, so an AbortSignal here cancels the whole download.
   const raw = await asyncBufferFromUrl({
     url,
     fetch: rangeCheckedFetch(baseFetch),
+    ...(Number.isFinite(byteLength) ? { byteLength } : {}),
     ...(signal ? { requestInit: { signal } } : {}),
   });
   // The signal goes to the limiter as well as to fetch: a superseded run's
@@ -584,7 +592,7 @@ export async function openParquetFile(url, {
   // A file no larger than the budget cannot hold a footer over it, so the
   // common case costs no extra round trip. Larger files are probed through the
   // limiter, so the probe counts against the same budget as every other read.
-  const footerBytes = raw.byteLength > maxFooterBytes
+  const footerBytes = raw.byteLength > maxFooterBytes && !footerChecked
     ? await probeFooterSize(file, footerWindow)
     : null;
   if (footerBytes !== null && footerBytes > maxFooterBytes) {

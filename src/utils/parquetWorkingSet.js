@@ -22,9 +22,14 @@
 //     reader's lon/lat shape densified and transformed into its own units (see
 //     utils/queryShape.js), and the row-group pruning uses the box of the
 //     reprojected shape.
+//
+// The three readers below answer one run between them, and they share one read
+// cache (utils/parquetReadCache.js) so that the file's tested columns move once.
+// `readWorkingSet` and `countWorkingSet` ask the same row groups the same
+// question, so the second of them joins the first; and the span that carries a
+// row takes the tested columns from the test that already decoded them instead
+// of reading them again.
 
-import { parquetReadObjects } from 'hyparquet';
-import { compressors } from 'hyparquet-compressors';
 import {
   bytesByGroup,
   abortError,
@@ -32,7 +37,8 @@ import {
   countMatchingRows,
   FOOTER_FETCH_BYTES,
   loadParquetMetadata,
-  matchIndexesInGroup,
+  matchGroup,
+  readColumnSpan,
   rowGroupMissesBbox,
 } from './parquet.js';
 import { completeConditions, conditionColumns } from './queryBuilder.js';
@@ -215,7 +221,13 @@ export async function readWorkingSet({
     const wanted = wantedColumns({ columns, columnNames, geometryColumn: geoInfo.geometryColumn, tested });
     readColumns = tableColumns({ columns, columnNames, geometryColumn: geoInfo.geometryColumn });
     const testedBytes = filtered ? bytesByGroup(metadata, tested) : null;
-    const spanBytes = bytesByGroup(metadata, wanted.filter(name => !tested.includes(name)));
+    // The columns the span read still has to fetch once the test has handed
+    // over the ones it decoded, and what each of the two costs. A test that
+    // comes from the cache hands over nothing, so the span then pays for the
+    // tested columns as well — which is the read this charges for.
+    const restColumns = wanted.filter(name => !tested.includes(name));
+    const spanBytes = bytesByGroup(metadata, restColumns);
+    const fullSpanBytes = filtered ? bytesByGroup(metadata, wanted) : spanBytes;
     const groups = metadata.row_groups ?? [];
     const bboxMapping = source.bboxMapping ?? null;
 
@@ -250,11 +262,17 @@ export async function readWorkingSet({
       progress(true);
 
       let positions;
+      // The tested columns of the matching rows, when the test decoded them
+      // here rather than answering from the cache. See matchGroup.
+      let carried = null;
       if (filtered) {
         // eslint-disable-next-line no-await-in-loop -- one row group at a time keeps memory bounded and the stop early
-        positions = await matchIndexesInGroup({
-          file, metadata, tested, query, groupStart: start, groupEnd: end, signal,
+        const match = await matchGroup({
+          url: source.url, file, metadata, tested, query, groupStart: start, groupEnd: end, signal,
+          bytes: testedBytes ? testedBytes[index] : 0,
         });
+        positions = match.positions;
+        carried = match.values;
       } else {
         positions = null;
       }
@@ -264,16 +282,32 @@ export async function readWorkingSet({
         continue;
       }
 
-      if (!afford(spanBytes[index])) {break;}
+      // The tested columns are not fetched twice: the test read them to find
+      // the matches, so the span asks only for what is left. On a spatial
+      // filter that is the whole geometry column, which is most of the bytes of
+      // a vector file.
+      const spanColumns = carried ? restColumns : wanted;
+      if (!afford(carried ? spanBytes[index] : fullSpanBytes[index])) {break;}
       const first = positions ? positions[0] : start;
       const last = positions ? positions.at(-1) + 1 : end;
-      // eslint-disable-next-line no-await-in-loop -- see above
-      const span = await parquetReadObjects({
-        file, metadata, compressors, columns: wanted, rowStart: first, rowEnd: last,
-      });
+      // Skipped only when the test already holds every column a row carries.
+      // An unfiltered read always takes this path, whatever it selects.
+      let span = null;
+      if (spanColumns.length > 0 || !carried) {
+        // eslint-disable-next-line no-await-in-loop -- see above
+        span = await readColumnSpan({
+          url: source.url, file, metadata, columns: spanColumns, rowStart: first, rowEnd: last, signal,
+        });
+      }
+      const rowAt = (at) => {
+        const read = span ? span[at - first] : null;
+        const held = carried?.get(at) ?? null;
+        if (read && held) {return { ...read, ...held };}
+        return read ?? held ?? {};
+      };
       const groupRows = positions
-        ? positions.map(p => ({ index: p, row: span[p - first] }))
-        : span.map((row, i) => ({ index: start + i, row }));
+        ? positions.map(p => ({ index: p, row: rowAt(p) }))
+        : (span ?? []).map((_, i) => ({ index: start + i, row: rowAt(start + i) }));
       matched += groupRows.length;
       // The ceiling is the one place a group is cut short. The target is not:
       // the group's bytes are spent either way, so every row it delivered is
@@ -360,6 +394,9 @@ export async function countWorkingSet({
     }
     // eslint-disable-next-line no-await-in-loop -- see above
     const result = await countMatchingRows({
+      // The URL is what lets the count join the row-group tests the row read is
+      // already running, so one query run scans the tested columns once.
+      url: source.url,
       file: source.file,
       metadata: source.metadata,
       conditions: effective,
@@ -520,9 +557,12 @@ export async function readRowGeometries({
       }
       bytes += groupBytes[at];
       const first = inGroup[0];
+      // Shared while it is in flight, so a redraw that asks for the shapes of a
+      // set the first draw is still reading joins that read instead of
+      // fetching the column again.
       // eslint-disable-next-line no-await-in-loop -- one row group at a time keeps memory bounded
-      const span = await parquetReadObjects({
-        file, metadata, compressors, columns: [column], rowStart: first, rowEnd: inGroup.at(-1) + 1,
+      const span = await readColumnSpan({
+        url, file, metadata, columns: [column], rowStart: first, rowEnd: inGroup.at(-1) + 1, signal,
       });
       for (const index of inGroup) {
         const geometry = span[index - first]?.[column] ?? null;

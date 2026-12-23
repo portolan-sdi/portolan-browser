@@ -7,6 +7,7 @@ import {
   reprojectGeometry,
 } from './crs.js';
 import {
+  abortError,
   isLoadableParquetAsset,
   isParquetAsset,
   MAX_MAP_FEATURES,
@@ -15,6 +16,14 @@ import {
   VECTOR_NOTICE_TOO_BIG,
   VECTOR_NOTICE_TOO_LARGE,
 } from './parquetShared.js';
+import {
+  cachedFooter,
+  clearParquetReadCache,
+  groupMatchKey,
+  sharedGroupMatches,
+  sharedSpan,
+  spanKey,
+} from './parquetReadCache.js';
 import { collect, executeSql } from 'squirreling';
 import { completeConditions, conditionColumns, conditionsToSql } from './queryBuilder.js';
 import { ROW_INDEX } from './rowSort.js';
@@ -40,6 +49,10 @@ export { createPartitionPlaceholder, GLOB_UNRESOLVED, isPartitionPlaceholder, re
 // Re-exported so callers (and tests) can reach the CRS layer through the
 // loader they already import.
 export { createDomainGuard, createLonLatTransform, reprojectGeometry };
+// Re-exported for the same reason: the three readers of one query run share one
+// cache (utils/parquetReadCache.js) and a caller that must empty it, or a test
+// that must start from nothing, reaches it through the loader.
+export { clearParquetReadCache };
 
 // How long the reprojection loop may hold the main thread before yielding.
 // One frame at 60 Hz: long enough that the yields cost little, short enough
@@ -458,15 +471,12 @@ export function parquetColumnType(element) {
  */
 export const FOOTER_FETCH_BYTES = 64 * 1024;
 
-export async function loadParquetMetadata(url, { signal, limiter = null } = {}) {
-  // Bounded, range-checked, and refused outright when the metadata footer is
-  // over its budget — see utils/parquetTransport.js. `limiter` shares one
-  // request budget across several partitions of one read.
-  // The footer probe reads the same window the footer read then asks for, so a
-  // CDN that keys its cache on the URL alone cannot answer the second request
-  // with the bytes of the first. See probeFooterSize.
-  const file = await openParquetFile(url, { signal, limiter, footerWindow: FOOTER_FETCH_BYTES });
-  const metadata = await parquetMetadataAsync(file, { initialFetchSize: FOOTER_FETCH_BYTES });
+/**
+ * Everything a footer says about a file, apart from the handle it was read
+ * through. The handle is left out on purpose: it carries the abort signal of the
+ * run that opened it, so it cannot outlive that run, while the parse can.
+ */
+function describeFooter(metadata) {
   const schema = parquetSchema(metadata);
   const columnNames = schema.children.map(e => e.element.name);
   // Top-level schema elements by name, so callers can read a column's logical
@@ -485,7 +495,6 @@ export async function loadParquetMetadata(url, { signal, limiter = null } = {}) 
   const standaloneBbox = geoInfo?.bboxMapping || detectBboxColumns(columnNames);
 
   return {
-    file,
     metadata,
     columnNames,
     columnElements,
@@ -497,6 +506,44 @@ export async function loadParquetMetadata(url, { signal, limiter = null } = {}) 
     crs: geoInfo?.crs || null,
     crsDefinition: geoInfo?.crsDefinition || null,
   };
+}
+
+/**
+ * Open a parquet file and describe it: `{ file, metadata, columnNames, … }`.
+ *
+ * Bounded, range-checked, and refused outright when the metadata footer is over
+ * its budget — see utils/parquetTransport.js. `limiter` shares one request
+ * budget across several partitions of one read. The footer probe reads the same
+ * window the footer read then asks for, so a CDN that keys its cache on the URL
+ * alone cannot answer the second request with the bytes of the first. See
+ * probeFooterSize.
+ *
+ * The footer is parsed once per URL (see utils/parquetReadCache.js). The second
+ * reader of a partition therefore pays no footer read, no HEAD probe and no
+ * schema walk, which is what lets the rows, the count and the map of one query
+ * run open the same partitions without paying for them three times. It still
+ * gets a handle of its own, carrying its own signal: a handle outlives nothing.
+ */
+export async function loadParquetMetadata(url, { signal, limiter = null } = {}) {
+  // Set only by the call that reads the footer, so that call keeps the handle
+  // it already has instead of opening a second one.
+  let opened = null;
+  const described = await cachedFooter(url, async () => {
+    const file = await openParquetFile(url, { signal, limiter, footerWindow: FOOTER_FETCH_BYTES });
+    const metadata = await parquetMetadataAsync(file, { initialFetchSize: FOOTER_FETCH_BYTES });
+    opened = file;
+    return { byteLength: file.byteLength, ...describeFooter(metadata) };
+  });
+  const file = opened ?? await openParquetFile(url, {
+    signal,
+    limiter,
+    footerWindow: FOOTER_FETCH_BYTES,
+    // The size and the footer budget were settled when this URL was first
+    // opened, so neither the HEAD probe nor the trailer read happens again.
+    byteLength: described.byteLength,
+    footerChecked: true,
+  });
+  return { file, ...described };
 }
 
 const MAX_SAFE = 9007199254740991n;
@@ -661,27 +708,68 @@ export function rowGroupMissesBbox(group, bboxMapping, bbox) {
   return xmin > queryXmax || xmax < queryXmin || ymin > queryYmax || ymax < queryYmin;
 }
 
-// The rejection every read path throws when its signal is aborted. Exported so
-// the working-set reader, which runs the same scan over several files, throws
-// the one rejection every consumer already knows.
-export function abortError() {
-  const err = new Error('Aborted');
-  err.name = 'AbortError';
-  return err;
+// The rejection every read path throws when its signal is aborted. Defined in
+// parquetShared.js, which the read cache can import without pulling in this
+// reader, and re-exported here so the working-set reader throws the one
+// rejection every consumer already knows.
+export { abortError };
+
+/**
+ * Some columns over some rows, read once when two readers ask together.
+ *
+ * `url` keys the sharing. Without one, nothing is shared and the read goes
+ * straight through, which is what a caller with a synthetic file gets.
+ */
+export function readColumnSpan({ url = null, file, metadata, columns, rowStart, rowEnd, signal = null }) {
+  return sharedSpan(
+    spanKey({ url, columns, rowStart, rowEnd }),
+    () => parquetReadObjects({ file, metadata, compressors, columns, rowStart, rowEnd }),
+    signal,
+  );
+}
+
+/**
+ * The rows of one row group that match the query: `{ positions, values }`.
+ *
+ * `positions` are their places in the file, in file order. `values` is a Map
+ * from position to the tested columns of that row, which the test had to decode
+ * anyway — a caller that needs those columns can take them from here instead of
+ * reading them a second time.
+ *
+ * The read is shared: the rows and the count of one query run ask this the same
+ * question, and with `url` they ask it once between them. `bytes`, the
+ * compressed size of the tested columns of this group, is what buys the values
+ * a place in the cache as well — without it a reader that arrives after the read
+ * settled gets `values: null` and reads those columns for itself. See
+ * utils/parquetReadCache.js.
+ */
+export function matchGroup({
+  url = null, file, metadata, tested, query, groupStart, groupEnd, signal, bytes = 0,
+}) {
+  const key = groupMatchKey({ url, groupStart, groupEnd, tested, query });
+  return sharedGroupMatches(key, async () => {
+    const testRows = await parquetReadObjects({
+      file, metadata, compressors, columns: tested, rowStart: groupStart, rowEnd: groupEnd,
+    });
+    // A row keeps its position in the file under ROW_INDEX, so the second step
+    // can read exactly the rows that matched.
+    const tagged = testRows.map((row, i) => ({ ...row, [ROW_INDEX]: groupStart + i }));
+    // No signal: a shared read belongs to every reader waiting on it, so one
+    // reader's abort must not fail another's. Each caller races its own signal
+    // in `sharedGroupMatches`, and the scan loops stop between row groups.
+    const matches = await collect(executeSql({ tables: { t: tagged }, query }));
+    const positions = matches.map(match => match[ROW_INDEX]).sort((x, y) => x - y);
+    const values = new Map(positions.map(at => [at, testRows[at - groupStart]]));
+    return { positions, values };
+  }, { signal, bytes });
 }
 
 // The positions, in file order, of the rows of one row group that match the
 // query. Reads the tested columns of the group and nothing else. Shared by the
 // cursor and the row count so both run the same scan over the same transport.
-export async function matchIndexesInGroup({ file, metadata, tested, query, groupStart, groupEnd, signal }) {
-  const testRows = await parquetReadObjects({
-    file, metadata, compressors, columns: tested, rowStart: groupStart, rowEnd: groupEnd,
-  });
-  // A row keeps its position in the file under ROW_INDEX, so the second step
-  // can read exactly the rows that matched.
-  const tagged = testRows.map((row, i) => ({ ...row, [ROW_INDEX]: groupStart + i }));
-  const matches = await collect(executeSql({ tables: { t: tagged }, query, signal }));
-  return matches.map(match => match[ROW_INDEX]).sort((x, y) => x - y);
+export async function matchIndexesInGroup(options) {
+  const { positions } = await matchGroup(options);
+  return positions;
 }
 
 // The SQL one condition set becomes. The same statement an Iceberg read uses,
@@ -957,9 +1045,13 @@ export function createParquetCursor({
  *
  * @param options.maxBytes Byte budget over the tested columns.
  * @param options.signal Aborts the scan.
+ * @param options.url The file's URL, which is what lets this count join the
+ *   row-group tests another reader of the same file and the same query is
+ *   already running. Without it the count scans for itself, as it always did.
  */
 export async function countMatchingRows({
   file, metadata, conditions = [], maxBytes = Infinity, signal, bbox = null, bboxMapping = null,
+  url = null,
 }) {
   if (completeConditions(conditions).length === 0) {
     return { count: Number(metadata.num_rows), exact: true, bytes: 0 };
@@ -985,7 +1077,8 @@ export async function countMatchingRows({
     }
     // eslint-disable-next-line no-await-in-loop -- one row group at a time keeps memory bounded
     const indexes = await matchIndexesInGroup({
-      file, metadata, tested, query, groupStart: start, groupEnd: start + Number(group.num_rows), signal,
+      url, file, metadata, tested, query, groupStart: start, groupEnd: start + Number(group.num_rows), signal,
+      bytes: testedBytes[index],
     });
     count += indexes.length;
   }
