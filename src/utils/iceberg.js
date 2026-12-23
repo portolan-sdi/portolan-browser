@@ -863,6 +863,9 @@ export async function fetchIcebergWorkingCopy(url, {
       // this definition. There are no partitions to tell apart.
       refs: rows.map((_, index) => ({ file: url, index })),
       geometries,
+      // The table's own schema, so a sort over the copy follows the same rules
+      // the engine follows over the table. See `compareValues`.
+      fields: schemaFields(schema),
       provenance: createProvenance({
         complete,
         scope,
