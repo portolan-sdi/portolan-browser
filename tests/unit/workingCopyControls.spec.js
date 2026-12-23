@@ -10,14 +10,20 @@ import { SCOPE_ENTIRE, SCOPE_SAMPLE, SCOPE_SUBSET } from '../../src/utils/workin
 // size a source may not know, and an estimate a source can only bound.
 
 const TEXTS = {
-  'query.copy.entire': 'entire dataset ({count} rows)',
-  'query.copy.entireSized': 'entire dataset · {count} rows · {size}',
-  'query.copy.sample': 'sample of the first {count} rows ({size})',
-  'query.copy.area': 'this area · {count} rows',
-  'query.copy.areaLimited': 'this area · first {count} rows ({size})',
+  'query.copy.label': 'Working copy: {text}',
+  'query.copy.scopeEntire': 'entire dataset',
+  'query.copy.scopeArea': 'this area',
+  'query.copy.scopeSample': 'sample',
+  'query.copy.rows': '{count} rows',
+  'query.copy.rowsFirst': 'first {count} rows',
   'query.copy.estimate': 'About {rows} rows · about {size} · about {seconds} s',
   'query.copy.estimateUpper': 'At most {rows} rows · at most {size} · up to {seconds} s',
   'query.copy.estimateUnknown': 'unknown',
+  'query.copy.getEverything': 'Get everything anyway ({seconds} s)',
+  'query.copy.getFirst': 'Get the first rows',
+  'query.operators.eq': 'is',
+  'query.operators.gt': 'is greater than',
+  'query.operators.notNull': 'is not empty',
 }
 
 const translate = (key, params) => {
@@ -45,11 +51,13 @@ const dialog = props => mount(WorkingCopyDialog, {
   },
 })
 
+const labelOf = wrapper => wrapper.find('.working-copy-label').text()
+
 describe('WorkingCopyControl states its size where it knows one', () => {
   it('names the size of the entire dataset', () => {
     const wrapper = control({ scope: SCOPE_ENTIRE, rowCount: 17335, totalBytes: 4404019 })
 
-    expect(wrapper.find('.working-copy-label').text()).toBe('entire dataset · 17,335 rows · 4.4 MB')
+    expect(labelOf(wrapper)).toBe('Working copy: entire dataset · 17,335 rows · 4.4 MB')
   })
 
   // A source that cannot measure itself reports zero. The count alone is then
@@ -57,14 +65,13 @@ describe('WorkingCopyControl states its size where it knows one', () => {
   it('leaves the size out when the source states none', () => {
     const wrapper = control({ scope: SCOPE_ENTIRE, rowCount: 501, totalBytes: 0 })
 
-    expect(wrapper.find('.working-copy-label').text()).toBe('entire dataset (501 rows)')
+    expect(labelOf(wrapper)).toBe('Working copy: entire dataset · 501 rows')
   })
 
   it('states the size a budget stopped a sample at', () => {
     const wrapper = control({ scope: SCOPE_SAMPLE, rowCount: 350990, totalBytes: 50 * 1024 * 1024 })
 
-    expect(wrapper.find('.working-copy-label').text())
-      .toBe('sample of the first 350,990 rows (52.4 MB)')
+    expect(labelOf(wrapper)).toBe('Working copy: sample · first 350,990 rows · 52.4 MB')
   })
 
   it('keeps an area that the budget cut short an area, and states how far it got', () => {
@@ -72,7 +79,73 @@ describe('WorkingCopyControl states its size where it knows one', () => {
       scope: SCOPE_SUBSET, rowCount: 2048, totalBytes: 1048576, byteLimited: true,
     })
 
-    expect(wrapper.find('.working-copy-label').text()).toBe('this area · first 2,048 rows (1.0 MB)')
+    expect(labelOf(wrapper)).toBe('Working copy: this area · first 2,048 rows · 1.0 MB')
+  })
+
+  // An area the budget had room for and the row rail stopped. Qualified on
+  // bytes alone, the line called the first 500,000 rows of a country "this
+  // area", and the reader had no way to know rows were missing.
+  it('qualifies an area that any rail cut short', () => {
+    const wrapper = control({
+      scope: SCOPE_SUBSET, rowCount: 500000, totalBytes: 2097152, complete: false,
+    })
+
+    expect(labelOf(wrapper)).toBe('Working copy: this area · first 500,000 rows · 2.1 MB')
+  })
+
+  // A size the copy knows is stated whatever its scope. Without this an area
+  // was the one copy whose cost the reader could not see.
+  it('states the size of an area it holds all of', () => {
+    const wrapper = control({ scope: SCOPE_SUBSET, rowCount: 8012, totalBytes: 1048576 })
+
+    expect(labelOf(wrapper)).toBe('Working copy: this area · 8,012 rows · 1.0 MB')
+  })
+})
+
+/**
+ * An attribute filter bounds the copy exactly as the area does. Left off the
+ * line, a copy of one value of one column read as a copy of the whole area,
+ * and nothing on screen said otherwise.
+ */
+describe('WorkingCopyControl names the filters the copy was fetched under', () => {
+  const filter = extra => ({
+    id: 1, kind: 'attribute', enabled: true, column: 'localtype', valueKind: 'text',
+    op: 'eq', value: 'Potok', ...extra,
+  })
+
+  it('names a filter between the area and the count', () => {
+    const wrapper = control({ scope: SCOPE_SUBSET, rowCount: 8255, filters: [filter()] })
+
+    expect(labelOf(wrapper)).toBe('Working copy: this area · localtype is Potok · 8,255 rows')
+  })
+
+  it('names every filter the definition holds', () => {
+    const wrapper = control({
+      scope: SCOPE_SUBSET,
+      rowCount: 12,
+      filters: [filter(), filter({ id: 2, column: 'pop', op: 'gt', value: '500' })],
+    })
+
+    expect(labelOf(wrapper)).toContain('localtype is Potok · pop is greater than 500')
+  })
+
+  // An operator that tests for a value at all carries no value to state.
+  it('leaves the value out of an operator that needs none', () => {
+    const wrapper = control({
+      scope: SCOPE_SUBSET, rowCount: 7, filters: [filter({ op: 'notNull', value: '' })],
+    })
+
+    expect(labelOf(wrapper)).toContain('localtype is not empty')
+  })
+
+  // The progress of a read replaces the line: what the reader has is about to
+  // change, and the filters of the copy it replaces describe neither.
+  it('says nothing about filters while a read is in flight', () => {
+    const wrapper = control({
+      scope: SCOPE_SUBSET, rowCount: 8255, filters: [filter()], fetching: true,
+    })
+
+    expect(labelOf(wrapper)).not.toContain('localtype')
   })
 })
 

@@ -254,7 +254,8 @@ describe('ParquetViewer: the copy a collection opens with', () => {
       expect.objectContaining({ kind: 'extent', column: 'geometry', bbox: [0, 0, 10, 10] }),
     ])
     expect(wrapper.vm.copy.provenance.scope).toBe('subset')
-    expect(wrapper.find('.working-copy-label').text()).toBe('Working copy: this area · 8,012 rows')
+    expect(wrapper.find('.working-copy-label').text())
+      .toBe('Working copy: this area · 8,012 rows · 1.0 KB')
     expect(wrapper.find('.working-copy-update').text()).toBe('Update')
     wrapper.unmount()
   })
@@ -292,7 +293,7 @@ describe('ParquetViewer: the copy a collection opens with', () => {
     expect(readOptions().targetRows).toBe(QUERY_TARGET_ROWS)
     expect(wrapper.vm.copy.provenance.scope).toBe('sample')
     expect(wrapper.find('.working-copy-label').text())
-      .toContain('Working copy: sample of the first 7,874 rows')
+      .toContain('Working copy: sample · first 7,874 rows')
     // No boundary: a sample promises nothing about any place.
     expect(wrapper.emitted('copy-overlay').at(-1)[0]).toBeNull()
     wrapper.unmount()
@@ -825,6 +826,34 @@ describe('ParquetViewer: the update dialog', () => {
 
     expect(wrapper.vm.copy.definition.filters).toEqual([expect.objectContaining({ op: 'gt' })])
     expect(wrapper.vm.query.conditions.filter(c => c.kind === 'attribute')).toEqual([])
+    wrapper.unmount()
+  })
+
+  /**
+   * Those filters are then the only record of what the copy is, so the reader
+   * has to be able to see them.
+   *
+   * An Update that moved them into the definition and showed them nowhere left
+   * a copy of one value of one column reading as a copy of the whole area. The
+   * control names them, and the dialog opens on them, so the next Update edits
+   * what they have rather than start from nothing.
+   */
+  it('names the filters the copy was fetched under, and reopens on them', async () => {
+    const wrapper = await openDialog({ rows: 900, bytes: 1024 * 1024, seconds: 1 })
+
+    dialogOf(wrapper).vm.$emit('fetch', {
+      mode: 'default', geometry: 'keep', filters: [filterOn('localtype', 'eq', 'Potok')],
+    })
+    await flushPromises()
+
+    expect(wrapper.find('.working-copy-label').text())
+      .toContain('this area · localtype is Potok')
+
+    wrapper.vm.openDialog()
+    await settle()
+
+    expect(dialogOf(wrapper).vm.filters)
+      .toEqual([expect.objectContaining({ column: 'localtype', value: 'Potok' })])
     wrapper.unmount()
   })
 })

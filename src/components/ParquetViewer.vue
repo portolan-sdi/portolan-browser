@@ -70,6 +70,8 @@
           :rowCount="copy?.provenance?.rowCount ?? 0"
           :totalBytes="copyBytes"
           :byteLimited="Boolean(copy?.provenance?.byteLimited)"
+          :complete="copy?.provenance?.complete !== false"
+          :filters="copyFilters"
           :fetching="copyFetching"
           :progressBytes="copyProgressBytes"
           :canUpdate="canUpdateCopy"
@@ -765,13 +767,34 @@ export default {
       if (!provenance) {return 0;}
       return Number(provenance.totalBytes) || Number(provenance.geometryBytes) || 0;
     },
+    /**
+     * The attribute filters the standing copy was fetched under.
+     *
+     * The copy control states them, because they bound the rows exactly as the
+     * area does. A reader who filtered on a column and then forgot has no
+     * other way to tell a copy of one value from a copy of the lot.
+     */
+    copyFilters() {
+      return completeConditions(this.copy?.definition?.filters ?? []);
+    },
     // What the footer says beyond its count. The copy control already states
-    // the budget, so this is only what the copy could not reach.
+    // the scope, so this is only the rail the read stopped at.
     footerNote() {
-      if (!this.copy?.provenance?.byteLimited) {return null;}
-      return this.$t('query.copy.budgetNote', {
-        size: formatBytes(this.copyBytes, this.$i18n.locale),
-      });
+      const provenance = this.copy?.provenance ?? null;
+      if (!provenance) {return null;}
+      if (provenance.byteLimited) {
+        return this.$t('query.copy.budgetNote', {
+          size: formatBytes(this.copyBytes, this.$i18n.locale),
+        });
+      }
+      // A row ceiling stops a read the budget never reached. The count is then
+      // the only figure that says how far it got.
+      if (provenance.complete === false) {
+        return this.$t('query.copy.rowNote', {
+          count: Number(provenance.rowCount || 0).toLocaleString(this.$i18n.locale),
+        });
+      }
+      return null;
     },
     // Names the copy the table shows. A change means the rows that follow
     // replace the ones on screen, so the table scrolls back to the top. A live
@@ -1420,9 +1443,13 @@ export default {
      * rather than on the copy the reader is replacing.
      */
     openDialog({ prefer = null, ring = null } = {}) {
-      this.dialogFilters = completeConditions(this.query.conditions)
-        .filter(condition => !isExtentChip(condition) && !isAreaChip(condition))
-        .map(condition => ({ ...condition }));
+      // The copy's own filters come first. They are part of what the reader
+      // has, so the dialog shows them rather than let an Update quietly drop
+      // them. The live chips follow, which is what the reader is asking of
+      // those rows now.
+      const live = completeConditions(this.query.conditions)
+        .filter(condition => !isExtentChip(condition) && !isAreaChip(condition));
+      this.dialogFilters = [...this.copyFilters, ...live].map(condition => ({ ...condition }));
       this.dialogDrawnRing = ring;
       this.dialogPreferGeometry = prefer;
       this.dialogEstimate = null;

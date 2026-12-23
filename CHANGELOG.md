@@ -22,9 +22,10 @@ Portolan Browser 0.1.0 forked from upstream 5.1.0-dev.
 ### Added
 
 - A GeoParquet preview holds a working copy: the rows the browser reads once, and the only network action
-  in the preview. A control above the chips says what the copy is. It states "entire dataset" when the
-  whole collection fits the budget, "this area" with a row count when one area of it does, and "sample of
-  the first N rows" when a byte budget stopped the read. A collection too large to hold whole opens on a
+  in the preview. A control above the chips says what the copy is. It states "entire dataset", "this area"
+  or "sample", by what the read covered. The line then names each attribute filter the copy was fetched
+  under, the row count and the size. A rail that stops a read short makes the count read "first N rows".
+  A row ceiling qualifies the line exactly as a byte budget does. A collection too large to hold whole opens on a
   box the row-group statistics name, and the map outlines that boundary for as long as the copy lives.
   Data too scattered for any box to name a place opens on a labelled sample instead of an invented box.
   The rows reach the table as the read decodes them, so a large collection fills the drawer rather than
@@ -48,7 +49,8 @@ Portolan Browser 0.1.0 forked from upstream 5.1.0-dev.
   (the current area, the map extent, a drawn rectangle, or none) and the same filter chips as the bar. It
   recomputes the size, the row count and the wait on every change, from statistics it already holds. Under
   the budget it offers one button. Over it, it suggests a smaller area and offers both "Get the first rows"
-  and "Get everything anyway". Past the ceiling it offers the first rows alone and names the ceiling.
+  and "Get everything anyway". Past the ceiling it offers the first rows alone and names the ceiling. The
+  dialog opens on the filters the standing copy was fetched under, so the reader edits what they have.
 - A notice above the table when the live extent or a drawn area reaches past the copy. It says that part
   of the view is outside the copy, says so again in the empty state, and offers one action: update the
   working copy to this area. A local filter never answers for ground the browser never read.
