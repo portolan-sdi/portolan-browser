@@ -68,7 +68,7 @@
         <WorkingCopyControl
           :scope="copy?.provenance?.scope ?? null"
           :rowCount="copy?.provenance?.rowCount ?? 0"
-          :geometryBytes="copy?.provenance?.geometryBytes ?? 0"
+          :totalBytes="copyBytes"
           :byteLimited="Boolean(copy?.provenance?.byteLimited)"
           :fetching="copyFetching"
           :progressBytes="copyProgressBytes"
@@ -217,10 +217,11 @@ import {
   canQueryGeometry, GEOMETRY_CRS_UNKNOWN, projectConditions,
 } from '../utils/queryShape.js';
 import {
-  copyRowAt, coversBbox, coversRing, createCopyDefinition, definitionConditions, definitionRing,
+  copyRowAt, coversBbox, coversRing, createCopyDefinition, createProvenance, createWorkingCopy,
+  definitionConditions, definitionRing,
   estimateCopy, fetchWorkingCopy, queryCopy, suggestDefaultBox,
   COVERS_INSIDE, COVERS_OUTSIDE, GEOMETRY_AREA, GEOMETRY_AUTO, GEOMETRY_EXTENT,
-  SCOPE_ENTIRE, WORKING_COPY_BYTES, WORKING_COPY_MAX_BYTES, WORKING_COPY_MAX_ROWS,
+  SCOPE_ENTIRE, SCOPE_SAMPLE, WORKING_COPY_BYTES, WORKING_COPY_MAX_BYTES, WORKING_COPY_MAX_ROWS,
 } from '../utils/workingCopy';
 import { canSceneSearch } from '../utils/sceneSearch.js';
 import { hasTileAsset } from '../utils/mapAssets';
@@ -740,12 +741,25 @@ export default {
         count: total.toLocaleString(this.$i18n.locale),
       }, total);
     },
+    /**
+     * What the copy costs the browser, decoded, over every column it holds.
+     *
+     * The one figure the labels and the footer both state, so a reader never
+     * sees two sizes for the same rows. A copy read before this field existed
+     * reports its geometry instead, which is the smaller of the two and the
+     * only number such a copy has.
+     */
+    copyBytes() {
+      const provenance = this.copy?.provenance ?? null;
+      if (!provenance) {return 0;}
+      return Number(provenance.totalBytes) || Number(provenance.geometryBytes) || 0;
+    },
     // What the footer says beyond its count. The copy control already states
     // the budget, so this is only what the copy could not reach.
     footerNote() {
       if (!this.copy?.provenance?.byteLimited) {return null;}
       return this.$t('query.copy.budgetNote', {
-        size: formatBytes(this.copy.provenance.geometryBytes, this.$i18n.locale),
+        size: formatBytes(this.copyBytes, this.$i18n.locale),
       });
     },
     // Names the copy the table shows. A change means the rows that follow
@@ -775,8 +789,12 @@ export default {
       return ring ? { ring, origin: 'area' } : null;
     },
     // Which of the three the estimate falls in. The dialog's buttons follow.
+    //
+    // Judged on what the browser would hold, not on what the read would move.
+    // A compressed figure called a 60 MB table small, and the reader then met
+    // a row rail they were never warned about.
     dialogTier() {
-      const bytes = Number(this.dialogEstimate?.bytes) || 0;
+      const bytes = Number(this.dialogEstimate?.totalBytes ?? this.dialogEstimate?.bytes) || 0;
       if (bytes <= WORKING_COPY_BYTES) {return 'under';}
       return bytes > WORKING_COPY_MAX_BYTES ? 'ceiling' : 'over';
     }
@@ -823,6 +841,10 @@ export default {
     this._publishFrame = null;
     this._reverse = null;
     this._reverseFor = null;
+    // The copy on screen is part of a read still in flight. Not reactive: the
+    // template reads the copy's own provenance, and this only decides what a
+    // cancelled or failed read leaves behind.
+    this.streamedPartial = false;
     // The reader left the dialog to draw a rectangle, so the ring they draw
     // belongs to the dialog rather than to the chip bar.
     this._dialogWantsRing = false;
@@ -1046,7 +1068,7 @@ export default {
       } catch (err) {
         console.warn('ParquetViewer: failed to estimate the collection', err);
       }
-      if (estimate && estimate.bytes <= WORKING_COPY_BYTES) {
+      if (estimate && Number(estimate.totalBytes ?? estimate.bytes) <= WORKING_COPY_BYTES) {
         return this.fetchCopy(whole, { initial: true });
       }
       const suggestion = suggestDefaultBox(this.source, { targetRows: QUERY_TARGET_ROWS });
@@ -1127,9 +1149,17 @@ export default {
      *
      * @param options.initial The preview's own opening fetch, which the reader
      *   did not ask for, so it neither empties the map nor ticks the box.
-     * @param options.budget Decoded geometry the copy may hold.
+     * @param options.budget Decoded bytes the copy may hold, over every column.
      * @param options.maxRows Hard row ceiling.
      * @param options.targetRows Rows the read aims for, for a labelled sample.
+     *
+     * The first copy of a preview fills the table as it reads. A reader who
+     * opens a large collection waits tens of seconds for the whole of it, and
+     * a spinner over an empty drawer for that long says nothing about what is
+     * coming. A fetch that replaces a copy does not stream: the rows on screen
+     * are a true answer until the new ones are all here, and swapping them
+     * group by group would make the table flicker through answers nobody asked
+     * for.
      */
     async fetchCopy(definition, options = {}) {
       if (!this.source) {return;}
@@ -1162,6 +1192,10 @@ export default {
         // fetch is the preview's own, so it leaves the map as it found it.
         this.$emit('query-start');
       }
+      // Nothing stands behind this fetch, so its rows go on screen as they
+      // decode. See the note above.
+      const streaming = !this.copy;
+      const partial = { rows: [], refs: [], geometries: [] };
       try {
         const prepared = await this.prepareSource(definition, copyId);
         if (!prepared || copyId !== this.copyId) {return;}
@@ -1174,6 +1208,27 @@ export default {
               this.copyProgressBytes = Number(progress?.bytes ?? 0);
             }
           },
+          onBatch: streaming
+            ? (batch) => {
+              if (copyId !== this.copyId) {return;}
+              partial.rows.push(...batch.rows);
+              partial.refs.push(...batch.refs);
+              partial.geometries.push(...batch.geometries);
+              this.takeCopy(createWorkingCopy({
+                definition,
+                rows: partial.rows,
+                columns: this.columnNames.filter(name => name !== this.geoInfo.geometryColumn),
+                refs: partial.refs,
+                geometries: partial.geometries,
+                // A copy still reading is no scope at all. It is labelled
+                // "Updating…" while `copyFetching` holds, and the scope the
+                // read turned out to be lands with the finished copy.
+                provenance: createProvenance({
+                  scope: SCOPE_SAMPLE, rowCount: partial.rows.length, complete: false,
+                }),
+              }), { streaming: true });
+            }
+            : null,
           signal: abort.signal,
         });
         if (copyId !== this.copyId) {return;}
@@ -1189,6 +1244,10 @@ export default {
           // Without the trim the banner reads "...with 0 bytes.. The rows": the
           // message ends its own sentence, and so does the one it goes into.
           || this.$t('query.copy.failed', { message: String(err.message ?? '').replace(/\.+$/, '') });
+        // A streamed copy is part of the read that just failed, not a copy the
+        // reader had. It goes, so the banner's "the rows below are from the copy
+        // you had" never describes rows from the failure itself.
+        if (streaming && this.copy) {this.setCopy(null);}
         if (this.copy) {
           // The map was emptied for this fetch. The copy that still stands goes
           // back on it, as a result of its own: the map keys a result off the
@@ -1215,6 +1274,14 @@ export default {
       this.copyAbort?.abort();
       this.copyFetching = false;
       this.copyProgressBytes = 0;
+      // Part of a read the reader stopped. Those rows were never a copy, and
+      // keeping them would leave a label describing a fetch that did not
+      // happen. The map goes back to what it drew before them.
+      if (this.streamedPartial) {
+        this.setCopy(null);
+        this.$emit('query-failed');
+        return;
+      }
       if (this.copy) {
         this.generation += 1;
         this.schedulePublish();
@@ -1233,12 +1300,16 @@ export default {
      * through them on every keystroke, and building a row object per rendered
      * row on a wide table costs more than the render.
      */
-    takeCopy(copy) {
+    takeCopy(copy, { streaming = false } = {}) {
       const values = copy.rows.map(row => copy.columns.map(name => row[name]));
       this.setCopy(markRaw({ ...copy, values }));
+      this.streamedPartial = streaming;
       this.partitionsScanned = copy.provenance.partitionsScanned ?? 0;
       this.generation += 1;
-      this.seedExtentChip();
+      // Only a finished copy offers the extent chip. A read still in flight
+      // would offer it once per row group, and a reader who took it away would
+      // watch it come back.
+      if (!streaming) {this.seedExtentChip();}
       this.schedulePublish();
     },
 
@@ -1246,6 +1317,7 @@ export default {
     // outline can never describe a copy the preview no longer holds.
     setCopy(copy) {
       this.copy = copy;
+      this.streamedPartial = false;
       this.drawnFeatures = null;
       this._reverse = null;
       this._reverseFor = null;

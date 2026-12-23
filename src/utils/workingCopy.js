@@ -24,9 +24,15 @@
 //
 // The copy is bounded in bytes, not in rows. A row count says nothing about
 // what a browser must hold: 100,000 points are a few megabytes and 10,000
-// coastlines are hundreds. So the default copy stops at WORKING_COPY_BYTES of
-// decoded geometry, and a reader who asks for everything anyway is bounded by
-// WORKING_COPY_MAX_BYTES and WORKING_COPY_MAX_ROWS.
+// coastlines are hundreds. So the default copy stops at WORKING_COPY_BYTES, and
+// a reader who asks for everything anyway is bounded by WORKING_COPY_MAX_BYTES.
+//
+// Those bytes are the decoded size of **every column the copy fetches**, not of
+// the geometry alone. The geometry of a point table is the smallest thing in
+// it, so a geometry budget let a wide table of points through and then met the
+// row rail instead, which is a bound the reader cannot see and cannot act on.
+// WORKING_COPY_MAX_ROWS stays as that rail, for the table and the sort, and
+// bytes decide what a copy is.
 //
 // Three things this module deliberately does **not** reuse:
 //
@@ -210,6 +216,8 @@ export function definitionConditions(definition, geometryColumn = null) {
  * @param options.complete The copy holds every row its definition describes.
  * @param options.scope SCOPE_ENTIRE, SCOPE_SUBSET or SCOPE_SAMPLE.
  * @param options.geometryBytes Decoded geometry the copy holds.
+ * @param options.totalBytes Decoded bytes of every column the copy holds, which
+ *   is what the budget bounds and what a label states.
  * @param options.rowCount Rows the copy holds.
  * @param options.totalRows Rows the definition describes, when known.
  * @param options.totalRowsExact Whether `totalRows` is a count or a floor.
@@ -226,6 +234,7 @@ export function createProvenance({
   complete = false,
   scope = SCOPE_SAMPLE,
   geometryBytes = 0,
+  totalBytes = 0,
   rowCount = 0,
   totalRows = null,
   totalRowsExact = false,
@@ -234,7 +243,7 @@ export function createProvenance({
   reason = null,
 } = {}) {
   return {
-    complete, scope, geometryBytes, rowCount, totalRows, totalRowsExact,
+    complete, scope, geometryBytes, totalBytes, rowCount, totalRows, totalRowsExact,
     partitionsScanned, byteLimited, reason,
   };
 }
@@ -374,7 +383,9 @@ function stripColumn(row, column) {
 
 // What the read turned out to be. See the scope rules below.
 function provenanceOf(result, definition, source) {
-  const byteLimited = result.cappedByGeometry === true || result.overBytes !== undefined;
+  const byteLimited = result.cappedByBytes === true
+    || result.cappedByGeometry === true
+    || result.overBytes !== undefined;
   const bounded = Boolean(definition?.geometry);
   const complete = result.complete === true;
   // A geometry bounds the copy, so the copy is that area whether or not the
@@ -393,6 +404,7 @@ function provenanceOf(result, definition, source) {
     complete,
     scope,
     geometryBytes: result.scanned?.geometryBytes ?? 0,
+    totalBytes: result.scanned?.decodedBytes ?? 0,
     rowCount: result.rows.length,
     totalRows: useStated ? stated : result.totalMatched?.count ?? result.rows.length,
     totalRowsExact: useStated ? true : result.totalMatched?.exact === true,
@@ -414,15 +426,21 @@ function provenanceOf(result, definition, source) {
  *   every column but the geometry and read the shapes by row identity
  *   afterwards, which is one extra pass over the same shared spans.
  * @param definition What the copy is to hold. See `createCopyDefinition`.
- * @param options.budget Decoded geometry the copy may hold. Defaults to
- *   WORKING_COPY_BYTES, which is the default copy; a reader who asked for
- *   everything anyway passes WORKING_COPY_MAX_BYTES.
+ * @param options.budget Decoded bytes of every column the copy may hold.
+ *   Defaults to WORKING_COPY_BYTES, which is the default copy; a reader who
+ *   asked for everything anyway passes WORKING_COPY_MAX_BYTES.
  * @param options.maxRows Hard row ceiling. Defaults to WORKING_COPY_MAX_ROWS.
  * @param options.targetRows Rows the read aims for. Defaults to the ceiling, so
  *   a copy stops at a budget and not at a target: a copy that stopped at a
  *   target would be short of its own definition for no reason the reader could
  *   see.
  * @param options.onProgress Passed through to `readWorkingSet`.
+ * @param options.onBatch Called with `{ rows, refs, geometries }` for each
+ *   group of rows the read decodes, in lon/lat and stripped exactly as the
+ *   finished copy holds them. This is how a table shows rows while the read
+ *   runs rather than after it. Not called when the geometry has to be read by
+ *   row identity afterwards, because the shapes of a batch are not known until
+ *   the whole read is done.
  * @param options.signal Aborts the read.
  * @returns A copy, as `createWorkingCopy` builds it.
  */
@@ -431,12 +449,18 @@ export async function fetchWorkingCopy(source, definition, {
   maxRows = WORKING_COPY_MAX_ROWS,
   targetRows = null,
   onProgress = null,
+  onBatch = null,
   signal = null,
 } = {}) {
   const geoInfo = source?.geoInfo ?? {};
   const geometryColumn = geoInfo.geometryColumn ?? null;
   const conditions = definitionConditions(definition, geometryColumn);
   const columns = copyColumns(source, geometryColumn);
+  const project = lonLatProjector(geoInfo);
+  // The shapes ride along with the rows, so each batch is already complete and
+  // can go to the table. See `readRowGeometries` below for the case that
+  // cannot.
+  const streams = Boolean(onBatch) && !(geometryColumn && columns === null);
 
   const result = await readWorkingSet({
     files: source?.files ?? [],
@@ -444,8 +468,23 @@ export async function fetchWorkingCopy(source, definition, {
     columns,
     targetRows: targetRows ?? maxRows,
     maxRows,
-    maxGeometryBytes: budget,
-    onProgress,
+    maxDecodedBytes: budget,
+    onProgress: onProgress || streams
+      ? (event) => {
+        if (streams && event?.batch) {
+          onBatch({
+            rows: geometryColumn
+              ? event.batch.rows.map(row => stripColumn(row, geometryColumn))
+              : event.batch.rows,
+            refs: event.batch.indexes,
+            geometries: event.batch.rows.map(
+              row => project(geometryColumn ? row[geometryColumn] ?? null : null),
+            ),
+          });
+        }
+        onProgress?.(event);
+      }
+      : null,
     signal,
   });
 
@@ -465,7 +504,6 @@ export async function fetchWorkingCopy(source, definition, {
     geometries = result.indexes.map(ref => read.geometries.get(rowRefKey(ref)) ?? null);
   }
 
-  const project = lonLatProjector(geoInfo);
   const lonLat = geometries.map(project);
   const copyRows = geometryColumn
     ? result.rows.map(row => stripColumn(row, geometryColumn))
@@ -1018,7 +1056,14 @@ export function suggestDefaultBox(source, {
 // ---------------------------------------------------------------------------
 
 /**
- * What a copy would cost: `{ rows, bytes, seconds, slow, footerBytes }`.
+ * What a copy would cost: `{ rows, bytes, totalBytes, seconds, slow,
+ * footerBytes, partitions }`.
+ *
+ * `bytes` is what the read moves over the network, compressed. `totalBytes` is
+ * what the browser then holds, decoded, over every column the copy fetches, and
+ * it is the figure the budget is compared against: a caller decides whether a
+ * collection comes down entire by asking whether `totalBytes` fits
+ * WORKING_COPY_BYTES.
  *
  * This is the number the update dialog shows live, so it reads footers the
  * caller already has and never fetches one. Partitions that were never opened
@@ -1070,14 +1115,22 @@ export function estimateCopy(source, definition, {
     columns: copyColumns(source, geometryColumn),
     targetRows,
     partitions: lanes,
-    maxGeometryBytes: budget,
+    maxDecodedBytes: budget,
   });
   // `estimateWorkingSet` scales by the partitions it was told about, so the
   // rows come back already multiplied. The figures below are reported as they
   // are, with `slow` the one the 15-second warning reads.
+  //
+  // The decoded size comes back per opened partition, so it is scaled here by
+  // how many partitions the scan covers against how many were opened. An
+  // unfiltered estimate pins the read's own lane count to one, and taking that
+  // for the decoded size would price a collection of 58 partitions at the size
+  // of its first one.
+  const openedCount = Math.max(1, opened.length);
   return {
     rows: estimate.rows,
     bytes: estimate.bytes,
+    totalBytes: estimate.decodedBytes * (lanes / openedCount),
     seconds: estimate.seconds,
     slow: estimate.slow,
     footerBytes: estimate.footerBytes,

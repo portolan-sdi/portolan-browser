@@ -149,8 +149,9 @@ export default {
       type: String,
       default: null
     },
-    // `{ rows, bytes, seconds }` for the definition on screen, from
-    // `estimateCopy`.
+    // `{ rows, bytes, totalBytes, seconds }` for the definition on screen, from
+    // `estimateCopy`. `totalBytes` is what the browser would hold and what the
+    // tier is judged on, so it is the size this dialog states.
     estimate: {
       type: Object,
       default: null
@@ -204,7 +205,7 @@ export default {
       if (!this.estimate) {return this.$t('query.copy.estimateUnknown');}
       return this.$t('query.copy.estimate', {
         rows: Math.max(0, Math.round(Number(this.estimate.rows) || 0)).toLocaleString(this.$i18n.locale),
-        size: formatBytes(Number(this.estimate.bytes) || 0, this.$i18n.locale),
+        size: formatBytes(Number(this.estimate.totalBytes ?? this.estimate.bytes) || 0, this.$i18n.locale),
         seconds: this.seconds,
       });
     },

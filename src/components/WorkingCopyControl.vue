@@ -59,9 +59,16 @@ export default {
       type: Number,
       default: 0
     },
-    // Decoded geometry the copy holds, which is what the byte budget bounds.
-    // Named in the label only when the budget is why the copy stopped.
-    geometryBytes: {
+    /**
+     * Decoded bytes the copy holds, over every column of it.
+     *
+     * This is what the byte budget bounds, so it is the figure a limited copy
+     * states. The entire dataset states it too, where it is known: "entire
+     * dataset · 17,335 rows · 4.2 MB" tells a reader why nothing more is
+     * offered. Zero leaves the size out, which is what a source that cannot
+     * measure itself reports.
+     */
+    totalBytes: {
       type: Number,
       default: 0
     },
@@ -105,18 +112,22 @@ export default {
           : this.$t('query.copy.updatingPlain');
       }
       if (this.scope === SCOPE_ENTIRE) {
-        return this.$t('query.copy.entire', { count: count(this.rowCount) }, this.rowCount);
+        return this.totalBytes > 0
+          ? this.$t('query.copy.entireSized', {
+            count: count(this.rowCount), size: size(this.totalBytes),
+          }, this.rowCount)
+          : this.$t('query.copy.entire', { count: count(this.rowCount) }, this.rowCount);
       }
       if (this.scope === SCOPE_SUBSET) {
         // An area the budget cut short holds the first rows of itself. The
         // boundary on the map is still the truth about where the copy looked,
         // and the count is the truth about how far it got.
         return this.byteLimited
-          ? this.$t('query.copy.areaLimited', { count: count(this.rowCount), size: size(this.geometryBytes) })
+          ? this.$t('query.copy.areaLimited', { count: count(this.rowCount), size: size(this.totalBytes) })
           : this.$t('query.copy.area', { count: count(this.rowCount) }, this.rowCount);
       }
       return this.$t('query.copy.sample', {
-        count: count(this.rowCount), size: size(this.geometryBytes),
+        count: count(this.rowCount), size: size(this.totalBytes),
       }, this.rowCount);
     }
   }

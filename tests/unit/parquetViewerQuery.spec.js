@@ -226,7 +226,8 @@ describe('ParquetViewer: the copy a collection opens with', () => {
     const wrapper = viewer()
     await flushPromises()
 
-    expect(wrapper.find('.working-copy-label').text()).toBe('Working copy: entire dataset (94 rows)')
+    expect(wrapper.find('.working-copy-label').text())
+      .toBe('Working copy: entire dataset · 94 rows · 1.0 KB')
     expect(wrapper.find('.working-copy-control').classes()).toContain('working-copy-whole')
     expect(wrapper.find('.working-copy-update').exists()).toBe(false)
     wrapper.unmount()
@@ -630,7 +631,7 @@ describe('ParquetViewer: the update dialog', () => {
     expect(dialogOf(wrapper).text()).toContain('Get the first rows')
     expect(dialogOf(wrapper).text()).not.toContain('Get everything anyway')
     expect(dialogOf(wrapper).find('.working-copy-nudge').text())
-      .toBe('This browser holds at most 268 MB of shapes, or 250,000 rows.')
+      .toBe('This browser holds at most 268 MB, or 500,000 rows.')
     wrapper.unmount()
   })
 
@@ -642,7 +643,7 @@ describe('ParquetViewer: the update dialog', () => {
     dialogOf(wrapper).vm.fetch('first')
     await flushPromises()
 
-    expect(readOptions().maxGeometryBytes).toBe(WORKING_COPY_BYTES)
+    expect(readOptions().maxDecodedBytes).toBe(WORKING_COPY_BYTES)
     expect(wrapper.vm.dialogOpen).toBe(false)
     expect(wrapper.vm.copy.rows).toHaveLength(500)
     wrapper.unmount()
@@ -655,7 +656,7 @@ describe('ParquetViewer: the update dialog', () => {
     dialogOf(wrapper).vm.fetch('everything')
     await flushPromises()
 
-    expect(readOptions().maxGeometryBytes).toBe(WORKING_COPY_MAX_BYTES)
+    expect(readOptions().maxDecodedBytes).toBe(WORKING_COPY_MAX_BYTES)
     expect(readOptions().maxRows).toBe(WORKING_COPY_MAX_ROWS)
     wrapper.unmount()
   })

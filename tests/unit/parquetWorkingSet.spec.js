@@ -83,6 +83,34 @@ function geoSource(url, geometryBytes) {
   }
 }
 
+function chunk(name, bytes) {
+  return {
+    meta_data: {
+      path_in_schema: [name],
+      total_compressed_size: BigInt(bytes),
+      total_uncompressed_size: BigInt(bytes),
+    },
+  }
+}
+
+// A wide table of points, where the shapes are the smallest thing in the file
+// and the attributes are most of what the browser holds. The decoded budget of
+// a working copy is charged against all of them (see WORKING_COPY_BYTES).
+function wideSource(url, { geometry, attribute }) {
+  return {
+    ...source(url),
+    columnNames: ['name', 'id', 'geom'],
+    geometryColumn: 'geom',
+    metadata: {
+      num_rows: 12n,
+      row_groups: [0, 1, 2].map(() => ({
+        num_rows: 4n,
+        columns: [chunk('geom', geometry), chunk('name', attribute), chunk('id', attribute)],
+      })),
+    },
+  }
+}
+
 const hit = [{ id: 1, column: 'name', kind: 'text', op: 'eq', value: 'hit' }]
 
 beforeEach(() => {
@@ -488,5 +516,97 @@ describe('the geometry budget of a working set', () => {
     const tight = estimateWorkingSet({ sources, targetRows: 12, maxGeometryBytes: 150 })
 
     expect(tight.bytes).toBeLessThan(roomy.bytes)
+  })
+})
+
+// The budget a working copy spends. The geometry of a point table is the
+// smallest thing in it, so a geometry-only budget let a wide table of points
+// through and the row ceiling then bound it instead.
+describe('the decoded budget of a working set', () => {
+  // Three groups of four rows, each 10 bytes of shapes and 200 bytes of
+  // attributes: 210 a group, 630 in the file.
+  const wide = () => wideSource('a.parquet', { geometry: 10, attribute: 100 })
+  // What a working copy asks for: every column, the geometry included. A plain
+  // query run leaves the geometry out, because its table does not show it.
+  const copyColumns = ['name', 'id', 'geom']
+
+  it('charges every column the read fetches, not the geometry alone', async () => {
+    const result = await readWorkingSet({ files: [wide()], columns: copyColumns, maxDecodedBytes: 500 })
+
+    // Two groups make 420. A third would make 630 of a budget of 500.
+    expect(result.rows).toHaveLength(8)
+    expect(result.scanned.decodedBytes).toBe(420)
+    expect(result.scanned.geometryBytes).toBe(20)
+    expect(result.complete).toBe(false)
+    expect(result.cappedByBytes).toBe(true)
+  })
+
+  it('always completes the first row group, whatever it costs', async () => {
+    const result = await readWorkingSet({ files: [wide()], columns: copyColumns, maxDecodedBytes: 10 })
+
+    expect(result.rows).toHaveLength(4)
+    expect(result.cappedByBytes).toBe(true)
+  })
+
+  it('reads the whole file when the budget leaves room', async () => {
+    const result = await readWorkingSet({ files: [wide()], columns: copyColumns, maxDecodedBytes: 10000 })
+
+    expect(result.rows).toHaveLength(12)
+    expect(result.complete).toBe(true)
+    expect(result.cappedByBytes).toBeUndefined()
+  })
+
+  // The same file under a geometry budget of the same size reads whole: 30
+  // bytes of shapes against a budget of 500. This is the case the change is
+  // for.
+  it('binds where a geometry budget of the same size does not', async () => {
+    const byGeometry = await readWorkingSet({ files: [wide()], columns: copyColumns, maxGeometryBytes: 500 })
+    const byDecoded = await readWorkingSet({ files: [wide()], columns: copyColumns, maxDecodedBytes: 500 })
+
+    expect(byGeometry.rows).toHaveLength(12)
+    expect(byDecoded.rows).toHaveLength(8)
+  })
+
+  it('charges a filter only for the share of the rows it keeps', async () => {
+    // Unfiltered this budget stops after two groups. The filter keeps four rows
+    // of twelve, so the set holds a third of the file and every group is read.
+    const result = await readWorkingSet({
+      files: [wide()], columns: copyColumns, conditions: hit, maxDecodedBytes: 500,
+    })
+
+    expect(result.rows.map(row => row.id)).toEqual([1, 2, 6, 9])
+    expect(result.complete).toBe(true)
+  })
+
+  it('reports the decoded size of every column an estimate would read', () => {
+    const estimate = estimateWorkingSet({ sources: [wide()], columns: copyColumns, targetRows: 12 })
+
+    expect(estimate.decodedBytes).toBe(630)
+  })
+
+  it('estimates the read the decoded budget allows, not the one the target asks for', () => {
+    const roomy = estimateWorkingSet({ sources: [wide()], columns: copyColumns, targetRows: 12, maxDecodedBytes: 10000 })
+    const tight = estimateWorkingSet({ sources: [wide()], columns: copyColumns, targetRows: 12, maxDecodedBytes: 500 })
+
+    expect(tight.bytes).toBeLessThan(roomy.bytes)
+    // The whole size is reported either way. A caller compares it against the
+    // budget to decide whether a collection comes down entire, so a figure the
+    // budget had clipped would answer "it fits" for every collection.
+    expect(tight.decodedBytes).toBe(roomy.decodedBytes)
+  })
+})
+
+describe('the rows a read reports as it goes', () => {
+  it('hands each row group over as it decodes, and each row once', async () => {
+    const batches = []
+    const result = await readWorkingSet({
+      files: [source('a.parquet')],
+      onProgress: event => (event.batch ? batches.push(event.batch) : null),
+    })
+
+    expect(batches.length).toBeGreaterThan(1)
+    expect(batches.flatMap(batch => batch.rows.map(row => row.id)))
+      .toEqual(result.rows.map(row => row.id))
+    expect(batches.flatMap(batch => batch.indexes)).toEqual(result.indexes)
   })
 })

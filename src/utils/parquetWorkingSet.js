@@ -134,14 +134,22 @@ function wantedColumns({ columns, columnNames, geometryColumn, tested }) {
  * @param options.maxGeometryBytes Decoded geometry the set may hold. The read
  *   stops before the row group that would carry it past this, and the first
  *   row group is exempt.
+ * @param options.maxDecodedBytes Decoded bytes of **every** column the set
+ *   fetches, geometry and attributes together. Bounded the same way as
+ *   `maxGeometryBytes`, and this is the budget a working copy spends (see
+ *   WORKING_COPY_BYTES). Infinite by default, so a plain query run is bounded
+ *   by its geometry alone, exactly as before.
  * @param options.signal Aborts the scan, wherever it has reached.
  * @param options.onProgress Called per row group and per partition with
- *   `{ rows, partitionsScanned, partitionsTotal, rowGroups, bytes }`.
+ *   `{ rows, partitionsScanned, partitionsTotal, rowGroups, bytes, batch }`.
+ *   `batch` is `{ rows, indexes }` for the rows read since the previous event,
+ *   or null when the event added none. A caller that shows rows as they
+ *   decode reads it; a caller that only draws a progress bar ignores it.
  * @param options.limiter A shared `createRangeLimiter`. Without one the read
  *   makes its own, so every partition it opens shares one request budget.
  * @returns `{ rows, indexes, columns, totalMatched, scanned, complete,
  *   sources, unopened, reprojected, geometryColumn, reason, overBytes,
- *   cappedByGeometry }`.
+ *   cappedByGeometry, cappedByBytes }`.
  *   `rows` are row objects and `indexes` their `{ file, index }` identities,
  *   in the order they were read. `totalMatched` is `{ count, exact }`, exact
  *   only when the whole file set was scanned. `complete` says the working set
@@ -155,6 +163,7 @@ export async function readWorkingSet({
   maxRows = MAX_QUERY_ROWS,
   maxBytes = MAX_WORKING_SET_BYTES,
   maxGeometryBytes = MAX_GEOMETRY_BYTES,
+  maxDecodedBytes = Number.POSITIVE_INFINITY,
   signal,
   onProgress = null,
   limiter = null,
@@ -173,14 +182,18 @@ export async function readWorkingSet({
   const rows = [];
   const indexes = [];
   const sources = [];
-  const scanned = { rowGroups: 0, partitions: 0, bytes: 0, geometryBytes: 0 };
+  const scanned = { rowGroups: 0, partitions: 0, bytes: 0, geometryBytes: 0, decodedBytes: 0 };
   let matched = 0;
   // Rows the test looked at, for the share of a group's geometry the set
   // actually keeps. A filter that matches one row in a hundred holds one
   // hundredth of the column, and charging it the whole thing would stop a
   // selective query a hundred times too early.
   let examined = 0;
-  let stopped = null; // 'target' | 'bytes' | 'rows' | 'geometry'
+  let stopped = null; // 'target' | 'bytes' | 'rows' | 'geometry' | 'decoded'
+  // Rows already handed to `onProgress`, so each event carries only what the
+  // group it reports added. A caller that fills a table as the read runs needs
+  // the new rows and not the whole set again.
+  let emitted = 0;
   let readColumns = columns ?? [];
   let reprojected = null;
   let geometryColumn = null;
@@ -194,13 +207,22 @@ export async function readWorkingSet({
   // single large row group, which on a partitioned collection can be tens of
   // seconds and one event otherwise.
   const progress = (reading = false) => {
-    onProgress?.({
+    if (!onProgress) {
+      emitted = rows.length;
+      return;
+    }
+    const batch = rows.length > emitted
+      ? { rows: rows.slice(emitted), indexes: indexes.slice(emitted) }
+      : null;
+    emitted = rows.length;
+    onProgress({
       rows: rows.length,
       partitionsScanned: scanned.partitions,
       partitionsTotal: list.length,
       rowGroups: scanned.rowGroups,
       bytes: scanned.bytes,
       reading,
+      batch,
     });
   };
 
@@ -260,6 +282,13 @@ export async function readWorkingSet({
     const geometryBytes = geoInfo.geometryColumn
       ? uncompressedBytesByGroup(metadata, [geoInfo.geometryColumn])
       : null;
+    // What the whole row costs the browser, per row group: every column the
+    // read fetches, decoded. A working copy charges this and not the geometry
+    // alone, because the attributes of a wide table of points outweigh their
+    // shapes several times over.
+    const decodedBytes = Number.isFinite(maxDecodedBytes)
+      ? uncompressedBytesByGroup(metadata, wanted)
+      : null;
 
     /**
      * Charge bytes to the one budget, and say whether to read on.
@@ -298,6 +327,16 @@ export async function readWorkingSet({
       if (rows.length > 0 && Number.isFinite(maxGeometryBytes)
         && scanned.geometryBytes + groupGeometry * share > maxGeometryBytes) {
         stopped = 'geometry';
+        break;
+      }
+      // The same rule over every column the read takes. Checked before the
+      // group as well, so the set ends on a group boundary and holds every row
+      // of the groups it paid for, and the first group is exempt for the same
+      // reason: an empty set is a dead end.
+      const groupDecoded = decodedBytes ? decodedBytes[index] : 0;
+      if (rows.length > 0 && Number.isFinite(maxDecodedBytes)
+        && scanned.decodedBytes + groupDecoded * share > maxDecodedBytes) {
+        stopped = 'decoded';
         break;
       }
       if (!afford(testedBytes ? testedBytes[index] : null)) {break;}
@@ -365,6 +404,7 @@ export async function readWorkingSet({
       // for an unfiltered read, and a fraction of it for a filter.
       const inGroup = Number(group.num_rows) || 1;
       scanned.geometryBytes += groupGeometry * (taken.length / inGroup);
+      scanned.decodedBytes += groupDecoded * (taken.length / inGroup);
       // Whether anything is left to read at all. A set that reaches the target
       // on the last row group of the last partition has not stopped early: it
       // is the whole result, and saying otherwise would make the caller offer
@@ -403,6 +443,10 @@ export async function readWorkingSet({
     // The geometry budget stopped the read. "Fetch all" cannot grow this set:
     // the rows it would add are the ones the budget already refused.
     ...(stopped === 'geometry' ? { cappedByGeometry: true } : {}),
+    // The decoded budget stopped it, which is the bound a working copy meets.
+    // The caller states the size the copy reached, so the reader reads "the
+    // first 350,990 rows (48 MB)" rather than a bare count.
+    ...(stopped === 'decoded' ? { cappedByBytes: true } : {}),
   };
 }
 
@@ -474,7 +518,7 @@ export async function countWorkingSet({
 
 /**
  * What a query over a file set is likely to cost: `{ bytes, seconds, slow,
- * rows }`.
+ * rows, footerBytes, decodedBytes }`.
  *
  * The estimate models the read that `readWorkingSet` actually runs, from the
  * footers alone, so a caller can warn before a long wait rather than after it:
@@ -498,11 +542,20 @@ export async function countWorkingSet({
 export function estimateWorkingSet({
   sources = [], conditions = [], columns = null, targetRows = null, partitions = null,
   maxGeometryBytes = MAX_GEOMETRY_BYTES,
+  maxDecodedBytes = Number.POSITIVE_INFINITY,
 } = {}) {
   let testedBytes = 0;
   let selectedBytes = 0;
   let rows = 0;
   let filtered = false;
+  // Decoded bytes of every column the read fetches, over the groups that
+  // survive the pruning, and for the partitions given. Reported whole and
+  // never clipped to the budget: a caller compares it against WORKING_COPY_BYTES
+  // to decide whether a collection comes down entire, and a figure the budget
+  // had already clipped would answer "yes, it fits" for every collection.
+  let decodedBytes = 0;
+  let decodedRows = 0;
+  let decodedCapped = false;
   // The rows the geometry budget leaves room for, which can be fewer than the
   // target asks for. See the `fraction` below.
   let geometryBytes = 0;
@@ -521,6 +574,7 @@ export function estimateWorkingSet({
     const byTested = tested.length > 0 ? bytesByGroup(metadata, tested) : null;
     const bySelected = bytesByGroup(metadata, wanted.filter(name => !tested.includes(name)));
     const byGeometry = geometryColumn ? uncompressedBytesByGroup(metadata, [geometryColumn]) : null;
+    const byDecoded = uncompressedBytesByGroup(metadata, wanted);
     const bboxMapping = source.bboxMapping ?? null;
     const groups = metadata.row_groups ?? [];
     for (let index = 0; index < groups.length; index++) {
@@ -529,6 +583,18 @@ export function estimateWorkingSet({
       selectedBytes += bySelected[index];
       const groupRows = Number(groups[index].num_rows ?? 0);
       rows += groupRows;
+      decodedBytes += byDecoded[index];
+      // Where the decoded budget would stop the read, by the same rule the read
+      // itself applies: before the group that crosses it, with the first group
+      // exempt.
+      if (!decodedCapped) {
+        if (decodedRows > 0 && Number.isFinite(maxDecodedBytes)
+          && decodedBytes > maxDecodedBytes) {
+          decodedCapped = true;
+        } else {
+          decodedRows += groupRows;
+        }
+      }
       if (geometryCapped) {continue;}
       const add = byGeometry ? byGeometry[index] : 0;
       if (geometryRows > 0 && geometryBytes + add > maxGeometryBytes) {
@@ -546,7 +612,7 @@ export function estimateWorkingSet({
   // The read stops at whichever bound comes first. A geometry budget that
   // stops it before the target is the honest figure, and an estimate built on
   // the target alone would then describe a read that never happens.
-  const bounds = [targetRows, geometryCapped ? geometryRows : null]
+  const bounds = [targetRows, geometryCapped ? geometryRows : null, decodedCapped ? decodedRows : null]
     .map(Number).filter(value => value > 0);
   const stopRows = bounds.length > 0 ? Math.min(...bounds) : null;
   const fraction = stopRows && rows > 0 ? Math.min(1, stopRows / rows) : 1;
@@ -564,7 +630,15 @@ export function estimateWorkingSet({
   // `footerBytes` is reported apart from the total so a caller can tell a read
   // of data from a walk over footers. The two want different words: "reads
   // about 2 GB" and "opens 2,510 partitions" describe very different waits.
-  return { ...estimateRead({ bytes, partitions: lanes }), rows: rows * lanes, footerBytes: footers };
+  return {
+    ...estimateRead({ bytes, partitions: lanes }),
+    rows: rows * lanes,
+    footerBytes: footers,
+    // Per opened partition, unscaled. The caller knows how many partitions the
+    // scan covers and how many it opened, so it scales this itself rather than
+    // inherit `lanes`, which an unfiltered read pins to one.
+    decodedBytes,
+  };
 }
 
 /**

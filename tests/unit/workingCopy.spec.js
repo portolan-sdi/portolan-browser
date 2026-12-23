@@ -73,7 +73,7 @@ const TABLE = Array.from({ length: 12 }, (_, i) => ({
 
 const TABLES = { 'a.parquet': TABLE }
 
-function geoMetadata(geometryBytes = 100) {
+function geoMetadata(geometryBytes = 100, attributeBytes = 10) {
   return {
     num_rows: 12n,
     row_groups: [0, 1, 2].map(at => ({
@@ -86,8 +86,20 @@ function geoMetadata(geometryBytes = 100) {
             total_uncompressed_size: BigInt(geometryBytes),
           },
         },
-        { meta_data: { path_in_schema: ['name'], total_compressed_size: 10n, total_uncompressed_size: 10n } },
-        { meta_data: { path_in_schema: ['id'], total_compressed_size: 10n, total_uncompressed_size: 10n } },
+        {
+          meta_data: {
+            path_in_schema: ['name'],
+            total_compressed_size: BigInt(attributeBytes),
+            total_uncompressed_size: BigInt(attributeBytes),
+          },
+        },
+        {
+          meta_data: {
+            path_in_schema: ['id'],
+            total_compressed_size: BigInt(attributeBytes),
+            total_uncompressed_size: BigInt(attributeBytes),
+          },
+        },
         // The covering statistics of the group, which is what the default box
         // and the estimate both read. Group 0 holds x 0 to 3, group 1 x 4 to 7,
         // group 2 x 8 to 11.
@@ -126,11 +138,13 @@ function geoMetadata(geometryBytes = 100) {
 
 // A partition the caller already has open, which is what readWorkingSet takes
 // in place of a URL so no transport runs in the test.
-function geoSource(url = 'a.parquet', { geometryBytes = 100, columnNames = ['name', 'id', 'geom'] } = {}) {
+function geoSource(url = 'a.parquet', {
+  geometryBytes = 100, attributeBytes = 10, columnNames = ['name', 'id', 'geom'],
+} = {}) {
   return {
     url,
     file: { url },
-    metadata: geoMetadata(geometryBytes),
+    metadata: geoMetadata(geometryBytes, attributeBytes),
     columnNames,
     geometryColumn: 'geom',
     bboxMapping: { xmin: 'bbox.xmin', ymin: 'bbox.ymin', xmax: 'bbox.xmax', ymax: 'bbox.ymax' },
@@ -300,7 +314,62 @@ describe('fetchWorkingCopy', () => {
 
   it('defaults its budget to the working-copy bytes and its ceiling to the max rows', () => {
     expect(WORKING_COPY_BYTES).toBe(50 * 1024 * 1024)
-    expect(WORKING_COPY_MAX_ROWS).toBe(250000)
+    expect(WORKING_COPY_MAX_ROWS).toBe(500000)
+  })
+
+  // The budget counts every column the copy fetches. A table of points states
+  // little geometry and a great deal else, and a geometry-only budget let such
+  // a table through and met the row rail instead.
+  it('charges the budget with every column it fetched, and reports both figures', async () => {
+    const source = sourceOf(geoSource('a.parquet', { geometryBytes: 10, attributeBytes: 100 }))
+    const copy = await fetchWorkingCopy(source, createCopyDefinition(), { budget: 500 })
+
+    // 210 a row group: 10 bytes of shapes and 200 of attributes. Two groups
+    // fit a budget of 500 and the third does not.
+    expect(copy.rows).toHaveLength(8)
+    expect(copy.provenance.totalBytes).toBe(420)
+    expect(copy.provenance.geometryBytes).toBe(20)
+    expect(copy.provenance.byteLimited).toBe(true)
+    expect(copy.provenance.scope).toBe(SCOPE_SAMPLE)
+  })
+
+  it('reads the same file whole when the budget covers every column of it', async () => {
+    const source = sourceOf(geoSource('a.parquet', { geometryBytes: 10, attributeBytes: 100 }))
+    const copy = await fetchWorkingCopy(source, createCopyDefinition(), { budget: 5000 })
+
+    expect(copy.rows).toHaveLength(12)
+    expect(copy.provenance.scope).toBe(SCOPE_ENTIRE)
+    expect(copy.provenance.totalBytes).toBe(630)
+    expect(copy.provenance.byteLimited).toBe(false)
+  })
+
+  // A reader who opens a large collection waits for it. The rows reach the
+  // table as they decode rather than all at the end.
+  it('hands over each batch of rows as the read decodes it', async () => {
+    const batches = []
+    const copy = await fetchWorkingCopy(sourceOf(), createCopyDefinition(), {
+      onBatch: batch => batches.push(batch),
+    })
+
+    expect(batches.length).toBeGreaterThan(1)
+    expect(batches.flatMap(batch => batch.rows)).toEqual(copy.rows)
+    expect(batches.flatMap(batch => batch.refs)).toEqual(copy.refs)
+    // In lon/lat and stripped of the geometry column, exactly as the finished
+    // copy holds them: a batch the table shows must not differ from the rows
+    // that replace it.
+    expect(batches.flatMap(batch => batch.geometries)).toEqual(copy.geometries)
+    expect(batches[0].rows[0]).toEqual({ name: 'even', id: 0 })
+  })
+
+  // The shapes are not known per batch when they have to be read by identity
+  // after the rows, so there is nothing honest to hand over.
+  it('hands over no batch when the shapes are read after the rows', async () => {
+    const batches = []
+    await fetchWorkingCopy(sourceOf(geoSource(), { columns: [] }), createCopyDefinition(), {
+      onBatch: batch => batches.push(batch),
+    })
+
+    expect(batches).toHaveLength(0)
   })
 })
 
@@ -581,5 +650,44 @@ describe('the local layer is fast enough to answer a keystroke', () => {
     expect(extentMs).toBeLessThan(BUDGET_MS)
     expect(textMs).toBeLessThan(BUDGET_MS)
     expect(sortMs).toBeLessThan(BUDGET_MS * 2)
+  })
+
+  // The row rail itself. Bytes decide what a copy is, and this number only
+  // stops the table and the sort from taking on more rows than one keystroke
+  // can walk, so the rail has to sit where a keystroke still answers. The
+  // filter passes walk the rows once, so they scale with the count; the sort
+  // is the one that does not, which is why it carries its own budget.
+  it('filters and sorts the whole row rail inside the budget', () => {
+    const rows = new Array(WORKING_COPY_MAX_ROWS)
+    for (let at = 0; at < WORKING_COPY_MAX_ROWS; at++) {
+      rows[at] = {
+        name: `name-${at % 997}`,
+        id: at,
+        geom: point(-180 + (at % 3600) / 10, -85 + (at % 1700) / 10),
+      }
+    }
+    const copy = copyOf(rows)
+
+    const filterStart = performance.now()
+    const filtered = queryCopy(copy, {
+      filters: [{
+        id: 1, column: 'id', valueKind: 'number', op: 'gte', value: String(WORKING_COPY_MAX_ROWS / 2),
+      }],
+    })
+    const filterMs = performance.now() - filterStart
+
+    const sortStart = performance.now()
+    const sorted = queryCopy(copy, { sort: { column: 'name', dir: 'desc' } })
+    const sortMs = performance.now() - sortStart
+
+    expect(filtered.count).toBe(WORKING_COPY_MAX_ROWS / 2)
+    expect(sorted.count).toBe(WORKING_COPY_MAX_ROWS)
+
+    // eslint-disable-next-line no-console -- the numbers are the point of this test
+    console.log(`workingCopy ${WORKING_COPY_MAX_ROWS} rows: `
+      + `filter ${filterMs.toFixed(1)} ms, sort ${sortMs.toFixed(1)} ms`)
+
+    expect(filterMs).toBeLessThan(BUDGET_MS * 5)
+    expect(sortMs).toBeLessThan(BUDGET_MS * 10)
   })
 })
