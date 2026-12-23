@@ -60,6 +60,29 @@ function source(url, bytes = null) {
   }
 }
 
+// A partition whose geometry column states its decoded size per row group,
+// which is the number the geometry budget is charged against.
+function geoSource(url, geometryBytes) {
+  return {
+    ...source(url),
+    columnNames: ['name', 'id', 'geom'],
+    geometryColumn: 'geom',
+    metadata: {
+      num_rows: 12n,
+      row_groups: [0, 1, 2].map(() => ({
+        num_rows: 4n,
+        columns: [{
+          meta_data: {
+            path_in_schema: ['geom'],
+            total_compressed_size: 0n,
+            total_uncompressed_size: BigInt(geometryBytes),
+          },
+        }],
+      })),
+    },
+  }
+}
+
 const hit = [{ id: 1, column: 'name', kind: 'text', op: 'eq', value: 'hit' }]
 
 beforeEach(() => {
@@ -395,5 +418,75 @@ describe('readRowGeometries', () => {
     expect(geometries.get('big.parquet\n0')).toEqual({ type: 'Point', coordinates: [0, 0] })
     expect(bytes).toBe(500)
     expect(overBytes).toBe(1000)
+  })
+})
+
+// A row count says little about what the map must hold: 100,000 points are a
+// few megabytes and 10,000 coastlines are hundreds. So the read charges the
+// geometry column's decoded size and stops on a row-group boundary.
+describe('the geometry budget of a working set', () => {
+  it('stops before the row group that would cross the budget', async () => {
+    const result = await readWorkingSet({
+      files: [geoSource('a.parquet', 100)], maxGeometryBytes: 150,
+    })
+
+    // One group of four rows fits. The second would make 200 of a budget of 150.
+    expect(result.rows).toHaveLength(4)
+    expect(result.scanned.rowGroups).toBe(1)
+    expect(result.scanned.geometryBytes).toBe(100)
+    expect(result.complete).toBe(false)
+    expect(result.cappedByGeometry).toBe(true)
+  })
+
+  it('always completes the first row group, whatever it costs', async () => {
+    const result = await readWorkingSet({
+      files: [geoSource('a.parquet', 100)], maxGeometryBytes: 10,
+    })
+
+    expect(result.rows).toHaveLength(4)
+    expect(result.cappedByGeometry).toBe(true)
+  })
+
+  it('reads the whole file when the budget leaves room', async () => {
+    const result = await readWorkingSet({
+      files: [geoSource('a.parquet', 100)], maxGeometryBytes: 10000,
+    })
+
+    expect(result.rows).toHaveLength(12)
+    expect(result.complete).toBe(true)
+    expect(result.cappedByGeometry).toBeUndefined()
+  })
+
+  it('charges a filter only for the share of the geometry it keeps', async () => {
+    // Unfiltered, this budget stops the read after one group. The filter keeps
+    // four rows of twelve, so the set holds a quarter of the column and every
+    // group is read.
+    const result = await readWorkingSet({
+      files: [geoSource('a.parquet', 100)], conditions: hit, maxGeometryBytes: 120,
+    })
+
+    expect(result.rows.map(row => row.id)).toEqual([1, 2, 6, 9])
+    expect(result.complete).toBe(true)
+  })
+
+  it('estimates the read the budget allows, not the one the target asks for', async () => {
+    const sources = [{
+      ...geoSource('a.parquet', 100),
+      metadata: {
+        num_rows: 12n,
+        row_groups: [0, 1, 2].map(() => ({
+          num_rows: 4n,
+          columns: [
+            { meta_data: { path_in_schema: ['geom'], total_compressed_size: 400n, total_uncompressed_size: 100n } },
+            { meta_data: { path_in_schema: ['id'], total_compressed_size: 400n, total_uncompressed_size: 400n } },
+          ],
+        })),
+      },
+    }]
+
+    const roomy = estimateWorkingSet({ sources, targetRows: 12, maxGeometryBytes: 10000 })
+    const tight = estimateWorkingSet({ sources, targetRows: 12, maxGeometryBytes: 150 })
+
+    expect(tight.bytes).toBeLessThan(roomy.bytes)
   })
 })

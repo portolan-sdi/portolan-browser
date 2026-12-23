@@ -13,6 +13,11 @@
 //     matched rows, but it finishes the group it is in and keeps every row that
 //     group delivered: the bytes are already paid for, so throwing the rows
 //     away would buy nothing. `maxRows` is the one place a group is cut short.
+//   - The geometry of the set is bounded in bytes as well as in rows. A row
+//     count says little about what the map must hold, so the read stops before
+//     the row group whose geometry would carry the set past
+//     `maxGeometryBytes`. The first row group always completes, because an
+//     empty set is a dead end.
 //   - Partitions share one budget. `files` is every partition the query covers,
 //     scanned in order, charging one byte budget and watching one signal, and
 //     the scan stops at the first partition that satisfies the target. The
@@ -40,11 +45,13 @@ import {
   matchGroup,
   readColumnSpan,
   rowGroupMissesBbox,
+  uncompressedBytesByGroup,
 } from './parquet.js';
 import { completeConditions, conditionColumns } from './queryBuilder.js';
 import { canQueryGeometry, projectConditions } from './queryShape.js';
 import {
   estimateRead,
+  MAX_GEOMETRY_BYTES,
   MAX_MAP_PARQUET_BYTES,
   MAX_QUERY_ROWS,
   QUERY_TARGET_ROWS,
@@ -123,13 +130,17 @@ function wantedColumns({ columns, columnNames, geometryColumn, tested }) {
  *   group that reaches the target and keeps every row of it.
  * @param options.maxRows Hard ceiling. The one place a row group is cut short.
  * @param options.maxBytes Byte budget over every partition together.
+ * @param options.maxGeometryBytes Decoded geometry the set may hold. The read
+ *   stops before the row group that would carry it past this, and the first
+ *   row group is exempt.
  * @param options.signal Aborts the scan, wherever it has reached.
  * @param options.onProgress Called per row group and per partition with
  *   `{ rows, partitionsScanned, partitionsTotal, rowGroups, bytes }`.
  * @param options.limiter A shared `createRangeLimiter`. Without one the read
  *   makes its own, so every partition it opens shares one request budget.
  * @returns `{ rows, indexes, columns, totalMatched, scanned, complete,
- *   sources, unopened, reprojected, geometryColumn, reason, overBytes }`.
+ *   sources, unopened, reprojected, geometryColumn, reason, overBytes,
+ *   cappedByGeometry }`.
  *   `rows` are row objects and `indexes` their `{ file, index }` identities,
  *   in the order they were read. `totalMatched` is `{ count, exact }`, exact
  *   only when the whole file set was scanned. `complete` says the working set
@@ -142,6 +153,7 @@ export async function readWorkingSet({
   targetRows = QUERY_TARGET_ROWS,
   maxRows = MAX_QUERY_ROWS,
   maxBytes = MAX_WORKING_SET_BYTES,
+  maxGeometryBytes = MAX_GEOMETRY_BYTES,
   signal,
   onProgress = null,
   limiter = null,
@@ -154,9 +166,14 @@ export async function readWorkingSet({
   const rows = [];
   const indexes = [];
   const sources = [];
-  const scanned = { rowGroups: 0, partitions: 0, bytes: 0 };
+  const scanned = { rowGroups: 0, partitions: 0, bytes: 0, geometryBytes: 0 };
   let matched = 0;
-  let stopped = null; // 'target' | 'bytes' | 'rows'
+  // Rows the test looked at, for the share of a group's geometry the set
+  // actually keeps. A filter that matches one row in a hundred holds one
+  // hundredth of the column, and charging it the whole thing would stop a
+  // selective query a hundred times too early.
+  let examined = 0;
+  let stopped = null; // 'target' | 'bytes' | 'rows' | 'geometry'
   let readColumns = columns ?? [];
   let reprojected = null;
   let geometryColumn = null;
@@ -230,6 +247,12 @@ export async function readWorkingSet({
     const fullSpanBytes = filtered ? bytesByGroup(metadata, wanted) : spanBytes;
     const groups = metadata.row_groups ?? [];
     const bboxMapping = source.bboxMapping ?? null;
+    // What the map must hold for this partition's rows, per row group. The
+    // decoded size, not the compressed one: the budget bounds the memory the
+    // set costs, and a coastline column compresses tenfold.
+    const geometryBytes = geoInfo.geometryColumn
+      ? uncompressedBytesByGroup(metadata, [geoInfo.geometryColumn])
+      : null;
 
     /**
      * Charge bytes to the one budget, and say whether to read on.
@@ -258,7 +281,20 @@ export async function readWorkingSet({
       const end = start + Number(group.num_rows);
       groupStart = end;
       if (shaped.bbox && rowGroupMissesBbox(group, bboxMapping, shaped.bbox)) {continue;}
+      // The geometry this group would add, at the rate the filter has matched
+      // so far. Over the budget the read stops before the group, so the set
+      // ends on a group boundary and holds every row of the groups it took.
+      // The first group is exempt: a set the budget emptied draws nothing and
+      // tells the reader less than a part of the answer does.
+      const groupGeometry = geometryBytes ? geometryBytes[index] : 0;
+      const share = examined > 0 ? Math.min(1, matched / examined) : 1;
+      if (rows.length > 0 && Number.isFinite(maxGeometryBytes)
+        && scanned.geometryBytes + groupGeometry * share > maxGeometryBytes) {
+        stopped = 'geometry';
+        break;
+      }
       if (!afford(testedBytes ? testedBytes[index] : null)) {break;}
+      examined += Number(group.num_rows);
       progress(true);
 
       let positions;
@@ -318,6 +354,10 @@ export async function readWorkingSet({
         rows.push(row);
         indexes.push(rowRef(source.url, at));
       }
+      // The share of the group's geometry the kept rows are. The whole group
+      // for an unfiltered read, and a fraction of it for a filter.
+      const inGroup = Number(group.num_rows) || 1;
+      scanned.geometryBytes += groupGeometry * (taken.length / inGroup);
       // Whether anything is left to read at all. A set that reaches the target
       // on the last row group of the last partition has not stopped early: it
       // is the whole result, and saying otherwise would make the caller offer
@@ -353,6 +393,9 @@ export async function readWorkingSet({
     geometryColumn,
     reason,
     ...(stopped === 'bytes' ? { overBytes: scanned.bytes } : {}),
+    // The geometry budget stopped the read. "Fetch all" cannot grow this set:
+    // the rows it would add are the ones the budget already refused.
+    ...(stopped === 'geometry' ? { cappedByGeometry: true } : {}),
   };
 }
 
@@ -447,11 +490,17 @@ export async function countWorkingSet({
  */
 export function estimateWorkingSet({
   sources = [], conditions = [], columns = null, targetRows = null, partitions = null,
+  maxGeometryBytes = MAX_GEOMETRY_BYTES,
 } = {}) {
   let testedBytes = 0;
   let selectedBytes = 0;
   let rows = 0;
   let filtered = false;
+  // The rows the geometry budget leaves room for, which can be fewer than the
+  // target asks for. See the `fraction` below.
+  let geometryBytes = 0;
+  let geometryRows = 0;
+  let geometryCapped = false;
   for (const source of sources) {
     const { metadata, columnNames = [], geometryColumn = null } = source ?? {};
     if (!metadata) {continue;}
@@ -464,20 +513,36 @@ export function estimateWorkingSet({
     const wanted = wantedColumns({ columns, columnNames, geometryColumn, tested });
     const byTested = tested.length > 0 ? bytesByGroup(metadata, tested) : null;
     const bySelected = bytesByGroup(metadata, wanted.filter(name => !tested.includes(name)));
+    const byGeometry = geometryColumn ? uncompressedBytesByGroup(metadata, [geometryColumn]) : null;
     const bboxMapping = source.bboxMapping ?? null;
     const groups = metadata.row_groups ?? [];
     for (let index = 0; index < groups.length; index++) {
       if (shaped.bbox && rowGroupMissesBbox(groups[index], bboxMapping, shaped.bbox)) {continue;}
       if (byTested) {testedBytes += byTested[index];}
       selectedBytes += bySelected[index];
-      rows += Number(groups[index].num_rows ?? 0);
+      const groupRows = Number(groups[index].num_rows ?? 0);
+      rows += groupRows;
+      if (geometryCapped) {continue;}
+      const add = byGeometry ? byGeometry[index] : 0;
+      if (geometryRows > 0 && geometryBytes + add > maxGeometryBytes) {
+        geometryCapped = true;
+        continue;
+      }
+      geometryBytes += add;
+      geometryRows += groupRows;
     }
   }
   // A filter has to scan the tested columns of every partition to know what
   // matches. An unfiltered read stops at the first partition that fills the
   // target, so it pays for one partition's worth whatever the count.
   const lanes = filtered ? Math.max(1, Number(partitions) || sources.length || 1) : 1;
-  const fraction = targetRows && rows > 0 ? Math.min(1, targetRows / rows) : 1;
+  // The read stops at whichever bound comes first. A geometry budget that
+  // stops it before the target is the honest figure, and an estimate built on
+  // the target alone would then describe a read that never happens.
+  const bounds = [targetRows, geometryCapped ? geometryRows : null]
+    .map(Number).filter(value => value > 0);
+  const stopRows = bounds.length > 0 ? Math.min(...bounds) : null;
+  const fraction = stopRows && rows > 0 ? Math.min(1, stopRows / rows) : 1;
   // Opening a partition costs a footer read, whatever the pruning then leaves.
   // On a collection of thousands of small partitions that is the whole cost of
   // a drawn box, and an estimate that leaves it out reports "about 0 B" for a

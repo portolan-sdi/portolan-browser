@@ -38,6 +38,24 @@ export const QUERY_TARGET_ROWS = configuredCap(CONFIG.queryTargetRows, 5000);
 // Configurable as `maxQueryRows` (see docs/options.md).
 export const MAX_QUERY_ROWS = configuredCap(CONFIG.maxQueryRows, 100000);
 
+// The decoded geometry one working set may hold, in bytes.
+//
+// A row count alone is a poor bound on a working set: 100,000 points are a few
+// megabytes, and 10,000 coastline polygons are hundreds. So the read charges
+// the geometry column's own uncompressed size, which the parquet footer states
+// per row group, and stops before the group that would cross this budget.
+// The set is then short of the result, exactly as it is at `maxQueryRows`.
+//
+// 128 MB, because the browser holds that geometry about three times over: the
+// decoded column, the GeoJSON the map builds from it, and the tile index
+// MapLibre builds from that. GeoJSON arrays of JavaScript numbers cost several
+// times the packed bytes they come from, so 128 MB of column is already close
+// to a gigabyte of live heap, which is as much as a desktop tab carries before
+// the renderer dies. Points and small polygons never reach it, so the budget
+// binds only on the reads that would otherwise freeze the tab.
+// Configurable as `maxGeometryBytes` (see docs/options.md).
+export const MAX_GEOMETRY_BYTES = configuredCap(CONFIG.maxGeometryBytes, 128 * 1024 * 1024);
+
 // Row cap for the table preview in ParquetViewer and the Iceberg viewer.
 // An alias of `queryTargetRows`: one query run brings back one working set, and
 // the table shows exactly the rows that set holds. `maxTableRows` stays as the
@@ -100,9 +118,16 @@ export function estimateRead({
   return { bytes: total, seconds, slow: seconds > SLOW_QUERY_SECONDS };
 }
 
-// Feature-count cap for rendering a GeoParquet directly on the map. Beyond
-// this the whole-file download and main-thread decode get expensive; MapLibre
-// handles the rendering itself fine (geojson-vt tiles client-side).
+// Feature-count cap for rendering a GeoParquet or an Iceberg table directly on
+// the map, which is what the map does when no tile asset is linked and no query
+// has run. Beyond this the whole-file download and main-thread decode get
+// expensive; MapLibre handles the rendering itself fine (geojson-vt tiles
+// client-side). The map refuses such a file and says so, rather than draw part
+// of it.
+//
+// A query result is not bounded by this. One query run makes one working set,
+// the table and the map both show that whole set, and MAX_GEOMETRY_BYTES is
+// what bounds it.
 // Configurable as `maxMapFeatures` (see docs/options.md).
 export const MAX_MAP_FEATURES = configuredCap(CONFIG.maxMapFeatures, 10000);
 

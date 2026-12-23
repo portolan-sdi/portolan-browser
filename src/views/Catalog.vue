@@ -254,6 +254,7 @@ export default defineComponent({
       return {
         getBounds: () => this.$refs.mapView?.getBoundsArray?.() ?? null,
         styleFields: () => this.$refs.mapView?.queryStyleFields?.() ?? [],
+        queryGeometryBytes: () => this.$refs.mapView?.queryGeometryBytes?.() ?? null,
         setFootprints: geojson => this.$refs.mapView?.setSceneFootprints?.(geojson),
         // The panel reports a scene it could not draw, so an absent map is an
         // error here rather than a silent no-op, unlike its siblings.

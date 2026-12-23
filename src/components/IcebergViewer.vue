@@ -190,7 +190,10 @@ import { BCollapse, BBadge, BTabs, BTab } from 'bootstrap-vue-next';
 import BIconChevronDown from '~icons/bi/chevron-down';
 import { countIcebergRows, loadIcebergRows, loadIcebergSnapshots } from '../utils/iceberg';
 import { icebergField, icebergMetadataUrl, isLoadableIcebergAsset } from '../utils/icebergShared';
-import { isParquetAsset, MAX_QUERY_ROWS, QUERY_TARGET_ROWS } from '../utils/parquetShared';
+import {
+  isParquetAsset, MAX_GEOMETRY_BYTES, MAX_QUERY_ROWS, QUERY_TARGET_ROWS,
+} from '../utils/parquetShared';
+import { formatBytes } from '../utils/format';
 import {
   attributeColumns, completeConditions, conditionsToSql, createQueryState,
   orderByToSql, queryToSql, sridGeometryColumns, validateConditions,
@@ -504,13 +507,33 @@ export default {
     atRowCap() {
       return this.moreRowsRemain && (this.tableData?.loadedRows ?? 0) >= MAX_QUERY_ROWS;
     },
+    /**
+     * The shapes the map holds for this set already reach the geometry budget.
+     *
+     * An Iceberg table states no geometry size a reader can charge a budget
+     * against before it reads, so the figure is measured: the map reports what
+     * the shapes of the drawn set cost, and this compares it with the budget
+     * the GeoParquet side charges from the footers (see MAX_GEOMETRY_BYTES).
+     * The first run always goes through, whatever it costs, as the first row
+     * group of a GeoParquet read does. What the budget governs is growth.
+     */
+    atByteCap() {
+      if (!this.tableData || !this.showOnMap) {return false;}
+      const bytes = Number(this.mapApi?.queryGeometryBytes?.() ?? 0);
+      return bytes >= MAX_GEOMETRY_BYTES;
+    },
     // The footer offers to read the rest of the result. A failed fetch left
     // rows unread, so it still offers it: that button is the retry.
     canFetchAll() {
-      return this.fetchFailed || (!this.setComplete && !this.atRowCap);
+      return this.fetchFailed || (!this.setComplete && !this.atRowCap && !this.atByteCap);
     },
     // Says what the ceiling stopped, where the footer counts the rows.
     rowCapNote() {
+      if (this.atByteCap && !this.setComplete) {
+        return this.$t('parquet.atGeometryBudget', {
+          size: formatBytes(MAX_GEOMETRY_BYTES, this.$i18n.locale),
+        });
+      }
       if (!this.atRowCap) {return null;}
       return this.$t('iceberg.rowCap', { count: MAX_QUERY_ROWS.toLocaleString(this.$i18n.locale) });
     },

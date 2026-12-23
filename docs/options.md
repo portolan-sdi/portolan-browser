@@ -91,6 +91,7 @@ The override order for the configuration is:
   - [queryTargetRows](#querytargetrows)
   - [maxQueryRows](#maxqueryrows)
   - [maxTableRows](#maxtablerows)
+  - [maxGeometryBytes](#maxgeometrybytes)
   - [maxMapFeatures](#maxmapfeatures)
   - [crs](#crs)
   - [getMapSourceOptions](#getmapsourceoptions)
@@ -714,12 +715,37 @@ A value here overrides `queryTargetRows`. New deployments set `queryTargetRows` 
 Must be a positive whole number. Any other value falls back to `queryTargetRows`.
 
 <!-- vale Portolan-Mechanics.Headings = NO -->
+### maxGeometryBytes
+<!-- vale Portolan-Mechanics.Headings = YES -->
+
+The decoded geometry one working set may hold, in bytes (`134217728`, which is 128 MB, by default).
+
+A row count alone bounds a working set poorly.
+100,000 points are a few megabytes, and 10,000 coastline polygons are hundreds.
+So a query run also charges the geometry column's own uncompressed size, which the Parquet footer states per row group, and it stops before the row group that would cross this budget.
+The set is then short of the result, exactly as it is at [maxQueryRows](#maxqueryrows).
+The footer says so, and "Fetch all" is not on offer, because the rows it would add are the rows the budget refused.
+The first row group always completes, whatever it costs, so a query never answers with an empty table over data the reader can see.
+
+The default is 128 MB because the browser holds that geometry about three times over: the decoded column, the GeoJSON the map builds from it, and the tile index MapLibre builds from that.
+GeoJSON arrays of JavaScript numbers cost several times the packed bytes they come from, so 128 MB of column is already close to a gigabyte of live heap.
+That is as much as a desktop tab carries before the renderer dies.
+Points and small polygons never reach the budget, so it binds only on the reads that would otherwise freeze the tab.
+
+An Iceberg table states no per-row geometry size before a read, so there the figure is measured from the shapes the map received.
+The budget then governs growth: the first run goes through, and "Fetch all" stops once the shapes on the map reach the budget.
+
+Must be a positive whole number. Any other value falls back to the default.
+
+<!-- vale Portolan-Mechanics.Headings = NO -->
 ### maxMapFeatures
 <!-- vale Portolan-Mechanics.Headings = YES -->
 
-The maximum number of features the map draws from a GeoParquet file that has no tiled asset (`10000` by default).
+The maximum number of features the map draws from a GeoParquet file or an Iceberg table that has no tiled asset and that no query narrows (`10000` by default).
 
 Above this count the map shows a notice instead of the features, because the download and the decode both happen on the main thread. The browser also refuses a file over 50 MB, whatever its row count.
+
+This option does not bound a query result. One query run makes one working set, the table and the map both show that whole set, and [maxGeometryBytes](#maxgeometrybytes) is what bounds it.
 
 Must be a positive whole number. Any other value falls back to the default.
 

@@ -614,21 +614,37 @@ function toStyleValue(value, { dateOnly = false, stringInts = false } = {}) {
   return undefined;
 }
 
-// The compressed bytes of `column` in each row group, from the file footer.
+// The bytes of `column` in each row group, from the file footer. `field` names
+// the footer statistic to total, so one walk answers for the compressed bytes a
+// read costs and the uncompressed bytes it decodes.
 // A nested column has one chunk per leaf, and all of them count.
-function columnBytesByGroup(metadata, column) {
+function columnBytesByGroup(metadata, column, field = 'total_compressed_size') {
   return metadata.row_groups.map(group => (group.columns ?? [])
     .filter(chunk => chunk.meta_data?.path_in_schema?.[0] === column)
-    .reduce((sum, chunk) => sum + Number(chunk.meta_data.total_compressed_size ?? 0), 0));
+    .reduce((sum, chunk) => sum + Number(chunk.meta_data[field] ?? 0), 0));
+}
+
+function sumByGroup(metadata, columns, field) {
+  return columns
+    .map(name => columnBytesByGroup(metadata, name, field))
+    .reduce((sums, bytes) => sums.map((sum, g) => sum + bytes[g]), metadata.row_groups.map(() => 0));
 }
 
 // The compressed bytes of several columns, summed per row group. Exported for
 // the working-set reader, which charges the same bytes to one budget over
 // several files, and for the estimate a warning is built on.
 export function bytesByGroup(metadata, columns) {
-  return columns
-    .map(name => columnBytesByGroup(metadata, name))
-    .reduce((sums, bytes) => sums.map((sum, g) => sum + bytes[g]), metadata.row_groups.map(() => 0));
+  return sumByGroup(metadata, columns, 'total_compressed_size');
+}
+
+// The decoded bytes of several columns, summed per row group.
+//
+// This is what the browser holds after the read, not what the read costs, so it
+// is the number the geometry budget of a working set is charged against (see
+// MAX_GEOMETRY_BYTES). The footer states it per column chunk, so a caller knows
+// it before it decodes anything.
+export function uncompressedBytesByGroup(metadata, columns) {
+  return sumByGroup(metadata, columns, 'total_uncompressed_size');
 }
 
 // The statistics of one row group's chunk of `path`, a dotted column path as a

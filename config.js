@@ -46,6 +46,7 @@ export default {
   maxQueryRows: 100000,
   maxTableRows: null,
   maxMapFeatures: 10000,
+  maxGeometryBytes: 134217728,
   buildTileUrlTemplate: null,
   tileServerUrl: "https://tiles.portolan-sdi.org",
   tileServerFallbackToPmtiles: true,
