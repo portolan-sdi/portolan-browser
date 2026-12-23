@@ -1075,7 +1075,9 @@ export default {
      * the browser opens.
      */
     estimateWarning(estimate, partitions) {
-      const seconds = Math.max(1, Math.round(estimate.seconds)).toLocaleString(this.$i18n.locale);
+      // Rounded up. A reader who waits one second less than the warning said
+      // has lost nothing, and one who waits a minute more has been misled.
+      const seconds = Math.max(1, Math.ceil(estimate.seconds)).toLocaleString(this.$i18n.locale);
       // The data bytes, not the footers. A walk over two thousand footers is a
       // wait made of round trips, and "reads about 130 MB" describes it less
       // well than the number of partitions it opens.
