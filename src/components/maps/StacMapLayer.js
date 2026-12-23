@@ -1343,7 +1343,11 @@ export default class StacMapLayer {
     // map that is blank or thin under a full table reads as a broken map.
     const drawn = collection.features.length;
     const rows = Number(this._parquetResult.loadedRows ?? drawn);
-    if (drawn < rows || drawn === 0) {
+    // A set with no rows in it is a query that matched nothing, and the footer
+    // under the table says so. "The query found rows, and none of them has a
+    // shape to draw" beside "No row matched" is the map contradicting the
+    // table, and one of the two has to be wrong.
+    if (rows > 0 && drawn < rows) {
       this._postNotice({
         format: 'geoparquet', reason: VECTOR_NOTICE_NO_GEOMETRY_IN_ROWS, drawn, rows,
       });
