@@ -183,6 +183,28 @@ Portolan Browser 0.1.0 forked from upstream 5.1.0-dev.
 - A condition on a partition key prunes the files again when the URL encodes the separator. A glob
   resolves to `country_iso3%3DAGO`, where a split on a literal `=` finds nothing, so a filter on the key
   of a collection of fifty-eight countries opened all of them.
+- A range the server answers with an empty body is read again before the scan fails. One gateway does
+  this with about one 8 MiB range in a long multi-partition scan. The range goes out twice more, the
+  second time in halves, and an abort ends the attempts where they are.
+- The warning before a long query times a partition open at one second, from the scans that were
+  measured, and rounds the wait up. A drawn area over fifty-eight partitions took 40 to 90 seconds under
+  a warning that said 18.
+- A read that the byte allowance stops with partitions still unopened says that part of the drawn area is
+  not covered, and that "Fetch all" reads the rest. The partitions are opened in the order of the listing,
+  which has nothing to do with the area, so the map drew one corner of a box with only a note about bytes.
+- The statement under the table names every partition the run read, as a `read_parquet` list. It named the
+  first one, so a reader who ran it got a fraction of the rows above it.
+- The footer says "Showing the first 2,384 rows. More may match." where it used to say "2,384 of 2,384+".
+  At the browser's ceiling it states the limit instead of naming a configuration key the reader cannot
+  reach.
+- The map says nothing about missing shapes under a table that matched no row. The two notices
+  contradicted each other.
+- The count beside the column picker holds the geometry column, which the table shows as the zoom button.
+  A file of 27 columns read "Columns (25 of 26)" under a panel that said 27.
+- A version such as `1.19` shows as the publisher wrote it. `Date` read it as a month and a day and the
+  panel said "Current version Jan 19, 2001".
+- The SQL disclosure takes its height from the drawer rather than from the table, which it used to leave
+  with one or two rows.
 - A collection's own style draws the same data as a working set. A style authored against vector tiles tests
   the geometry type for `Polygon` and means multipolygons too, because a vector tile has no multi geometries;
   the same data as GeoJSON reports `MultiPolygon`, and the layer drew nothing. A `BIGINT` column reaches the
