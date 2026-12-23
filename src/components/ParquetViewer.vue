@@ -864,6 +864,8 @@ export default {
     },
     mapApi(api, before) {
       if (api && !before && this.copy) {this.publishRows();}
+      // A map the page built after the chip went on. The chip follows this one.
+      if (api && this.liveExtentBbox) {this.watchMap();}
     },
     // The view changed, so the map's rows did. Every filter keystroke lands
     // here, which is why the publish itself is deferred to the next frame.
@@ -871,10 +873,12 @@ export default {
       this.schedulePublish();
     },
     // The live extent chip went on or off. On, it follows the camera; off, it
-    // stops.
+    // stops. Arming is cheap and repeats are no-ops, so every view the chip
+    // reports arms it again: an attempt that found no map left nothing
+    // recorded, and the next one has to stand in for it.
     liveExtentBbox(box, before) {
-      if (Boolean(box) === Boolean(before)) {return;}
-      if (box) {this.watchMap();} else {this.unwatchMap();}
+      if (box) {this.watchMap();}
+      else if (before) {this.unwatchMap();}
     }
   },
   created() {
@@ -1480,7 +1484,12 @@ export default {
      */
     watchMap() {
       if (this._unwatchMap || !this.mapApi?.onSettled) {return;}
-      this._unwatchMap = this.mapApi.onSettled(bounds => this.onMapSettled(bounds));
+      const off = this.mapApi.onSettled(bounds => this.onMapSettled(bounds));
+      // No map to subscribe to yet. Nothing is recorded, so the next view the
+      // chip reports arms the watch again. A no-op unsubscribe recorded here
+      // read as a live subscription, and the filter never followed the map.
+      if (typeof off !== 'function') {return;}
+      this._unwatchMap = off;
       // The chip may have been switched on over a map that has not moved
       // since, so take the view it is showing now.
       this.onMapSettled(this.mapApi.getBounds?.());

@@ -108,8 +108,10 @@ export default defineComponent({
         styleFields: () => this.$refs.mapView?.queryStyleFields?.() ?? [],
         queryGeometryBytes: () => this.$refs.mapView?.queryGeometryBytes?.() ?? null,
         // The live extent filter follows the camera, so it hears about every
-        // view the camera settles in. Returns the unsubscribe.
-        onSettled: handler => this.$refs.mapView?.onSettled?.(handler) ?? (() => {}),
+        // view the camera settles in. Returns the unsubscribe, or null when
+        // the page has no map yet. A no-op unsubscribe read as a live
+        // subscription, and the filter then never heard the camera at all.
+        onSettled: handler => this.$refs.mapView?.onSettled?.(handler) ?? null,
       };
     },
     ...mapState(['data']),

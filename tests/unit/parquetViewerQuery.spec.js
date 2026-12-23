@@ -621,6 +621,34 @@ describe('ParquetViewer: the live tier', () => {
     wrapper.unmount()
   })
 
+  /**
+   * The page may have no map when the chip goes on, and build one after.
+   *
+   * The map api answered an absent map with a no-op unsubscribe, which the
+   * preview recorded as a live subscription. The chip then never heard the
+   * camera, and the table stopped following the map for the life of the page.
+   * Null says there is nothing to unsubscribe, so the next view arms it again.
+   */
+  it('arms the extent watch again when the first attempt found no map', async () => {
+    const map = mapOf([2.5, -1, 7.5, 1])
+    const subscribe = vi.spyOn(map, 'onSettled').mockReturnValueOnce(null)
+    const wrapper = await liveViewer(spread(20), { mapApi: map })
+
+    wrapper.vm.conditions = wrapper.vm.query.conditions.map(c => ({ ...c, enabled: true }))
+    await nextTick()
+    expect(map.settled.size).toBe(0)
+
+    // The reader takes the chip off and puts it back, now that the map is up.
+    wrapper.vm.conditions = wrapper.vm.query.conditions.map(c => ({ ...c, enabled: false }))
+    await nextTick()
+    wrapper.vm.conditions = wrapper.vm.query.conditions.map(c => ({ ...c, enabled: true }))
+    await nextTick()
+
+    expect(map.settled.size).toBe(1)
+    expect(subscribe).toHaveBeenCalledTimes(2)
+    wrapper.unmount()
+  })
+
   it('stops following the map once the chip goes off', async () => {
     const map = mapOf([2.5, -1, 7.5, 1])
     const wrapper = await liveViewer(spread(20), { mapApi: map })
