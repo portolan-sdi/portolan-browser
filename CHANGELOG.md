@@ -27,6 +27,15 @@ Portolan Browser 0.1.0 forked from upstream 5.1.0-dev.
   the first N rows" when a byte budget stopped the read. A collection too large to hold whole opens on a
   box the row-group statistics name, and the map outlines that boundary for as long as the copy lives.
   Data too scattered for any box to name a place opens on a labelled sample instead of an invented box.
+  The rows reach the table as the read decodes them, so a large collection fills the drawer rather than
+  show a spinner.
+- The budget of a working copy counts every column the copy fetches, the geometry column and the attribute
+  columns alike. A budget on geometry alone priced a table of points far too low, and the row ceiling then
+  bound such a collection first. The Czech place-name table of 438,738 rows opened as a sample of 250,000
+  rows, and no label explained the cut. The same table now opens on a real area of 113,188 rows with its
+  boundary drawn. `workingCopyBytes` and `workingCopyMaxBytes` set the two budgets in those terms, and
+  `workingCopyMaxRows` rises to 500,000 and stays a safety rail for the table and the sort.
+  See [options](docs/options.md).
 - An **Update** beside that control opens a dialog that defines the next copy. The dialog takes an area
   (the current area, the map extent, a drawn rectangle, or none) and the same filter chips as the bar. It
   recomputes the size, the row count and the wait on every change, from statistics it already holds. Under
