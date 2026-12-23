@@ -1197,7 +1197,13 @@ export default class StacMapLayer {
         // The query result this read is for. A read that ends after the query
         // changed holds old rows, and the map does not zoom to them.
         const readQueryKey = this._queryResultKey();
-        let result = this._readCachedParquet(cacheKey);
+        // The Iceberg preview has already read these rows and handed them over
+        // as its working copy. Reading the table again would fetch the same
+        // shapes a second time and then be overwritten by the copy.
+        const copied = kind === 'iceberg' ? this._icebergResult?.featureCollection ?? null : null;
+        let result = copied
+          ? { featureCollection: copied, totalRows: copied.features.length, geometryBytes: null }
+          : this._readCachedParquet(cacheKey);
         // Only a fresh load should report dropped features: a basemap switch
         // re-runs setAssets against the cache, and re-warning there would
         // repeat the same message for every toggle.
@@ -1451,6 +1457,12 @@ export default class StacMapLayer {
   _queryResultKey() {
     const format = this._queryFormat();
     if (format === 'iceberg') {
+      // A working copy names itself by its generation: the preview fetched
+      // these rows once, and two fetches of the same definition are two
+      // results, exactly as on the GeoParquet side.
+      if (this._icebergResult?.generation != null) {
+        return `iceberg|${this._icebergTarget ?? ''}|${this._icebergResult.generation}`;
+      }
       return [
         'iceberg', this._icebergTarget ?? '', this._icebergSnapshotId,
         this._icebergOrderBy, this._icebergWhere,
@@ -1699,6 +1711,9 @@ export default class StacMapLayer {
    * `{ where, snapshotId }` for Iceberg.
    */
   setQueryRows(format, payload = {}) {
+    if (format === 'iceberg' && 'featureCollection' in payload) {
+      return this.setIcebergCollection(payload);
+    }
     if (format === 'iceberg') {
       // Recorded before the box is consulted. The set the preview holds is a
       // set whether or not the map is drawing it, so ticking the box later can
@@ -1737,6 +1752,38 @@ export default class StacMapLayer {
       // hand over. See _drawParquetResult.
       loadedRows: Number(payload.loadedRows ?? 0) || payload.featureCollection.features.length,
     });
+  }
+
+  /**
+   * The working copy an Iceberg preview now holds, as GeoJSON, or a null
+   * collection to end the query.
+   *
+   * The preview reads its rows once and answers every question after that
+   * locally, so it hands the shapes over rather than asking the map to read the
+   * table again. `generation` names one fetch, the way it does for GeoParquet:
+   * two fetches of the same definition are two results, and the second redraws
+   * and refits. A live filter keeps the generation and only changes the rows,
+   * which is why the collection itself is the data and the key is not.
+   */
+  setIcebergCollection(payload = {}) {
+    const rerun = this._takeRerun();
+    const next = payload.featureCollection ? payload : null;
+    const held = this._icebergResult;
+    const same = next && held
+      && (next.generation ?? null) === (held.generation ?? null)
+      && next.featureCollection === held.featureCollection;
+    if (!this._clearedForQuery && !rerun && same) {return Promise.resolve();}
+    this._icebergResult = next;
+    this._icebergTarget = next?.url ?? null;
+    this._icebergSnapshotId = next?.snapshotId ? String(next.snapshotId) : '';
+    // A copy is not a page, a filter or an order the map re-reads. Those three
+    // describe a read the map makes itself, and this one is already read.
+    this._icebergOffset = 0;
+    this._icebergWhere = '';
+    this._icebergOrderBy = '';
+    this._queried('iceberg');
+    if (rerun) {this._refitQuery = this._queryFormat() === 'iceberg';}
+    return this._onQueryChanged('iceberg', { retarget: true });
   }
 
   /**
@@ -1834,8 +1881,25 @@ export default class StacMapLayer {
     const viewOffset = this._icebergOffset;
     // True while no newer page request and no teardown has replaced this one.
     const current = () => epoch === this._overlayEpoch && seq === this._icebergPageSeq;
+    // The preview handed its working copy over as GeoJSON, so the shapes are
+    // already here and nothing is read. See setIcebergCollection.
+    const held = this._icebergResult?.featureCollection ?? null;
 
     for (const meta of targets) {
+      if (held) {
+        this.map.getSource(meta.sourceId)?.setData(held);
+        this._icebergDrawnView = view;
+        this._drawnQueryCollection = held;
+        // Nothing measured these shapes against a budget: the preview bounded
+        // its copy in decoded bytes before it ever reached the map.
+        this._queryGeometryBytes = null;
+        this._fitQueryResult('iceberg', held, viewQueryKey);
+        if (this._activeNotice?.format === 'iceberg') {this._postNotice(null);}
+        if (held.features.length === 0) {
+          this._postNotice({ format: 'iceberg', reason: VECTOR_NOTICE_NO_GEOMETRY_IN_ROWS });
+        }
+        continue;
+      }
       const asset = (this.assets || []).find(a => icebergMetadataUrl(a) === meta.key);
       if (!asset) {continue;}
       const key = this._parquetCacheKey(meta.key, 'iceberg');
