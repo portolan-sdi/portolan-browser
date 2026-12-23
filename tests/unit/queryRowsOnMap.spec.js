@@ -15,6 +15,7 @@ vi.mock('pmtiles', () => {
 import StacMapLayer from '../../src/components/maps/StacMapLayer.js'
 import { VECTOR_NOTICE_NO_GEOMETRY_IN_ROWS } from '../../src/utils/parquetShared.js'
 import { MAX_ICEBERG_MAP_ROWS } from '../../src/utils/icebergShared.js'
+import { MAX_MAP_FEATURES } from '../../src/utils/parquetShared.js'
 
 // A MapLibre map reduced to what the query path touches. Its geojson sources
 // carry `setData`, because MapLibre gives no other way to read one back.
@@ -547,10 +548,9 @@ describe('the rows of a data preview on the map', () => {
       expect(calls.map(o => o.maxRows).slice(-2)).toEqual([100, 200])
     })
 
-    // With queryTargetRows at or above maxMapFeatures, every run fills the
-    // map's row cap, so the count never moves again. The result is the
-    // identity of a run, never the count: a new result redraws the page even
-    // when the cap sits where it sat.
+    // Once a run fills the row ceiling the count never moves again. The result
+    // is the identity of a run, never the count: a new result redraws the page
+    // even when the cap sits where it sat.
     it('redraws for a new result once the row count sits at the cap', async () => {
       injectIceberg(layer, () => ({
         exceeded: false, featureCollection: collectionOf(2), totalRows: MAX_ICEBERG_MAP_ROWS,
@@ -571,6 +571,39 @@ describe('the rows of a data preview on the map', () => {
       })
 
       expect(source.setData.mock.calls.length).toBeGreaterThan(drawsBefore)
+    })
+
+    // One working set, one state: the map draws the set the table holds, and a
+    // feature cap meant for a whole-file draw does not cut it down.
+    it('asks for every row of the set, past the whole-file feature cap', async () => {
+      const calls = injectIceberg(layer, () => ({
+        exceeded: false, featureCollection: collectionOf(2), totalRows: 2,
+      }))
+      layer.setShowQueries(true)
+      await layer.setAssets([icebergAsset()])
+      const rows = MAX_MAP_FEATURES + 500
+      await layer.setQueryRows('iceberg', {
+        url: 'https://example.com/table/metadata/v1.metadata.json',
+        where: 'x > 1', snapshotId: '', loadedRows: rows,
+      })
+
+      expect(calls.at(-1).maxRows).toBe(rows)
+    })
+
+    // An Iceberg table states no geometry size before a read, so the loader
+    // measures it and the preview reads the figure back to bound its set.
+    it('reports what the shapes of the drawn page cost', async () => {
+      injectIceberg(layer, () => ({
+        exceeded: false, featureCollection: collectionOf(2), totalRows: 2, geometryBytes: 4242,
+      }))
+      layer.setShowQueries(true)
+      await layer.setAssets([icebergAsset()])
+      await layer.setQueryRows('iceberg', {
+        url: 'https://example.com/table/metadata/v1.metadata.json',
+        where: 'x > 1', snapshotId: '', loadedRows: 2,
+      })
+
+      expect(layer.queryGeometryBytes()).toBe(4242)
     })
   })
 })

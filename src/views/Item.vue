@@ -104,6 +104,7 @@ export default defineComponent({
       return {
         getBounds: () => this.$refs.mapView?.getBoundsArray?.() ?? null,
         styleFields: () => this.$refs.mapView?.queryStyleFields?.() ?? [],
+        queryGeometryBytes: () => this.$refs.mapView?.queryGeometryBytes?.() ?? null,
       };
     },
     ...mapState(['data']),

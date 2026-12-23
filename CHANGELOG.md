@@ -21,6 +21,14 @@ Portolan Browser 0.1.0 forked from upstream 5.1.0-dev.
 
 ### Added
 
+- One query run makes one working set, and the table and the map both show the whole of it. The read
+  charges the geometry column's uncompressed size against a budget and stops before the row group that
+  would cross it, so a set of large polygons is bounded by what the browser can hold rather than by a row
+  count. The map no longer draws a prefix of the set, and the footer no longer apologizes for one.
+  "Fetch all" is not on offer once the budget stops a set. The new `maxGeometryBytes` option sets the
+  budget, and `maxMapFeatures` now applies only to a file the map draws whole, with no query.
+  See [options](docs/options.md).
+
 - The app bar shows a language button when the data of the current page is available in more than one
   language. The button names the current language, or both languages when the interface and the data
   differ, such as "English + Nederlands". Data in one language keeps the button out of the bar, and the

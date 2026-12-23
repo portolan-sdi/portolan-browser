@@ -8,7 +8,7 @@
 // the `iceberg:` prefix:
 // https://github.com/portolan-sdi/stac-iceberg-extension
 
-import { hasGlobPattern, MAX_MAP_FEATURES, MAX_QUERY_ROWS, QUERY_TARGET_ROWS } from './parquetShared.js';
+import { hasGlobPattern, MAX_QUERY_ROWS, QUERY_TARGET_ROWS } from './parquetShared.js';
 import { fetchableAssetHref } from './fetchableHref.js';
 
 export const ICEBERG_MEDIA_TYPE = 'application/vnd.apache.iceberg+json';
@@ -21,14 +21,13 @@ export const MAX_ICEBERG_PREVIEW_ROWS = QUERY_TARGET_ROWS;
 
 // The most rows the map will draw for one Iceberg working set.
 //
-// Not the target: "Fetch all" grows the set to MAX_QUERY_ROWS, and a map held
-// at the target would then draw a fraction of the rows the table lists while
-// claiming to draw the set. So the ceiling is the whole set, bounded by what
-// the map can paint at all (`maxMapFeatures`, see docs/options.md). The rows
-// the map draws are still the rows the table shows, because both come from one
-// read with the same filter, order and offset — the map just stops sooner when
-// the set is larger than the canvas can take.
-export const MAX_ICEBERG_MAP_ROWS = Math.min(MAX_QUERY_ROWS, MAX_MAP_FEATURES);
+// The whole set, and nothing less. "Fetch all" grows the set to MAX_QUERY_ROWS,
+// and a map held below that would draw a fraction of the rows the table lists
+// while claiming to draw the set. The rows the map draws are the rows the table
+// shows, because both come from one read with the same filter, order and
+// offset. What bounds the set is the geometry the map must hold, which the
+// preview applies (see MAX_GEOMETRY_BYTES), not a feature count of the map's.
+export const MAX_ICEBERG_MAP_ROWS = MAX_QUERY_ROWS;
 
 // Read an `iceberg:` field from the asset first, then from its parent
 // Collection or Item. The extension allows the field at both levels.

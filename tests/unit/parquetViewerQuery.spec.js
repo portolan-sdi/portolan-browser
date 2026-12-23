@@ -1078,10 +1078,9 @@ describe('ParquetViewer handing the working set to the map', () => {
     expect(lastRows(wrapper).featureCollection).not.toBeNull()
   })
 
-  // The map draws at most MAX_MAP_FEATURES. A set of 100,000 long lines used
-  // to ask for every shape, spend the whole byte budget before the first row
-  // group landed, and draw nothing at all.
-  it('asks for no more shapes than the map can draw', async () => {
+  // One working set, one state. The set is bounded by its geometry bytes
+  // before it reaches here, so the map asks for every row of it.
+  it('asks for the shapes of every row of the set', async () => {
     const rows = Array.from({ length: MAX_MAP_FEATURES + 500 }, (_, id) => ({ id }))
     readWorkingSet.mockImplementation(async () => workingSet({ rows }))
     viewer({ mapApi })
@@ -1089,13 +1088,12 @@ describe('ParquetViewer handing the working set to the map', () => {
 
     expect(readRowGeometries).toHaveBeenCalledTimes(1)
     const { indexes } = readRowGeometries.mock.calls[0][0]
-    expect(indexes).toHaveLength(MAX_MAP_FEATURES)
-    expect(indexes.at(-1)).toEqual({ file: A, index: MAX_MAP_FEATURES - 1 })
+    expect(indexes).toHaveLength(rows.length)
+    expect(indexes.at(-1)).toEqual({ file: A, index: rows.length - 1 })
   })
 
-  // Past the cap the browser never read the shape. Telling the map that those
-  // rows reached it would make it report them as rows with no shape at all.
-  it('tells the map only about the rows it drew, and says so in the footer', async () => {
+  // The map draws the set whole, so there is no cap to apologize for.
+  it('draws every row of the set and says nothing about a map cap', async () => {
     const rows = Array.from({ length: MAX_MAP_FEATURES + 500 }, (_, id) => ({ id }))
     readWorkingSet.mockImplementation(async () => workingSet({ rows }))
     readRowGeometries.mockImplementation(async ({ indexes }) => ({
@@ -1107,10 +1105,25 @@ describe('ParquetViewer handing the working set to the map', () => {
     await flushPromises()
 
     const payload = lastRows(wrapper)
-    expect(payload.featureCollection.features).toHaveLength(MAX_MAP_FEATURES)
-    expect(payload.loadedRows).toBe(MAX_MAP_FEATURES)
-    expect(wrapper.vm.drawNote).toContain('The map draws the first')
-    expect(wrapper.vm.footerNote).toContain('The map draws the first')
+    expect(payload.featureCollection.features).toHaveLength(rows.length)
+    expect(payload.loadedRows).toBe(rows.length)
+    expect(wrapper.vm.drawNote).toBeNull()
+    expect(wrapper.vm.footerNote ?? '').not.toContain('The map draws the first')
+  })
+
+  // The geometry budget ended the read, so the rows "Fetch all" would add are
+  // the ones the budget already refused.
+  it('refuses to grow a set the geometry budget stopped', async () => {
+    const rows = Array.from({ length: 4000 }, (_, id) => ({ id }))
+    readWorkingSet.mockImplementation(async () => ({
+      ...workingSet({ rows }), complete: false, cappedByGeometry: true,
+    }))
+    const wrapper = viewer({ mapApi })
+    await flushPromises()
+
+    expect(wrapper.vm.workingSet.cappedByGeometry).toBe(true)
+    expect(wrapper.vm.canFetchAll).toBe(false)
+    expect(wrapper.vm.fetchAllNote).toContain('as much as this browser draws at once')
   })
 
   // Without tiles there is nothing else for the map to draw, so the rows of the

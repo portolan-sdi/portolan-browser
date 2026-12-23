@@ -194,6 +194,33 @@ function integersAsStyleValues(features, columns) {
 // Pin the snapshot the STAC metadata names, but only when the table still has
 // it. A table that is re-uploaded can drop old snapshots, and a stale pin must
 // not turn a readable table into an error.
+// The positions of a GeoJSON coordinate array, counted without touching each
+// number: a leaf is an array whose first element is a number.
+function positionCount(coordinates) {
+  if (!Array.isArray(coordinates) || coordinates.length === 0) {return 0;}
+  if (typeof coordinates[0] === 'number') {return 1;}
+  let total = 0;
+  for (const part of coordinates) {total += positionCount(part);}
+  return total;
+}
+
+/**
+ * Roughly what one geometry costs the browser, in bytes.
+ *
+ * An Iceberg table states no per-row geometry size anywhere a reader can see
+ * before it reads, so the size is measured from the shape itself: nine bytes of
+ * header and sixteen bytes a position, which is what the same shape occupies as
+ * WKB. That is the number the GeoParquet side charges to the geometry budget,
+ * so the two formats compare.
+ */
+export function geometryByteSize(geometry) {
+  if (!geometry) {return 0;}
+  if (geometry.type === 'GeometryCollection') {
+    return (geometry.geometries ?? []).reduce((sum, part) => sum + geometryByteSize(part), 0);
+  }
+  return 9 + positionCount(geometry.coordinates) * 16;
+}
+
 function pinnedSnapshot(metadata, declared) {
   if (typeof declared !== 'string' && typeof declared !== 'number') {return undefined;}
   const id = String(declared);
@@ -360,6 +387,7 @@ export async function loadGeoJsonFromIceberg(url, {
   const features = [];
   const delivered = new Set();
   let droppedFeatures = 0;
+  let geometryBytes = 0;
   let rowsRead = 0;
   let lastYield = Date.now();
 
@@ -398,6 +426,7 @@ export async function loadGeoJsonFromIceberg(url, {
       // The row's position in the table under this filter and order, which is
       // how the preview knows a row too. MapLibre needs a feature id for
       // `setFeatureState`, so this is also what links a row to its shape.
+      geometryBytes += geometryByteSize(shape);
       features.push({ type: 'Feature', id: offset + rowsRead - 1, geometry: shape, properties });
     }
     if (rowsRead >= maxRows) {break;}
@@ -416,6 +445,10 @@ export async function loadGeoJsonFromIceberg(url, {
     missingFields: [...absentColumns, ...unusableColumns].sort(),
     reprojectedFrom: transform ? crs : null,
     droppedFeatures,
+    // What the shapes of this page cost the browser, measured rather than
+    // declared. The preview reads it back to decide whether the set may grow
+    // (see MAX_GEOMETRY_BYTES).
+    geometryBytes,
   };
 }
 

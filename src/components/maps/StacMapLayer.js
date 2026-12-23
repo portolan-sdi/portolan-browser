@@ -643,6 +643,12 @@ export default class StacMapLayer {
     // the last draw or refresh put in the source. "Zoom to results" reads its
     // bounds, which no spatial aggregate of the engine gives us.
     this._drawnQueryCollection = null;
+    // What the shapes of the drawn query cost the browser, as the Iceberg
+    // loader measured them. Null when no Iceberg read has answered. The
+    // preview reads it to decide whether its set may grow (see
+    // MAX_GEOMETRY_BYTES), because an Iceberg table states no geometry size a
+    // reader could charge a budget against before it reads.
+    this._queryGeometryBytes = null;
     // The feature the pointer or a hovered row marks, by feature id, so the
     // state can be cleared before the next one is set.
     this._hoveredQueryFeature = null;
@@ -1267,6 +1273,7 @@ export default class StacMapLayer {
         drawnCollection = result.featureCollection;
         drawnQueryKey = readQueryKey;
         this._drawnQueryCollection = result.featureCollection;
+        this._queryGeometryBytes = result.geometryBytes ?? null;
         rendered++;
       } catch (err) {
         if (err?.name === 'AbortError') {
@@ -1578,6 +1585,7 @@ export default class StacMapLayer {
     this._queryPending = true;
     // The rows are off the map, so there is nothing left to zoom to or to mark.
     this._drawnQueryCollection = null;
+    this._queryGeometryBytes = null;
     this._hoveredQueryFeature = null;
     this._abortInflightParquet();
     this._postNotice(null);
@@ -1710,10 +1718,10 @@ export default class StacMapLayer {
       });
       // A result the preview just reported refreshes the page in place, even
       // when setIcebergView saw nothing new in it. The result is the identity,
-      // never the row count: once queryTargetRows fills maxMapFeatures the
-      // count sits at the cap for every run, and a cap that stopped moving
-      // must not stop the map. A moved cap alone refreshes too, for a payload
-      // that carried no set of its own.
+      // never the row count: once a run fills the ceiling the count sits there
+      // for every run, and a cap that stopped moving must not stop the map. A
+      // moved cap alone refreshes too, for a payload that carried no set of
+      // its own.
       const fresh = this._icebergResult !== previous || capMoved;
       return fresh ? view.then(() => this._refreshIcebergPage()) : view;
     }
@@ -1729,6 +1737,18 @@ export default class StacMapLayer {
       // hand over. See _drawParquetResult.
       loadedRows: Number(payload.loadedRows ?? 0) || payload.featureCollection.features.length,
     });
+  }
+
+  /**
+   * What the shapes of the drawn query cost, in bytes, or null when nothing
+   * measured them.
+   *
+   * Only the Iceberg loader reports this. A GeoParquet working set charges the
+   * same budget from the file footers while it reads, so its preview needs no
+   * measurement after the fact.
+   */
+  queryGeometryBytes() {
+    return this._queryGeometryBytes;
   }
 
   // The bounds of the rows the map draws for the current query, or null when it
@@ -1832,6 +1852,7 @@ export default class StacMapLayer {
         this.map.getSource(meta.sourceId)?.setData(result.featureCollection);
         this._icebergDrawnView = view;
         this._drawnQueryCollection = result.featureCollection;
+        this._queryGeometryBytes = result.geometryBytes ?? null;
         this._fitQueryResult('iceberg', result.featureCollection, viewQueryKey);
         // The notice of the rows before these is out of date. Say again, below,
         // if these rows hold no geometry either.

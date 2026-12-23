@@ -128,8 +128,14 @@ describe('the Iceberg row ceilings', () => {
     expect(MAX_ICEBERG_PREVIEW_ROWS).toBe(QUERY_TARGET_ROWS)
   })
 
-  it('lets the map draw a whole fetched set, up to what the map can paint', () => {
-    expect(MAX_ICEBERG_MAP_ROWS).toBe(Math.min(MAX_QUERY_ROWS, MAX_MAP_FEATURES))
+  it('lets the map draw the whole fetched set', () => {
+    expect(MAX_ICEBERG_MAP_ROWS).toBe(MAX_QUERY_ROWS)
     expect(MAX_ICEBERG_MAP_ROWS).toBeGreaterThan(MAX_ICEBERG_PREVIEW_ROWS)
+  })
+
+  // The map draws the set, never a prefix of it. A feature cap of the map's own
+  // would put the table and the map in two states again.
+  it('does not bound the map by the feature cap of a whole-file draw', () => {
+    expect(MAX_ICEBERG_MAP_ROWS).toBeGreaterThan(MAX_MAP_FEATURES)
   })
 })

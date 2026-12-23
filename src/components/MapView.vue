@@ -1153,6 +1153,13 @@ export default {
       return this.stacLayer?.styleFields?.() ?? [];
     },
 
+    // What the shapes of the drawn query cost the browser, or null when
+    // nothing measured them. The Iceberg preview reads it to decide whether
+    // its working set may grow.
+    queryGeometryBytes() {
+      return this.stacLayer?.queryGeometryBytes?.() ?? null;
+    },
+
     // "Zoom to results" in a data preview. Returns whether the map moved.
     zoomToQueryResult() {
       return Boolean(this.stacLayer?.zoomToQueryResult?.());
