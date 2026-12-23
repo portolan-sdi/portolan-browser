@@ -685,7 +685,7 @@ If set to `null` (default), the ol-stac default (16 megapixels) applies. Set to 
 
 The number of matching rows one query run brings back from a Parquet or GeoParquet file, or from an Iceberg table (`5000` by default).
 
-A query run answers with one working set. The table scrolls and sorts over that set, and the map draws the same rows.
+A query run produces one working set. The table scrolls and sorts over that set, and the map draws the same rows.
 This is a target and not a cap.
 The read stops once it holds this many rows, and it finishes the row group it is in, because the bytes of that group are already paid for.
 A reader who wants more rows runs a larger query.
@@ -698,7 +698,7 @@ Must be a positive whole number. Any other value falls back to the default.
 
 The ceiling on one working set, "Fetch all" included (`100000` by default).
 
-Past this the browser holds more rows than it can sort and draw.
+Past this the browser stores more rows than it can sort and draw.
 The read stops there even in the middle of a row group.
 
 Must be a positive whole number. Any other value falls back to the default.
@@ -709,7 +709,7 @@ Must be a positive whole number. Any other value falls back to the default.
 
 The older spelling of [queryTargetRows](#querytargetrows), kept for deployments that set it (`null` by default).
 
-A value here wins over `queryTargetRows`. New deployments set `queryTargetRows` instead.
+A value here overrides `queryTargetRows`. New deployments set `queryTargetRows` instead.
 
 Must be a positive whole number. Any other value falls back to `queryTargetRows`.
 
