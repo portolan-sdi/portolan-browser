@@ -884,9 +884,11 @@ export default {
     this.limiter = createRangeLimiter();
     // Unsubscribes the live extent chip from the map's own settle event.
     this._unwatchMap = null;
-    // The frame the next publish is queued on, and the reverse index the
-    // pointer reads. Neither is state the template renders.
+    // The frame the next publish is queued on, the frame the next streamed
+    // take runs on, and the reverse index the pointer reads. None is state the
+    // template renders.
     this._publishFrame = null;
+    this._streamFrame = null;
     this._reverse = null;
     this._reverseFor = null;
     // The copy on screen is part of a read still in flight. Not reactive: the
@@ -905,6 +907,7 @@ export default {
     this.copyAbort?.abort();
     this.unwatchMap();
     this.cancelPublish();
+    this.cancelStream();
   },
   methods: {
     /**
@@ -1240,10 +1243,15 @@ export default {
         // fetch is the preview's own, so it leaves the map as it found it.
         this.$emit('query-start');
       }
+      // A copy that is itself part of a read in flight is not a copy the reader
+      // has. The read that was filling it is over, so it goes now. Kept, it
+      // would stop this read from streaming, and a failure here would label its
+      // rows "the copy you had".
+      if (this.streamedPartial) {this.setCopy(null);}
       // Nothing stands behind this fetch, so its rows go on screen as they
       // decode. See the note above.
       const streaming = !this.copy;
-      const partial = { rows: [], refs: [], geometries: [] };
+      const stream = { rows: [], refs: [], geometries: [], values: [], pending: [] };
       try {
         const prepared = await this.prepareSource(definition, copyId);
         if (!prepared || copyId !== this.copyId) {return;}
@@ -1259,22 +1267,8 @@ export default {
           onBatch: streaming
             ? (batch) => {
               if (copyId !== this.copyId) {return;}
-              append(partial.rows, batch.rows);
-              append(partial.refs, batch.refs);
-              append(partial.geometries, batch.geometries);
-              this.takeCopy(createWorkingCopy({
-                definition,
-                rows: partial.rows,
-                columns: this.columnNames.filter(name => name !== this.geoInfo.geometryColumn),
-                refs: partial.refs,
-                geometries: partial.geometries,
-                // A copy still reading is no scope at all. It is labelled
-                // "Updating…" while `copyFetching` holds, and the scope the
-                // read turned out to be lands with the finished copy.
-                provenance: createProvenance({
-                  scope: SCOPE_SAMPLE, rowCount: partial.rows.length, complete: false,
-                }),
-              }), { streaming: true });
+              stream.pending.push(batch);
+              this.scheduleStream(definition, stream, copyId);
             }
             : null,
           signal: abort.signal,
@@ -1283,6 +1277,9 @@ export default {
         this.copyFiles = (prepared.files ?? [])
           .map(entry => (typeof entry === 'string' ? entry : entry?.url))
           .filter(Boolean);
+        // A frame still queued would put the partial copy back over the
+        // finished one.
+        this.cancelStream();
         this.takeCopy(copy);
         this.error = null;
       } catch (err) {
@@ -1342,15 +1339,75 @@ export default {
     },
 
     /**
+     * Put the rows read so far on screen, at most once per frame.
+     *
+     * One batch of a working copy can be a whole row group of a hundred
+     * thousand rows, and a read of fifty-eight partitions reports many of
+     * them. A take per batch rebuilt every row read so far, once per batch,
+     * which is quadratic in the rows of the copy and froze the drawer. One
+     * take per frame costs one rebuild per frame, which is the most a reader
+     * can see.
+     */
+    scheduleStream(definition, stream, copyId) {
+      if (this._streamFrame !== null) {return;}
+      const run = () => {
+        this._streamFrame = null;
+        if (copyId !== this.copyId) {return;}
+        this.takeStreamedCopy(definition, stream);
+      };
+      this._streamFrame = typeof requestAnimationFrame === 'function'
+        ? requestAnimationFrame(run)
+        : setTimeout(run, 0);
+    },
+    cancelStream() {
+      if (this._streamFrame === null) {return;}
+      if (typeof cancelAnimationFrame === 'function') {cancelAnimationFrame(this._streamFrame);}
+      else {clearTimeout(this._streamFrame);}
+      this._streamFrame = null;
+    },
+    /**
+     * The copy the batches read so far make up.
+     *
+     * The parallel arrays and the table's value arrays grow in place, so a
+     * batch costs its own rows and not the rows before it. `createWorkingCopy`
+     * still walks every row to box its geometry, which is the one rebuild left
+     * per frame. The engine's incremental append (`src/utils/workingCopy.js`)
+     * replaces that call and leaves this call site as it stands.
+     */
+    takeStreamedCopy(definition, stream) {
+      const columns = this.columnNames.filter(name => name !== this.geoInfo.geometryColumn);
+      for (const batch of stream.pending) {
+        append(stream.rows, batch.rows);
+        append(stream.refs, batch.refs);
+        append(stream.geometries, batch.geometries);
+        for (const row of batch.rows) {stream.values.push(columns.map(name => row[name]));}
+      }
+      stream.pending.length = 0;
+      this.takeCopy(createWorkingCopy({
+        definition,
+        rows: stream.rows,
+        columns,
+        refs: stream.refs,
+        geometries: stream.geometries,
+        // A copy still reading is no scope at all. It is labelled "Updating…"
+        // while `copyFetching` holds, and the scope the read turned out to be
+        // lands with the finished copy.
+        provenance: createProvenance({
+          scope: SCOPE_SAMPLE, rowCount: stream.rows.length, complete: false,
+        }),
+      }), { streaming: true, values: stream.values });
+    },
+
+    /**
      * A fetched copy becomes the copy. The one place `this.copy` is written.
      *
      * The table's value arrays are built here, once: the view maps indexes
      * through them on every keystroke, and building a row object per rendered
      * row on a wide table costs more than the render.
      */
-    takeCopy(copy, { streaming = false } = {}) {
-      const values = copy.rows.map(row => copy.columns.map(name => row[name]));
-      this.setCopy(markRaw({ ...copy, values }));
+    takeCopy(copy, { streaming = false, values = null } = {}) {
+      const built = values ?? copy.rows.map(row => copy.columns.map(name => row[name]));
+      this.setCopy(markRaw({ ...copy, values: built }));
       this.streamedPartial = streaming;
       this.partitionsScanned = copy.provenance.partitionsScanned ?? 0;
       this.generation += 1;
