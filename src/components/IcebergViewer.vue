@@ -242,7 +242,7 @@ import {
   CONDITION_AREA, CONDITION_EXTENT,
 } from '../utils/queryBuilder';
 import {
-  copyRowAt, coversBbox, coversRing, createCopyDefinition, createProvenance, createWorkingCopy,
+  appendToWorkingCopy, copyRowAt, coversBbox, coversRing, createCopyDefinition, createProvenance,
   definitionConditions, definitionRing, queryCopy,
   COVERS_INSIDE, COVERS_OUTSIDE, GEOMETRY_AREA, GEOMETRY_EXTENT,
   SCOPE_ENTIRE, SCOPE_SAMPLE, WORKING_COPY_BYTES, WORKING_COPY_MAX_BYTES, WORKING_COPY_MAX_ROWS,
@@ -265,17 +265,6 @@ const TAB_SNAPSHOTS = 'iceberg-tab-snapshots';
 // own controller in its place.
 function isAbort(err, signal) {
   return err?.name === 'AbortError' || Boolean(signal?.aborted);
-}
-
-// Add every item of `items` to `into`, in place.
-//
-// Not `into.push(...items)`. A batch of a working copy is a thousand rows or
-// more, and spreading an array that long into a call passes one argument per
-// item, which overruns the JavaScript stack. The GeoParquet preview met that
-// failure first; see its own `append`.
-function append(into, items) {
-  for (let at = 0; at < items.length; at++) {into.push(items[at]);}
-  return into;
 }
 
 /**
@@ -964,7 +953,7 @@ export default {
       // Nothing stands behind this fetch, so its rows go on screen as they
       // decode. See the note above.
       const streaming = !this.copy;
-      const stream = { rows: [], refs: [], geometries: [], values: [], pending: [], columns: null };
+      const stream = { copy: null, columns: null, values: [], pending: [] };
       const url = icebergMetadataUrl(this.selectedAsset);
       try {
         const result = await fetchIcebergWorkingCopy(url, {
@@ -1096,37 +1085,35 @@ export default {
     /**
      * The copy the batches read so far make up.
      *
-     * The parallel arrays and the table's value arrays grow in place, so a
-     * batch costs its own rows and not the rows before it. `createWorkingCopy`
-     * still walks every row to box its geometry, which is the one rebuild left
-     * per frame. The engine's incremental append (`src/utils/workingCopy.js`)
-     * replaces that call and leaves this call site as it stands.
+     * `appendToWorkingCopy` extends the arrays the copy already holds, and the
+     * table's value arrays grow beside them, so a batch costs its own rows and
+     * not the rows before it. The copy object it returns is new, so the view
+     * recomputes; the arrays inside it are the ones that were passed in, so
+     * nothing may hold an older copy's arrays and expect them to stand still.
      */
     takeStreamedCopy(definition, stream) {
       for (const batch of stream.pending) {
-        append(stream.rows, batch.rows);
-        append(stream.refs, batch.refs);
-        append(stream.geometries, batch.geometries);
         // The rows themselves name their columns: the read builds each one with
         // exactly the columns the copy holds, so the first row is the schema a
         // streamed copy needs.
         stream.columns ??= Object.keys(batch.rows[0] ?? {});
-        for (const row of batch.rows) {stream.values.push(stream.columns.map(name => row[name]));}
+        stream.copy = appendToWorkingCopy(stream.copy, batch, stream.copy ? {} : {
+          definition,
+          columns: stream.columns,
+          // A copy still reading is no scope at all. It is labelled "Updating…"
+          // while `copyFetching` holds, and the scope the read turned out to be
+          // lands with the finished copy. The appends that follow carry this
+          // provenance on, with the row count brought up to date.
+          provenance: createProvenance({
+            scope: SCOPE_SAMPLE, rowCount: batch.rows.length, complete: false,
+          }),
+        });
+        for (const row of batch.rows) {
+          stream.values.push(stream.columns.map(name => row[name]));
+        }
       }
       stream.pending.length = 0;
-      this.takeCopy(createWorkingCopy({
-        definition,
-        rows: stream.rows,
-        columns: stream.columns ?? [],
-        refs: stream.refs,
-        geometries: stream.geometries,
-        // A copy still reading is no scope at all. It is labelled "Updating…"
-        // while `copyFetching` holds, and the scope the read turned out to be
-        // lands with the finished copy.
-        provenance: createProvenance({
-          scope: SCOPE_SAMPLE, rowCount: stream.rows.length, complete: false,
-        }),
-      }), { streaming: true, values: stream.values });
+      this.takeCopy(stream.copy, { streaming: true, values: stream.values });
     },
 
     /**
