@@ -242,6 +242,43 @@ describe('estimateIcebergCopy', () => {
     expect(estimateIcebergCopy(null)).toBeNull()
   })
 
+  /**
+   * A size of nothing is not a size.
+   *
+   * A writer that states `total-files-size-in-bytes: 0` for a table of a
+   * thousand rows has a summary that cannot price the copy, exactly as one that
+   * states no size at all. "At most 0 B" reads as a copy that costs nothing,
+   * which is the one thing it cannot be.
+   */
+  it('answers with nothing when the summary prices a table of rows at nothing', () => {
+    expect(estimateIcebergCopy({ rows: 1000, bytes: 0 })).toBeNull()
+    // An empty table is priced at nothing honestly.
+    expect(estimateIcebergCopy({ rows: 0, bytes: 0 })).toMatchObject({ rows: 0, bytes: 0 })
+  })
+
+  /**
+   * A row target bounds the read, so the estimate respects it.
+   *
+   * The query carries the target as a LIMIT, so the copy holds that many rows
+   * and the bytes are the share of the table those rows are. An estimate of the
+   * whole table described a read that would not happen.
+   */
+  it('respects a row target the read will stop at', () => {
+    const estimate = estimateIcebergCopy({ rows: 1000, bytes: 2048 }, null, { targetRows: 250 })
+
+    expect(estimate.rows).toBe(250)
+    expect(estimate.bytes).toBe(512)
+    expect(estimate.bound).toBe('upper')
+  })
+
+  it('ignores a target the table is already inside', () => {
+    const estimate = estimateIcebergCopy({ rows: 10, bytes: 2048 }, null, { targetRows: 250 })
+
+    expect(estimate.rows).toBe(10)
+    expect(estimate.bytes).toBe(2048)
+    expect(estimate.bound).toBe('exact')
+  })
+
   it('prices a small table under the default budget', () => {
     const estimate = estimateIcebergCopy({ rows: 501, bytes: 20 * 1024 })
 
