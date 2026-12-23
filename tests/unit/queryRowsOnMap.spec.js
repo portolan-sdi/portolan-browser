@@ -100,12 +100,12 @@ const nameCondition = () => ({
 // What a GeoParquet preview emits as `rows-change`: the rows one explicit run
 // produced, with the generation that names that run.
 let generation = 0
-const workingSet = (collection, conditions = []) => ({
+const workingSet = (collection, conditions = [], loadedRows = null) => ({
   url: 'https://example.com/data.parquet',
   generation: ++generation,
   featureCollection: collection,
   conditions,
-  loadedRows: collection.features.length,
+  loadedRows: loadedRows ?? collection.features.length,
 })
 
 function injectParquet(layer, impl) {
@@ -360,12 +360,30 @@ describe('the rows of a data preview on the map', () => {
       await layer.setAssets([parquetAsset()])
       await layer.setQueryRows('parquet', workingSet(collectionOf(3)))
 
-      await layer.setQueryRows('parquet', workingSet(collectionOf(0)))
+      await layer.setQueryRows('parquet', workingSet(collectionOf(0), [], 4))
 
       expect(map.getSource('stac-parquet-0').data).toEqual(collectionOf(0))
       expect(notices.at(-1)).toMatchObject({
         format: 'geoparquet', reason: VECTOR_NOTICE_NO_GEOMETRY_IN_ROWS,
       })
+    })
+
+    // The query matched nothing at all. The footer under the table says "No row
+    // matched", and a map that answers "the query found rows, and none of them
+    // has a shape to draw" contradicts it.
+    it('says nothing about shapes when the query matched no row', async () => {
+      injectParquet(layer, () => ({ exceeded: false, featureCollection: collectionOf(1), totalRows: 1 }))
+      const notices = []
+      layer.options.onVectorNotice = notice => notices.push(notice)
+      await layer.setAssets([parquetAsset()])
+      await layer.setQueryRows('parquet', workingSet(collectionOf(3)))
+      const before = notices.length
+
+      await layer.setQueryRows('parquet', workingSet(collectionOf(0), [], 0))
+
+      expect(map.getSource('stac-parquet-0').data).toEqual(collectionOf(0))
+      // A cleared notice (null) is right. A notice about shapes is not.
+      expect(notices.slice(before).filter(Boolean)).toEqual([])
     })
 
     // A preview that reports no collection has no working set to show: the
