@@ -11,7 +11,7 @@ import '../../src/components/WorkingCopyDialog.vue'
 import en from '../../src/locales/en/texts.json'
 import { loadParquetMetadata, resolveParquetGlob } from '../../src/utils/parquet'
 import { readWorkingSet } from '../../src/utils/parquetWorkingSet'
-import { estimateCopy, suggestDefaultBox } from '../../src/utils/workingCopy'
+import { createCopyDefinition, estimateCopy, suggestDefaultBox } from '../../src/utils/workingCopy'
 import {
   QUERY_TARGET_ROWS, WORKING_COPY_BYTES, WORKING_COPY_MAX_BYTES, WORKING_COPY_MAX_ROWS,
 } from '../../src/utils/parquetShared'
@@ -119,6 +119,10 @@ const settle = async (times = 6) => {
     await flushPromises()
   }
 }
+
+// The streamed rows of a first copy land on the next frame, at most once per
+// frame, so a test that reads them waits for one.
+const frame = () => new Promise(resolve => requestAnimationFrame(() => resolve()))
 
 const deferred = () => {
   let resolve, reject
@@ -337,6 +341,8 @@ describe('ParquetViewer: the copy a collection opens with', () => {
     })
     const wrapper = viewer()
     await flushPromises()
+    await frame()
+    await flushPromises()
 
     // Still reading, and the table already lists what came back.
     expect(wrapper.vm.copyFetching).toBe(true)
@@ -375,6 +381,90 @@ describe('ParquetViewer: the copy a collection opens with', () => {
     wrapper.unmount()
   })
 
+  /**
+   * A read of fifty-eight partitions reports a batch per row group, and a take
+   * per batch rebuilt every row read so far. That is quadratic in the rows of
+   * the copy, and the drawer froze on a large collection. The reader sees one
+   * frame at a time, so one take per frame is all the rows they can read.
+   */
+  it('takes the rows of many batches once per frame', async () => {
+    const slow = deferred()
+    const groups = [spread(3), spread(3, { start: 3 }), spread(3, { start: 6 }), spread(3, { start: 9 })]
+    readWorkingSet.mockImplementation(async ({ onProgress }) => {
+      for (const rows of groups) {
+        onProgress?.({
+          rows: rows.length,
+          partitionsScanned: 1,
+          partitionsTotal: 4,
+          bytes: 1024,
+          batch: { rows, indexes: rows.map((_, index) => ({ file: A, index })) },
+        })
+      }
+      return slow.promise
+    })
+    const wrapper = viewer()
+    const takes = vi.spyOn(wrapper.vm, 'takeCopy')
+    await flushPromises()
+    await frame()
+    await flushPromises()
+
+    // One take, and every row of all four batches in it.
+    expect(takes).toHaveBeenCalledTimes(1)
+    expect(wrapper.vm.copy.rows).toHaveLength(12)
+    slow.resolve(readOf({ rows: spread(12) }))
+    await flushPromises()
+    wrapper.unmount()
+  })
+
+  /**
+   * An Update in the middle of the opening read replaces a copy that was never
+   * one. Kept, it stopped the second read from streaming, so the reader
+   * watched a spinner over a fragment, and a second failure labelled that
+   * fragment "the copy you had".
+   */
+  it('streams again for an Update that lands mid-stream', async () => {
+    const slow = deferred()
+    const first = spread(4)
+    readWorkingSet.mockImplementation(async ({ onProgress }) => {
+      onProgress?.({
+        rows: first.length,
+        partitionsScanned: 1,
+        partitionsTotal: 1,
+        bytes: 1024,
+        batch: { rows: first, indexes: first.map((_, index) => ({ file: A, index })) },
+      })
+      return slow.promise
+    })
+    const wrapper = viewer()
+    await flushPromises()
+    await frame()
+    await flushPromises()
+    expect(wrapper.vm.copy.rows).toHaveLength(4)
+
+    const second = spread(7)
+    const held = deferred()
+    readWorkingSet.mockImplementation(async ({ onProgress }) => {
+      onProgress?.({
+        rows: second.length,
+        partitionsScanned: 1,
+        partitionsTotal: 1,
+        bytes: 1024,
+        batch: { rows: second, indexes: second.map((_, index) => ({ file: A, index })) },
+      })
+      return held.promise
+    })
+    wrapper.vm.fetchCopy(createCopyDefinition())
+    await flushPromises()
+    await frame()
+    await flushPromises()
+
+    // The fragment went, and the second read fills the table as it decodes.
+    expect(wrapper.vm.copy.rows).toHaveLength(7)
+    held.resolve(readOf({ rows: second }))
+    await flushPromises()
+    wrapper.unmount()
+  })
+
   // Those rows were never a copy. A reader who stops the opening read is left
   // with no copy at all, not with a label describing a fetch that did not run.
   it('drops the part-read rows when the reader stops the first fetch', async () => {
@@ -391,6 +481,8 @@ describe('ParquetViewer: the copy a collection opens with', () => {
       return slow.promise
     })
     const wrapper = viewer()
+    await flushPromises()
+    await frame()
     await flushPromises()
     expect(wrapper.vm.copy.rows).toHaveLength(4)
 
