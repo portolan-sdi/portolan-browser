@@ -140,6 +140,59 @@ describe('rangeCheckedFetch', () => {
       expect(serve).toHaveBeenCalledTimes(1)
     })
   })
+
+  // A read of a large file is hundreds of ranged requests over minutes, and a
+  // single reset connection used to end all of it: fetch rejects with a bare
+  // TypeError that no status check can see.
+  describe('a failure below HTTP', () => {
+    const partial = (start, end, bytes, total = 1000) => new Response(new ArrayBuffer(bytes), {
+      status: 206, headers: { 'Content-Range': `bytes ${start}-${end}/${total}` },
+    })
+
+    it('sends the range once more and takes the answer', async () => {
+      const serve = vi.fn()
+        .mockRejectedValueOnce(new TypeError('Failed to fetch'))
+        .mockResolvedValueOnce(partial(0, 99, 100))
+      const checked = rangeCheckedFetch(serve)
+
+      const got = await checked('https://example.test/x.parquet', rangedInit('bytes=0-99'))
+
+      expect((await got.arrayBuffer()).byteLength).toBe(100)
+      expect(serve).toHaveBeenCalledTimes(2)
+    })
+
+    it('gives up after the one retry', async () => {
+      const serve = vi.fn().mockRejectedValue(new TypeError('Failed to fetch'))
+      const checked = rangeCheckedFetch(serve)
+
+      await expect(checked('https://example.test/x.parquet', rangedInit('bytes=0-99')))
+        .rejects.toThrow('Failed to fetch')
+      expect(serve).toHaveBeenCalledTimes(2)
+    })
+
+    it('does not retry an abort', async () => {
+      const abort = new AbortController()
+      abort.abort()
+      const serve = vi.fn().mockRejectedValue(new DOMException('Aborted', 'AbortError'))
+      const checked = rangeCheckedFetch(serve)
+      const init = { ...rangedInit('bytes=0-99'), signal: abort.signal }
+
+      await expect(checked('https://example.test/x.parquet', init))
+        .rejects.toMatchObject({ name: 'AbortError' })
+      expect(serve).toHaveBeenCalledTimes(1)
+    })
+
+    // A budget or a range check is the transport's own answer and says what is
+    // wrong. Asking again would only spend the wait twice.
+    it('does not retry a transport error', async () => {
+      const serve = vi.fn(async () => new Response(new ArrayBuffer(1000), { status: 200 }))
+      const checked = rangeCheckedFetch(serve)
+
+      await expect(checked('https://example.test/x.parquet', rangedInit('bytes=0-99')))
+        .rejects.toMatchObject({ code: PARQUET_RANGE_IGNORED })
+      expect(serve).toHaveBeenCalledTimes(1)
+    })
+  })
 })
 
 describe('limitConcurrency', () => {

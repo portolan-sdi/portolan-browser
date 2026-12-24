@@ -2,7 +2,7 @@ import { describe, it, expect } from 'vitest'
 import { mount } from '@vue/test-utils'
 
 import WorkingCopyControl from '../../src/components/WorkingCopyControl.vue'
-import WorkingCopyDialog from '../../src/components/WorkingCopyDialog.vue'
+import WorkingCopyDialog, { formatDuration } from '../../src/components/WorkingCopyDialog.vue'
 import { SCOPE_ENTIRE, SCOPE_SAMPLE, SCOPE_SUBSET } from '../../src/utils/workingCopy'
 
 // Both controls serve every source of a working copy, GeoParquet and Iceberg
@@ -16,11 +16,13 @@ const TEXTS = {
   'query.copy.scopeSample': 'sample',
   'query.copy.rows': '{count} rows',
   'query.copy.rowsFirst': 'first {count} rows',
-  'query.copy.estimate': 'About {rows} rows · about {size} · about {seconds} s',
-  'query.copy.estimateUpper': 'At most {rows} rows · at most {size} · up to {seconds} s',
+  'query.copy.estimate': 'About {rows} rows · about {size} · about {duration}',
+  'query.copy.estimateUpper': 'At most {rows} rows · at most {size} · up to {duration}',
   'query.copy.estimateUnknown': 'unknown',
-  'query.copy.getEverything': 'Get everything anyway ({seconds} s)',
+  'query.copy.getEverything': 'Get everything anyway (about {duration})',
   'query.copy.getFirst': 'Get the first rows',
+  'query.copy.scanNudge': 'Answering this filter means scanning about {size}. Pick an area or a narrower filter.',
+  'query.copy.scanNudgeNoArea': 'This data cannot be narrowed without downloading about {size}.',
   'query.operators.eq': 'is',
   'query.operators.gt': 'is greater than',
   'query.operators.notNull': 'is not empty',
@@ -175,8 +177,9 @@ describe('WorkingCopyDialog bounds an estimate it cannot make exact', () => {
    * puts it over, and the reader is the one who knows their area.
    */
   it('offers everything past the ceiling when the estimate is only a bound', () => {
+    // An area bounds the scan, so the transfer rail stays out of this test.
     const huge = { rows: 9e6, bytes: 9e9, totalBytes: 9e9, seconds: 900 }
-    const wrapper = dialog({ estimate: huge, estimateBound: 'upper', tier: 'ceiling' })
+    const wrapper = dialog({ estimate: huge, estimateBound: 'upper', tier: 'ceiling', hasGeometry: true })
 
     expect(wrapper.text()).toContain('Get everything anyway')
     expect(wrapper.text()).toContain('Get the first rows')
@@ -199,5 +202,68 @@ describe('WorkingCopyDialog bounds an estimate it cannot make exact', () => {
     const wrapper = dialog({ estimate, hasGeometry: false, canUseGeometry: true })
 
     expect(wrapper.find('.working-copy-geometry').exists()).toBe(true)
+  })
+})
+
+/**
+ * An attribute filter with no area prunes nothing: answering it scans the
+ * whole collection. Past the transfer rail the dialog refuses "everything"
+ * whatever the bound, and asks for an area or a narrower filter instead.
+ */
+describe('WorkingCopyDialog holds a transfer rail over an unbounded scan', () => {
+  // Well past the 150 MB transfer rail, and a wait of minutes.
+  const huge = { rows: 2e6, bytes: 9e8, totalBytes: 9e8, seconds: 452, slow: true }
+
+  it('withholds everything when no area bounds the scan and none is on offer', () => {
+    const wrapper = dialog({ estimate: huge, estimateBound: 'upper', tier: 'over' })
+
+    expect(wrapper.text()).not.toContain('Get everything anyway')
+    expect(wrapper.text()).toContain('Get the first rows')
+    expect(wrapper.find('.working-copy-nudge').text())
+      .toBe('This data cannot be narrowed without downloading about 900 MB.')
+  })
+
+  it('asks for an area when the reader can pick one', async () => {
+    const wrapper = dialog({ estimate: huge, tier: 'over', canUseGeometry: true })
+
+    // The dialog opens on the map extent, which bounds the scan.
+    expect(wrapper.text()).toContain('Get everything anyway')
+
+    // Dropping the area is what lets the rail bite.
+    await wrapper.find('#copy-geometry-none').setValue()
+
+    expect(wrapper.text()).not.toContain('Get everything anyway')
+    expect(wrapper.find('.working-copy-nudge').text())
+      .toBe('Answering this filter means scanning about 900 MB. Pick an area or a narrower filter.')
+  })
+
+  it('states the wait of a slow bounded scan in minutes', () => {
+    const wrapper = dialog({ estimate: huge, estimateBound: 'upper', tier: 'over', hasGeometry: true })
+
+    expect(wrapper.find('.working-copy-estimate').text()).toContain('up to 8 min')
+    expect(wrapper.text()).toContain('Get everything anyway (about 8 min)')
+  })
+})
+
+describe('formatDuration states a wait in the unit a reader thinks in', () => {
+  it('keeps short waits in seconds', () => {
+    expect(formatDuration(13, 'en')).toBe('13 s')
+    expect(formatDuration(89, 'en')).toBe('89 s')
+  })
+
+  it('rounds minutes up from 90 seconds', () => {
+    expect(formatDuration(90, 'en')).toBe('2 min')
+    expect(formatDuration(452, 'en')).toBe('8 min')
+    expect(formatDuration(5400, 'en')).toBe('90 min')
+  })
+
+  it('moves to hours past 90 minutes', () => {
+    expect(formatDuration(5460, 'en')).toBe('2 h')
+    expect(formatDuration(7200, 'en')).toBe('2 h')
+  })
+
+  it('never states less than a second', () => {
+    expect(formatDuration(0, 'en')).toBe('1 s')
+    expect(formatDuration(undefined, 'en')).toBe('1 s')
   })
 })

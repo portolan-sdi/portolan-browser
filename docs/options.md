@@ -796,6 +796,13 @@ This budget counts the same columns [workingCopyBytes](#workingcopybytes) counts
 The update dialog offers this choice for a definition over [workingCopyBytes](#workingcopybytes).
 Past this ceiling the dialog offers the first rows only.
 
+The dialog also watches the compressed bytes a read would move over the network.
+That figure is an honest upper bound.
+The dialog states waits in seconds, minutes or hours.
+A definition with no area cannot prune the scan by location.
+When such a scan tops 150 MB of transfer, the dialog withholds "Get everything anyway".
+It asks for an area or a narrower filter instead.
+
 Must be a positive whole number. Any other value falls back to the default.
 
 <!-- vale Portolan-Mechanics.Headings = NO -->

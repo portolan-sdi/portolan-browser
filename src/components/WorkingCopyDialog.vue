@@ -45,11 +45,12 @@
     <!-- What this costs, recomputed on every change. The reader decides on
          these numbers, so they are never stale by a click. -->
     <p class="working-copy-estimate" role="status" aria-live="polite">{{ estimateText }}</p>
-    <p v-if="tier === 'over'" class="working-copy-nudge">{{ $t('query.copy.overNudge') }}</p>
+    <p v-if="transferRail" class="working-copy-nudge">{{ transferNudge }}</p>
+    <p v-else-if="tier === 'over'" class="working-copy-nudge">{{ $t('query.copy.overNudge') }}</p>
     <p v-else-if="tier === 'ceiling'" class="working-copy-nudge">{{ ceilingText }}</p>
 
     <template #footer>
-      <b-button v-if="tier === 'under'" variant="primary" :disabled="busy" @click="fetch('default')">
+      <b-button v-if="tier === 'under' && !transferRail" variant="primary" :disabled="busy" @click="fetch('default')">
         {{ $t('query.copy.get') }}
       </b-button>
       <template v-else>
@@ -62,7 +63,7 @@
           :disabled="busy"
           @click="fetch('everything')"
         >
-          {{ $t('query.copy.getEverything', { seconds: seconds }) }}
+          {{ $t('query.copy.getEverything', { duration: duration }) }}
         </b-button>
       </template>
       <b-button variant="secondary" @click="$emit('update:modelValue', false)">
@@ -76,7 +77,31 @@
 import { BButton, BModal } from 'bootstrap-vue-next';
 import ConditionChips from './ConditionChips.vue';
 import { formatBytes } from '../utils/format';
-import { WORKING_COPY_MAX_BYTES, WORKING_COPY_MAX_ROWS } from '../utils/workingCopy';
+import {
+  WORKING_COPY_MAX_BYTES,
+  WORKING_COPY_MAX_ROWS,
+  WORKING_COPY_MAX_TRANSFER_BYTES,
+} from '../utils/workingCopy';
+
+// The network transfer past which an unbounded scan is refused outright.
+const MAX_TRANSFER_BYTES = WORKING_COPY_MAX_TRANSFER_BYTES;
+
+/**
+ * A wait, stated in the unit a reader thinks in. "480 s" is a figure to do
+ * arithmetic on; "8 min" is a wait they can weigh. Rounded up throughout,
+ * because every figure here is a bound the dialog promises not to exceed.
+ *
+ * @param {number} seconds
+ * @param {string} [locale]
+ * @returns {string} "N s" under 90 seconds, "N min" to 90 minutes, "N h" past.
+ */
+export function formatDuration(seconds, locale) {
+  const s = Math.max(1, Math.ceil(Number(seconds) || 0));
+  if (s < 90) {return `${s.toLocaleString(locale)} s`;}
+  const minutes = Math.ceil(s / 60);
+  if (minutes <= 90) {return `${minutes.toLocaleString(locale)} min`;}
+  return `${Math.ceil(s / 3600).toLocaleString(locale)} h`;
+}
 
 /**
  * Define the next working copy, and see what it costs before asking for it.
@@ -96,6 +121,10 @@ import { WORKING_COPY_MAX_BYTES, WORKING_COPY_MAX_ROWS } from '../utils/workingC
  *   - Past the ceiling: only the first rows, with the ceiling named. Offering
  *     "everything" where everything cannot be held would be a button that
  *     cannot work.
+ *
+ * One rail cuts across the tiers: a definition with no area whose answer
+ * would move more than MAX_TRANSFER_BYTES over the network. See
+ * `transferRail` below.
  *
  * Drawing is not done here. The map is behind the dialog, so the parent closes
  * it, takes the rectangle, and opens it again with the ring in hand.
@@ -225,12 +254,48 @@ export default {
      * ceiling the estimate puts it over, and the reader must be able to ask.
      */
     offerEverything() {
+      if (this.transferRail) {return false;}
       if (this.tier === 'over') {return true;}
       return this.tier === 'ceiling' && this.estimateBound === 'upper';
     },
-    seconds() {
-      return Math.max(1, Math.ceil(Number(this.estimate?.seconds) || 0))
-        .toLocaleString(this.$i18n.locale);
+    // Whether the definition on screen bounds the read by an area. "Draw an
+    // area" with nothing drawn yet is a trip to the map, not an area.
+    hasArea() {
+      if (this.choice === 'extent') {return true;}
+      if (this.choice === 'drawn') {return Boolean(this.drawnRing);}
+      if (this.choice === 'keep') {return this.hasGeometry;}
+      return false;
+    },
+    // The compressed bytes the read would move, which `estimate.bytes` states
+    // as an honest upper bound.
+    transferBytes() {
+      return Math.max(0, Number(this.estimate?.bytes) || 0);
+    },
+    /**
+     * Whether the dialog refuses "everything" outright.
+     *
+     * An attribute filter with no area prunes nothing: answering it scans the
+     * whole collection, and a scan the estimate prices past the transfer rail
+     * is minutes of network however the decoded copy would fit. The reader is
+     * asked for an area or a narrower filter instead, because those are the
+     * two handles that shrink the scan. An area bounds the read, so the rail
+     * never bites while one is chosen.
+     */
+    transferRail() {
+      return this.transferBytes > MAX_TRANSFER_BYTES && !this.hasArea;
+    },
+    // What the rail asks for. With no area on offer at all there is nothing to
+    // pick, and the honest line is what a full answer costs.
+    transferNudge() {
+      const key = this.geometryOptions.length > 1
+        ? 'query.copy.scanNudge'
+        : 'query.copy.scanNudgeNoArea';
+      return this.$t(key, {
+        size: formatBytes(this.transferBytes, this.$i18n.locale),
+      });
+    },
+    duration() {
+      return formatDuration(this.estimate?.seconds, this.$i18n.locale);
     },
     estimateText() {
       if (!this.estimate) {return this.$t('query.copy.estimateUnknown');}
@@ -240,7 +305,7 @@ export default {
       return this.$t(key, {
         rows: Math.max(0, Math.round(Number(this.estimate.rows) || 0)).toLocaleString(this.$i18n.locale),
         size: formatBytes(Number(this.estimate.totalBytes ?? this.estimate.bytes) || 0, this.$i18n.locale),
-        seconds: this.seconds,
+        duration: this.duration,
       });
     },
     ceilingText() {
