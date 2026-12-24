@@ -16,13 +16,17 @@
       <table class="table table-sm table-striped parquet-data-table">
         <thead>
           <tr>
-            <th v-if="geometryColumn" class="parquet-header-cell parquet-geom-col">
+            <th
+              v-if="geometryColumn" class="parquet-header-cell parquet-geom-col"
+              :title="descriptions[geometryColumn]"
+            >
               {{ geometryColumn }}
             </th>
             <th
               v-for="col in displayColumns"
               :key="col"
               class="parquet-header-cell"
+              :title="descriptions[col]"
               @click="toggleSort(col)"
             >
               <span class="parquet-header-text">{{ col }}</span>
@@ -131,6 +135,13 @@ export default {
     fields: {
       type: Array,
       default: () => []
+    },
+    // What each column means, by name, from the entity's `table:columns`.
+    // A header with a description shows it on hover; one without shows
+    // nothing, because an empty tooltip is noise.
+    descriptions: {
+      type: Object,
+      default: () => ({})
     },
     geometryColumn: {
       type: String,

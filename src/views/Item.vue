@@ -39,7 +39,7 @@
           <ParquetViewer
             ref="parquetViewer"
             v-model:showOnMap="showQueryOnMap" :showingQuery="mapShowsQuery" :assets="assets"
-            :mapApi="previewMapApi"
+            :mapApi="previewMapApi" :columnDescriptions="columnDescriptions"
             :drawing="drawing && drawingSource === 'parquet'" :hoveredFeature="hoveredFeatureFor('parquet')"
             @zoom-to-bbox="zoomToBbox"
             @highlight-bbox="highlightBbox"
@@ -57,7 +57,7 @@
           <IcebergViewer
             ref="icebergViewer"
             v-model:showOnMap="showQueryOnMap" :showingQuery="mapShowsQuery" :assets="assets"
-            :mapApi="previewMapApi"
+            :mapApi="previewMapApi" :columnDescriptions="columnDescriptions"
             :drawing="drawing && drawingSource === 'iceberg'" :hoveredFeature="hoveredFeatureFor('iceberg')"
             @zoom-to-bbox="zoomToBbox"
             @highlight-bbox="highlightBbox" @query-start="clearMapForQuery" @query-failed="restoreMapAfterQuery"
