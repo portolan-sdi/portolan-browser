@@ -103,7 +103,23 @@ export const MAX_ROWS = configuredCap(CONFIG.maxTableRows, QUERY_TARGET_ROWS);
 // How fast a query reads, for the estimate a warning is built on. Deliberately
 // pessimistic: a parquet read is many ranged requests over a CDN, and the
 // number exists to warn before a long wait, not to predict one.
-export const ESTIMATED_BYTES_PER_SECOND = 5 * 1024 * 1024;
+//
+// 2.5 MB/s, from the read path as it is measured rather than from raw
+// bandwidth. A single large range from data.source.coop moves 2.9 MB/s, and 16
+// of them at once reach 6.8 MB/s, but the scan awaits one row group at a time
+// and decodes between requests, which measured 1.68 MB/s end to end over a
+// 977 MB file. The earlier 5 MiB/s priced that read at a third of its wait.
+export const ESTIMATED_BYTES_PER_SECOND = 2_500_000;
+
+// What reading one row group costs in time, whatever its size.
+//
+// `readWorkingSet` awaits each row group before it starts the next, so every
+// group pays one round trip however few bytes it holds. Measured against
+// data.source.coop: a ranged request of about 100 KB answered in 0.97 to 1.45
+// seconds, and a scan of one 7 MB column over 93 row groups took 137.6 seconds
+// — entirely round trips, since the decode of each slice was 12 to 16 ms. Bytes
+// alone called that read two seconds.
+export const ROW_GROUP_SECONDS = 1.4;
 
 // A read the reader should be warned about before it starts.
 export const SLOW_QUERY_SECONDS = 15;
@@ -126,23 +142,30 @@ export const PARTITION_OPEN_SECONDS = 1;
  * `bytes` is the compressed size of the columns the query tests and selects,
  * over the row groups it will read, which is what the caller totals from the
  * file footers. `seconds` is that at ESTIMATED_BYTES_PER_SECOND plus the time
- * to open `partitions` of them, and `slow` says the wait passes
- * SLOW_QUERY_SECONDS.
+ * to open `partitions` of them and to read `rowGroups` of them, and `slow` says
+ * the wait passes SLOW_QUERY_SECONDS.
  *
  * The partition term is what makes a wide scan honest. Pruning can take every
  * row group of a collection out of a query and leave almost no bytes to read,
  * and the browser still opens every partition to find that out. Bytes alone
  * would then call a minute of round trips instant.
  *
+ * The row-group term is the same point inside one file. A filter over a sparse
+ * column reads a few megabytes spread over hundreds of row groups, each one its
+ * own awaited round trip, so the wait is the trips and not the bytes.
+ * `rowGroups` defaults to 0, so a caller that counts no groups prices a read
+ * exactly as before.
+ *
  * Dependency-free on purpose, so a component can warn before it loads a reader.
  */
 export function estimateRead({
-  bytes, partitions = 1, bytesPerSecond = ESTIMATED_BYTES_PER_SECOND,
+  bytes, partitions = 1, rowGroups = 0, bytesPerSecond = ESTIMATED_BYTES_PER_SECOND,
 } = {}) {
   const total = Number(bytes);
   const rate = Number(bytesPerSecond) > 0 ? Number(bytesPerSecond) : ESTIMATED_BYTES_PER_SECOND;
   const opens = Number.isFinite(Number(partitions)) ? Math.max(1, Number(partitions)) : 1;
-  const overhead = opens * PARTITION_OPEN_SECONDS;
+  const groups = Number.isFinite(Number(rowGroups)) ? Math.max(0, Number(rowGroups)) : 0;
+  const overhead = opens * PARTITION_OPEN_SECONDS + groups * ROW_GROUP_SECONDS;
   if (!Number.isFinite(total) || total < 0) {
     return { bytes: 0, seconds: overhead, slow: overhead > SLOW_QUERY_SECONDS };
   }

@@ -1390,6 +1390,10 @@ export function estimateCopy(source, definition, {
     rows: estimate.rows,
     bytes: estimate.bytes,
     totalBytes: estimate.decodedBytes * (lanes / openedCount),
+    // The row groups the read opens, already scaled to the lanes the scan
+    // covers. Each one is an awaited round trip, so this is most of `seconds`
+    // on a filter that touches many groups and few bytes.
+    rowGroups: estimate.rowGroups,
     seconds: estimate.seconds,
     slow: estimate.slow,
     footerBytes: estimate.footerBytes,
@@ -1403,6 +1407,23 @@ export function estimateCopy(source, definition, {
 
 /** What a read of `bytes` over `partitions` costs. Re-exported for callers. */
 export { estimateRead };
+
+/**
+ * The compressed transfer past which a copy needs an area, in bytes.
+ *
+ * This is a bound on the scan and not on the answer. A filter is what makes a
+ * scan large: a value that matches one row in a hundred is spread over every
+ * row group of the file, so the read moves the selected columns of all of them
+ * and the answer that comes back is tiny. WORKING_COPY_MAX_BYTES counts the
+ * decoded answer and cannot see that read at all.
+ *
+ * 150 MB, which is about a minute and a half at ESTIMATED_BYTES_PER_SECOND and
+ * about as long a wait as a reader should be asked to commit to. It still
+ * leaves a useful area selectable: over the 977 MB BAG collection a box of 10
+ * to 15% of each side prunes to 11 of 93 row groups, about 95 MB, and stays
+ * under this. Past it the dialog refuses "get everything" without an area.
+ */
+export const WORKING_COPY_MAX_TRANSFER_BYTES = 150 * 1024 * 1024;
 
 // ---------------------------------------------------------------------------
 // Out-of-copy tests

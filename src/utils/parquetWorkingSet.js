@@ -48,7 +48,14 @@ import {
   uncompressedBytesByGroup,
 } from './parquet.js';
 import { extentOfSource, writeExtentCache } from './partitionExtent.js';
-import { completeConditions, conditionColumns } from './queryBuilder.js';
+import {
+  completeConditions,
+  conditionColumns,
+  conditionType,
+  conditionValueKind,
+  CONDITION_ATTRIBUTE,
+  OPERATORS,
+} from './queryBuilder.js';
 import { canQueryGeometry, projectConditions } from './queryShape.js';
 import {
   estimateRead,
@@ -72,6 +79,109 @@ export const MAX_WORKING_SET_BYTES = MAX_MAP_PARQUET_BYTES;
 // still being scanned, so a collection of many small partitions does not pay a
 // full round trip between each.
 const OPEN_FILE_LOOKAHEAD = 1;
+
+// ---------------------------------------------------------------------------
+// Row-group pruning by attribute statistics
+// ---------------------------------------------------------------------------
+//
+// A parquet footer states the minimum and the maximum of every column chunk, so
+// a group whose range of values cannot satisfy a comparison holds no matching
+// row and need not be read. This is `rowGroupMissesBbox` applied to the
+// attribute columns rather than to the covering, and it costs nothing: the
+// footer is already in hand.
+//
+// Every test fails open. A statistic the writer left out, a column whose name
+// holds a dot, a text or a date comparison, an operator whose negation spans the
+// range — each one reads the group exactly as before. A prune that is not
+// provable is a row the reader never sees.
+
+// The comparisons a min/max range can settle. `ne` is not one of them: a group
+// whose values all differ from the value still matches, and only a group of one
+// repeated value could ever be pruned by it.
+const PRUNING_OPERATORS = new Set([
+  OPERATORS.eq, OPERATORS.gt, OPERATORS.gte, OPERATORS.lt, OPERATORS.lte,
+]);
+
+// The statistics of one row group's chunk of a column, matched by the dotted
+// path the rest of the loader uses (see `rowGroupBbox`). A column whose own name
+// holds a dot is not resolved, and the group is then read rather than pruned.
+function groupStatistics(group, path) {
+  if (typeof path !== 'string') {return null;}
+  const segments = path.split('.');
+  const chunk = (group?.columns ?? []).find(c => {
+    const schemaPath = c.meta_data?.path_in_schema;
+    return Array.isArray(schemaPath) && schemaPath.length === segments.length
+      && schemaPath.every((segment, i) => segment === segments[i]);
+  });
+  return chunk?.meta_data?.statistics ?? null;
+}
+
+// A statistic as a number, or null when nothing orders it. hyparquet decodes a
+// statistic to the column's own type, so an integer column answers with a
+// BigInt and a byte-array column with bytes that no numeric comparison can
+// order — and a pruning rule that guessed at those bytes would drop rows. Only
+// numbers prune, which is also why the comparisons below are offered for the
+// `number` column kind alone.
+function statisticNumber(value) {
+  if (typeof value === 'bigint') {return Number(value);}
+  if (typeof value === 'number') {return Number.isFinite(value) ? value : null;}
+  return null;
+}
+
+// The range of one column in one row group, as `[min, max]`, or null when the
+// footer does not state a numeric one. Both spellings are read: `min_value` and
+// `max_value` are the current statistics, `min` and `max` the older ones some
+// writers still emit. A bound that is not exact is still a bound, so an
+// inexact statistic prunes on the same arithmetic.
+function groupRange(group, column) {
+  const statistics = groupStatistics(group, column);
+  if (!statistics) {return null;}
+  const min = statisticNumber(statistics.min_value ?? statistics.min);
+  const max = statisticNumber(statistics.max_value ?? statistics.max);
+  if (min === null || max === null || min > max) {return null;}
+  return [min, max];
+}
+
+// Whether one attribute condition rules the group out.
+function conditionMissesGroup(group, condition) {
+  if (conditionType(condition) !== CONDITION_ATTRIBUTE) {return false;}
+  if (conditionValueKind(condition) !== 'number') {return false;}
+  if (!PRUNING_OPERATORS.has(condition.op)) {return false;}
+  const value = Number(String(condition.value ?? '').trim());
+  if (!Number.isFinite(value)) {return false;}
+  const range = groupRange(group, condition.column);
+  if (!range) {return false;}
+  const [min, max] = range;
+  switch (condition.op) {
+    case OPERATORS.eq: return value < min || value > max;
+    case OPERATORS.gt: return max <= value;
+    case OPERATORS.gte: return max < value;
+    case OPERATORS.lt: return min >= value;
+    case OPERATORS.lte: return min > value;
+    default: return false;
+  }
+}
+
+/**
+ * Whether a row group can be skipped for a set of conditions, judged from the
+ * statistics of the columns they test.
+ *
+ * The conditions join with AND, so one condition that cannot match is enough:
+ * `bouwjaar = 1850` over a group whose years run 1900 to 2020 matches nothing
+ * in that group, and an 800 MB read becomes no read at all.
+ *
+ * The caller passes the conditions a query has settled on
+ * (`completeConditions`, reprojected). Spatial conditions are left to
+ * `rowGroupMissesBbox`, which reads the covering statistics the same way.
+ *
+ * Returns false whenever the statistics do not settle it, so a file that cannot
+ * be pruned is read exactly as before. Both `estimateWorkingSet` and the scan
+ * in `readWorkingSet` apply it, because an estimate that prunes where the read
+ * does not is an estimate of a different read.
+ */
+export function rowGroupMissesConditions(group, conditions) {
+  return (conditions ?? []).some(condition => conditionMissesGroup(group, condition));
+}
 
 // The identity of a row in a working set that spans files. A bare position is
 // not enough once the rows come from several partitions, and "row 4" of the
@@ -339,6 +449,10 @@ export async function readWorkingSet({
       const end = start + Number(group.num_rows);
       groupStart = end;
       if (shaped.bbox && rowGroupMissesBbox(group, bboxMapping, shaped.bbox)) {continue;}
+      // The same prune by value rather than by place. A group whose statistics
+      // put every row outside a comparison holds no match, so it costs nothing
+      // to skip and the estimate prunes it the same way.
+      if (filtered && rowGroupMissesConditions(group, effective)) {continue;}
       // The geometry this group would add, at the rate the filter has matched
       // so far. Over the budget the read stops before the group, so the set
       // ends on a group boundary and holds every row of the groups it took.
@@ -544,7 +658,7 @@ export async function countWorkingSet({
 
 /**
  * What a query over a file set is likely to cost: `{ bytes, seconds, slow,
- * rows, footerBytes, decodedBytes, bound }`.
+ * rows, rowGroups, footerBytes, decodedBytes, bound }`.
  *
  * The estimate models the read that `readWorkingSet` actually runs, from the
  * footers alone, so a caller can warn before a long wait rather than after it:
@@ -561,6 +675,17 @@ export async function countWorkingSet({
  *   `targetRows`, the read stops once it holds that many, so they are charged
  *   for the fraction of the rows the target asks for. Without it the whole set
  *   is charged, which is the "fetch all" number.
+ * - A filtered read is charged for every row group that survives the pruning,
+ *   over every partition, and no budget shortens it. The decoded budget stops
+ *   an unfiltered read at a row count the footers can name; a filtered read
+ *   charges that budget the matching share of each group (`groupDecoded *
+ *   share`), and `share` is unknowable from footers. Projecting the budget onto
+ *   a row count made the estimate anti-correlated with the truth: the more
+ *   selective the filter, the further the real read is from the budget, the
+ *   more groups it reads, and the smaller the estimate became. A filter over
+ *   1% of an 11 million row file was priced at 59 MB against a real 803 MB.
+ * - `rowGroups` is how many groups the read opens, which is the other half of
+ *   the wait: each one is an awaited round trip. See ROW_GROUP_SECONDS.
  *
  * `sources` are opened partitions (`{ metadata, columnNames, geometryColumn,
  * bboxMapping }`), which the caller already has after a read or a footer pass.
@@ -573,6 +698,9 @@ export function estimateWorkingSet({
   let testedBytes = 0;
   let selectedBytes = 0;
   let rows = 0;
+  // The row groups the read opens, after the pruning. Each one is an awaited
+  // round trip, which on a sparse filter is the whole wait.
+  let rowGroups = 0;
   let filtered = false;
   // Decoded bytes of every column the read fetches, over the groups that
   // survive the pruning, and for the partitions given. Reported whole and
@@ -605,8 +733,11 @@ export function estimateWorkingSet({
     const groups = metadata.row_groups ?? [];
     for (let index = 0; index < groups.length; index++) {
       if (shaped.bbox && rowGroupMissesBbox(groups[index], bboxMapping, shaped.bbox)) {continue;}
+      // The scan prunes by value as well as by place, so the estimate must too.
+      if (effective.length > 0 && rowGroupMissesConditions(groups[index], effective)) {continue;}
       if (byTested) {testedBytes += byTested[index];}
       selectedBytes += bySelected[index];
+      rowGroups++;
       const groupRows = Number(groups[index].num_rows ?? 0);
       rows += groupRows;
       decodedBytes += byDecoded[index];
@@ -635,19 +766,51 @@ export function estimateWorkingSet({
   // matches. An unfiltered read stops at the first partition that fills the
   // target, so it pays for one partition's worth whatever the count.
   const lanes = filtered ? Math.max(1, Number(partitions) || sources.length || 1) : 1;
-  // The read stops at whichever bound comes first. A geometry budget that
-  // stops it before the target is the honest figure, and an estimate built on
-  // the target alone would then describe a read that never happens.
-  const bounds = [targetRows, geometryCapped ? geometryRows : null, decodedCapped ? decodedRows : null]
-    .map(Number).filter(value => value > 0);
-  const stopRows = bounds.length > 0 ? Math.min(...bounds) : null;
+  // Where the read stops.
+  //
+  // An unfiltered read stops at whichever bound comes first: a geometry or a
+  // decoded budget that bites before the target is the honest figure, and an
+  // estimate built on the target alone would describe a read that never
+  // happens.
+  //
+  // A filtered read stops at the target and nowhere else. The two byte budgets
+  // are charged the matching share of each row group, and nothing in a footer
+  // says what that share is, so neither budget can be projected onto a row
+  // count here. Reading them as one was the defect this is written against.
+  const bounds = filtered
+    ? [targetRows]
+    : [targetRows, geometryCapped ? geometryRows : null, decodedCapped ? decodedRows : null];
+  const stopRows = (() => {
+    const values = bounds.map(Number).filter(value => value > 0);
+    return values.length > 0 ? Math.min(...values) : null;
+  })();
   const fraction = stopRows && rows > 0 ? Math.min(1, stopRows / rows) : 1;
   // Opening a partition costs a footer read, whatever the pruning then leaves.
   // On a collection of thousands of small partitions that is the whole cost of
   // a drawn box, and an estimate that leaves it out reports "about 0 B" for a
   // read of hundreds of megabytes.
   const footers = lanes * FOOTER_FETCH_BYTES;
-  const bytes = footers + testedBytes * lanes + selectedBytes * fraction;
+  // What the read moves.
+  //
+  // A filter reads the tested columns of every surviving group of every
+  // partition to find its matches, and then the selected columns of the groups
+  // that hold one — which, for a value spread thinly through a file, is every
+  // group it tested. So both are charged over every lane, and the target is the
+  // only thing that takes anything off: the read does stop once it holds that
+  // many rows.
+  //
+  // An unfiltered read stops at the first partition that fills its bounds, so
+  // it is charged for one lane and for the fraction of it the bounds allow.
+  const bytes = filtered
+    ? footers + (testedBytes + selectedBytes * fraction) * lanes
+    : footers + selectedBytes * fraction;
+  // The groups the read opens, and so the round trips it awaits. A filtered
+  // read opens every surviving group of every lane. An unfiltered one stops
+  // where its bounds do, which is the same fraction its bytes are charged at,
+  // and it never opens fewer than one group: the first group always completes.
+  const readGroups = filtered
+    ? rowGroups * lanes
+    : Math.min(rowGroups, Math.max(rowGroups > 0 ? 1 : 0, Math.ceil(rowGroups * fraction)));
   // The sample is one partition, and pruning can empty it. A box over Asia
   // takes every row group of the first partition of an atlas keyed by country
   // out of the estimate, which says nothing about the partitions that hold the
@@ -657,8 +820,11 @@ export function estimateWorkingSet({
   // of data from a walk over footers. The two want different words: "reads
   // about 2 GB" and "opens 2,510 partitions" describe very different waits.
   return {
-    ...estimateRead({ bytes, partitions: lanes }),
+    ...estimateRead({ bytes, partitions: lanes, rowGroups: readGroups }),
     rows: rows * lanes,
+    // The row groups the read opens, over every lane. A caller that scales the
+    // estimate to more partitions than it sampled scales this with them.
+    rowGroups: readGroups,
     footerBytes: footers,
     // Per opened partition, unscaled. The caller knows how many partitions the
     // scan covers and how many it opened, so it scales this itself rather than

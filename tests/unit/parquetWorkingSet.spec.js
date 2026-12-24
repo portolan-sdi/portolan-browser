@@ -22,6 +22,12 @@ import { parquetRead } from 'hyparquet'
 import { countWorkingSet, estimateWorkingSet, readRowGeometries, readWorkingSet } from '../../src/utils/parquetWorkingSet.js'
 import { clearParquetReadCache, FOOTER_FETCH_BYTES } from '../../src/utils/parquet.js'
 import { clearExtentCache, readExtentCache } from '../../src/utils/partitionExtent.js'
+import {
+  ESTIMATED_BYTES_PER_SECOND,
+  estimateRead,
+  PARTITION_OPEN_SECONDS,
+  ROW_GROUP_SECONDS,
+} from '../../src/utils/parquetShared.js'
 
 // Two partitions of twelve rows in three row groups of four. In partition A
 // rows 1, 2, 6 and 9 are named 'hit'; in partition B rows 0 and 11 are.
@@ -141,6 +147,37 @@ function geoBoxSource(url) {
     },
   }
 }
+
+// A partition whose numeric column states a minimum and a maximum per row
+// group, which is what rules a group out by value. One range per group.
+function yearSource(url, ranges, bytes = 1000) {
+  return {
+    ...source(url),
+    columnNames: ['year', 'id'],
+    metadata: {
+      num_rows: BigInt(4 * ranges.length),
+      row_groups: ranges.map(([min, max]) => ({
+        num_rows: 4n,
+        columns: [
+          {
+            meta_data: {
+              path_in_schema: ['year'],
+              total_compressed_size: BigInt(bytes),
+              total_uncompressed_size: BigInt(bytes),
+              statistics: { min_value: min, max_value: max },
+            },
+          },
+          chunk('id', bytes),
+        ],
+      })),
+    },
+  }
+}
+
+// A filter on a numeric column, as the chip bar builds one.
+const year = (op, value) => [{
+  id: 1, kind: 'attribute', enabled: true, column: 'year', valueKind: 'number', op, value: String(value),
+}]
 
 const hit = [{ id: 1, column: 'name', kind: 'text', op: 'eq', value: 'hit' }]
 
@@ -340,11 +377,13 @@ describe('estimateWorkingSet', () => {
 
     // Two partitions of three groups, each group 10 MB over the two columns,
     // plus the footer the one partition the unfiltered scan opens costs.
-    // 60 MB at 5 MB/s is 12 seconds, and one partition opens before it.
+    // 63 MB at 2.5 MB/s is 25 seconds, one partition opens before it, and the
+    // six row groups are six awaited round trips at 1.4 s each.
     expect(estimate.bytes).toBe(60 * 1024 * 1024 + FOOTER_FETCH_BYTES)
     expect(estimate.footerBytes).toBe(FOOTER_FETCH_BYTES)
-    expect(estimate.seconds).toBeCloseTo(13.01, 2)
-    expect(estimate.slow).toBe(false)
+    expect(estimate.rowGroups).toBe(6)
+    expect(estimate.seconds).toBeCloseTo(34.59, 2)
+    expect(estimate.slow).toBe(true)
     expect(estimate.rows).toBe(24)
   })
 
@@ -357,9 +396,9 @@ describe('estimateWorkingSet', () => {
       sources: [source('a.parquet', { name: 100, id: 100 })], conditions: box, partitions: 60,
     })
 
-    // No data bytes at all: the whole figure is the sixty footers.
+    // Almost no data bytes: the figure is the sixty footers and little else.
     expect(estimate.footerBytes).toBe(60 * FOOTER_FETCH_BYTES)
-    expect(estimate.bytes - estimate.footerBytes).toBeLessThan(1024)
+    expect(estimate.bytes - estimate.footerBytes).toBeLessThan(estimate.footerBytes / 100)
     expect(estimate.slow).toBe(true)
     // One second per partition, from the scans that were measured. A box drawn
     // over the 58 partitions of vida/dre-atlas took 40 to 90 seconds.
@@ -393,9 +432,13 @@ describe('estimateWorkingSet', () => {
       partitions: 10,
     })
 
-    // Three groups of 1 MB of `name`, over ten partitions, plus `id` for the
-    // rows that come back.
-    expect(estimate.bytes).toBe(33 * 1024 * 1024 + 10 * FOOTER_FETCH_BYTES)
+    // Three groups of 1 MB of `name` and 1 MB of `id`, over ten partitions. The
+    // selected column is charged per partition as well as the tested one: the
+    // filter matches rows in every partition, so every partition's matching
+    // rows are read.
+    expect(estimate.bytes).toBe(60 * 1024 * 1024 + 10 * FOOTER_FETCH_BYTES)
+    // Ten partitions of three row groups, each one an awaited round trip.
+    expect(estimate.rowGroups).toBe(30)
   })
 
   it('counts only the partitions a prune leaves', () => {
@@ -407,9 +450,9 @@ describe('estimateWorkingSet', () => {
 
     expect(whole.footerBytes).toBe(58 * FOOTER_FETCH_BYTES)
     expect(pruned.footerBytes).toBe(2 * FOOTER_FETCH_BYTES)
-    // Three groups of 1 MB of `name` over the two partitions that survive,
-    // plus `id` for the rows that come back.
-    expect(pruned.bytes).toBe(9 * 1024 * 1024 + 2 * FOOTER_FETCH_BYTES)
+    // Three groups of 1 MB of `name` and 1 MB of `id` over the two partitions
+    // that survive.
+    expect(pruned.bytes).toBe(12 * 1024 * 1024 + 2 * FOOTER_FETCH_BYTES)
     expect(pruned.rows).toBe(24)
     expect(pruned.seconds).toBeLessThan(whole.seconds)
   })
@@ -429,6 +472,175 @@ describe('estimateWorkingSet', () => {
 
     expect(estimateWorkingSet({ sources }).bound).toBe('exact')
     expect(estimateWorkingSet({ sources, conditions: hit }).bound).toBe('upper')
+  })
+})
+
+/**
+ * What a filtered read is charged, and why no byte budget shortens it.
+ *
+ * The read charges the decoded budget the matching share of each row group
+ * (`groupDecoded * share`), so a filter that matches one row in a hundred never
+ * comes near that budget and reads every group of the file. The estimate used
+ * to project the budget onto a row count and charge the selected columns for
+ * the fraction it named, which made it smaller the more selective the filter
+ * was — anti-correlated with the read it described. A filter over 1% of an
+ * 11 million row file was priced at 59 MB against a real 803 MB.
+ */
+describe('what a filter is charged', () => {
+  const columns = ['name', 'id', 'geom']
+  const sources = () => [wideSource('a.parquet', { geometry: 10, attribute: 100 })]
+
+  it('prices every surviving row group, whatever the decoded budget', () => {
+    const tight = estimateWorkingSet({ sources: sources(), columns, conditions: hit, maxDecodedBytes: 100 })
+    const roomy = estimateWorkingSet({ sources: sources(), columns, conditions: hit })
+
+    // Three groups of `name` tested (300 bytes) and of `geom` and `id`
+    // selected (330), over the one partition, and the budget takes nothing off.
+    expect(roomy.bytes).toBe(630 + FOOTER_FETCH_BYTES)
+    expect(tight.bytes).toBe(roomy.bytes)
+    expect(tight.rowGroups).toBe(3)
+  })
+
+  it('still stops at the target, which the read does honour', () => {
+    const whole = estimateWorkingSet({ sources: sources(), columns, conditions: hit })
+    const partial = estimateWorkingSet({ sources: sources(), columns, conditions: hit, targetRows: 3 })
+
+    // A quarter of the twelve rows: the tested columns are read whole either
+    // way, and a quarter of the selected ones comes back.
+    expect(partial.bytes).toBe(300 + 330 * 0.25 + FOOTER_FETCH_BYTES)
+    expect(partial.bytes).toBeLessThan(whole.bytes)
+  })
+
+  it('charges the selected columns of every partition it scans', () => {
+    const one = estimateWorkingSet({ sources: sources(), columns, conditions: hit, partitions: 1 })
+    const ten = estimateWorkingSet({ sources: sources(), columns, conditions: hit, partitions: 10 })
+
+    expect(ten.bytes - ten.footerBytes).toBe((one.bytes - one.footerBytes) * 10)
+    expect(ten.rowGroups).toBe(30)
+  })
+})
+
+describe('pruning a row group by attribute statistics', () => {
+  // Years 1900-1950, 1979 alone, and 2000-2010.
+  const spread = () => [yearSource('a.parquet', [[1900, 1950], [1979, 1979], [2000, 2010]])]
+
+  it('leaves out a group whose range cannot hold the value', () => {
+    const estimate = estimateWorkingSet({ sources: spread(), conditions: year('eq', 1979) })
+
+    expect(estimate.rowGroups).toBe(1)
+    expect(estimate.rows).toBe(4)
+    expect(estimate.bytes).toBe(2000 + FOOTER_FETCH_BYTES)
+  })
+
+  it('leaves out every group when no range can hold the value', () => {
+    const estimate = estimateWorkingSet({ sources: spread(), conditions: year('eq', 1850) })
+
+    expect(estimate.rowGroups).toBe(0)
+    expect(estimate.bytes).toBe(FOOTER_FETCH_BYTES)
+  })
+
+  it('prunes by a comparison as well as by equality', () => {
+    expect(estimateWorkingSet({ sources: spread(), conditions: year('gt', 1990) }).rowGroups).toBe(1)
+    expect(estimateWorkingSet({ sources: spread(), conditions: year('lte', 1950) }).rowGroups).toBe(1)
+    expect(estimateWorkingSet({ sources: spread(), conditions: year('gte', 1979) }).rowGroups).toBe(2)
+  })
+
+  // The value is inside every group's range, which is the common case for a
+  // year filter over data written in no particular order: on the 93 row groups
+  // of the BAG collection, `bouwjaar = 1979` prunes none of them.
+  it('prunes nothing when every range straddles the value', () => {
+    const straddling = [yearSource('a.parquet', [[1200, 2027], [1200, 2027], [1200, 2027]])]
+
+    expect(estimateWorkingSet({ sources: straddling, conditions: year('eq', 1979) }).rowGroups).toBe(3)
+  })
+
+  // A statistic the writer left out, a column of text, a date: the group is
+  // read exactly as it was before. A prune that is not provable is a row the
+  // reader never sees.
+  it('fails open when the footer states no statistics', () => {
+    const plain = [source('a.parquet', { name: 1000, id: 1000 })]
+    const numeric = [{
+      id: 1, kind: 'attribute', enabled: true, column: 'id', valueKind: 'number', op: 'eq', value: '5',
+    }]
+
+    expect(estimateWorkingSet({ sources: plain, conditions: numeric }).rowGroups).toBe(3)
+  })
+
+  it('fails open on a text comparison, whose statistics no number can order', () => {
+    const texts = [{
+      ...yearSource('a.parquet', [[1900, 1950], [1979, 1979], [2000, 2010]]),
+      columnNames: ['year', 'id'],
+    }]
+    const asText = [{
+      id: 1, kind: 'attribute', enabled: true, column: 'year', valueKind: 'text', op: 'eq', value: '1979',
+    }]
+
+    expect(estimateWorkingSet({ sources: texts, conditions: asText }).rowGroups).toBe(3)
+  })
+
+  // The estimate and the read must prune the same groups, or the estimate
+  // describes a read that does not happen.
+  it('is applied by the scan as well as by the estimate', async () => {
+    await readWorkingSet({ files: spread(), conditions: year('eq', 1979) })
+
+    const ranges = parquetRead.mock.calls.map(([options]) => [options.rowStart, options.rowEnd])
+    expect(ranges.length).toBeGreaterThan(0)
+    // Only the second group, rows 4 to 8. The other two are never read.
+    for (const [start, end] of ranges) {
+      expect(start).toBeGreaterThanOrEqual(4)
+      expect(end).toBeLessThanOrEqual(8)
+    }
+  })
+
+  it('leaves the scan alone when nothing can be pruned', async () => {
+    const straddling = [yearSource('a.parquet', [[1200, 2027], [1200, 2027], [1200, 2027]])]
+    await readWorkingSet({ files: straddling, conditions: year('eq', 1979) })
+
+    const starts = parquetRead.mock.calls.map(([options]) => options.rowStart)
+    expect(new Set(starts)).toEqual(new Set([0, 4, 8]))
+  })
+})
+
+/**
+ * The time a read takes, which is round trips before it is bytes.
+ *
+ * `readWorkingSet` awaits one row group at a time, so each group costs a round
+ * trip however few bytes it holds. Measured against data.source.coop: a scan of
+ * one 7 MB column over 93 row groups took 137.6 seconds, and bytes alone priced
+ * it at two.
+ */
+describe('estimateRead', () => {
+  it('charges a round trip for every row group', () => {
+    const bytes = ESTIMATED_BYTES_PER_SECOND
+    const plain = estimateRead({ bytes })
+    const grouped = estimateRead({ bytes, rowGroups: 10 })
+
+    expect(plain.seconds).toBeCloseTo(1 + PARTITION_OPEN_SECONDS, 6)
+    expect(grouped.seconds - plain.seconds).toBeCloseTo(10 * ROW_GROUP_SECONDS, 6)
+  })
+
+  it('prices a read that names no row groups exactly as before', () => {
+    expect(estimateRead({ bytes: 1000, partitions: 3, rowGroups: 0 }).seconds)
+      .toBe(estimateRead({ bytes: 1000, partitions: 3 }).seconds)
+  })
+
+  // The `bouwjaar` scan of the benchmark: 7.4 MB spread over 93 row groups,
+  // measured at 137.6 seconds. Bytes alone call it three.
+  it('warns about a read of few bytes over many row groups', () => {
+    const estimate = estimateRead({ bytes: 7_383_291, rowGroups: 93 })
+
+    expect(estimate.seconds).toBeGreaterThan(120)
+    expect(estimate.seconds).toBeLessThan(150)
+    expect(estimate.slow).toBe(true)
+  })
+
+  // The whole working-copy read of the same query: 802.7 MB over the same 93
+  // groups, measured at about 465 seconds.
+  it('prices the read a sparse filter actually makes', () => {
+    const estimate = estimateRead({ bytes: 802_679_837, rowGroups: 93 })
+
+    expect(estimate.seconds).toBeGreaterThan(420)
+    expect(estimate.seconds).toBeLessThan(480)
   })
 })
 

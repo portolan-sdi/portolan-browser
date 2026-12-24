@@ -114,6 +114,20 @@ export const SHORT_BODY_RETRIES = 2;
 /** How long to wait before reading a short range again. Doubles per retry. */
 export const SHORT_BODY_BACKOFF_MS = 150;
 
+/**
+ * How long to wait before sending a ranged request again after fetch itself
+ * failed.
+ *
+ * One retry, and only for a failure below HTTP: a reset connection, a dropped
+ * socket or an answer without CORS headers reaches a caller as a bare
+ * TypeError ("Failed to fetch") with no status for the checks above to read. A
+ * scan of a large file makes hundreds of ranged requests over several minutes,
+ * and one such failure ends the whole read; the same range asked again has
+ * answered in full. An abort is not a failure of the network and is never
+ * retried.
+ */
+export const NETWORK_RETRY_DELAY_MS = 500;
+
 const abortReason = (signal) => signal?.reason
   ?? new DOMException('The read was aborted.', 'AbortError');
 
@@ -169,11 +183,28 @@ function withRange(init, start, end) {
  * @returns A fetch with the same contract.
  */
 export function rangeCheckedFetch(baseFetch = globalThis.fetch) {
+  // One ranged request, sent once more when fetch rejects at the network level.
+  // See NETWORK_RETRY_DELAY_MS. An AbortError is the read's own signal and goes
+  // straight back; so does anything that carries a status, which the checks
+  // below answer for.
+  async function sendRange(url, init, signal) {
+    try {
+      return await baseFetch(url, init);
+    } catch (err) {
+      const network = err instanceof TypeError || err?.name === 'TypeError';
+      if (!network || signal?.aborted || err?.name === 'AbortError') {throw err;}
+      await delay(NETWORK_RETRY_DELAY_MS, signal);
+      return baseFetch(url, init);
+    }
+  }
+
   // The checks on one answer: a host that ignored `Range`, a status that is not
   // 206, and a window other than the one that was asked for.
   async function checkOne(url, init) {
     const asked = requestedRange(init);
-    const response = await baseFetch(url, init);
+    const response = asked
+      ? await sendRange(url, init, init?.signal)
+      : await baseFetch(url, init);
     if (!asked) {return response;}
     if (response.status === 200) {
       throw new ParquetTransportError(
