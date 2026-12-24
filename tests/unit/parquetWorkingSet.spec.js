@@ -25,8 +25,12 @@ import { clearExtentCache, readExtentCache } from '../../src/utils/partitionExte
 import {
   ESTIMATED_BYTES_PER_SECOND,
   estimateRead,
+  fastCopyBudget,
+  FAST_COPY_MIN_BYTES,
+  FAST_COPY_TARGET_SECONDS,
   PARTITION_OPEN_SECONDS,
   ROW_GROUP_SECONDS,
+  WORKING_COPY_BYTES,
 } from '../../src/utils/parquetShared.js'
 
 // Two partitions of twelve rows in three row groups of four. In partition A
@@ -896,5 +900,204 @@ describe('the rows a read reports as it goes', () => {
     expect(batches.flatMap(batch => batch.rows.map(row => row.id)))
       .toEqual(result.rows.map(row => row.id))
     expect(batches.flatMap(batch => batch.indexes)).toEqual(result.indexes)
+  })
+})
+
+// ---------------------------------------------------------------------------
+// Resuming a read
+// ---------------------------------------------------------------------------
+//
+// A copy the reader stopped, or one a fast opening budget kept small, is
+// extended by reading on from where the first read left off. The contract these
+// cover is the only one that matters: the rows of two reads joined by a cursor
+// are exactly the rows of one read that was never stopped, in the same order,
+// with no row twice and none missed.
+
+const idsOf = result => result.rows.map(row => row.id)
+
+describe('readWorkingSet resumes from a cursor', () => {
+  it('reports where it stopped and nothing once the files are exhausted', async () => {
+    const short = await readWorkingSet({ files: [source('a.parquet')], targetRows: 4 })
+    const whole = await readWorkingSet({ files: [source('a.parquet')] })
+
+    expect(short.cursor).toEqual({ fileIndex: 0, groupIndex: 1, rowOffset: 0 })
+    expect(whole.cursor).toBeNull()
+  })
+
+  it('takes up an unfiltered read exactly where the target stopped it', async () => {
+    const files = [source('a.parquet'), source('b.parquet')]
+    const first = await readWorkingSet({ files, targetRows: 4 })
+    const rest = await readWorkingSet({ files, startCursor: first.cursor })
+    const whole = await readWorkingSet({ files })
+
+    expect(idsOf(first)).toEqual([0, 1, 2, 3])
+    expect([...idsOf(first), ...idsOf(rest)]).toEqual(idsOf(whole))
+    expect(rest.complete).toBe(true)
+    expect(rest.cursor).toBeNull()
+  })
+
+  it('takes up a filtered read on the same row the first one would have read', async () => {
+    const files = [source('a.parquet'), source('b.parquet')]
+    const first = await readWorkingSet({ files, conditions: hit, targetRows: 2 })
+    clearParquetReadCache()
+    const rest = await readWorkingSet({ files, conditions: hit, startCursor: first.cursor })
+    clearParquetReadCache()
+    const whole = await readWorkingSet({ files, conditions: hit })
+
+    expect(idsOf(first)).toEqual([1, 2])
+    expect([...idsOf(first), ...idsOf(rest)]).toEqual(idsOf(whole))
+    expect(rest.complete).toBe(true)
+  })
+
+  // The row ceiling is the one place a group is cut short, so it is the one
+  // place a cursor has to name a row inside a group rather than a group.
+  it('skips the rows an earlier read already took from a group it cut short', async () => {
+    const files = [source('a.parquet')]
+    const first = await readWorkingSet({ files, maxRows: 2 })
+    const rest = await readWorkingSet({ files, maxRows: 2, startCursor: first.cursor })
+
+    expect(first.cursor).toEqual({ fileIndex: 0, groupIndex: 0, rowOffset: 2 })
+    expect(idsOf(first)).toEqual([0, 1])
+    expect(idsOf(rest)).toEqual([2, 3])
+    expect(rest.cursor).toEqual({ fileIndex: 0, groupIndex: 1, rowOffset: 0 })
+  })
+
+  // Each read spends its own budget. Three reads of one group each cover the
+  // file, and the joined rows are the file.
+  it('charges the decoded budget per read and leaves no gap at the seam', async () => {
+    // 500 bytes a column over the two columns a row carries, so each row group
+    // costs the budget 1,000 of its 1,500 and only one of them fits a read.
+    const files = [wideSource('a.parquet', { geometry: 10, attribute: 500 })]
+    const budget = { maxDecodedBytes: 1500 }
+    const reads = []
+    let cursor = null
+    for (let at = 0; at < 3; at++) {
+      // eslint-disable-next-line no-await-in-loop -- each read starts where the last stopped
+      const read = await readWorkingSet({ files, ...budget, startCursor: cursor })
+      reads.push(read)
+      cursor = read.cursor
+    }
+
+    expect(reads.map(read => read.rows.length)).toEqual([4, 4, 4])
+    expect(reads.flatMap(idsOf)).toEqual([0, 1, 2, 3, 4, 5, 6, 7, 8, 9, 10, 11])
+    expect(reads[0].cappedByBytes).toBe(true)
+    expect(reads[2].complete).toBe(true)
+    expect(reads[2].cursor).toBeNull()
+  })
+
+  it('carries the cursor on every progress event, beside the rows it belongs to', async () => {
+    const seen = []
+    await readWorkingSet({
+      files: [source('a.parquet')],
+      targetRows: 4,
+      onProgress: event => (event.batch ? seen.push(event.cursor) : null),
+    })
+
+    expect(seen.at(-1)).toEqual({ fileIndex: 0, groupIndex: 1, rowOffset: 0 })
+  })
+})
+
+describe('readWorkingSet holds at the pause gate', () => {
+  const settle = () => new Promise(resolve => setTimeout(resolve, 0))
+
+  it('reads nothing while the gate is held and carries on when it opens', async () => {
+    let open = null
+    const gate = new Promise((resolve) => { open = resolve })
+    const seen = []
+    const read = readWorkingSet({
+      files: [source('a.parquet')],
+      waitToContinue: () => gate,
+      onProgress: event => seen.push(event.rows),
+    })
+    await settle()
+
+    expect(parquetRead).not.toHaveBeenCalled()
+    expect(seen.every(rows => rows === 0)).toBe(true)
+
+    open()
+    const result = await read
+
+    expect(result.rows).toHaveLength(12)
+    expect(result.complete).toBe(true)
+  })
+
+  // The gate resolves and the scan still ends, because the signal is read the
+  // moment it does. A reader who stops a paused read must not have one more row
+  // group fetched on their behalf.
+  it('lets an abort win over the group it was about to read', async () => {
+    const controller = new AbortController()
+    let open = null
+    const gate = new Promise((resolve) => { open = resolve })
+    const read = readWorkingSet({
+      files: [source('a.parquet')],
+      signal: controller.signal,
+      waitToContinue: () => gate,
+    })
+    await settle()
+    controller.abort()
+    open()
+
+    await expect(read).rejects.toMatchObject({ name: 'AbortError' })
+    expect(parquetRead).not.toHaveBeenCalled()
+  })
+})
+
+describe('fastCopyBudget sizes the copy a reader opens with', () => {
+  // What the budget it picks is worth: the read it describes takes about as
+  // long as the target says. This is the property the clamps are exceptions to.
+  const secondsFor = (budget, { totalBytes, bytes, rowGroups, partitions, bytesPerSecond }) => {
+    const share = budget / totalBytes
+    return estimateRead({
+      bytes: bytes * share,
+      partitions,
+      rowGroups: rowGroups * share,
+      ...(bytesPerSecond ? { bytesPerSecond } : {}),
+    }).seconds
+  }
+
+  it('leaves a collection that already fits the budget whole', () => {
+    expect(fastCopyBudget({ totalBytes: 40 * 1024 * 1024, bytes: 10 * 1024 * 1024 }))
+      .toBe(40 * 1024 * 1024)
+  })
+
+  it('cuts a large collection to the share that fits the target', () => {
+    const read = { totalBytes: 500e6, bytes: 200e6, rowGroups: 0, partitions: 1 }
+    const budget = fastCopyBudget(read)
+
+    expect(budget).toBeLessThan(WORKING_COPY_BYTES)
+    expect(budget).toBeGreaterThan(FAST_COPY_MIN_BYTES)
+    expect(secondsFor(budget, read)).toBeCloseTo(FAST_COPY_TARGET_SECONDS, 1)
+  })
+
+  // The defect this is written against: a budget picked from bytes alone. These
+  // 10 MB are four seconds of transfer and spread over 200 awaited round trips,
+  // which is four and a half minutes. Bytes alone would have asked for all of it.
+  it('is bound by the round trips when those are the wait', () => {
+    const read = { totalBytes: 400e6, bytes: 10e6, rowGroups: 200, partitions: 1 }
+    const budget = fastCopyBudget(read)
+
+    expect(budget).toBeLessThan(20 * 1024 * 1024)
+    expect(secondsFor(budget, read)).toBeCloseTo(FAST_COPY_TARGET_SECONDS, 1)
+  })
+
+  it('spends more on a connection that has measured faster', () => {
+    const read = { totalBytes: 100e6, bytes: 200e6, rowGroups: 0, partitions: 1 }
+
+    expect(fastCopyBudget({ ...read, bytesPerSecond: 25e6 }))
+      .toBeGreaterThan(fastCopyBudget(read))
+  })
+
+  it('never goes under the floor, however long the partitions alone take', () => {
+    expect(fastCopyBudget({ totalBytes: 500e6, bytes: 200e6, rowGroups: 90, partitions: 20 }))
+      .toBe(FAST_COPY_MIN_BYTES)
+  })
+
+  it('never goes over the default budget', () => {
+    expect(fastCopyBudget({ totalBytes: 500e6, bytes: 0, rowGroups: 0, partitions: 1 }))
+      .toBe(WORKING_COPY_BYTES)
+  })
+
+  it('falls back to the floor when nothing is known about the size', () => {
+    expect(fastCopyBudget()).toBe(FAST_COPY_MIN_BYTES)
   })
 })

@@ -1,7 +1,9 @@
-import { afterEach, describe, expect, it, vi } from 'vitest'
+import { afterEach, beforeEach, describe, expect, it, vi } from 'vitest'
 import {
+  BANDWIDTH_MIN_BYTES,
   limitConcurrency,
   MAX_FOOTER_BYTES,
+  observedBytesPerSecond,
   openParquetFile,
   PARQUET_FOOTER_INVALID,
   PARQUET_FOOTER_TOO_LARGE,
@@ -9,6 +11,7 @@ import {
   PARQUET_RANGE_MISMATCH,
   probeFooterSize,
   rangeCheckedFetch,
+  resetObservedBandwidth,
 } from '../../src/utils/parquetTransport.js'
 // The codes themselves live in parquetShared.js, which loads no reader; taking
 // them from the transport here also covers its re-export of them.
@@ -327,5 +330,74 @@ describe('openParquetFile', () => {
     expect(PARQUET_RANGE_IGNORED).toBe(shared.PARQUET_RANGE_IGNORED)
     expect(PARQUET_FOOTER_TOO_LARGE).toBe(shared.PARQUET_FOOTER_TOO_LARGE)
     expect(shared.PARQUET_BYTE_BUDGET).toBe('byteBudget')
+  })
+})
+
+// ---------------------------------------------------------------------------
+// What the connection turned out to be
+// ---------------------------------------------------------------------------
+//
+// The rate is measured here because every ranged read of a session passes
+// through this module. It sizes the copy a reader opens a large collection
+// with, so the one thing it must never do is state a rate off a sample too
+// small to mean anything: null is the honest answer, and the caller falls back
+// to the pessimistic constant.
+
+describe('observedBytesPerSecond', () => {
+  let clock = 0
+
+  const ranged = (bytes, ms) => {
+    const checked = rangeCheckedFetch(async () => {
+      clock += ms
+      return new Response(new ArrayBuffer(bytes), {
+        status: 206, headers: { 'Content-Range': `bytes 0-${bytes - 1}/${bytes}` },
+      })
+    })
+    return checked('https://example.test/x.parquet', rangedInit(`bytes=0-${bytes - 1}`))
+  }
+
+  beforeEach(() => {
+    clock = 0
+    resetObservedBandwidth()
+    vi.spyOn(performance, 'now').mockImplementation(() => clock)
+  })
+
+  afterEach(() => {
+    vi.restoreAllMocks()
+    resetObservedBandwidth()
+  })
+
+  it('states nothing before anything has been read', () => {
+    expect(observedBytesPerSecond()).toBeNull()
+  })
+
+  it('states nothing off a sample of a few kilobytes', async () => {
+    await ranged(4 * 1024, 2000)
+
+    expect(observedBytesPerSecond()).toBeNull()
+  })
+
+  // Enough bytes, but over too short a span for the figure to describe a
+  // connection rather than one lucky request.
+  it('states nothing off a sample of under a second', async () => {
+    await ranged(BANDWIDTH_MIN_BYTES * 4, 500)
+
+    expect(observedBytesPerSecond()).toBeNull()
+  })
+
+  it('states the bytes it moved over the time it spent moving them', async () => {
+    await ranged(512 * 1024, 1000)
+    await ranged(512 * 1024, 1000)
+
+    expect(observedBytesPerSecond()).toBeCloseTo(512 * 1024, 0)
+  })
+
+  // Time the reader spent reading nothing is not time the connection was slow.
+  it('counts no time between reads', async () => {
+    await ranged(1024 * 1024, 1000)
+    clock += 60_000
+    await ranged(1024 * 1024, 1000)
+
+    expect(observedBytesPerSecond()).toBeCloseTo(1024 * 1024, 0)
   })
 })

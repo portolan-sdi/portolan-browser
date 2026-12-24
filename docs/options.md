@@ -764,8 +764,15 @@ A budget on the geometry column alone priced a table of points far too low, beca
 A collection that fits this budget comes down whole, and the preview then calls the copy the entire dataset.
 Past the budget the copy covers one area.
 The map draws the boundary of that area, and the control states the row count.
-Where the row-group statistics state no area, the copy is the first rows that fit the budget.
+Where the row-group statistics state no area, the copy is the first rows of the collection.
 The label then states both figures, as in "sample of the first 350,990 rows (48 MB)".
+
+The copy a reader opens a collection with does not spend this whole budget.
+Its size comes from the transfer rate the browser has measured on this reader's connection.
+The aim is a copy that arrives in about eight seconds.
+The page is then useful at once.
+The reader presses "Get more" for the next rows, or defines a larger copy in the update dialog.
+A collection that fits the budget whole is untouched by this, because the whole of it is already the answer.
 
 The estimate in the update dialog is coarse on a file of few row groups.
 A read prunes by row group.

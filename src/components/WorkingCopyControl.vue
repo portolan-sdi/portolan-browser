@@ -1,22 +1,55 @@
 <template>
   <div class="working-copy-control" :class="{ 'working-copy-whole': whole }">
-    <span v-if="fetching" class="spinner-border spinner-border-sm text-primary" aria-hidden="true" />
+    <span v-if="fetching && !paused" class="spinner-border spinner-border-sm text-primary" aria-hidden="true" />
     <span class="working-copy-label" role="status" aria-live="polite">{{ label }}</span>
-    <!-- A read the reader can stop. The copy it replaces still stands, so
-         stopping costs them nothing they had. -->
+    <!-- A read the reader can hold still. The rows already read stay on screen
+         and the scan takes up where it left off, so a pause costs nothing. -->
+    <button
+      v-if="fetching && canPause && !paused"
+      type="button"
+      class="btn btn-sm btn-link working-copy-pause p-0"
+      :title="$t('query.copy.pauseHelp')"
+      @click="$emit('pause')"
+    >
+      {{ $t('query.copy.pause') }}
+    </button>
+    <button
+      v-else-if="fetching && canPause"
+      type="button"
+      class="btn btn-sm btn-link working-copy-pause p-0"
+      :title="$t('query.copy.resumeHelp')"
+      @click="$emit('resume')"
+    >
+      {{ $t('query.copy.resume') }}
+    </button>
+    <!-- A read the reader can end. Whatever it had read is kept and labelled
+         for what it is, so stopping loses them nothing either. -->
     <button
       v-if="fetching"
       type="button"
       class="btn btn-sm btn-link working-copy-cancel p-0"
+      :title="$t('query.copy.stopHelp')"
       @click="$emit('cancel')"
     >
-      {{ $t('query.copy.cancel') }}
+      {{ $t('query.copy.stop') }}
+    </button>
+    <!-- The copy stops short of its own definition and the read knows where it
+         stopped, so there are more rows to be had without defining anything
+         new. -->
+    <button
+      v-if="!fetching && canGetMore"
+      type="button"
+      class="btn btn-sm btn-link working-copy-more p-0"
+      :title="$t('query.copy.getMoreHelp')"
+      @click="$emit('get-more')"
+    >
+      {{ $t('query.copy.getMore') }}
     </button>
     <!-- Nothing to update when the copy is the whole dataset: a narrower copy
          answers the same questions more slowly. The control then states what
          the reader has and offers nothing. -->
     <button
-      v-else-if="canUpdate"
+      v-if="canUpdate && (!fetching || updateWhileFetching)"
       type="button"
       class="btn btn-sm btn-link working-copy-update p-0"
       :title="$t('query.copy.updateHelp')"
@@ -119,14 +152,58 @@ export default {
       type: Number,
       default: 0
     },
+    // How many rows the read in flight has brought back so far. What a paused
+    // read states, because a reader deciding whether to go on is deciding about
+    // rows and not about bytes.
+    progressRows: {
+      type: Number,
+      default: 0
+    },
+    /**
+     * The read in flight is held between row groups.
+     *
+     * A paused read is not a stopped one: its rows are on screen, its place is
+     * kept, and Resume carries on from there. So the line says "Paused" rather
+     * than "Updating", and the spinner goes — a spinner over a read that is not
+     * reading is the one thing that would make a pause look like a hang.
+     */
+    paused: {
+      type: Boolean,
+      default: false
+    },
+    // The source can hold a read still. Not every one can: a source whose read
+    // is one request has nothing to pause between.
+    canPause: {
+      type: Boolean,
+      default: false
+    },
+    // The copy is short of its own definition and the read knows where it
+    // stopped, so it can be extended without defining a new copy.
+    canGetMore: {
+      type: Boolean,
+      default: false
+    },
     // There is something a narrower or wider copy could do. False for the
     // whole dataset, and while nothing has been read at all.
     canUpdate: {
       type: Boolean,
       default: false
+    },
+    /**
+     * A copy can be defined while a read is still running.
+     *
+     * The reader who decides part way through a long fetch that they wanted a
+     * different copy should not have to wait for the one they no longer want.
+     * It takes a host whose fetches supersede each other, which is why it is
+     * asked for rather than assumed: offering an action the host then refuses
+     * is worse than not offering it.
+     */
+    updateWhileFetching: {
+      type: Boolean,
+      default: false
     }
   },
-  emits: ['update', 'cancel'],
+  emits: ['update', 'cancel', 'pause', 'resume', 'get-more'],
   computed: {
     // The copy is the whole dataset, so the line is a statement and not a
     // control. Grayed, and nothing to press.
@@ -164,6 +241,23 @@ export default {
     },
     label() {
       const size = bytes => formatBytes(bytes, this.$i18n.locale);
+      if (this.paused) {
+        // What the reader is deciding about: the rows they have so far, and
+        // what they cost. A pause with no rows yet has only the fact of itself
+        // to report.
+        const count = Number(this.progressRows || 0).toLocaleString(this.$i18n.locale);
+        if (this.progressRows > 0 && this.progressBytes > 0) {
+          return this.$t(
+            'query.copy.pausedSize',
+            { count, size: size(this.progressBytes) },
+            this.progressRows,
+          );
+        }
+        if (this.progressRows > 0) {
+          return this.$t('query.copy.paused', { count }, this.progressRows);
+        }
+        return this.$t('query.copy.pausedPlain');
+      }
       if (this.fetching) {
         return this.progressBytes > 0
           ? this.$t('query.copy.updating', { size: size(this.progressBytes) })
@@ -199,6 +293,8 @@ export default {
 }
 
 .working-copy-cancel,
+.working-copy-pause,
+.working-copy-more,
 .working-copy-update {
   font-size: 0.8125rem;
   vertical-align: baseline;

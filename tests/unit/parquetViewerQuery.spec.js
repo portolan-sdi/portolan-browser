@@ -186,6 +186,15 @@ const filterOn = (column, op, value) => ({
   id: `${column}-${op}`, kind: 'attribute', enabled: true, column, valueKind: 'number', op, value,
 })
 
+// The whole collection prices slow and the suggested box prices fast. The
+// opening path prices the box for itself and takes it only when its own scan
+// can land soon, so a test that wants the box path has to state both sides.
+const wholeSlowBoxFast = () => estimateCopy.mockImplementation(
+  (source, definition) => (definition?.geometry
+    ? { rows: 8012, bytes: 1024, totalBytes: 2048, seconds: 4, slow: false, partitions: 1 }
+    : { rows: 2e6, bytes: WORKING_COPY_BYTES * 8, seconds: 90, slow: true, partitions: 1 }),
+)
+
 beforeEach(() => {
   vi.spyOn(console, 'error').mockImplementation(() => {})
   resolveParquetGlob.mockImplementation(async a => ({
@@ -240,9 +249,7 @@ describe('ParquetViewer: the copy a collection opens with', () => {
   // Too large to hold whole, and the statistics name a real cluster of rows. The
   // copy is that area, fetched as an ordinary geometry-bounded copy.
   it('fetches the suggested box as a real area when the dataset is too large', async () => {
-    estimateCopy.mockReturnValue({
-      rows: 2e6, bytes: WORKING_COPY_BYTES * 8, seconds: 90, slow: true, partitions: 1,
-    })
+    wholeSlowBoxFast()
     suggestDefaultBox.mockReturnValue({
       bbox: [0, 0, 10, 10], estimatedRows: 8012, collectionBbox: [-180, -90, 180, 90],
     })
@@ -264,6 +271,27 @@ describe('ParquetViewer: the copy a collection opens with', () => {
     wrapper.unmount()
   })
 
+  // The statistics name a place, but reaching into it costs a slow spatial
+  // scan: the budget bounds what a box keeps, not what its scan reads. A box
+  // that cannot land soon gives way to the first rows, which cost what they
+  // keep.
+  it('passes over a suggested box whose own scan prices slow', async () => {
+    estimateCopy.mockReturnValue({
+      rows: 2e6, bytes: WORKING_COPY_BYTES * 8, seconds: 90, slow: true, partitions: 1,
+    })
+    suggestDefaultBox.mockReturnValue({
+      bbox: [0, 0, 10, 10], estimatedRows: 8012, collectionBbox: [-180, -90, 180, 90],
+    })
+    readWorkingSet.mockImplementation(async () => readOf({ rows: spread(500), complete: false }))
+    const wrapper = viewer()
+    await flushPromises()
+
+    expect(readOptions().conditions).toEqual([])
+    expect(readOptions().targetRows).toBe(QUERY_TARGET_ROWS)
+    expect(wrapper.vm.copy.provenance.scope).toBe('sample')
+    wrapper.unmount()
+  })
+
   /**
    * The boundary of the copy, drawn for as long as the copy lives.
    *
@@ -272,7 +300,7 @@ describe('ParquetViewer: the copy a collection opens with', () => {
    * stop cannot tell an empty filter from an unfetched area.
    */
   it('draws the copy boundary on the map, exactly where it is', async () => {
-    estimateCopy.mockReturnValue({ rows: 2e6, bytes: WORKING_COPY_BYTES * 8, seconds: 90, slow: true })
+    wholeSlowBoxFast()
     suggestDefaultBox.mockReturnValue({ bbox: [0, 0, 10, 10], estimatedRows: 10, collectionBbox: null })
     const wrapper = viewer()
     await flushPromises()
@@ -465,9 +493,11 @@ describe('ParquetViewer: the copy a collection opens with', () => {
     wrapper.unmount()
   })
 
-  // Those rows were never a copy. A reader who stops the opening read is left
-  // with no copy at all, not with a label describing a fetch that did not run.
-  it('drops the part-read rows when the reader stops the first fetch', async () => {
+  // A reader who stops the opening read has decided the rest of the wait is not
+  // worth it, not that the rows on screen were a mistake. They keep them,
+  // labelled as the first rows they are, with the place the read stopped so the
+  // copy can be extended rather than fetched again from the start.
+  it('keeps the part-read rows when the reader stops the first fetch', async () => {
     const slow = deferred()
     const first = spread(4)
     readWorkingSet.mockImplementation(async ({ onProgress }) => {
@@ -476,6 +506,8 @@ describe('ParquetViewer: the copy a collection opens with', () => {
         partitionsScanned: 1,
         partitionsTotal: 1,
         bytes: 1024,
+        decodedBytes: 4096,
+        cursor: { fileIndex: 0, groupIndex: 1, rowOffset: 0 },
         batch: { rows: first, indexes: first.map((_, index) => ({ file: A, index })) },
       })
       return slow.promise
@@ -486,14 +518,17 @@ describe('ParquetViewer: the copy a collection opens with', () => {
     await flushPromises()
     expect(wrapper.vm.copy.rows).toHaveLength(4)
 
-    wrapper.vm.cancelCopy()
+    wrapper.vm.stopCopy()
     await flushPromises()
 
-    expect(wrapper.vm.copy).toBeNull()
-    expect(wrapper.emitted('query-failed')).toBeTruthy()
+    expect(wrapper.vm.copy.rows).toHaveLength(4)
+    expect(wrapper.vm.copy.provenance.complete).toBe(false)
+    expect(wrapper.vm.copy.provenance.totalBytes).toBe(4096)
+    expect(wrapper.vm.copy.cursor).toEqual({ fileIndex: 0, groupIndex: 1, rowOffset: 0 })
+    expect(wrapper.vm.canGetMoreCopy).toBe(true)
     slow.resolve(readOf())
     await flushPromises()
-    expect(wrapper.vm.copy).toBeNull()
+    expect(wrapper.vm.copy.rows).toHaveLength(4)
     wrapper.unmount()
   })
 
@@ -503,6 +538,172 @@ describe('ParquetViewer: the copy a collection opens with', () => {
     expect(loadParquetMetadata).toHaveBeenCalledWith(A, expect.objectContaining({
       limiter: wrapper.vm.limiter,
     }))
+    wrapper.unmount()
+  })
+
+  // The whole 50 MB of a cluster is minutes of ranged requests on a collection
+  // of many partitions, and the reader has not asked anything of the page yet.
+  it('opens a collection it cannot hold with a budget sized to land fast', async () => {
+    estimateCopy.mockReturnValue({
+      rows: 11_000_000,
+      bytes: 900 * 1024 * 1024,
+      totalBytes: 2000 * 1024 * 1024,
+      rowGroups: 93,
+      partitions: 58,
+      seconds: 400,
+      slow: true,
+      footerBytes: 0,
+    })
+    suggestDefaultBox.mockReturnValue({ bbox: [0, 0, 4, 4], estimatedRows: 5000 })
+    const wrapper = viewer()
+    await flushPromises()
+
+    expect(readOptions().maxDecodedBytes).toBeLessThan(WORKING_COPY_BYTES)
+    wrapper.unmount()
+  })
+
+  // The collection fits, so there is nothing to trade: the whole of it is the
+  // right answer and it arrives in seconds either way.
+  it('leaves the budget alone for a collection that fits', async () => {
+    const wrapper = viewer()
+    await flushPromises()
+
+    expect(readOptions().maxDecodedBytes).toBe(WORKING_COPY_BYTES)
+    wrapper.unmount()
+  })
+})
+
+// ---------------------------------------------------------------------------
+// Extending the copy the reader has
+// ---------------------------------------------------------------------------
+
+describe('ParquetViewer: getting more rows', () => {
+  // A copy short of its own definition, with the place its read stopped.
+  const openShort = async () => {
+    estimateCopy.mockReturnValue({
+      rows: 100000, bytes: 400 * 1024 * 1024, totalBytes: 400 * 1024 * 1024,
+      rowGroups: 90, partitions: 1, seconds: 200, slow: true, footerBytes: 0,
+    })
+    readWorkingSet.mockImplementation(async () => readOf({
+      rows: spread(4), complete: false, cappedByBytes: true,
+      cursor: { fileIndex: 0, groupIndex: 1, rowOffset: 0 },
+    }))
+    const wrapper = viewer()
+    await settle()
+    return wrapper
+  }
+
+  it('resumes from the cursor the copy carries', async () => {
+    const wrapper = await openShort()
+    expect(wrapper.vm.canGetMoreCopy).toBe(true)
+
+    readWorkingSet.mockImplementation(async () => readOf({
+      rows: spread(4, { start: 4 }), complete: true, cursor: null,
+    }))
+    await wrapper.vm.fetchMoreCopy()
+    await settle()
+
+    expect(readOptions().startCursor).toEqual({ fileIndex: 0, groupIndex: 1, rowOffset: 0 })
+    wrapper.unmount()
+  })
+
+  // Appended and not replaced: the reader keeps every answer they already had.
+  it('adds the rows to the copy that stood', async () => {
+    const wrapper = await openShort()
+    readWorkingSet.mockImplementation(async () => readOf({
+      rows: spread(4, { start: 4 }), complete: true, cursor: null,
+    }))
+    await wrapper.vm.fetchMoreCopy()
+    await settle()
+
+    expect(wrapper.vm.copy.rows.map(row => row.id)).toEqual([0, 1, 2, 3, 4, 5, 6, 7])
+    expect(wrapper.vm.copy.provenance.rowCount).toBe(8)
+    expect(wrapper.vm.copy.provenance.complete).toBe(true)
+    // Nothing left to get once the definition is exhausted.
+    expect(wrapper.vm.copy.cursor).toBeNull()
+    expect(wrapper.vm.canGetMoreCopy).toBe(false)
+    wrapper.unmount()
+  })
+
+  it('totals what both reads cost', async () => {
+    const wrapper = await openShort()
+    const before = wrapper.vm.copy.provenance.totalBytes
+    readWorkingSet.mockImplementation(async () => readOf({
+      rows: spread(4, { start: 4 }),
+      complete: false,
+      cursor: { fileIndex: 0, groupIndex: 2, rowOffset: 0 },
+      scanned: { rowGroups: 1, partitions: 1, bytes: 2048, geometryBytes: 1024, decodedBytes: 5000 },
+    }))
+    await wrapper.vm.fetchMoreCopy()
+    await settle()
+
+    expect(wrapper.vm.copy.provenance.totalBytes).toBe(before + 5000)
+    expect(wrapper.vm.copy.cursor).toEqual({ fileIndex: 0, groupIndex: 2, rowOffset: 0 })
+    expect(wrapper.vm.canGetMoreCopy).toBe(true)
+    wrapper.unmount()
+  })
+
+  it('offers nothing more once a copy holds its whole definition', async () => {
+    const wrapper = viewer()
+    await settle()
+
+    expect(wrapper.vm.copy.provenance.complete).toBe(true)
+    expect(wrapper.vm.canGetMoreCopy).toBe(false)
+    wrapper.unmount()
+  })
+})
+
+describe('ParquetViewer: pausing a read', () => {
+  it('holds the read at its gate and lets it through again', async () => {
+    const slow = deferred()
+    let gate = null
+    readWorkingSet.mockImplementation(async ({ waitToContinue }) => {
+      gate = waitToContinue
+      return slow.promise
+    })
+    const wrapper = viewer()
+    await flushPromises()
+
+    expect(gate()).toBeUndefined()
+    wrapper.vm.pauseCopy()
+    expect(wrapper.vm.copyPaused).toBe(true)
+
+    const held = gate()
+    let through = false
+    held.then(() => { through = true })
+    await flushPromises()
+    expect(through).toBe(false)
+
+    wrapper.vm.resumeCopy()
+    await flushPromises()
+    expect(through).toBe(true)
+    expect(wrapper.vm.copyPaused).toBe(false)
+    slow.resolve(readOf())
+    await flushPromises()
+    wrapper.unmount()
+  })
+
+  // A paused read that is superseded must not sit on a promise nobody resolves.
+  it('lets a paused read through when a new fetch replaces it', async () => {
+    const slow = deferred()
+    let gate = null
+    readWorkingSet.mockImplementation(async ({ waitToContinue }) => {
+      gate = waitToContinue
+      return slow.promise
+    })
+    const wrapper = viewer()
+    await flushPromises()
+    wrapper.vm.pauseCopy()
+    const held = gate()
+    let through = false
+    held.then(() => { through = true })
+
+    wrapper.vm.fetchCopy(createCopyDefinition())
+    await flushPromises()
+
+    expect(through).toBe(true)
+    slow.resolve(readOf())
+    await flushPromises()
     wrapper.unmount()
   })
 })
@@ -716,7 +917,7 @@ describe('ParquetViewer: the live tier', () => {
 describe('ParquetViewer: the honesty guard', () => {
   // A copy of one area, and a map looking at `view`.
   const awayFromCopy = async (view) => {
-    estimateCopy.mockReturnValue({ rows: 2e6, bytes: WORKING_COPY_BYTES * 8, seconds: 90, slow: true })
+    wholeSlowBoxFast()
     suggestDefaultBox.mockReturnValue({ bbox: [0, -1, 10, 1], estimatedRows: 11, collectionBbox: null })
     readWorkingSet.mockImplementation(async () => readOf({ rows: spread(11) }))
     const map = mapOf(view)
@@ -795,6 +996,37 @@ describe('ParquetViewer: the update dialog', () => {
     return wrapper
   }
   const dialogOf = wrapper => wrapper.findComponent({ name: 'WorkingCopyDialog' })
+
+  /**
+   * A reader who decides part way through a long fetch that they wanted a
+   * different copy must be able to say so without waiting for the one they no
+   * longer want. The dialog's buttons are live during a read, and the fetch
+   * they confirm supersedes the one in flight through the usual copy id.
+   */
+  it('defines a new copy while a read is still running', async () => {
+    const slow = deferred()
+    estimateCopy.mockReturnValue({ rows: 2e6, bytes: WORKING_COPY_BYTES * 8, seconds: 90, slow: true })
+    suggestDefaultBox.mockReturnValue({ bbox: [0, -1, 10, 1], estimatedRows: 11, collectionBbox: null })
+    readWorkingSet.mockReturnValue(slow.promise)
+    const wrapper = viewer({ mapApi: mapOf() })
+    await flushPromises()
+    expect(wrapper.vm.copyFetching).toBe(true)
+
+    wrapper.vm.openDialog()
+    await settle()
+    expect(dialogOf(wrapper).props('busy')).toBe(false)
+
+    readWorkingSet.mockImplementation(async () => readOf({ rows: spread(3) }))
+    dialogOf(wrapper).vm.fetch('default')
+    await settle()
+
+    expect(wrapper.vm.copy.rows).toHaveLength(3)
+    // The read the reader left behind lands on nothing: its copy id is stale.
+    slow.resolve(readOf({ rows: spread(99) }))
+    await settle()
+    expect(wrapper.vm.copy.rows).toHaveLength(3)
+    wrapper.unmount()
+  })
 
   it('estimates the whole result on every change, and never reads a footer', async () => {
     const wrapper = await openDialog({ rows: 38000, bytes: 95e6, seconds: 25, slow: true })
@@ -916,7 +1148,7 @@ describe('ParquetViewer: the update dialog', () => {
     wrapper.unmount()
   })
 
-  it('keeps the old copy when the reader cancels the fetch', async () => {
+  it('keeps the old copy when the reader stops the fetch', async () => {
     const wrapper = await openDialog({ rows: 900, bytes: 1024 * 1024, seconds: 1 })
     const before = wrapper.vm.copy
     const slow = deferred()
@@ -924,7 +1156,7 @@ describe('ParquetViewer: the update dialog', () => {
 
     dialogOf(wrapper).vm.fetch('default')
     await flushPromises()
-    wrapper.vm.cancelCopy()
+    wrapper.vm.stopCopy()
     slow.resolve(readOf({ rows: spread(2) }))
     await flushPromises()
 
@@ -1017,7 +1249,7 @@ describe('ParquetViewer: what the working-copy model deletes', () => {
 
 describe('ParquetViewer: the SQL disclosure', () => {
   it('states the copy definition and the live chips together', async () => {
-    estimateCopy.mockReturnValue({ rows: 2e6, bytes: WORKING_COPY_BYTES * 8, seconds: 90, slow: true })
+    wholeSlowBoxFast()
     suggestDefaultBox.mockReturnValue({ bbox: [0, -1, 10, 1], estimatedRows: 11, collectionBbox: null })
     readWorkingSet.mockImplementation(async () => readOf({ rows: spread(11) }))
     const wrapper = viewer()

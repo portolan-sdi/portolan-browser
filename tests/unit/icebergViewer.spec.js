@@ -74,26 +74,32 @@ const copyOf = ({
   rows = ROWS, geometries = GEOMETRIES, columns = ['id', 'name'],
   definition = createCopyDefinition(), scope = SCOPE_ENTIRE, complete = true,
   totalBytes = 4096, byteLimited = false, geometryColumn = 'geom', fields = FIELDS,
-  reason = null,
+  reason = null, cursor = null, rowLimited = false,
 } = {}) => ({
-  copy: createWorkingCopy({
-    definition,
-    rows,
-    columns,
-    refs: rows.map((_, index) => ({ file: URL, index })),
-    geometries,
-    provenance: createProvenance({
-      complete,
-      scope,
-      totalBytes,
-      byteLimited,
-      rowCount: rows.length,
-      totalRows: rows.length,
-      totalRowsExact: complete,
-      partitionsScanned: 1,
-      reason,
+  copy: {
+    // Where a later read would take over, which a copy short of its definition
+    // carries and a complete one does not.
+    cursor,
+    ...createWorkingCopy({
+      definition,
+      rows,
+      columns,
+      refs: rows.map((_, index) => ({ file: URL, index })),
+      geometries,
+      provenance: createProvenance({
+        complete,
+        scope,
+        totalBytes,
+        byteLimited,
+        rowLimited,
+        rowCount: rows.length,
+        totalRows: rows.length,
+        totalRowsExact: complete,
+        partitionsScanned: 1,
+        reason,
+      }),
     }),
-  }),
+  },
   geoInfo: { geometryColumn, crs: 'EPSG:4326', crsDefinition: null },
   fields,
   droppedFeatures: 0,
@@ -1118,6 +1124,240 @@ describe('IcebergViewer', () => {
       expect(sql).toContain(URL)
       expect(sql).toContain('ST_INTERSECTS')
       expect(sql).toContain('\'beta\'')
+    })
+  })
+
+  /**
+   * Stopping, pausing and extending a read.
+   *
+   * The same promise the GeoParquet preview makes: a reader who stops a long
+   * fetch keeps every row it had brought back, a reader who pauses one keeps
+   * its place, and a reader who wants more of it asks for more rather than
+   * starting again.
+   */
+  describe('a read the reader can stop, hold or extend', () => {
+    // A read that streams one batch and then hangs, which is what a reader
+    // decides about when they press Stop or Pause.
+    const streamingRead = (rows = [ROWS[0]], progress = null) => {
+      const pending = deferred()
+      fetchIcebergWorkingCopy.mockImplementation(async (url, options) => {
+        options.onBatch?.({
+          rows,
+          refs: rows.map((_, index) => ({ file: url, index })),
+          geometries: rows.map((_, index) => GEOMETRIES[index] ?? null),
+        })
+        options.onProgress?.(progress ?? {
+          bytes: 2048, rows: rows.length, cursor: { rowOffset: rows.length, snapshotId: '900' },
+        })
+        return pending.promise
+      })
+      return pending
+    }
+
+    it('keeps the rows a stopped read had already brought back', async () => {
+      streamingRead()
+      const wrapper = viewer()
+      await settle()
+      await frame()
+      await settle()
+      expect(parquetTable(wrapper).props('rows')).toHaveLength(1)
+
+      control(wrapper).vm.$emit('cancel')
+      await settle()
+
+      // The rows stay, labelled as the first rows they are rather than as a
+      // copy of the whole table.
+      expect(control(wrapper).props('fetching')).toBe(false)
+      expect(parquetTable(wrapper).props('rows')).toHaveLength(1)
+      expect(wrapper.vm.copy.provenance.complete).toBe(false)
+      expect(copyLabel(wrapper)).toContain('first 1 row')
+      expect(wrapper.emitted('query-failed')).toBeUndefined()
+    })
+
+    // The place the read reported last rides along with the rows, which is what
+    // makes "Get more" an offer rather than a second wait for the same rows.
+    it('offers more rows once a stopped read has kept its place', async () => {
+      streamingRead()
+      const wrapper = viewer()
+      await settle()
+      await frame()
+      await settle()
+
+      control(wrapper).vm.$emit('cancel')
+      await settle()
+
+      expect(wrapper.vm.copy.cursor).toEqual({ rowOffset: 1, snapshotId: '900' })
+      expect(control(wrapper).props('canGetMore')).toBe(true)
+      expect(wrapper.find('.working-copy-more').exists()).toBe(true)
+    })
+
+    it('leaves a copy that stands untouched when a replacing read is stopped', async () => {
+      const wrapper = viewer()
+      await settle()
+      fetchIcebergWorkingCopy.mockImplementation(() => deferred().promise)
+      wrapper.vm.fetchCopy(createCopyDefinition())
+      await settle()
+
+      control(wrapper).vm.$emit('cancel')
+      await settle()
+
+      expect(parquetTable(wrapper).props('rows')).toHaveLength(3)
+      expect(wrapper.vm.copy.provenance.complete).toBe(true)
+    })
+
+    it('holds the read at the gate while the reader pauses it', async () => {
+      let gate = null
+      const pending = deferred()
+      fetchIcebergWorkingCopy.mockImplementation(async (url, options) => {
+        gate = options.waitToContinue
+        return pending.promise
+      })
+      const wrapper = viewer()
+      await settle()
+
+      control(wrapper).vm.$emit('pause')
+      await settle()
+
+      // The read is held: the gate hands back a promise nothing has resolved.
+      expect(control(wrapper).props('paused')).toBe(true)
+      let through = false
+      Promise.resolve(gate()).then(() => { through = true })
+      await settle()
+      expect(through).toBe(false)
+
+      control(wrapper).vm.$emit('resume')
+      await settle()
+
+      expect(control(wrapper).props('paused')).toBe(false)
+      expect(through).toBe(true)
+
+      pending.resolve(copyOf())
+      await settle()
+    })
+
+    it('lets the read through when the reader stops it mid-pause', async () => {
+      streamingRead()
+      const wrapper = viewer()
+      await settle()
+      await frame()
+      await settle()
+
+      control(wrapper).vm.$emit('pause')
+      await settle()
+      expect(wrapper.vm.copyPaused).toBe(true)
+
+      control(wrapper).vm.$emit('cancel')
+      await settle()
+
+      // Nothing is left sitting on a promise, and the rows are kept.
+      expect(wrapper.vm.copyPaused).toBe(false)
+      expect(wrapper.vm.waitWhilePaused()).toBeUndefined()
+      expect(parquetTable(wrapper).props('rows')).toHaveLength(1)
+    })
+
+    it('reads on from the cursor and adds the rows to the copy that stands', async () => {
+      fetchIcebergWorkingCopy.mockResolvedValue(copyOf({
+        rows: [ROWS[0]],
+        geometries: [GEOMETRIES[0]],
+        scope: SCOPE_SAMPLE,
+        complete: false,
+        byteLimited: true,
+        cursor: { rowOffset: 1, snapshotId: '900' },
+      }))
+      const wrapper = viewer()
+      await settle()
+      expect(control(wrapper).props('canGetMore')).toBe(true)
+
+      fetchIcebergWorkingCopy.mockResolvedValue(copyOf({
+        rows: [ROWS[1], ROWS[2]],
+        geometries: [GEOMETRIES[1], GEOMETRIES[2]],
+        scope: SCOPE_SAMPLE,
+        complete: true,
+        cursor: null,
+      }))
+      control(wrapper).vm.$emit('get-more')
+      await settle()
+
+      expect(lastFetch()[1].startCursor).toEqual({ rowOffset: 1, snapshotId: '900' })
+      // Every row the reader had, and the ones the resumed read added.
+      expect(parquetTable(wrapper).props('rows')).toHaveLength(3)
+      expect(wrapper.vm.copy.provenance.rowCount).toBe(3)
+      // The later read says where the scan now stands, which is that it is done.
+      expect(wrapper.vm.copy.provenance.complete).toBe(true)
+      expect(wrapper.vm.copy.cursor).toBeNull()
+      expect(control(wrapper).props('canGetMore')).toBe(false)
+      // A resume adds to what is drawn, so the map is never emptied for it.
+      expect(wrapper.emitted('query-start')).toBeUndefined()
+    })
+
+    it('offers nothing more for a copy the row rail stopped', async () => {
+      fetchIcebergWorkingCopy.mockResolvedValue(copyOf({
+        scope: SCOPE_SAMPLE, complete: false, rowLimited: true,
+        cursor: { rowOffset: 3, snapshotId: '900' },
+      }))
+      const wrapper = viewer()
+      await settle()
+
+      expect(control(wrapper).props('canGetMore')).toBe(false)
+    })
+
+    /**
+     * The update dialog works while a read is running.
+     *
+     * A reader who decides part way through a long fetch that they wanted a
+     * different copy should not have to wait for the one they no longer want.
+     * The fetch they confirm supersedes the one running, by `copyId`.
+     */
+    it('lets the reader define a different copy while a read is still running', async () => {
+      const wrapper = viewer()
+      await settle()
+      const pending = deferred()
+      fetchIcebergWorkingCopy.mockImplementation(() => pending.promise)
+      wrapper.vm.fetchCopy(createCopyDefinition())
+      await settle()
+      expect(control(wrapper).props('fetching')).toBe(true)
+      expect(control(wrapper).props('updateWhileFetching')).toBe(true)
+
+      await openDialog(wrapper)
+      expect(dialog(wrapper).props('busy')).toBe(false)
+
+      fetchIcebergWorkingCopy.mockResolvedValue(copyOf({ scope: SCOPE_SUBSET }))
+      dialog(wrapper).vm.$emit('fetch', { mode: 'default', geometry: 'extent', filters: [] })
+      await settle()
+
+      // The read the reader abandoned answers into nothing.
+      pending.resolve(copyOf())
+      await settle()
+
+      expect(wrapper.vm.copy.provenance.scope).toBe(SCOPE_SUBSET)
+    })
+
+    /**
+     * The opening budget for a table the reader did not ask for.
+     *
+     * A table the summary puts inside the default budget keeps the whole of it:
+     * the Iceberg estimate is a snapshot summary times a decode factor, and
+     * cutting a copy short by a figure that was never a measurement would turn a
+     * complete copy into an incomplete one.
+     */
+    it('keeps the whole budget for a table the summary puts inside it', async () => {
+      const wrapper = viewer()
+      await settle()
+
+      expect(wrapper.vm.copyOpeningBudget(null)).toBe(WORKING_COPY_BYTES)
+      expect(wrapper.vm.copyOpeningBudget({ totalBytes: 6144, bytes: 2048 }))
+        .toBe(WORKING_COPY_BYTES)
+    })
+
+    it('never opens a table over the budget with more than the budget', async () => {
+      const wrapper = viewer()
+      await settle()
+
+      const budget = wrapper.vm.copyOpeningBudget({
+        totalBytes: 3 * 1024 * 1024 * 1024, bytes: 1024 * 1024 * 1024,
+      })
+      expect(budget).toBeGreaterThan(0)
+      expect(budget).toBeLessThanOrEqual(WORKING_COPY_BYTES)
     })
   })
 })
