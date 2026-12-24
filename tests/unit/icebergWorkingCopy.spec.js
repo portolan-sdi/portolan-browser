@@ -51,6 +51,31 @@ function rowsAre(...batches) {
 // The SQL the read compiled, which is what a definition turns into.
 const lastQuery = () => icebird.icebergQuery.mock.calls.at(-1)[0].query
 
+// Let every microtask the read is waiting on settle. The read opens the table,
+// its schema and its data source before it reaches the first batch, and each of
+// those is an await over a mocked promise.
+const flush = async (ticks = 20) => {
+  for (let at = 0; at < ticks; at++) {
+    await Promise.resolve()
+  }
+}
+
+/**
+ * A pause gate that holds every time it is entered, as a paused read's does.
+ *
+ * `held` counts the times the read reached it, which is how a test tells a read
+ * that is waiting from one that has not got there yet.
+ */
+const holdingGate = () => {
+  const waiting = []
+  const gate = {
+    held: 0,
+    hold: () => new Promise((resolve) => { gate.held++; waiting.push(resolve) }),
+    release: () => waiting.shift()?.(),
+  }
+  return gate
+}
+
 beforeEach(() => {
   clearReadCache()
   vi.clearAllMocks()
@@ -209,6 +234,118 @@ describe('fetchIcebergWorkingCopy', () => {
 
     await expect(fetchIcebergWorkingCopy(URL, { signal: abort.signal }))
       .rejects.toThrow(/abort/i)
+  })
+})
+
+describe('a read that can be taken up again', () => {
+  it('reports no cursor for a copy that holds its whole definition', async () => {
+    const { copy } = await fetchIcebergWorkingCopy(URL)
+
+    expect(copy.provenance.complete).toBe(true)
+    expect(copy.cursor).toBeNull()
+  })
+
+  /**
+   * A read a rail stopped says where it stopped.
+   *
+   * The cursor names the snapshot as well as the place. An OFFSET into a
+   * different set of rows would skip some and repeat others, which is the one
+   * thing a cursor exists to prevent.
+   */
+  it('reports where to take up a read a rail cut short', async () => {
+    const { copy } = await fetchIcebergWorkingCopy(URL, { targetRows: 2 })
+
+    expect(copy.cursor).toEqual({ rowOffset: 2, snapshotId: '7' })
+  })
+
+  it('takes up the read at the cursor, with an OFFSET the engine can push down', async () => {
+    rowsAre([{ geom: point(9, 9), id: 9n, name: 'i' }])
+
+    const { copy } = await fetchIcebergWorkingCopy(URL, {
+      startCursor: { rowOffset: 2, snapshotId: '7' },
+    })
+
+    expect(lastQuery()).toContain('OFFSET 2')
+    expect(copy.rows).toEqual([{ id: 9n, name: 'i' }])
+    // The rows a resumed read names count from where the earlier one stopped,
+    // so a grown copy names each row once.
+    expect(copy.refs).toEqual([{ file: URL, index: 2 }])
+  })
+
+  // The snapshot the rows came from, and not whatever the table's current one
+  // has become. The read is pinned to it so the two halves of a grown copy are
+  // halves of one set of rows.
+  it('pins a resumed read to the snapshot its cursor names', async () => {
+    await fetchIcebergWorkingCopy(URL, {
+      snapshotId: '999',
+      startCursor: { rowOffset: 1, snapshotId: '7' },
+    })
+
+    expect(icebird.icebergDataSource.mock.calls.at(-1)[0].snapshotId).toBe(7n)
+  })
+
+  it('counts a resumed read\'s cursor on from the rows it skipped', async () => {
+    const { copy } = await fetchIcebergWorkingCopy(URL, {
+      targetRows: 2,
+      startCursor: { rowOffset: 4, snapshotId: '7' },
+    })
+
+    expect(copy.cursor).toEqual({ rowOffset: 6, snapshotId: '7' })
+  })
+
+  /**
+   * The pause gate, which is how a reader holds a read still.
+   *
+   * The read awaits it between batches, so the rows already decoded stay
+   * decoded and nothing in flight is thrown away. A gate that never resolves
+   * holds the read for ever, which is exactly what a pause is.
+   */
+  it('waits at the gate between batches and carries on when it resolves', async () => {
+    rowsAre(
+      [{ geom: point(1, 2), id: 1n, name: 'a' }],
+      [{ geom: point(3, 4), id: 2n, name: 'b' }],
+    )
+    const gate = holdingGate()
+    let settled = false
+    const read = fetchIcebergWorkingCopy(URL, { waitToContinue: gate.hold })
+    read.then(() => { settled = true })
+
+    await flush()
+    // The read is held before its first batch and has reported nothing.
+    expect(gate.held).toBe(1)
+    expect(settled).toBe(false)
+
+    gate.release()
+    await flush()
+    expect(gate.held).toBe(2)
+
+    gate.release()
+    const { copy } = await read
+
+    expect(copy.rows).toHaveLength(2)
+  })
+
+  // An abort while the read is paused wins over the batch that was about to be
+  // decoded, which is what lets a reader stop a paused read rather than resume
+  // it.
+  it('ends a paused read whose signal was aborted while it waited', async () => {
+    rowsAre(
+      [{ geom: point(1, 2), id: 1n, name: 'a' }],
+      [{ geom: point(3, 4), id: 2n, name: 'b' }],
+    )
+    const abort = new AbortController()
+    const gate = holdingGate()
+    const read = fetchIcebergWorkingCopy(URL, {
+      signal: abort.signal, waitToContinue: gate.hold,
+    }).catch(err => err)
+
+    await flush()
+    expect(gate.held).toBe(1)
+
+    abort.abort()
+    gate.release()
+
+    expect((await read).name).toBe('AbortError')
   })
 })
 

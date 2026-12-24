@@ -74,9 +74,17 @@
           :filters="copyFilters"
           :fetching="copyFetching"
           :progressBytes="copyProgressBytes"
+          :progressRows="copyProgressRows"
+          :paused="copyPaused"
+          canPause
+          :canGetMore="canGetMoreCopy"
           :canUpdate="canUpdateCopy"
+          updateWhileFetching
           @update="openDialog()"
-          @cancel="cancelCopy"
+          @cancel="stopCopy"
+          @pause="pauseCopy"
+          @resume="resumeCopy"
+          @get-more="fetchMoreCopy"
         />
       </div>
       <div v-if="queryColumns.length > 0 || geoInfo.geometryColumn" class="parquet-chips">
@@ -176,7 +184,6 @@
       :estimate="dialogEstimate"
       :estimateBound="dialogEstimate?.bound ?? 'exact'"
       :tier="dialogTier"
-      :busy="copyFetching"
       @change="onDialogChange"
       @draw="onDialogDraw"
       @fetch="onDialogFetch"
@@ -201,9 +208,10 @@ import {
   resolveParquetGlob,
 } from '../utils/parquet';
 import {
-  PARQUET_FOOTER_TOO_LARGE, PARQUET_RANGE_IGNORED, QUERY_TARGET_ROWS,
+  FAST_COPY_TARGET_SECONDS, fastCopyBudget, PARQUET_FOOTER_TOO_LARGE, PARQUET_RANGE_IGNORED,
+  QUERY_TARGET_ROWS,
 } from '../utils/parquetShared';
-import { createRangeLimiter } from '../utils/parquetTransport';
+import { createRangeLimiter, observedBytesPerSecond } from '../utils/parquetTransport';
 import { formatBytes } from '../utils/format';
 import { readPartitionMetadata } from '../utils/partitionList';
 import { prunePartitions } from '../utils/partitionPrune';
@@ -218,10 +226,11 @@ import {
 } from '../utils/queryShape.js';
 import {
   appendToWorkingCopy, copyRowAt, coversBbox, coversRing, createCopyDefinition, createProvenance,
-  definitionConditions, definitionRing, workingCopyColumns,
+  definitionConditions, definitionRing, mergeProvenance, workingCopyColumns,
   estimateCopy, fetchWorkingCopy, queryCopy, suggestDefaultBox,
   COVERS_INSIDE, COVERS_OUTSIDE, GEOMETRY_AREA, GEOMETRY_AUTO, GEOMETRY_EXTENT,
-  SCOPE_ENTIRE, SCOPE_SAMPLE, WORKING_COPY_BYTES, WORKING_COPY_MAX_BYTES, WORKING_COPY_MAX_ROWS,
+  SCOPE_ENTIRE, SCOPE_SAMPLE, SCOPE_SUBSET,
+  WORKING_COPY_BYTES, WORKING_COPY_MAX_BYTES, WORKING_COPY_MAX_ROWS,
 } from '../utils/workingCopy';
 import { canSceneSearch } from '../utils/sceneSearch.js';
 import { hasTileAsset } from '../utils/mapAssets';
@@ -446,6 +455,13 @@ export default {
       copyAbort: null,
       copyFetching: false,
       copyProgressBytes: 0,
+      // Rows and decoded bytes the read in flight has brought back, which is
+      // what a paused read states and what a stopped one keeps as its size.
+      copyProgressRows: 0,
+      copyProgressDecoded: 0,
+      // The reader is holding the read still. The rows read so far stay on
+      // screen and the scan takes up where it left off.
+      copyPaused: false,
       // A fetch that could not finish. The copy it failed to replace still
       // stands, so this says why rather than take the rows away.
       copyError: null,
@@ -679,6 +695,23 @@ export default {
     canUpdateCopy() {
       return Boolean(this.source) && this.copy?.provenance?.scope !== SCOPE_ENTIRE;
     },
+    /**
+     * The copy can be extended from where its read left off.
+     *
+     * Three things have to hold. The copy is short of its own definition, so
+     * there are rows to add; the read reported where it would carry on, so they
+     * can be added without reading what is already held again; and the row rail
+     * is not what stopped it, because past that rail the browser holds more rows
+     * than one keystroke can walk and a wider copy is the wrong offer.
+     */
+    canGetMoreCopy() {
+      const provenance = this.copy?.provenance ?? null;
+      return Boolean(this.source)
+        && !this.copyFetching
+        && Boolean(this.copy?.cursor)
+        && provenance?.complete === false
+        && provenance?.rowLimited !== true;
+    },
     // How many rows the map draws for this preview now, so the "Show on map"
     // note does not claim tiles while the layer shows nothing. -1 means the
     // rows are on their way.
@@ -906,6 +939,16 @@ export default {
     // template reads the copy's own provenance, and this only decides what a
     // cancelled or failed read leaves behind.
     this.streamedPartial = false;
+    // Where the read in flight would carry on, as its last progress event
+    // reported it, and the batches it has handed over. Both are what a stopped
+    // read keeps: the rows, and the place they end. Not reactive — nothing
+    // renders them, and the stream holds row objects by the hundred thousand.
+    this._readCursor = null;
+    this._resumeBaseBytes = 0;
+    this._stream = null;
+    // The gate a paused read awaits, as `{ promise, release }`, or null while
+    // nothing is paused.
+    this._pauseGate = null;
     // The reader left the dialog to draw a rectangle, so the ring they draw
     // belongs to the dialog rather than to the chip bar.
     this._dialogWantsRing = false;
@@ -916,6 +959,9 @@ export default {
     this.loadAbort?.abort();
     this.fileAbort?.abort();
     this.copyAbort?.abort();
+    // A read held at the pause gate would otherwise never settle, so its
+    // promise and everything it closes over would outlive the component.
+    this.releasePause();
     this.unwatchMap();
     this.cancelPublish();
     this.cancelStream();
@@ -988,8 +1034,14 @@ export default {
       this.allFiles = null;
       this.openSource = null;
       this.collectionRows = null;
+      this.releasePause();
       this.copyFetching = false;
       this.copyProgressBytes = 0;
+      this.copyProgressRows = 0;
+      this.copyProgressDecoded = 0;
+      this.copyPaused = false;
+      this._readCursor = null;
+      this._stream = null;
       this.copyError = null;
       this.lastRequest = null;
       this.copyFiles = [];
@@ -1120,6 +1172,14 @@ export default {
      *   3. The statistics cannot name a place (see `suggestDefaultBox`, which
      *      returns null rather than invent one). Fetch the first rows and call
      *      them a sample, which is what they are.
+     *
+     * Outcomes 2 and 3 are bounded by `copyOpeningBudget` rather than by the
+     * default 50 MB. The whole 50 MB of a cluster is minutes of ranged requests
+     * on a collection of many partitions, and the reader is waiting on a page
+     * they have not asked anything of yet. A smaller copy that lands in seconds
+     * answers most of what they will ask, and "Get more" and the update dialog
+     * are there for the rest. Outcome 1 is untouched: the whole collection
+     * already fits the budget, so there is nothing to trade.
      */
     openDefaultCopy() {
       if (!this.source) {return;}
@@ -1133,15 +1193,51 @@ export default {
       if (estimate && Number(estimate.totalBytes ?? estimate.bytes) <= WORKING_COPY_BYTES) {
         return this.fetchCopy(whole, { initial: true });
       }
+      const budget = this.copyOpeningBudget(estimate);
       const suggestion = suggestDefaultBox(this.source, { targetRows: QUERY_TARGET_ROWS });
       if (suggestion?.bbox) {
         const definition = createCopyDefinition({
           geometry: { kind: GEOMETRY_AUTO, bbox: suggestion.bbox },
         });
-        return this.fetchCopy(definition, { initial: true });
+        // The box is the better copy only when its scan is about as fast as
+        // the first rows would be. A spatial read pays for every geometry in
+        // the row groups the box touches, kept or not, so the kept-byte
+        // budget cannot bound its time: a box over a dense single-file
+        // collection read sixty megabytes to keep a handful of rows. The
+        // box's own estimate prices that scan, and a box that cannot land
+        // soon gives way to the first rows, which cost exactly what they
+        // keep.
+        let placed = null;
+        try {
+          placed = estimateCopy(this.source, definition, { budget });
+        } catch (err) {
+          console.warn('ParquetViewer: failed to estimate the default box', err);
+        }
+        if (placed && placed.seconds <= FAST_COPY_TARGET_SECONDS * 1.5) {
+          return this.fetchCopy(definition, { initial: true, budget });
+        }
       }
-      // No place to name. The first rows, labelled as the sample they are.
-      return this.fetchCopy(whole, { initial: true, targetRows: QUERY_TARGET_ROWS });
+      // No place to name, or none worth its scan. The first rows, labelled as
+      // the sample they are.
+      return this.fetchCopy(whole, { initial: true, targetRows: QUERY_TARGET_ROWS, budget });
+    },
+
+    /**
+     * The decoded budget a copy the reader did not ask for may spend, from what
+     * this reader's own connection has been measured at.
+     *
+     * Without an estimate there is nothing to scale and nothing is known to be
+     * too large, so the default budget stands exactly as it did before.
+     */
+    copyOpeningBudget(estimate) {
+      if (!estimate) {return WORKING_COPY_BYTES;}
+      return fastCopyBudget({
+        totalBytes: Number(estimate.totalBytes ?? 0),
+        bytes: Number(estimate.bytes ?? 0),
+        rowGroups: Number(estimate.rowGroups ?? 0),
+        partitions: Number(estimate.partitions ?? 1),
+        bytesPerSecond: observedBytesPerSecond(),
+      });
     },
 
     /**
@@ -1214,6 +1310,9 @@ export default {
      * @param options.budget Decoded bytes the copy may hold, over every column.
      * @param options.maxRows Hard row ceiling.
      * @param options.targetRows Rows the read aims for, for a labelled sample.
+     * @param options.resume A cursor from an earlier read of the same
+     *   definition. The rows this read brings back are **appended** to the copy
+     *   that stands rather than replacing it, which is what "Get more" is.
      *
      * The first copy of a preview fills the table as it reads. A reader who
      * opens a large collection waits tens of seconds for the whole of it, and
@@ -1221,14 +1320,19 @@ export default {
      * coming. A fetch that replaces a copy does not stream: the rows on screen
      * are a true answer until the new ones are all here, and swapping them
      * group by group would make the table flicker through answers nobody asked
-     * for.
+     * for. A resume streams whatever else is true, because its rows are added
+     * to the ones on screen and never replace them.
      */
     async fetchCopy(definition, options = {}) {
       if (!this.source) {return;}
       const {
         initial = false, budget = WORKING_COPY_BYTES,
-        maxRows = WORKING_COPY_MAX_ROWS, targetRows = null,
+        maxRows = WORKING_COPY_MAX_ROWS, targetRows = null, resume = null,
       } = options;
+      // The copy a resume grows. Read before anything else: every branch below
+      // has to know whether there is a copy being extended or replaced.
+      const base = resume ? this.copy : null;
+      if (resume && !base) {return;}
       // A shape the data's CRS cannot hold. Fetching the attribute filters
       // alone would answer over the whole collection and look like an answer
       // to the area the reader chose, so the fetch does not start.
@@ -1243,40 +1347,71 @@ export default {
 
       const copyId = ++this.copyId;
       this.copyAbort?.abort();
+      // A superseded read may be sitting at the pause gate. Its signal is
+      // aborted now, so letting it through ends it rather than resuming it.
+      this.releasePause();
       const abort = new AbortController();
       this.copyAbort = abort;
       this.copyFetching = true;
       this.copyProgressBytes = 0;
+      this.copyProgressRows = 0;
+      this.copyProgressDecoded = 0;
       this.copyError = null;
-      if (!initial) {
+      this._readCursor = resume ?? null;
+      // What the copy held before this read, so a stop part way through a
+      // resume can state the size of everything kept, not of the one read the
+      // progress counter was watching.
+      this._resumeBaseBytes = resume ? Number(base?.provenance?.totalBytes) || 0 : 0;
+      if (!initial && !resume) {
         this.askShowOnMap();
         // Take the old rows off the map while the new ones read. The opening
-        // fetch is the preview's own, so it leaves the map as it found it.
+        // fetch is the preview's own, so it leaves the map as it found it. A
+        // resume adds to what is drawn, so it leaves the map alone too.
         this.$emit('query-start');
       }
       // A copy that is itself part of a read in flight is not a copy the reader
       // has. The read that was filling it is over, so it goes now. Kept, it
       // would stop this read from streaming, and a failure here would label its
-      // rows "the copy you had".
-      if (this.streamedPartial) {this.setCopy(null);}
+      // rows "the copy you had". A resume is the one case that keeps it: those
+      // rows are the copy it is extending.
+      if (this.streamedPartial && !resume) {this.setCopy(null);}
       // Nothing stands behind this fetch, so its rows go on screen as they
       // decode. See the note above.
-      const streaming = !this.copy;
-      const stream = { copy: null, columns: [], values: [], pending: [] };
+      const streaming = Boolean(resume) || !this.copy;
+      // The batches the read hands over, and the copy they build. Made once the
+      // partitions are known, because the columns a batch carries come from
+      // them; `stopCopy` finds it null until then, which is right, since a read
+      // that has not opened a partition has handed nothing over.
+      let stream = null;
       try {
         const prepared = await this.prepareSource(definition, copyId);
         if (!prepared || copyId !== this.copyId) {return;}
         // The columns the read fetches, which are not every column the file
         // declares: the GeoParquet bbox covering struct describes the geometry
         // rather than the feature, and the read leaves it behind.
-        stream.columns = workingCopyColumns(prepared);
+        stream = {
+          definition,
+          copy: base,
+          columns: base?.columns ?? workingCopyColumns(prepared),
+          values: base?.values ?? [],
+          pending: [],
+        };
+        this._stream = stream;
         const copy = await fetchWorkingCopy(prepared, definition, {
           budget,
           maxRows,
           targetRows,
+          startCursor: resume,
+          waitToContinue: () => this.waitWhilePaused(),
           onProgress: (progress) => {
             if (copyId === this.copyId) {
               this.copyProgressBytes = Number(progress?.bytes ?? 0);
+              this.copyProgressDecoded = Number(progress?.decodedBytes ?? 0);
+              this.copyProgressRows = (base?.rows?.length ?? 0) + Number(progress?.rows ?? 0);
+              // Where a read starting now would carry on. Reported with the
+              // batch it belongs to, so the rows the reader has and the place
+              // they end can never describe different reads.
+              this._readCursor = progress?.cursor ?? this._readCursor;
             }
           },
           onBatch: streaming
@@ -1295,15 +1430,25 @@ export default {
         // A frame still queued would put the partial copy back over the
         // finished one.
         this.cancelStream();
-        this.takeCopy(copy);
+        if (resume) {this.takeGrownCopy(base, copy, stream);}
+        else {this.takeCopy(copy);}
         this.error = null;
       } catch (err) {
         if (copyId !== this.copyId || abort.signal.aborted || err?.name === 'AbortError') {return;}
         console.error('ParquetViewer: the working copy failed', err);
-        // A streamed copy is part of the read that just failed, not a copy the
-        // reader had. It goes, so the banner's "the rows below are from the copy
-        // you had" never describes rows from the failure itself.
-        if (streaming && this.copy) {this.setCopy(null);}
+        // A resume that failed part way still leaves the reader with every row
+        // it added to the copy they had. Those rows are honest, so they are
+        // kept and labelled, and the banner says what went wrong above them.
+        if (resume) {
+          this.cancelStream();
+          this.drainStream(stream);
+          if (this.copy) {this.keepPartialCopy(this.copy);}
+        } else if (streaming && this.copy) {
+          // A streamed copy is part of the read that just failed, not a copy the
+          // reader had. It goes, so the banner's "the rows below are from the copy
+          // you had" never describes rows from the failure itself.
+          this.setCopy(null);
+        }
         // Without the trim the banner reads "...with 0 bytes.. The rows": the
         // message ends its own sentence, and so does the one it goes into. The
         // key follows the clear above: with no copy left there are no rows
@@ -1324,25 +1469,46 @@ export default {
       } finally {
         if (copyId === this.copyId && !abort.signal.aborted) {
           this.copyFetching = false;
+          this.copyPaused = false;
           this.copyProgressBytes = 0;
+          this.copyProgressRows = 0;
+          this.copyProgressDecoded = 0;
+          this._stream = null;
         }
       }
     },
 
-    // The reader stopped a fetch. The copy it was replacing is untouched, so
-    // there is nothing to restore but the controls.
-    cancelCopy() {
+    /**
+     * The reader stopped a fetch.
+     *
+     * Stopping keeps what the read had already brought back. A reader who
+     * stops a long fetch has decided the wait is not worth the rest of it, not
+     * that the rows on screen were a mistake: throwing them away sent them
+     * back to an empty drawer and a second wait for the same first rows. So the
+     * streamed rows become a copy of their own, labelled as the first N rows
+     * they are, with the place the read stopped kept so "Get more" can take it
+     * up again.
+     *
+     * A read that has streamed nothing — a replacement fetch over a copy that
+     * stands — leaves that copy exactly as it was, which is what it already did.
+     */
+    stopCopy() {
       if (!this.copyFetching) {return;}
+      // Whatever the read has handed over but not yet put on screen. Those rows
+      // are as much the reader's as the ones already there.
+      this.cancelStream();
+      this.drainStream(this._stream);
+      const kept = this.streamedPartial ? this.copy : null;
       this.copyId++;
       this.copyAbort?.abort();
+      this.releasePause();
       this.copyFetching = false;
+      this.copyPaused = false;
       this.copyProgressBytes = 0;
-      // Part of a read the reader stopped. Those rows were never a copy, and
-      // keeping them would leave a label describing a fetch that did not
-      // happen. The map goes back to what it drew before them.
-      if (this.streamedPartial) {
-        this.setCopy(null);
-        this.$emit('query-failed');
+      this.copyProgressRows = 0;
+      this._stream = null;
+      if (kept) {
+        this.keepPartialCopy(kept);
         return;
       }
       if (this.copy) {
@@ -1351,8 +1517,73 @@ export default {
       }
     },
 
+    /**
+     * Hold the read still, between row groups.
+     *
+     * The scan awaits `waitWhilePaused` before each row group and each
+     * partition, so a pause takes effect as soon as the request in flight comes
+     * back and costs nothing that was already paid for. Nothing is thrown away:
+     * the rows stay on screen, the place is kept, and Resume carries on from it.
+     */
+    pauseCopy() {
+      if (!this.copyFetching || this.copyPaused) {return;}
+      let release = null;
+      const promise = new Promise((resolve) => { release = resolve; });
+      this._pauseGate = { promise, release };
+      this.copyPaused = true;
+    },
+
+    resumeCopy() {
+      if (!this.copyPaused) {return;}
+      this.copyPaused = false;
+      this.releasePause();
+    },
+
+    // What the read awaits between row groups. Undefined when nothing is
+    // paused, which awaits in one microtask and costs the scan nothing.
+    waitWhilePaused() {
+      return this._pauseGate?.promise;
+    },
+
+    // Let a held read through, whatever happens to it next. A read whose signal
+    // has been aborted ends at the abort check the gate is followed by, so this
+    // is how a stopped or superseded read stops sitting on a promise.
+    releasePause() {
+      const gate = this._pauseGate;
+      this._pauseGate = null;
+      gate?.release?.();
+    },
+
+    /**
+     * Extend the copy the reader has, from where its read left off.
+     *
+     * The same definition and the same file list, resumed at the cursor the
+     * copy carries, for another opening budget's worth of rows. The rows are
+     * appended, so the reader keeps every answer they already had and simply
+     * has more of them.
+     */
+    fetchMoreCopy() {
+      const cursor = this.copy?.cursor ?? null;
+      if (!cursor || this.copyFetching || !this.source) {return;}
+      let estimate = null;
+      try {
+        estimate = estimateCopy(this.source, this.copy.definition, { budget: WORKING_COPY_BYTES });
+      } catch (err) {
+        console.warn('ParquetViewer: failed to estimate the rest of the copy', err);
+      }
+      return this.fetchCopy(this.copy.definition, {
+        resume: cursor,
+        budget: this.copyOpeningBudget(estimate),
+      });
+    },
+
     retryCopy() {
       if (!this.lastRequest) {return this.openDefaultCopy();}
+      // A failed resume kept the rows it added, so its stored cursor is
+      // stale: replaying it would append the same stretch twice. The copy
+      // carries the cursor those kept rows end at, and `fetchMoreCopy` reads
+      // that one.
+      if (this.lastRequest.options?.resume) {return this.fetchMoreCopy();}
       return this.fetchCopy(this.lastRequest.definition, this.lastRequest.options);
     },
 
@@ -1412,6 +1643,76 @@ export default {
       }
       stream.pending.length = 0;
       this.takeCopy(stream.copy, { streaming: true, values: stream.values });
+    },
+
+    // Every batch the read handed over but no frame has shown yet. A reader who
+    // stops a fetch between two frames has paid for those rows, so they go on
+    // screen rather than into the bin.
+    drainStream(stream) {
+      if (!stream || stream.pending.length === 0) {return;}
+      this.takeStreamedCopy(stream.definition, stream);
+    },
+
+    /**
+     * The copy a resume produced: what stood, plus the rows this read added.
+     *
+     * The streamed path has already appended every batch into `stream.copy`, so
+     * the rows are in place and only the provenance and the cursor are left to
+     * settle. The read that cannot stream — the one that reads geometry by row
+     * identity afterwards — hands its rows over whole, and they are appended
+     * here instead.
+     */
+    takeGrownCopy(base, added, stream) {
+      let grown = stream.copy;
+      let values = stream.values;
+      if (!grown || grown === base) {
+        grown = appendToWorkingCopy(base, {
+          rows: added.rows, refs: added.refs, geometries: added.geometries,
+        }, {});
+        values = [
+          ...(base.values ?? []),
+          ...added.rows.map(row => grown.columns.map(name => row[name])),
+        ];
+      }
+      this.takeCopy({
+        ...grown,
+        cursor: added.cursor ?? null,
+        provenance: mergeProvenance(base.provenance, added.provenance, grown.rows.length),
+      }, { values });
+    },
+
+    /**
+     * The rows a stopped or failed read had already streamed, settled as a copy.
+     *
+     * They are not the copy the reader defined — the read never finished — so
+     * the provenance says `complete: false` and the control says "first N rows"
+     * over the boundary the definition drew. The cursor the read reported last
+     * rides along, which is what lets "Get more" take up exactly where the
+     * reader stopped it.
+     */
+    keepPartialCopy(copy) {
+      const stated = Number(this.source?.totalRows);
+      const rowCount = copy.rows.length;
+      this.takeCopy({
+        ...copy,
+        cursor: this._readCursor ?? null,
+        provenance: createProvenance({
+          ...copy.provenance,
+          complete: false,
+          // The boundary the definition drew is still the truth about where
+          // these rows came from, whatever stopped the read.
+          scope: definitionRing(copy.definition) ? SCOPE_SUBSET : SCOPE_SAMPLE,
+          rowCount,
+          totalBytes: this.copyProgressDecoded
+            ? (this._resumeBaseBytes || 0) + this.copyProgressDecoded
+            : copy.provenance?.totalBytes || 0,
+          totalRows: Number.isFinite(stated) && stated > rowCount ? stated : rowCount,
+          // A read that was stopped counted only what it read, so no total it
+          // reports is a total of the definition.
+          totalRowsExact: false,
+          partitionsScanned: copy.provenance?.partitionsScanned || this.partitionsScanned,
+        }),
+      }, { values: copy.values });
     },
 
     /**

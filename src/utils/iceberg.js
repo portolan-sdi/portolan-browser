@@ -21,12 +21,15 @@ import {
 } from './crs.js';
 import { locationPrefix, patchedResolver } from './icebirdPatches/index.js';
 import { cachedResolver, sharedForTable } from './icebergReadCache.js';
-import { MAX_ICEBERG_MAP_ROWS, MAX_ICEBERG_PREVIEW_ROWS, splitMetadataUrl } from './icebergShared.js';
+import {
+  icebergReadCursor, MAX_ICEBERG_MAP_ROWS, MAX_ICEBERG_PREVIEW_ROWS, splitMetadataUrl,
+} from './icebergShared.js';
 import {
   estimateRead,
   VECTOR_NOTICE_CRS_NONE, VECTOR_NOTICE_CRS_SRID, VECTOR_NOTICE_NO_GEOMETRY,
   WORKING_COPY_BYTES, WORKING_COPY_MAX_ROWS,
 } from './parquetShared.js';
+import { measureTransfer } from './parquetTransport.js';
 import { conditionsToSql } from './queryBuilder.js';
 import { GEOMETRY_NONE, projectConditions } from './queryShape.js';
 import {
@@ -34,7 +37,7 @@ import {
   definitionIsEmpty, SCOPE_ENTIRE, SCOPE_SAMPLE, SCOPE_SUBSET,
 } from './workingCopy.js';
 
-export { MAX_ICEBERG_MAP_ROWS, MAX_ICEBERG_PREVIEW_ROWS };
+export { MAX_ICEBERG_MAP_ROWS, MAX_ICEBERG_PREVIEW_ROWS, icebergReadCursor };
 export { createDomainGuard, createLonLatTransform, reprojectGeometry };
 
 // How long the reprojection loop may hold the main thread before yielding.
@@ -237,6 +240,30 @@ function pinnedSnapshot(metadata, declared) {
   return known ? BigInt(id) : undefined;
 }
 
+/**
+ * Wrap an icebird resolver so every range it reads counts toward the session's
+ * measured bandwidth (see `measureTransfer`).
+ *
+ * Outside the read cache on purpose: a slice served from memory moved no bytes
+ * over the network, and counting it would report a connection faster than the
+ * reader has. A resolver whose sources do not slice — a stub, or an icebird
+ * version that reads some other way — passes straight through, because a
+ * measurement is worth less than a read that works.
+ */
+function measuredResolver(base) {
+  return {
+    ...base,
+    async reader(path, byteLength) {
+      const source = await base.reader(path, byteLength);
+      if (typeof source?.slice !== 'function') {return source;}
+      return {
+        ...source,
+        slice: (start, end) => measureTransfer(() => source.slice(start, end)),
+      };
+    },
+  };
+}
+
 // Split the metadata URL, build the resolver and read the table metadata. Both
 // loaders start here, so they address and read the table the same way.
 async function openTable(url, signal) {
@@ -251,7 +278,7 @@ async function openTable(url, signal) {
   const { resolver, rebase } = sharedForTable(tableUrl, () => {
     // The resolver carries the local icebird patches (see icebirdPatches/README.md).
     const patched = patchedResolver(urlResolver(), tableUrl);
-    return { resolver: cachedResolver(patched.resolver), rebase: patched.rebase };
+    return { resolver: cachedResolver(measuredResolver(patched.resolver)), rebase: patched.rebase };
   });
 
   const metadata = await icebergMetadata({ tableUrl, metadataFileName, resolver });
@@ -725,16 +752,30 @@ export function estimateIcebergCopy(snapshot, definition = null, { targetRows = 
  * @param options.budget Decoded bytes the copy may hold, over every column.
  * @param options.maxRows Hard row ceiling, for the table and the sort.
  * @param options.targetRows Rows the read aims for, for a labelled sample.
- * @param options.onProgress Called with `{ bytes, rows }` after each batch.
+ * @param options.startCursor Where to take up a read that stopped, as
+ *   `icebergReadCursor` names it. The copy that comes back holds the rows
+ *   **after** that point and nothing before it, so a caller that wants a longer
+ *   copy appends rather than replaces. Its `snapshotId` pins the read, so the
+ *   two reads see one set of rows whatever was committed between them.
+ * @param options.waitToContinue An async gate the read awaits between row
+ *   batches. It is how a caller pauses a read without losing it: resolve to
+ *   carry on, and abort the signal to end it. The signal is re-checked the
+ *   moment the gate resolves, so an abort during a pause wins over the batch
+ *   that was about to be decoded.
+ * @param options.onProgress Called with `{ bytes, rows, cursor }` after each
+ *   batch. `cursor` is where a read would resume given exactly the rows
+ *   reported so far, which is what lets a caller stop a read and keep both the
+ *   rows and the place.
  * @param options.onBatch Called with `{ rows, refs, geometries }` after each
  *   batch: the rows of that batch alone, in the shape `createWorkingCopy`
  *   takes. A caller with nothing on screen yet builds a copy from the batches
  *   as they land, so a long read fills the table instead of spinning over an
  *   empty one. The arrays belong to the caller, which may keep them.
  * @returns `{ copy, geoInfo, fields, droppedFeatures }`. `copy` is a working
- *   copy as `createWorkingCopy` builds it, with every geometry in lon/lat.
- *   `geoInfo` is `{ geometryColumn, crs, crsDefinition }`, which the caller
- *   needs to compile a shape of its own.
+ *   copy as `createWorkingCopy` builds it, with every geometry in lon/lat,
+ *   carrying `cursor`: where a later read would take over, or null once the
+ *   definition is exhausted. `geoInfo` is `{ geometryColumn, crs,
+ *   crsDefinition }`, which the caller needs to compile a shape of its own.
  *
  * A table with no geometry column yields a copy all the same: its geometries
  * are all null, so every spatial test answers nothing, and `provenance.reason`
@@ -749,11 +790,17 @@ export async function fetchIcebergWorkingCopy(url, {
   budget = WORKING_COPY_BYTES,
   maxRows = WORKING_COPY_MAX_ROWS,
   targetRows = null,
+  startCursor = null,
+  waitToContinue = null,
   onProgress = null,
   onBatch = null,
 } = {}) {
   const { tableUrl, resolver, metadata } = await openTable(url, signal);
-  const snapshot = pinnedSnapshot(metadata, snapshotId);
+  // A resumed read is pinned to the snapshot its cursor was read at, whatever
+  // the caller asked for: an OFFSET into a different set of rows would skip some
+  // and repeat others.
+  const from = startCursor ? icebergReadCursor(startCursor.rowOffset, startCursor.snapshotId) : null;
+  const snapshot = pinnedSnapshot(metadata, from?.snapshotId ?? snapshotId);
   const schema = schemaForSnapshot(metadata, snapshot);
   const geometry = await openGeometry(metadata, schema, preferredColumn, signal);
   const geoInfo = {
@@ -783,13 +830,29 @@ export async function fetchIcebergWorkingCopy(url, {
     geometryColumns(schema).map(c => c.name).filter(name => name !== geoInfo.geometryColumn),
   );
   const limit = Math.max(0, Math.min(Number(maxRows) || 0, targetRows ?? maxRows));
+  // Rows of this definition an earlier read already holds. The resumed read is
+  // bounded by its own limit, so "Get more" reads another budget's worth rather
+  // than re-reading everything up to a larger one.
+  const skip = from?.rowOffset ?? 0;
+  // The snapshot these rows came from, which a cursor has to carry. `snapshot`
+  // is undefined for the table's current snapshot, and the current snapshot of
+  // a table that is committed to is not the same rows tomorrow.
+  const readAt = String(snapshot ?? metadata['current-snapshot-id'] ?? '');
 
   const source = await icebergDataSource({ tableUrl, metadata, snapshotId: snapshot, resolver });
   // One row past the limit, which is how the copy knows whether it holds every
   // row of its own definition. The engine answers a LIMIT and says nothing
   // about what it left behind, and a copy that cannot tell a complete answer
   // from a truncated one cannot be honest about either.
-  const query = `SELECT ${names.map(quote).join(', ')} FROM t${whereClause(where)} LIMIT ${limit + 1}`;
+  //
+  // OFFSET is the resume. The engine pushes it into the Parquet seek when no
+  // predicate matched, so an unfiltered resume skips the rows already held
+  // without reading their bytes; with a predicate it re-scans them and discards
+  // them, which the table's own read cache makes cheap for a resume that
+  // follows soon after. Either way the rows that come back are exactly the ones
+  // the earlier read would have gone on to.
+  const query = `SELECT ${names.map(quote).join(', ')} FROM t${whereClause(where)}`
+    + ` LIMIT ${limit + 1}${skip > 0 ? ` OFFSET ${skip}` : ''}`;
   const result = await icebergQuery({ tables: { t: source }, query, resolver, signal });
 
   const rows = [];
@@ -803,6 +866,15 @@ export async function fetchIcebergWorkingCopy(url, {
 
   for await (const batch of streamRowBatches(result, { batchRows: 1024 })) {
     if (signal?.aborted) {throw abortError();}
+    // The pause, held between batches. A batch is the natural unit of this
+    // read: it is the most the engine hands over at once, so holding here costs
+    // nothing already paid for and the rows in hand stay in hand. The abort
+    // check that follows is what lets a reader stop a paused read rather than
+    // resume it.
+    if (waitToContinue) {
+      await waitToContinue();
+      if (signal?.aborted) {throw abortError();}
+    }
     // Where this batch starts in the copy, so the rows it adds can be handed
     // over on their own. A slice and never a spread: a batch is a thousand
     // rows here, and a caller that spread one into a call would pass one
@@ -849,11 +921,18 @@ export async function fetchIcebergWorkingCopy(url, {
       rows.push(held);
       geometries.push(shape);
     }
-    onProgress?.({ bytes: totalBytes, rows: rows.length });
+    onProgress?.({
+      bytes: totalBytes,
+      rows: rows.length,
+      // Where a read starting now would carry on. Reported with the batch it
+      // belongs to, so the rows a caller has and the place they end can never
+      // describe different reads.
+      cursor: icebergReadCursor(skip + rows.length, readAt),
+    });
     if (onBatch && rows.length > batchStart) {
       onBatch({
         rows: rows.slice(batchStart),
-        refs: rows.slice(batchStart).map((_, at) => ({ file: url, index: batchStart + at })),
+        refs: rows.slice(batchStart).map((_, at) => ({ file: url, index: skip + batchStart + at })),
         geometries: geometries.slice(batchStart),
       });
     }
@@ -873,31 +952,40 @@ export async function fetchIcebergWorkingCopy(url, {
   else if (complete) {scope = whole ? SCOPE_ENTIRE : SCOPE_SUBSET;}
 
   return {
-    copy: createWorkingCopy({
-      definition: copyDefinition,
-      rows,
-      columns,
-      // The table is the file, and a row's identity in it is its position under
-      // this definition. There are no partitions to tell apart.
-      refs: rows.map((_, index) => ({ file: url, index })),
-      geometries,
-      // The table's own schema, so a sort over the copy follows the same rules
-      // the engine follows over the table. See `compareValues`.
-      fields: schemaFields(schema),
-      provenance: createProvenance({
-        complete,
-        scope,
-        geometryBytes,
-        totalBytes,
-        rowCount: rows.length,
-        totalRows: stated.rows ?? rows.length,
-        totalRowsExact: stated.rows === null ? complete : stated.known,
-        partitionsScanned: 1,
-        byteLimited,
-        rowLimited,
-        reason: geometry ? null : GEOMETRY_NONE,
+    copy: {
+      ...createWorkingCopy({
+        definition: copyDefinition,
+        rows,
+        columns,
+        // The table is the file, and a row's identity in it is its position
+        // under this definition. There are no partitions to tell apart. A
+        // resumed read counts from where the earlier one stopped, so a grown
+        // copy names each row once.
+        refs: rows.map((_, index) => ({ file: url, index: skip + index })),
+        geometries,
+        // The table's own schema, so a sort over the copy follows the same rules
+        // the engine follows over the table. See `compareValues`.
+        fields: schemaFields(schema),
+        provenance: createProvenance({
+          complete,
+          scope,
+          geometryBytes,
+          totalBytes,
+          rowCount: rows.length,
+          totalRows: stated.rows ?? rows.length,
+          totalRowsExact: stated.rows === null ? complete : stated.known,
+          partitionsScanned: 1,
+          byteLimited,
+          rowLimited,
+          reason: geometry ? null : GEOMETRY_NONE,
+        }),
       }),
-    }),
+      // Beside the copy rather than inside its provenance: the provenance says
+      // what the rows are, and this says where the next ones would come from.
+      // Null once the read ran out of rows before it ran out of budget, because
+      // then there are no next ones.
+      cursor: complete ? null : icebergReadCursor(skip + rows.length, readAt),
+    },
     geoInfo,
     fields: schemaFields(schema),
     droppedFeatures,

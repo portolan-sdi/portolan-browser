@@ -173,6 +173,93 @@ export function estimateRead({
   return { bytes: total, seconds, slow: seconds > SLOW_QUERY_SECONDS };
 }
 
+/**
+ * How long the copy a reader opens a large collection with should take.
+ *
+ * The default copy is not a copy the reader asked for: they opened a collection
+ * and the browser decided to read something. For a collection that fits
+ * WORKING_COPY_BYTES that decision is easy, because the whole of it is the right
+ * answer and it arrives in seconds. Past that the old behaviour read a full
+ * 50 MB of a cluster, which over 58 partitions of ranged requests is minutes of
+ * staring at a spinner before the first question can be asked.
+ *
+ * Eight seconds is about as long as a page may take to become useful without
+ * the reader concluding it is broken. What lands in that time is a smaller copy,
+ * honestly labelled, and the reader extends it with "Get more" or defines their
+ * own — a wait they chose rather than one they were given.
+ */
+export const FAST_COPY_TARGET_SECONDS = 8;
+
+/**
+ * The smallest decoded budget the fast default copy may be cut to.
+ *
+ * A copy of a few hundred rows answers almost nothing: the filters the reader
+ * types find nothing to match, and the map draws a speck. So a connection slow
+ * enough to make even this a long wait gets the long wait instead of a copy too
+ * small to use. 4 MB is a few tens of thousands of typical rows.
+ */
+export const FAST_COPY_MIN_BYTES = 4 * 1024 * 1024;
+
+/**
+ * The decoded byte budget for a copy that must land in about
+ * FAST_COPY_TARGET_SECONDS, from the figures `estimateCopy` reports for the
+ * whole read.
+ *
+ * The time model is `estimateRead`'s, and the row-group term is why this exists
+ * as arithmetic rather than a constant: on many connections a read is round
+ * trips and not bytes, so the share of a collection that fits eight seconds is
+ * decided by how many row groups those bytes are spread over. A budget picked
+ * from bytes alone was minutes out on exactly the collections this is for.
+ *
+ * @param options.totalBytes Decoded bytes the whole read would hold, which is
+ *   the figure a budget is compared against.
+ * @param options.bytes Compressed bytes the whole read would move.
+ * @param options.rowGroups Row groups the whole read would open.
+ * @param options.partitions Partitions it would open.
+ * @param options.bytesPerSecond The reader's own measured rate, or null to fall
+ *   back to ESTIMATED_BYTES_PER_SECOND.
+ * @param options.targetSeconds How long the copy may take.
+ * @param options.maxBytes Never over this, which is the default copy's own
+ *   budget: a fast copy is a smaller copy and never a larger one.
+ * @param options.minBytes Never under this. See FAST_COPY_MIN_BYTES.
+ * @returns Decoded bytes, clamped into `[minBytes, maxBytes]`.
+ *
+ * The partition term is charged whole and not scaled: opening a partition is
+ * what the scan pays to find out whether it holds anything, and a smaller
+ * budget does not make it cheaper. A collection whose partitions alone cost more
+ * than the target therefore falls to `minBytes`, which is the most this can do
+ * about a wait it cannot shorten.
+ */
+export function fastCopyBudget({
+  totalBytes = 0,
+  bytes = 0,
+  rowGroups = 0,
+  partitions = 1,
+  bytesPerSecond = null,
+  targetSeconds = FAST_COPY_TARGET_SECONDS,
+  maxBytes = WORKING_COPY_BYTES,
+  minBytes = FAST_COPY_MIN_BYTES,
+} = {}) {
+  const floor = Math.min(minBytes, maxBytes);
+  const whole = Number(totalBytes);
+  if (!Number.isFinite(whole) || whole <= 0) {return floor;}
+  if (whole <= maxBytes) {return Math.min(whole, maxBytes);}
+
+  const rate = Number(bytesPerSecond) > 0 ? Number(bytesPerSecond) : ESTIMATED_BYTES_PER_SECOND;
+  const opens = Math.max(1, Number(partitions) || 1);
+  const groups = Math.max(0, Number(rowGroups) || 0);
+  const transfer = Math.max(0, Number(bytes) || 0);
+  // What the whole read would spend on the work a budget can shorten: the round
+  // trip per row group and the bytes themselves. Both scale with the share of
+  // the collection the copy takes.
+  const scalable = groups * ROW_GROUP_SECONDS + transfer / rate;
+  const spare = Number(targetSeconds) - opens * PARTITION_OPEN_SECONDS;
+  if (spare <= 0) {return floor;}
+  if (scalable <= 0) {return maxBytes;}
+  const share = Math.min(1, spare / scalable);
+  return Math.min(maxBytes, Math.max(floor, whole * share));
+}
+
 // Feature-count cap for rendering a GeoParquet or an Iceberg table directly on
 // the map, which is what the map does when no tile asset is linked and no query
 // has run. Beyond this the whole-file download and main-thread decode get

@@ -195,6 +195,29 @@ export function rowRefKey(ref) {
   return `${ref.file}\n${ref.index}`;
 }
 
+/**
+ * Where a scan would carry on, so a later read can take up exactly where this
+ * one left off: `{ fileIndex, groupIndex, rowOffset }`.
+ *
+ * The scan order is deterministic — partitions in the order `files` names them,
+ * row groups in footer order, rows in group order — so three indexes name a
+ * point in it. `rowOffset` is the rows of `groupIndex` the earlier read already
+ * took, which is only ever non-zero where the row ceiling cut a group short;
+ * the resumed read reads that group again and skips them, because a row group
+ * is the smallest thing this engine can fetch.
+ *
+ * A cursor belongs to the `files` list and the conditions that produced it. Hand
+ * it back with a different file list or a different definition and it names a
+ * different point, so a caller that changes either must drop it.
+ */
+export function readCursor(fileIndex = 0, groupIndex = 0, rowOffset = 0) {
+  return {
+    fileIndex: Math.max(0, Math.trunc(Number(fileIndex) || 0)),
+    groupIndex: Math.max(0, Math.trunc(Number(groupIndex) || 0)),
+    rowOffset: Math.max(0, Math.trunc(Number(rowOffset) || 0)),
+  };
+}
+
 function toUrl(entry) {
   return typeof entry === 'string' ? entry : entry?.url ?? null;
 }
@@ -269,20 +292,37 @@ function wantedColumns({ columns, columnNames, geometryColumn, tested }) {
  *   WORKING_COPY_BYTES). Infinite by default, so a plain query run is bounded
  *   by its geometry alone, exactly as before.
  * @param options.signal Aborts the scan, wherever it has reached.
+ * @param options.startCursor Where to begin, as `readCursor` names it, or null
+ *   for the start of the first partition. The rows a resumed read brings back
+ *   are exactly the ones the read that produced the cursor would have gone on
+ *   to read, with no gap and no repeat, for a filtered scan as for an
+ *   unfiltered one.
+ * @param options.waitToContinue An async gate the scan awaits between row
+ *   groups and between partitions. It is how a caller pauses a read without
+ *   losing it: resolve to carry on, and abort the signal to end it. The signal
+ *   is re-checked the moment the gate resolves, so an abort during a pause wins
+ *   over the group that was about to be read.
  * @param options.onProgress Called per row group and per partition with
- *   `{ rows, partitionsScanned, partitionsTotal, rowGroups, bytes, batch }`.
+ *   `{ rows, partitionsScanned, partitionsTotal, rowGroups, bytes,
+ *   decodedBytes, batch, cursor }`.
  *   `batch` is `{ rows, indexes }` for the rows read since the previous event,
  *   or null when the event added none. A caller that shows rows as they
  *   decode reads it; a caller that only draws a progress bar ignores it.
+ *   `cursor` is where a read would resume given exactly the rows reported so
+ *   far, which is what lets a caller stop a scan and keep both the rows and the
+ *   place.
  * @param options.limiter A shared `createRangeLimiter`. Without one the read
  *   makes its own, so every partition it opens shares one request budget.
- * @returns `{ rows, indexes, columns, totalMatched, scanned, complete,
+ * @returns `{ rows, indexes, columns, totalMatched, scanned, complete, cursor,
  *   sources, unopened, reprojected, geometryColumn, reason, overBytes,
  *   cappedByGeometry, cappedByBytes, cappedByRows }`.
  *   `rows` are row objects and `indexes` their `{ file, index }` identities,
  *   in the order they were read. `totalMatched` is `{ count, exact }`, exact
- *   only when the whole file set was scanned. `complete` says the working set
- *   is the whole result: every partition scanned, no budget and no ceiling hit.
+ *   only when the whole file set was scanned, and it counts the rows **this**
+ *   read matched: a resumed read knows nothing of the rows before its cursor.
+ *   `complete` says the working set is the whole result: every partition
+ *   scanned, no budget and no ceiling hit. `cursor` is where to resume, or null
+ *   once the files are exhausted.
  */
 export async function readWorkingSet({
   files,
@@ -294,10 +334,15 @@ export async function readWorkingSet({
   maxGeometryBytes = MAX_GEOMETRY_BYTES,
   maxDecodedBytes = Number.POSITIVE_INFINITY,
   signal,
+  startCursor = null,
+  waitToContinue = null,
   onProgress = null,
   limiter = null,
 } = {}) {
   const list = (files ?? []).filter(entry => toUrl(entry));
+  const from = startCursor
+    ? readCursor(startCursor.fileIndex, startCursor.groupIndex, startCursor.rowOffset)
+    : readCursor();
   const pool = limiter ?? createRangeLimiter();
   // The absolute ceiling any one read may reach. Two deployments' numbers meet
   // here: MAX_QUERY_ROWS bounds a query run, and WORKING_COPY_MAX_ROWS bounds a
@@ -328,8 +373,25 @@ export async function readWorkingSet({
   let geometryColumn = null;
   let reason = null;
 
+  // Where a later read would take over, given the rows this one has reported so
+  // far. Kept up to date group by group, because a caller that stops a scan
+  // keeps its rows and has to know where they end.
+  let resumeAt = { ...from };
+  // The last partition this read opened, which is what says how much of the
+  // file list is still untouched. Not `scanned.partitions`: a resumed read
+  // opens its first partition part way down the list.
+  let reached = from.fileIndex - 1;
+
   const abortIfCancelled = () => {
     if (signal?.aborted) {throw abortError();}
+  };
+  // The pause gate, between row groups and between partitions. The abort check
+  // after it is what lets a reader stop a paused read: the gate resolves, and
+  // the signal ends the scan before another group is fetched.
+  const holdIfPaused = async () => {
+    if (!waitToContinue) {return;}
+    await waitToContinue();
+    abortIfCancelled();
   };
   // Fired when a partition opens, before each row group is read, and once it
   // is. The before-the-read event is what keeps a loader moving through a
@@ -350,8 +412,14 @@ export async function readWorkingSet({
       partitionsTotal: list.length,
       rowGroups: scanned.rowGroups,
       bytes: scanned.bytes,
+      // What the set holds so far, decoded, which is the figure a working copy
+      // is bounded by and states. A caller that keeps the rows of a read it
+      // stopped needs it: the compressed bytes above describe the scan, not the
+      // answer.
+      decodedBytes: scanned.decodedBytes,
       reading,
       batch,
+      cursor: { ...resumeAt },
     });
   };
 
@@ -363,8 +431,11 @@ export async function readWorkingSet({
     return openPartition(list[position], { signal, limiter: pool });
   };
 
-  for (let position = 0; position < list.length && !stopped; position++) {
+  for (let position = from.fileIndex; position < list.length && !stopped; position++) {
     abortIfCancelled();
+    // eslint-disable-next-line no-await-in-loop -- the gate is the pause itself
+    await holdIfPaused();
+    reached = position;
     const pending = lookahead ?? openAt(position);
     lookahead = null;
     // eslint-disable-next-line no-await-in-loop -- partitions are scanned in order so the read can stop early
@@ -441,13 +512,28 @@ export async function readWorkingSet({
       return rows.length === 0;
     };
 
+    // Where in this partition the scan starts. Only the partition the cursor
+    // names begins anywhere but the first group, and the rows before that group
+    // are counted up rather than read: a row group's position in the file is
+    // arithmetic over the footer, not a fetch.
+    const firstGroup = position === from.fileIndex ? Math.min(from.groupIndex, groups.length) : 0;
     let groupStart = 0;
-    for (let index = 0; index < groups.length && !stopped; index++) {
+    for (let at = 0; at < firstGroup; at++) {groupStart += Number(groups[at].num_rows);}
+    // Rows of `firstGroup` an earlier read already took. Non-zero only where
+    // the row ceiling cut that group short.
+    const resumeSkip = position === from.fileIndex ? from.rowOffset : 0;
+
+    for (let index = firstGroup; index < groups.length && !stopped; index++) {
       abortIfCancelled();
       const group = groups[index];
       const start = groupStart;
       const end = start + Number(group.num_rows);
       groupStart = end;
+      const skip = index === firstGroup ? resumeSkip : 0;
+      // Nothing of this group is held yet, so a read that resumed now would
+      // start here. Set before the pruning and the budgets, so a stop at any of
+      // them names this group and not the one before it.
+      resumeAt = readCursor(position, index, skip);
       if (shaped.bbox && rowGroupMissesBbox(group, bboxMapping, shaped.bbox)) {continue;}
       // The same prune by value rather than by place. A group whose statistics
       // put every row outside a comparison holds no match, so it costs nothing
@@ -475,6 +561,12 @@ export async function readWorkingSet({
         stopped = 'decoded';
         break;
       }
+      // The pause, held before the group's bytes are asked for. Placed here and
+      // not at the top of the loop because what a reader pauses is the network
+      // work: the pruning above costs nothing and the budgets above spend
+      // nothing, so there is nothing to hold them for.
+      // eslint-disable-next-line no-await-in-loop -- the gate is the pause itself
+      await holdIfPaused();
       if (!afford(testedBytes ? testedBytes[index] : null)) {break;}
       examined += Number(group.num_rows);
       progress(true);
@@ -496,6 +588,10 @@ export async function readWorkingSet({
       }
       scanned.rowGroups++;
       if (positions && positions.length === 0) {
+        // Tested and empty, so a resumed read has nothing to find here either.
+        resumeAt = index + 1 < groups.length
+          ? readCursor(position, index + 1)
+          : readCursor(position + 1);
         progress();
         continue;
       }
@@ -526,12 +622,17 @@ export async function readWorkingSet({
       const groupRows = positions
         ? positions.map(p => ({ index: p, row: rowAt(p) }))
         : (span ?? []).map((_, i) => ({ index: start + i, row: rowAt(start + i) }));
-      matched += groupRows.length;
+      // The rows of this group an earlier read did not already take. The order
+      // a group delivers rows in is the order of the file, and a filter picks
+      // the same positions out of it every time, so dropping the first `skip` of
+      // them is exactly where the earlier read stopped.
+      const fresh = skip > 0 ? groupRows.slice(skip) : groupRows;
+      matched += fresh.length;
       // The ceiling is the one place a group is cut short. The target is not:
       // the group's bytes are spent either way, so every row it delivered is
       // kept and the stop happens after it.
       const room = ceiling - rows.length;
-      const taken = groupRows.length > room ? groupRows.slice(0, room) : groupRows;
+      const taken = fresh.length > room ? fresh.slice(0, room) : fresh;
       for (const { index: at, row } of taken) {
         rows.push(row);
         indexes.push(rowRef(source.url, at));
@@ -546,22 +647,30 @@ export async function readWorkingSet({
       // is the whole result, and saying otherwise would make the caller offer
       // to fetch rows that do not exist.
       const more = index + 1 < groups.length || position + 1 < list.length;
-       
+      // Where a resumed read takes over: inside this group where the ceiling cut
+      // it short, and otherwise at whatever comes after it.
+      const afterGroup = index + 1 < groups.length
+        ? readCursor(position, index + 1)
+        : readCursor(position + 1);
+      resumeAt = taken.length < fresh.length
+        ? readCursor(position, index, skip + taken.length)
+        : afterGroup;
+
       // A budget stop keeps its reason. The group it paid for can carry the
       // target past its mark, and "stopped at the target" would then hide the
       // one thing the caller must say: the set is short of the result and
       // "Fetch all" needs a larger allowance.
       if (stopped) {/* keep the reason the read already has */}
-      else if (taken.length < groupRows.length) {stopped = 'rows';}
+      else if (taken.length < fresh.length) {stopped = 'rows';}
       else if (rows.length >= ceiling && more) {stopped = 'rows';}
       else if (rows.length >= target && more) {stopped = 'target';}
-       
+
       progress();
     }
     if (!stopped) {progress();}
   }
 
-  const unopened = list.slice(scanned.partitions).map(toUrl);
+  const unopened = list.slice(Math.min(list.length, reached + 1)).map(toUrl);
   const complete = !stopped && unopened.length === 0;
   return {
     rows,
@@ -570,6 +679,10 @@ export async function readWorkingSet({
     totalMatched: { count: matched, exact: complete },
     scanned,
     complete,
+    // Where to resume, or null once there is nothing left to read. A cursor
+    // past the end of the file list is nothing left: a budget that stopped the
+    // read on the last group of the last partition has still read all of them.
+    cursor: complete || resumeAt.fileIndex >= list.length ? null : { ...resumeAt },
     sources,
     unopened,
     reprojected,

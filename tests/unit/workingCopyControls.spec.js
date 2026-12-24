@@ -23,6 +23,16 @@ const TEXTS = {
   'query.copy.getFirst': 'Get the first rows',
   'query.copy.scanNudge': 'Answering this filter means scanning about {size}. Pick an area or a narrower filter.',
   'query.copy.scanNudgeNoArea': 'This data cannot be narrowed without downloading about {size}.',
+  'query.copy.update': 'Update',
+  'query.copy.updating': 'Updating working copy… {size}',
+  'query.copy.updatingPlain': 'Updating working copy…',
+  'query.copy.pause': 'Pause',
+  'query.copy.resume': 'Resume',
+  'query.copy.paused': 'Paused · {count} rows so far',
+  'query.copy.pausedPlain': 'Paused',
+  'query.copy.pausedSize': 'Paused · {count} rows · {size} so far',
+  'query.copy.stop': 'Stop',
+  'query.copy.getMore': 'Get more',
   'query.operators.eq': 'is',
   'query.operators.gt': 'is greater than',
   'query.operators.notNull': 'is not empty',
@@ -148,6 +158,100 @@ describe('WorkingCopyControl names the filters the copy was fetched under', () =
     })
 
     expect(labelOf(wrapper)).not.toContain('localtype')
+  })
+})
+
+// ---------------------------------------------------------------------------
+// What the one line offers while a read runs, and after one stops short
+// ---------------------------------------------------------------------------
+//
+// A read the reader can only abandon is a read they wait out. These cover the
+// three things that make a long fetch bearable: holding it, ending it without
+// losing what it brought, and extending what it left.
+
+describe('WorkingCopyControl offers what a read in flight allows', () => {
+  const reading = props => control({
+    fetching: true,
+    canPause: true,
+    canUpdate: true,
+    updateWhileFetching: true,
+    progressBytes: 2000000,
+    ...props,
+  })
+
+  it('offers pause, stop and update while a read runs', () => {
+    const wrapper = reading()
+
+    expect(wrapper.find('.working-copy-pause').text()).toBe('Pause')
+    expect(wrapper.find('.working-copy-cancel').text()).toBe('Stop')
+    expect(wrapper.find('.working-copy-update').text()).toBe('Update')
+    expect(wrapper.find('.working-copy-more').exists()).toBe(false)
+  })
+
+  // The reader who decides part way through a long fetch that they wanted a
+  // different copy should not have to wait for the one they no longer want.
+  it('emits the update it offers during a read', async () => {
+    const wrapper = reading()
+    await wrapper.find('.working-copy-update').trigger('click')
+
+    expect(wrapper.emitted('update')).toHaveLength(1)
+  })
+
+  // A host whose fetches cannot supersede each other says so, and the control
+  // then offers nothing it would have to refuse.
+  it('withholds the update from a host that cannot take one mid-read', () => {
+    const wrapper = reading({ updateWhileFetching: false })
+
+    expect(wrapper.find('.working-copy-update').exists()).toBe(false)
+    expect(wrapper.find('.working-copy-cancel').exists()).toBe(true)
+  })
+
+  it('offers no pause where the source cannot hold a read still', () => {
+    const wrapper = reading({ canPause: false })
+
+    expect(wrapper.find('.working-copy-pause').exists()).toBe(false)
+    expect(wrapper.find('.working-copy-cancel').exists()).toBe(true)
+  })
+
+  // A spinner over a read that is not reading is the one thing that would make
+  // a pause look like a hang.
+  it('states the rows and the size it is holding, without a spinner', () => {
+    const wrapper = reading({ paused: true, progressRows: 4000 })
+
+    expect(labelOf(wrapper)).toBe('Paused · 4,000 rows · 2.0 MB so far')
+    expect(wrapper.find('.spinner-border').exists()).toBe(false)
+    expect(wrapper.find('.working-copy-pause').text()).toBe('Resume')
+  })
+
+  it('says only that it is paused before any row has arrived', () => {
+    const wrapper = reading({ paused: true, progressRows: 0, progressBytes: 0 })
+
+    expect(labelOf(wrapper)).toBe('Paused')
+  })
+})
+
+describe('WorkingCopyControl offers more rows where a read left some', () => {
+  it('offers to get more beside the update', () => {
+    const wrapper = control({
+      scope: SCOPE_SUBSET, rowCount: 4000, complete: false, canGetMore: true, canUpdate: true,
+    })
+
+    expect(wrapper.find('.working-copy-more').text()).toBe('Get more')
+    expect(wrapper.find('.working-copy-update').exists()).toBe(true)
+  })
+
+  it('emits the request for more rows', async () => {
+    const wrapper = control({ scope: SCOPE_SUBSET, complete: false, canGetMore: true })
+    await wrapper.find('.working-copy-more').trigger('click')
+
+    expect(wrapper.emitted('get-more')).toHaveLength(1)
+  })
+
+  // A copy that holds every row of its own definition has nothing more to get.
+  it('offers nothing more for a copy that is complete', () => {
+    const wrapper = control({ scope: SCOPE_SUBSET, rowCount: 4000, canUpdate: true })
+
+    expect(wrapper.find('.working-copy-more').exists()).toBe(false)
   })
 })
 

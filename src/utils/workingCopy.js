@@ -608,7 +608,13 @@ function provenanceOf(result, definition, source) {
  *   row identity afterwards, because the shapes of a batch are not known until
  *   the whole read is done.
  * @param options.signal Aborts the read.
- * @returns A copy, as `createWorkingCopy` builds it.
+ * @param options.startCursor Where to take up a read that stopped, as
+ *   `readCursor` names it. The copy that comes back holds the rows **after**
+ *   that point and nothing before it, so a caller that wants a longer copy
+ *   appends rather than replaces.
+ * @param options.waitToContinue The pause gate. See `readWorkingSet`.
+ * @returns A copy, as `createWorkingCopy` builds it, carrying `cursor`: where a
+ *   later read would take over, or null once the definition is exhausted.
  */
 export async function fetchWorkingCopy(source, definition, {
   budget = WORKING_COPY_BYTES,
@@ -617,6 +623,8 @@ export async function fetchWorkingCopy(source, definition, {
   onProgress = null,
   onBatch = null,
   signal = null,
+  startCursor = null,
+  waitToContinue = null,
 } = {}) {
   const geoInfo = source?.geoInfo ?? {};
   const geometryColumn = geoInfo.geometryColumn ?? null;
@@ -653,6 +661,8 @@ export async function fetchWorkingCopy(source, definition, {
     // reads to find those rows is the cost of the question the reader asked,
     // and the estimate they approved already counted it.
     maxBytes: Number.POSITIVE_INFINITY,
+    startCursor,
+    waitToContinue,
     onProgress: onProgress || streams
       ? (event) => {
         if (streams && event?.batch) {
@@ -693,14 +703,62 @@ export async function fetchWorkingCopy(source, definition, {
     ? result.rows.map(row => stripColumn(row, geometryColumn))
     : result.rows;
 
-  return createWorkingCopy({
-    definition: definition ?? createCopyDefinition(),
-    rows: copyRows,
-    columns: (result.columns ?? []).filter(name => name !== geometryColumn),
-    refs: result.indexes,
-    geometries: lonLat,
-    fields: copyFields(source),
-    provenance: provenanceOf(result, definition, source),
+  return {
+    ...createWorkingCopy({
+      definition: definition ?? createCopyDefinition(),
+      rows: copyRows,
+      columns: (result.columns ?? []).filter(name => name !== geometryColumn),
+      refs: result.indexes,
+      geometries: lonLat,
+      fields: copyFields(source),
+      provenance: provenanceOf(result, definition, source),
+    }),
+    // Beside the copy rather than inside its provenance: the provenance says
+    // what the rows are, and this says where the next ones would come from.
+    // `appendToWorkingCopy` spreads the copy, so it survives a growing copy.
+    cursor: result.cursor ?? null,
+  };
+}
+
+/**
+ * The provenance of a copy that grew: what it was, plus what a resumed read
+ * added to it.
+ *
+ * "Get more" reads on from a cursor, so the second read knows only its own
+ * rows: its byte count covers what it fetched and its matched count starts at
+ * the cursor. The copy the reader sees is both reads together, and the line
+ * above the table has to describe that and not the increment.
+ *
+ * @param base The provenance of the copy that stood.
+ * @param next The provenance of the read that extended it.
+ * @param rowCount Rows the grown copy holds, which the caller has counted.
+ *
+ * `complete`, `scope` and the two rails come from the later read alone. They
+ * describe where the scan now stands, and the earlier read's answer to them is
+ * the question the later one was asked. `totalRowsExact` stays true only where
+ * both reads could count, or where the definition is now exhausted and the rows
+ * in hand are the total by definition.
+ */
+export function mergeProvenance(base, next, rowCount) {
+  const sum = (key) => (Number(base?.[key]) || 0) + (Number(next?.[key]) || 0);
+  const totalRows = Math.max(
+    Number(base?.totalRows) || 0, Number(next?.totalRows) || 0, rowCount,
+  );
+  return createProvenance({
+    complete: next?.complete === true,
+    scope: next?.scope ?? base?.scope ?? SCOPE_SAMPLE,
+    geometryBytes: sum('geometryBytes'),
+    totalBytes: sum('totalBytes'),
+    rowCount,
+    totalRows,
+    totalRowsExact: (base?.totalRowsExact === true && next?.totalRowsExact === true)
+      || (next?.complete === true && totalRows === rowCount),
+    partitionsScanned: Math.max(
+      Number(base?.partitionsScanned) || 0, Number(next?.partitionsScanned) || 0,
+    ),
+    byteLimited: next?.byteLimited === true,
+    rowLimited: next?.rowLimited === true,
+    reason: next?.reason ?? base?.reason ?? null,
   });
 }
 

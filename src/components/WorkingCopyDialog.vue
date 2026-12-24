@@ -208,6 +208,14 @@ export default {
       type: String,
       default: 'under'
     },
+    /**
+     * The fetch buttons are refused.
+     *
+     * Not for "a read is in flight": a reader who decides part way through a
+     * long fetch that they wanted a different copy must be able to say so, and
+     * the fetch they confirm supersedes the one running. A caller whose fetches
+     * cannot supersede each other passes this; one whose can leaves it off.
+     */
     busy: {
       type: Boolean,
       default: false
