@@ -8,7 +8,9 @@ import es from '../../src/locales/es/texts.json'
 import { loadParquetMetadata } from '../../src/utils/parquet'
 import { estimateWorkingSet, readWorkingSet } from '../../src/utils/parquetWorkingSet'
 
-vi.mock('../../src/utils/parquet', () => ({
+vi.mock('../../src/utils/parquet', async (importOriginal) => ({
+  // See the note in parquetViewerGlob.spec.js: the copy boxes its own rows.
+  ...(await importOriginal()),
   createPartitionPlaceholder: vi.fn(),
   findParquetAssets: assets => assets,
   loadParquetMetadata: vi.fn(),
@@ -104,62 +106,29 @@ describe('Spanish GeoParquet localization', () => {
     props: {
       columns: ['id', 'geometry'],
       rows: Array.from({ length: 101 }, (_, i) => [i, null]),
-      totalRows: 25000,
-      loadedRows: 101,
       geometryColumn: 'geometry',
       ...props,
     },
     global: { plugins: [localization()] },
   })
 
-  // The working set is the whole result, so the footer counts it and claims
-  // nothing further.
-  // Zero is not a count the "Showing all" wording bends around: in Spanish it
-  // reads "las 0 filas". A query that matched nothing says so.
-  it.each([[0, 'Ninguna fila coincidió'], [1, 'Mostrando la única fila'], [2, 'Mostrando las 2 filas']])(
-    'translates the footer count when the working set is the whole result, for %i rows',
-    (count, label) => {
-      const wrapper = table({
-        rows: Array.from({ length: count }, (_, i) => [i, null]),
-        totalRows: count,
-        loadedRows: count,
-        complete: true,
-      })
-      expect(wrapper.find('.parquet-row-count').text()).toBe(label)
-      wrapper.unmount()
-    }
-  )
-
-  it('translates and formats a footer count over a part of the result', () => {
-    const wrapper = table({ loadedRows: 10000, totalRows: 25000 })
-    expect(wrapper.find('.parquet-row-count').text()).toBe('Mostrando las primeras 10.000 de 25.000 filas')
+  // The parent writes the count, so the footer states it as it stands. The
+  // Spanish of that sentence is tested where the preview builds it.
+  it('says what the preview says about the rows', () => {
+    const wrapper = table({ footerCount: 'Mostrando las 101 filas' })
+    expect(wrapper.find('.parquet-row-count').text()).toBe('Mostrando las 101 filas')
     wrapper.unmount()
   })
 
-  it('marks a count the byte budget cut short as a lower bound', () => {
-    const wrapper = table({ loadedRows: 101, totalRows: 25000, totalExact: false })
-    expect(wrapper.find('.parquet-row-count').text()).toBe('Mostrando las primeras 101 de 25.000+ filas')
-    wrapper.unmount()
-  })
-
-  // The two statements the footer makes beside the count: which part of a
-  // partitioned collection the rows came from, and the offer of the rest.
-  it('translates the partition note and the offer of every matching row', () => {
-    const wrapper = table({
-      partitionNote: 'de 3 de 54 particiones',
-      canFetchAll: true,
-    })
+  // Which part of a partitioned collection the rows came from, beside the count.
+  it('translates the partition note', () => {
+    const wrapper = table({ partitionNote: 'de 3 de 54 particiones' })
     expect(wrapper.find('.parquet-partition-note').text()).toBe('de 3 de 54 particiones')
-    const fetchAll = wrapper.find('.parquet-fetch-all')
-    expect(fetchAll.text()).toBe('Traer todas')
-    expect(fetchAll.attributes('title'))
-      .toBe('Lee todas las filas que coinciden. Un resultado grande tarda más.')
     wrapper.unmount()
   })
 
-  it('translates the footer count, the column picker and the zoom label', () => {
+  it('translates the column picker and the zoom label', () => {
     const wrapper = table()
-    expect(wrapper.find('.parquet-row-count').text()).toBe('Mostrando las primeras 101 de 25.000 filas')
     // The fixture offers one column to choose. The geometry is the zoom
     // button, which the reader cannot hide, and the count holds it.
     expect(wrapper.find('.column-picker-toggle').text()).toBe('Columnas (2 de 2)')
@@ -170,8 +139,8 @@ describe('Spanish GeoParquet localization', () => {
   })
 
   // Two loaders, two messages. The footer pass reads the file's own details;
-  // what follows is the rows of a run. Calling the row read "metadata" left a
-  // reader watching a ten-second loader for something else entirely.
+  // what follows is the rows of the working copy. Calling the row read
+  // "metadata" left a reader watching a ten-second loader for something else.
   it('tells the metadata pass and the row read apart', async () => {
     const metadata = deferred()
     const rows = deferred()
@@ -185,30 +154,32 @@ describe('Spanish GeoParquet localization', () => {
     await flushPromises()
 
     expect(wrapper.text()).not.toContain('Cargando los detalles del archivo...')
-    expect(wrapper.find('.chip-progress').text()).toContain('Cargando datos...')
+    expect(wrapper.text()).toContain('Cargando datos...')
+    expect(wrapper.find('.working-copy-label').text()).toContain('Se actualiza la copia de trabajo')
 
     rows.resolve(workingSetOf())
     await flushPromises()
 
-    expect(wrapper.vm.running).toBe(false)
-    expect(wrapper.find('.chip-progress').exists()).toBe(false)
+    expect(wrapper.vm.copyFetching).toBe(false)
+    expect(wrapper.text()).not.toContain('Cargando datos...')
     wrapper.unmount()
   })
 
-  // The reader presses Run, not the viewer, so the button and its states are
-  // texts they read on every query.
-  it('translates the Run button, its edited note and the cost warning', async () => {
-    const wrapper = viewer([asset])
+  // The working copy is the one thing in the preview that costs a read, so its
+  // line and the chips over it are texts a reader meets on every collection.
+  it('translates the working copy control and the chip adders', async () => {
     loadParquetMetadata.mockResolvedValue(metadataOf())
+    const wrapper = viewer([asset])
     await flushPromises()
 
-    expect(wrapper.find('.chip-run').text()).toContain('Ejecutar consulta')
+    // The fixture's read completes, so the copy is the whole dataset. There is
+    // then nothing to update: every question is already answerable.
+    expect(wrapper.find('.working-copy-label').text())
+      .toBe('Copia de trabajo: conjunto de datos completo · 1 fila')
+    expect(wrapper.find('.working-copy-update').exists()).toBe(false)
     expect(wrapper.find('.chip-add').text()).toBe('+ Añadir filtro')
-
-    await wrapper.setData({ warning: 'Esta consulta lee unos 57 MB y puede tardar unos 12 segundos.' })
-    expect(wrapper.find('.chip-warning-text').text()).toContain('puede tardar')
-    expect(wrapper.findAll('.chip-warning button').map(button => button.text()))
-      .toEqual(['Ejecutar de todos modos', 'Cancelar'])
+    // No Run button: a chip over a working copy answers as it is typed.
+    expect(wrapper.find('.chip-run').exists()).toBe(false)
     wrapper.unmount()
   })
 

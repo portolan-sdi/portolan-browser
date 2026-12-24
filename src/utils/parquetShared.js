@@ -56,6 +56,43 @@ export const MAX_QUERY_ROWS = configuredCap(CONFIG.maxQueryRows, 100000);
 // Configurable as `maxGeometryBytes` (see docs/options.md).
 export const MAX_GEOMETRY_BYTES = configuredCap(CONFIG.maxGeometryBytes, 128 * 1024 * 1024);
 
+// The decoded size a default working copy may hold, in bytes.
+//
+// A working copy is the rows a reader has local, and the only network action a
+// viewer takes (see utils/workingCopy.js). A collection that fits this comes
+// down whole, and the reader then filters it with no further read at all. Past
+// it the copy is a real geometry-bounded subset, and the reader is told so.
+//
+// The budget counts **every column the copy fetches**, the geometry and the
+// attributes together, because all of them sit in the browser's memory and all
+// of them travel over the network. A geometry-only budget priced points far too
+// low: a table of 438,738 named places states 18 MB of shapes and 60 MB in
+// total, so a geometry count called it small and the row ceiling then cut it to
+// a quarter of itself for no reason the reader could see.
+//
+// 50 MB, which is what MAX_MAP_PARQUET_BYTES already allows one file to spend,
+// and about the point where the fetch stays under the fifteen seconds that
+// SLOW_QUERY_SECONDS calls slow.
+// Configurable as `workingCopyBytes` (see docs/options.md).
+export const WORKING_COPY_BYTES = configuredCap(CONFIG.workingCopyBytes, 50 * 1024 * 1024);
+
+// The ceiling on a copy the reader asked for anyway, over the default budget.
+//
+// The dialog offers "get everything anyway" when a definition is over
+// WORKING_COPY_BYTES, and these two numbers are where that offer stops. Past
+// them the browser holds more than it can filter inside a keystroke, which is
+// the one promise the whole model rests on.
+//
+// The row number is a safety rail and not the bound a reader meets. Bytes
+// decide the scope of a copy; this stops the table and the sort from taking on
+// more rows than one keystroke can walk. 500,000 rows sort in about a second on
+// a laptop, so a copy of points can reach its whole byte budget before the rail
+// binds.
+// Configurable as `workingCopyMaxBytes` and `workingCopyMaxRows`
+// (see docs/options.md).
+export const WORKING_COPY_MAX_BYTES = configuredCap(CONFIG.workingCopyMaxBytes, 256 * 1024 * 1024);
+export const WORKING_COPY_MAX_ROWS = configuredCap(CONFIG.workingCopyMaxRows, 500000);
+
 // Row cap for the table preview in ParquetViewer and the Iceberg viewer.
 // An alias of `queryTargetRows`: one query run brings back one working set, and
 // the table shows exactly the rows that set holds. `maxTableRows` stays as the
@@ -66,7 +103,23 @@ export const MAX_ROWS = configuredCap(CONFIG.maxTableRows, QUERY_TARGET_ROWS);
 // How fast a query reads, for the estimate a warning is built on. Deliberately
 // pessimistic: a parquet read is many ranged requests over a CDN, and the
 // number exists to warn before a long wait, not to predict one.
-export const ESTIMATED_BYTES_PER_SECOND = 5 * 1024 * 1024;
+//
+// 2.5 MB/s, from the read path as it is measured rather than from raw
+// bandwidth. A single large range from data.source.coop moves 2.9 MB/s, and 16
+// of them at once reach 6.8 MB/s, but the scan awaits one row group at a time
+// and decodes between requests, which measured 1.68 MB/s end to end over a
+// 977 MB file. The earlier 5 MiB/s priced that read at a third of its wait.
+export const ESTIMATED_BYTES_PER_SECOND = 2_500_000;
+
+// What reading one row group costs in time, whatever its size.
+//
+// `readWorkingSet` awaits each row group before it starts the next, so every
+// group pays one round trip however few bytes it holds. Measured against
+// data.source.coop: a ranged request of about 100 KB answered in 0.97 to 1.45
+// seconds, and a scan of one 7 MB column over 93 row groups took 137.6 seconds
+// — entirely round trips, since the decode of each slice was 12 to 16 ms. Bytes
+// alone called that read two seconds.
+export const ROW_GROUP_SECONDS = 1.4;
 
 // A read the reader should be warned about before it starts.
 export const SLOW_QUERY_SECONDS = 15;
@@ -83,39 +136,128 @@ export const SLOW_QUERY_SECONDS = 15;
 // read shares, so they do not overlap the way a single partition's do.
 export const PARTITION_OPEN_SECONDS = 1;
 
-// What "Fetch all" may spend, against the ordinary budget of one working set.
-// A reader who asks for every matching row has said that the wait is worth it;
-// the multiple is what still stands between that and a tab the browser kills.
-export const FETCH_ALL_BYTE_FACTOR = 4;
-
 /**
  * Roughly what a read of `bytes` costs: `{ bytes, seconds, slow }`.
  *
  * `bytes` is the compressed size of the columns the query tests and selects,
  * over the row groups it will read, which is what the caller totals from the
  * file footers. `seconds` is that at ESTIMATED_BYTES_PER_SECOND plus the time
- * to open `partitions` of them, and `slow` says the wait passes
- * SLOW_QUERY_SECONDS.
+ * to open `partitions` of them and to read `rowGroups` of them, and `slow` says
+ * the wait passes SLOW_QUERY_SECONDS.
  *
  * The partition term is what makes a wide scan honest. Pruning can take every
  * row group of a collection out of a query and leave almost no bytes to read,
  * and the browser still opens every partition to find that out. Bytes alone
  * would then call a minute of round trips instant.
  *
+ * The row-group term is the same point inside one file. A filter over a sparse
+ * column reads a few megabytes spread over hundreds of row groups, each one its
+ * own awaited round trip, so the wait is the trips and not the bytes.
+ * `rowGroups` defaults to 0, so a caller that counts no groups prices a read
+ * exactly as before.
+ *
  * Dependency-free on purpose, so a component can warn before it loads a reader.
  */
 export function estimateRead({
-  bytes, partitions = 1, bytesPerSecond = ESTIMATED_BYTES_PER_SECOND,
+  bytes, partitions = 1, rowGroups = 0, bytesPerSecond = ESTIMATED_BYTES_PER_SECOND,
 } = {}) {
   const total = Number(bytes);
   const rate = Number(bytesPerSecond) > 0 ? Number(bytesPerSecond) : ESTIMATED_BYTES_PER_SECOND;
   const opens = Number.isFinite(Number(partitions)) ? Math.max(1, Number(partitions)) : 1;
-  const overhead = opens * PARTITION_OPEN_SECONDS;
+  const groups = Number.isFinite(Number(rowGroups)) ? Math.max(0, Number(rowGroups)) : 0;
+  const overhead = opens * PARTITION_OPEN_SECONDS + groups * ROW_GROUP_SECONDS;
   if (!Number.isFinite(total) || total < 0) {
     return { bytes: 0, seconds: overhead, slow: overhead > SLOW_QUERY_SECONDS };
   }
   const seconds = total / rate + overhead;
   return { bytes: total, seconds, slow: seconds > SLOW_QUERY_SECONDS };
+}
+
+/**
+ * How long the copy a reader opens a large collection with should take.
+ *
+ * The default copy is not a copy the reader asked for: they opened a collection
+ * and the browser decided to read something. For a collection that fits
+ * WORKING_COPY_BYTES that decision is easy, because the whole of it is the right
+ * answer and it arrives in seconds. Past that the old behaviour read a full
+ * 50 MB of a cluster, which over 58 partitions of ranged requests is minutes of
+ * staring at a spinner before the first question can be asked.
+ *
+ * Eight seconds is about as long as a page may take to become useful without
+ * the reader concluding it is broken. What lands in that time is a smaller copy,
+ * honestly labelled, and the reader extends it with "Get more" or defines their
+ * own — a wait they chose rather than one they were given.
+ */
+export const FAST_COPY_TARGET_SECONDS = 8;
+
+/**
+ * The smallest decoded budget the fast default copy may be cut to.
+ *
+ * A copy of a few hundred rows answers almost nothing: the filters the reader
+ * types find nothing to match, and the map draws a speck. So a connection slow
+ * enough to make even this a long wait gets the long wait instead of a copy too
+ * small to use. 4 MB is a few tens of thousands of typical rows.
+ */
+export const FAST_COPY_MIN_BYTES = 4 * 1024 * 1024;
+
+/**
+ * The decoded byte budget for a copy that must land in about
+ * FAST_COPY_TARGET_SECONDS, from the figures `estimateCopy` reports for the
+ * whole read.
+ *
+ * The time model is `estimateRead`'s, and the row-group term is why this exists
+ * as arithmetic rather than a constant: on many connections a read is round
+ * trips and not bytes, so the share of a collection that fits eight seconds is
+ * decided by how many row groups those bytes are spread over. A budget picked
+ * from bytes alone was minutes out on exactly the collections this is for.
+ *
+ * @param options.totalBytes Decoded bytes the whole read would hold, which is
+ *   the figure a budget is compared against.
+ * @param options.bytes Compressed bytes the whole read would move.
+ * @param options.rowGroups Row groups the whole read would open.
+ * @param options.partitions Partitions it would open.
+ * @param options.bytesPerSecond The reader's own measured rate, or null to fall
+ *   back to ESTIMATED_BYTES_PER_SECOND.
+ * @param options.targetSeconds How long the copy may take.
+ * @param options.maxBytes Never over this, which is the default copy's own
+ *   budget: a fast copy is a smaller copy and never a larger one.
+ * @param options.minBytes Never under this. See FAST_COPY_MIN_BYTES.
+ * @returns Decoded bytes, clamped into `[minBytes, maxBytes]`.
+ *
+ * The partition term is charged whole and not scaled: opening a partition is
+ * what the scan pays to find out whether it holds anything, and a smaller
+ * budget does not make it cheaper. A collection whose partitions alone cost more
+ * than the target therefore falls to `minBytes`, which is the most this can do
+ * about a wait it cannot shorten.
+ */
+export function fastCopyBudget({
+  totalBytes = 0,
+  bytes = 0,
+  rowGroups = 0,
+  partitions = 1,
+  bytesPerSecond = null,
+  targetSeconds = FAST_COPY_TARGET_SECONDS,
+  maxBytes = WORKING_COPY_BYTES,
+  minBytes = FAST_COPY_MIN_BYTES,
+} = {}) {
+  const floor = Math.min(minBytes, maxBytes);
+  const whole = Number(totalBytes);
+  if (!Number.isFinite(whole) || whole <= 0) {return floor;}
+  if (whole <= maxBytes) {return Math.min(whole, maxBytes);}
+
+  const rate = Number(bytesPerSecond) > 0 ? Number(bytesPerSecond) : ESTIMATED_BYTES_PER_SECOND;
+  const opens = Math.max(1, Number(partitions) || 1);
+  const groups = Math.max(0, Number(rowGroups) || 0);
+  const transfer = Math.max(0, Number(bytes) || 0);
+  // What the whole read would spend on the work a budget can shorten: the round
+  // trip per row group and the bytes themselves. Both scale with the share of
+  // the collection the copy takes.
+  const scalable = groups * ROW_GROUP_SECONDS + transfer / rate;
+  const spare = Number(targetSeconds) - opens * PARTITION_OPEN_SECONDS;
+  if (spare <= 0) {return floor;}
+  if (scalable <= 0) {return maxBytes;}
+  const share = Math.min(1, spare / scalable);
+  return Math.min(maxBytes, Math.max(floor, whole * share));
 }
 
 // Feature-count cap for rendering a GeoParquet or an Iceberg table directly on

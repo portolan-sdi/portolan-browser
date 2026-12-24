@@ -62,24 +62,54 @@
           :mapClick="sceneClick" :mapHover="sceneHover"
         />
       </div>
+      <!-- What the reader has locally, and the one action that changes it.
+           Above the chips because everything the chips do is bounded by it. -->
+      <div v-if="copy || copyFetching" class="parquet-copy-bar">
+        <WorkingCopyControl
+          :scope="copy?.provenance?.scope ?? null"
+          :rowCount="copy?.provenance?.rowCount ?? 0"
+          :totalBytes="copyBytes"
+          :byteLimited="Boolean(copy?.provenance?.byteLimited)"
+          :complete="copy?.provenance?.complete !== false"
+          :filters="copyFilters"
+          :fetching="copyFetching"
+          :progressBytes="copyProgressBytes"
+          :progressRows="copyProgressRows"
+          :paused="copyPaused"
+          canPause
+          :canGetMore="canGetMoreCopy"
+          :canUpdate="canUpdateCopy"
+          updateWhileFetching
+          @update="openDialog()"
+          @cancel="stopCopy"
+          @pause="pauseCopy"
+          @resume="resumeCopy"
+          @get-more="fetchMoreCopy"
+        />
+      </div>
       <div v-if="queryColumns.length > 0 || geoInfo.geometryColumn" class="parquet-chips">
         <ConditionChips
           v-model="conditions"
+          live
           :columns="queryColumns"
-          :dirty="queryDirty"
-          :running="running"
           :showGeometry="Boolean(geoInfo.geometryColumn)"
           :canAddGeometry="canDrawArea && geometryQueryGate.ok"
           :geometryNote="geometryNote"
           :drawing="drawing"
-          :warning="warning"
-          :progress="progress"
           :error="validationError"
-          @run="onRun"
-          @cancel-warning="warning = null"
-          @use-extent="captureExtent"
           @draw-area="$emit('draw-area', $event)"
+          @use-extent="captureLiveExtent"
         />
+      </div>
+      <!-- The question has left the copy. The rows below are still a true
+           answer over the rows the browser holds, and that is exactly why this
+           has to be said: an empty table here means "not fetched", not "no
+           such row". -->
+      <div v-if="outsideCopyNotice" class="parquet-outside alert alert-warning m-2 py-1" role="status">
+        <span class="parquet-outside-text">{{ outsideCopyNotice }}</span>
+        <button type="button" class="btn btn-sm btn-warning ms-2" @click="updateToLiveArea">
+          {{ $t('query.copy.updateToArea') }}
+        </button>
       </div>
       <!-- The file cannot be read at all. Retry is offered only where another
            attempt could answer differently: a network that dropped the
@@ -97,34 +127,28 @@
           {{ $t('parquet.retry') }}
         </button>
       </div>
-      <!-- A run that could not finish. The rows of the last run that did are
-           still on the table and on the map, so this says what went wrong
-           without taking them away. -->
-      <div v-if="queryError && !error" class="parquet-error alert alert-warning m-2" role="alert">
-        <span>{{ queryError }}</span>
-        <button class="btn btn-sm btn-outline-primary ms-2" @click="onRun">{{ $t('parquet.retry') }}</button>
+      <!-- A fetch that could not finish. The copy it failed to replace still
+           stands, with every row it held, so this says what went wrong without
+           taking the rows away. -->
+      <div v-if="copyError && !error" class="parquet-error alert alert-warning m-2" role="alert">
+        <span>{{ copyError }}</span>
+        <button class="btn btn-sm btn-outline-primary ms-2" @click="retryCopy">{{ $t('parquet.retry') }}</button>
       </div>
-      <template v-if="workingSet && !error">
-        <!-- The table stays mounted while the next run reads. An unmount would
-             lose the scroll position and shut an open column picker. -->
+      <template v-if="copy && !error">
+        <!-- The table stays mounted while the next fetch reads. An unmount
+             would lose the scroll position and shut an open column picker. -->
         <div class="parquet-table-area">
           <ParquetTable
-            :columns="workingSet.columns"
-            :rows="workingSet.rows"
+            :columns="copy.columns"
+            :rows="tableRows"
             :fields="columnFields"
-            :loadedRows="workingSet.rows.length"
-            :totalRows="displayRows"
-            :complete="workingSet.complete"
-            :totalExact="totalExact"
-            :counting="counting"
+            :descriptions="columnDescriptions"
+            :footerCount="footerCountText"
             :geometryColumn="geoInfo.geometryColumn"
             :bboxMapping="geoInfo.bboxMapping"
             :sort="query.sort"
-            :sorting="sorting"
             :partitionNote="partitionNote"
             :budgetNote="footerNote"
-            :canFetchAll="canFetchAll"
-            :running="running"
             :queryKey="queryKey"
             :storageKey="columnStorageKey"
             :hoveredIndex="hoveredRow"
@@ -132,25 +156,38 @@
             @select-row="onSelectRow"
             @hover-row="onHoverRow"
             @sort="setSort"
-            @fetch-all="fetchAll"
           />
         </div>
         <QuerySql :sql="sql" :reprojected="sqlReprojected" />
       </template>
-      <!-- Before the first working set there is no table to put a loader over.
-           The chip bar carries the progress of a run, so this covers the footer
-           pass alone. -->
-      <div v-else-if="loadingMeta && !error" class="parquet-loading">
+      <!-- Before the first copy there is no table to put a loader over. -->
+      <div v-else-if="(loadingMeta || copyFetching) && !error" class="parquet-loading">
         <div class="spinner-border spinner-border-sm text-primary" role="status">
           <span class="visually-hidden">{{ $t('loading') }}</span>
         </div>
         <!-- Reading the footer is reading the file's own details. The rows
-             come after it, and the chip bar carries their progress. Saying
-             "Loading metadata" over the row read made a reader wait ten
-             seconds for something that was not happening. -->
-        <span class="ms-2">{{ running ? $t('parquet.loadingData') : $t('parquet.loadingFileDetails') }}</span>
+             come after it, and the copy control carries their progress. -->
+        <span class="ms-2">{{ copyFetching ? $t('parquet.loadingData') : $t('parquet.loadingFileDetails') }}</span>
       </div>
     </b-collapse>
+    <!-- Mounted only once the reader has opened it. The dialog brings a modal
+         with it, and most readers never need one. -->
+    <WorkingCopyDialog
+      v-if="dialogMounted"
+      v-model="dialogOpen"
+      :columns="queryColumns"
+      :initialFilters="dialogFilters"
+      :hasGeometry="Boolean(copy && definitionRing(copy.definition))"
+      :canUseGeometry="canDrawArea && geometryQueryGate.ok"
+      :drawnRing="dialogDrawnRing"
+      :preferGeometry="dialogPreferGeometry"
+      :estimate="dialogEstimate"
+      :estimateBound="dialogEstimate?.bound ?? 'exact'"
+      :tier="dialogTier"
+      @change="onDialogChange"
+      @draw="onDialogDraw"
+      @fetch="onDialogFetch"
+    />
   </section>
 </template>
 
@@ -163,7 +200,6 @@ import {
   createPartitionPlaceholder,
   findParquetAssets,
   loadParquetMetadata,
-  getBboxForRow,
   GLOB_UNRESOLVED,
   isLoadableParquetAsset,
   isParquetAsset,
@@ -172,50 +208,37 @@ import {
   resolveParquetGlob,
 } from '../utils/parquet';
 import {
-  countWorkingSet, estimateWorkingSet, readRowGeometries, readWorkingSet, rowRefKey,
-  MAX_WORKING_SET_BYTES,
-} from '../utils/parquetWorkingSet';
-import {
-  FETCH_ALL_BYTE_FACTOR, MAX_GEOMETRY_BYTES, MAX_QUERY_ROWS, QUERY_TARGET_ROWS,
-  PARQUET_FOOTER_TOO_LARGE, PARQUET_RANGE_IGNORED,
+  FAST_COPY_TARGET_SECONDS, fastCopyBudget, PARQUET_FOOTER_TOO_LARGE, PARQUET_RANGE_IGNORED,
+  QUERY_TARGET_ROWS,
 } from '../utils/parquetShared';
-import { createRangeLimiter } from '../utils/parquetTransport';
-import { sortRowValues } from '../utils/rowSort';
+import { createRangeLimiter, observedBytesPerSecond } from '../utils/parquetTransport';
 import { formatBytes } from '../utils/format';
 import { readPartitionMetadata } from '../utils/partitionList';
 import { prunePartitions } from '../utils/partitionPrune';
 import { prunePartitionsByExtent } from '../utils/partitionExtent';
 import { isLoadableIcebergAsset } from '../utils/icebergShared';
 import {
-  attributeColumns, completeConditions, CONDITION_AREA, CONDITION_EXTENT, createQueryState,
-  queryToSql, validateConditions,
+  attributeColumns, completeConditions, conditionType, createExtentCondition, createQueryState,
+  isEnabledCondition, normalizeBbox, closedRing, queryToSql, CONDITION_AREA, CONDITION_EXTENT,
 } from '../utils/queryBuilder';
 import {
-  canQueryGeometry, GEOMETRY_CRS_UNKNOWN, GEOMETRY_SHAPE_UNPROJECTABLE, projectConditions,
+  canQueryGeometry, GEOMETRY_CRS_UNKNOWN, projectConditions,
 } from '../utils/queryShape.js';
 import {
-  createDomainGuard, createLonLatTransform, MAP_RENDERABLE_CRS, reprojectGeometry,
-} from '../utils/crs';
+  appendToWorkingCopy, copyRowAt, coversBbox, coversRing, createCopyDefinition, createProvenance,
+  definitionConditions, definitionRing, mergeProvenance, workingCopyColumns,
+  estimateCopy, fetchWorkingCopy, queryCopy, suggestDefaultBox,
+  COVERS_INSIDE, COVERS_OUTSIDE, GEOMETRY_AREA, GEOMETRY_AUTO, GEOMETRY_EXTENT,
+  SCOPE_ENTIRE, SCOPE_SAMPLE, SCOPE_SUBSET,
+  WORKING_COPY_BYTES, WORKING_COPY_MAX_BYTES, WORKING_COPY_MAX_ROWS,
+} from '../utils/workingCopy';
 import { canSceneSearch } from '../utils/sceneSearch.js';
 import { hasTileAsset } from '../utils/mapAssets';
 import QueryChipsMixin from './QueryChipsMixin';
 import ConditionChips from './ConditionChips.vue';
 import QuerySql from './QuerySql.vue';
 import ShowOnMapToggle from './ShowOnMapToggle.vue';
-
-// Which row of the table each ordinal of the working set is, which is the way
-// back from a feature on the map to a row. Built once per order, because the
-// pointer asks many times a second and the set can hold tens of thousands of
-// rows.
-function reverseOrdinals(ordinals) {
-  const index = new Map();
-  ordinals.forEach((ordinal, row) => index.set(ordinal, row));
-  return index;
-}
-
-// The least of a run's byte allowance the geometry read may have, as a
-// fraction of it. See takeWorkingSet.
-const GEOMETRY_FLOOR_FRACTION = 0.25;
+import WorkingCopyControl from './WorkingCopyControl.vue';
 
 /**
  * One attribute of a row, as a map feature's property.
@@ -261,6 +284,31 @@ function isParquetDataAsset(asset) {
   return isParquetAsset(asset) && hasDataRole(asset);
 }
 
+const isExtentChip = condition => conditionType(condition) === CONDITION_EXTENT;
+const isAreaChip = condition => conditionType(condition) === CONDITION_AREA;
+
+/**
+ * The GeoParquet preview, over a working copy.
+ *
+ * One idea runs through the whole component: **fetching is the only network
+ * action.** The reader's copy — the entire dataset when it fits, one area of it
+ * when it does not — is read once, and every question after that is arithmetic
+ * over the rows in hand. So there is no Run button, no "showing the first N of
+ * M+", and no wait between a keystroke and an answer. A filter typed into a
+ * chip, an extent that follows the map, a sort, the count in the footer: all of
+ * them are `queryCopy` over an array (see utils/workingCopy.js).
+ *
+ * What that model owes the reader is honesty about the boundary. Two things pay
+ * that debt:
+ *
+ *   - The copy's own geometry is drawn on the map, dashed, for as long as the
+ *     copy lives (`copy-overlay`). It is a boundary, not an echo of a past
+ *     view, so it draws exactly where it is.
+ *   - A live extent or a drawn area that reaches past that boundary raises
+ *     `outsideCopyNotice`, with the one action that fixes it. A local filter
+ *     that silently answers the wrong question is the failure mode this whole
+ *     design exists to avoid.
+ */
 export default {
   name: 'ParquetViewer',
   components: {
@@ -274,6 +322,9 @@ export default {
     // must not pay for.
     SceneSearch: defineAsyncComponent(() => import('./SceneSearch.vue')),
     ShowOnMapToggle,
+    WorkingCopyControl,
+    // The dialog brings a modal with it, and most readers never open it.
+    WorkingCopyDialog: defineAsyncComponent(() => import('./WorkingCopyDialog.vue')),
     ParquetTable: defineAsyncComponent(() => import('./ParquetTable.vue')),
   },
   mixins: [QueryChipsMixin],
@@ -301,8 +352,9 @@ export default {
       default: null
     },
     // What the scene panel and the query bar may ask of the map: where it is
-    // looking, and which attributes its styles paint by. Without one there is
-    // no scene mode and no "Draw an area".
+    // looking, when it comes to rest, and which attributes its styles paint
+    // by. Without one there is no scene mode, no live extent and no
+    // "Draw an area".
     mapApi: {
       type: Object,
       default: null
@@ -328,23 +380,30 @@ export default {
       default: false
     },
     // The shape the pointer is over on the map, by the feature id the viewer
-    // gave the row — its ordinal in the working set. Null for none.
+    // gave the row — its index in the working copy. Null for none.
     hoveredFeature: {
       type: [Number, String],
       default: null
+    },
+    // What each column means, by name, from the entity's `table:columns`.
+    // Shown as the tooltip of the table's column headers.
+    columnDescriptions: {
+      type: Object,
+      default: () => ({})
     }
   },
   emits: [
     'zoom-to-bbox', 'highlight-bbox', 'query-start', 'query-failed',
     'rows-change', 'update:showOnMap', 'draw-area', 'highlight-feature',
+    // The copy's own boundary, which outlives any one question asked of it.
+    'copy-overlay',
     // Also declared by QueryChipsMixin, which eslint does not read from here.
     'zoom-to-results',
   ],
   data() {
     return {
       open: true,
-      // The footer and the schema of the file are loading. The rows have their
-      // own progress, in the chip bar, because a run is the reader's doing.
+      // The footer and the schema of the file are loading.
       loadingMeta: false,
       error: null,
       // Whether another attempt at the same file could answer differently.
@@ -357,7 +416,7 @@ export default {
       loadAbort: null,
       // Cancels the reads of the open files themselves. It outlives loadAbort.
       // Hyparquet keeps this signal in the file handle and uses it for every
-      // ranged read, so a run that aborted this controller would leave the
+      // ranged read, so a fetch that aborted this controller would leave the
       // files unreadable. Only another selection, or the reader leaving, ends
       // it.
       fileAbort: null,
@@ -379,60 +438,57 @@ export default {
       columnNames: [],
       columnFields: [],
       geoInfo: { geometryColumn: null, bboxMapping: null, crs: null, crsDefinition: null },
-      // The query the chips draft. Nothing reads a file until Run.
-      query: createQueryState({ limit: QUERY_TARGET_ROWS }),
+      // The live question asked of the copy: chips and an order. Nothing here
+      // reads a file.
+      query: createQueryState({ limit: null }),
       /**
-       * The rows of the last run, which are the rows the table scrolls and
-       * sorts, the rows the footer counts, and the rows the map draws.
-       *
-       * `rows` are value arrays in the order on screen and `ordinals` their
-       * positions in the set as it was read. `refs` and `geometries` are by
-       * ordinal and never reorder, so a sort moves no shape on the map.
+       * The working copy: every row the browser holds, their geometry in
+       * lon/lat, and the provenance that says what they are. Raw on purpose —
+       * a reactive proxy over a hundred thousand geometries costs a walk of
+       * every coordinate on every read.
        */
-      workingSet: null,
-      // Names the run that produced the working set. The map keys its result
-      // off it: two runs of the same query are two results, and the second
-      // redraws and refits.
+      copy: null,
+      // Names the copy the map draws. Two fetches of the same definition are
+      // two results, and the second redraws and refits.
       generation: 0,
-      runId: 0,
-      runAbort: null,
-      running: false,
-      progress: null,
-      sorting: false,
-      // What the run about to start costs, when that is worth saying first,
-      // and the run it is about.
-      warning: null,
-      heldRun: null,
-      // Why the set stopped short of the result: the byte budget.
-      budgetNote: null,
-      // How much of the set reached the map, when that is less than all of it.
-      drawNote: null,
-      // Features the map was handed for the current set. Null before a set is
-      // published, which is not the same as a set that drew nothing.
+      copyId: 0,
+      copyAbort: null,
+      copyFetching: false,
+      copyProgressBytes: 0,
+      // Rows and decoded bytes the read in flight has brought back, which is
+      // what a paused read states and what a stopped one keeps as its size.
+      copyProgressRows: 0,
+      copyProgressDecoded: 0,
+      // The reader is holding the read still. The rows read so far stay on
+      // screen and the scan takes up where it left off.
+      copyPaused: false,
+      // A fetch that could not finish. The copy it failed to replace still
+      // stands, so this says why rather than take the rows away.
+      copyError: null,
+      // What to fetch again when the reader presses Retry.
+      lastRequest: null,
+      // How much of the copy reached the map, when that is less than all of it.
       drawnFeatures: null,
       validationError: null,
-      // A run that could not complete. The set it failed to replace still
-      // stands, so this says why rather than take the rows away.
-      queryError: null,
-      // Rows the conditions match over every partition. Runs beside the read
-      // rather than before it, so the table never waits for it.
-      matchCount: null,
-      matchExact: true,
-      counting: false,
-      countAbort: null,
-      countId: 0,
-      // The applied conditions as the engine compiled them, for the statement
-      // under the table. Not reactive-deep: it holds whole rings.
-      appliedShape: null,
-      // The run each of the two numbers belongs to. A count is a label on one
-      // working set, and the set of the run before must never be labelled with
-      // the partial count of the run in flight.
-      countRunId: null,
-      shownRunId: null,
-      // The partitions the last run covered, and the partitions a key
-      // condition ruled out before it opened any of them.
+      // The partitions the last fetch covered, and the partitions a key or a
+      // box ruled out before it opened any of them.
       runPartitions: null,
-      prunedPartitions: 0,
+      partitionsScanned: 0,
+      // The partitions the last fetch read, which the statement under the
+      // table names in its FROM.
+      copyFiles: [],
+      // The update dialog, and the definition it proposes. It mounts on the
+      // first open and stays mounted after that.
+      dialogMounted: false,
+      dialogOpen: false,
+      dialogFilters: [],
+      dialogChoice: null,
+      dialogDrawnRing: null,
+      dialogPreferGeometry: null,
+      dialogEstimate: null,
+      // The reader has already been offered the live extent chip for this
+      // file, so removing it is their decision and it stays removed.
+      extentSeeded: false,
       // Scene mode shows. The two panels are two ways of asking about the
       // same collection, so one at a time.
       sceneOpen: false,
@@ -479,7 +535,8 @@ export default {
     queryColumns() {
       return attributeColumns(this.columnFields);
     },
-    // The chips draft the query. Editing one changes this and nothing else.
+    // The chips are the live question. Editing one changes this, and the view
+    // below follows in the same tick.
     conditions: {
       get() {
         return this.query.conditions;
@@ -488,22 +545,43 @@ export default {
         this.applyConditions(conditions);
       }
     },
+    /**
+     * What a fetch reads from: the partitions, the open one among them, and
+     * what the collection says about itself.
+     *
+     * `estimateCopy` and `fetchWorkingCopy` both take this shape, so the
+     * number the dialog shows and the read it leads to describe the same
+     * files.
+     */
+    source() {
+      if (!this.openSource) {return null;}
+      return {
+        files: this.files.map(url => (url === this.openSource.url ? this.openSource : url)),
+        sources: [this.openSource],
+        geoInfo: this.geoInfo,
+        columns: this.columnNames,
+        totalRows: this.collectionRows || Number(this.openSource.metadata?.num_rows) || null,
+        partitions: this.partitionCount,
+      };
+    },
     // Whether the rows this preview reads are bound for the map: the reader set
     // the "Show on map" box, or the collection publishes no tiles, so there is
-    // nothing else for the map to draw. The same rule the map layer applies
-    // (see _queriesShown); the preview reads it to decide whether reading the
-    // geometry of the rows is work worth doing.
+    // nothing else for the map to draw.
     mapWantsRows() {
       return Boolean(this.showOnMap) || !hasTileAsset(this.assets);
     },
+    // How many chips the reader has switched on, enabled and only enabled:
+    // the number grows exactly when they ask a narrower question.
+    enabledChipCount() {
+      return this.query.conditions.filter(isEnabledCondition).length;
+    },
     // Whether a geometry column can be filtered by area at all.
     //
-    // Every shape a chip holds is in lon/lat, and the engine compares the two
-    // sets of numbers as they are. A column in a projected CRS, such as the UTM
-    // zone a municipal export often carries, holds metres, so the shape is
-    // reprojected into the column's own units before it reaches the SQL (see
-    // utils/queryShape.js). Only a CRS proj4 cannot construct leaves the column
-    // unfilterable.
+    // Every shape a chip holds is in lon/lat. A column in a projected CRS, such
+    // as the UTM zone a municipal export often carries, holds metres, so the
+    // shape is reprojected into the column's own units before it reaches the
+    // read (see utils/queryShape.js). Only a CRS proj4 cannot construct leaves
+    // the column unfilterable.
     geometryQueryGate() {
       return canQueryGeometry(this.geoInfo);
     },
@@ -522,42 +600,166 @@ export default {
       return this.rowForFeature(this.hoveredFeature);
     },
     // The reader can filter by an area: there is a map to take one from and a
-    // geometry column to compare it against. Both entries of "Add geometry"
-    // read the map, the current extent as much as a drawn rectangle, so this
-    // governs the whole menu.
+    // geometry column to compare it against.
     canDrawArea() {
       return Boolean(this.mapApi && this.geometryColumnForQuery);
+    },
+
+    // --- The live view over the copy ---------------------------------------
+
+    /**
+     * The rows of the copy the current question matches, in the order the
+     * table shows them.
+     *
+     * A computed and not a method, so every input the reader can touch — a
+     * chip's value, the extent chip's box, the order — recomputes it in the
+     * same tick as the edit. `queryCopy` is a few milliseconds over a hundred
+     * thousand rows, which is what makes a Run button unnecessary rather than
+     * merely unfashionable.
+     */
+    view() {
+      if (!this.copy) {return { rows: [], count: 0, bounds: null };}
+      return queryCopy(this.copy, {
+        // Every chip, the spatial one included: the engine answers an extent
+        // and a drawn ring from the copy's own boxes and geometry.
+        filters: this.query.conditions,
+        sort: this.query.sort,
+      });
+    },
+    // The rows the table renders, as value arrays in its own column order.
+    // One array lookup per row: the values themselves were built once, when
+    // the copy landed.
+    tableRows() {
+      const values = this.copy?.values ?? [];
+      return this.view.rows.map(index => values[index]);
+    },
+    // The live extent chip's box, when the reader has switched it on. The box
+    // follows the map (see `onMapSettled`), so this is where the camera is.
+    liveExtentBbox() {
+      const chip = this.query.conditions.find(c => isExtentChip(c) && isEnabledCondition(c));
+      return chip ? normalizeBbox(chip.bbox) : null;
+    },
+    // The ring of an enabled drawn-area chip.
+    liveAreaRing() {
+      const chip = this.query.conditions.find(c => isAreaChip(c) && isEnabledCondition(c));
+      return chip ? closedRing(chip.ring) : null;
+    },
+    /**
+     * Whether the copy can answer the question the reader is asking of it:
+     * 'inside', 'partial' or 'outside'.
+     *
+     * An extent chip that follows the map will sooner or later be asked about
+     * ground the copy never held. This is how the preview knows.
+     */
+    copyCoverage() {
+      if (!this.copy) {return COVERS_INSIDE;}
+      if (this.liveAreaRing) {return coversRing(this.copy, this.liveAreaRing);}
+      if (this.liveExtentBbox) {return coversBbox(this.copy, this.liveExtentBbox);}
+      return COVERS_INSIDE;
+    },
+    // What to say when the question has left the copy, and nothing when it has
+    // not. An empty table inside the copy is a real answer; an empty table
+    // outside it is a gap, and the two must never read the same.
+    outsideCopyNotice() {
+      if (!this.copy || this.copyCoverage === COVERS_INSIDE) {return null;}
+      const parts = [this.$t(this.copyCoverage === COVERS_OUTSIDE
+        ? 'query.copy.outsideAll'
+        : 'query.copy.outsidePart')];
+      if (this.view.count === 0) {parts.push(this.$t('query.copy.outsideEmpty'));}
+      return parts.join(' ');
+    },
+    /**
+     * What the footer says about the rows: a count with the copy as its
+     * denominator, and never the remote dataset.
+     *
+     * Exact, with no "+". The copy holds every row of its own definition, so
+     * the only honest total to count against is the copy itself — except where
+     * the copy is the whole dataset, and then the two coincide.
+     */
+    footerCountText() {
+      if (!this.copy) {return null;}
+      const count = this.view.count;
+      const total = this.copy.rows.length;
+      const format = n => Number(n).toLocaleString(this.$i18n.locale);
+      if (count === total) {
+        return this.$t('query.footer.all', { count: format(count) }, count);
+      }
+      const key = this.copy.provenance.scope === SCOPE_ENTIRE
+        ? 'query.copy.footerMatch'
+        : 'query.copy.footerMatchCopy';
+      return this.$t(key, { count: format(count), total: format(total) }, count);
+    },
+    // There is a copy to narrow or widen. Not for the whole dataset: every
+    // question is already answerable, and a narrower copy would answer the
+    // same questions with fewer rows.
+    canUpdateCopy() {
+      return Boolean(this.source) && this.copy?.provenance?.scope !== SCOPE_ENTIRE;
+    },
+    /**
+     * The copy can be extended from where its read left off.
+     *
+     * Three things have to hold. The copy is short of its own definition, so
+     * there are rows to add; the read reported where it would carry on, so they
+     * can be added without reading what is already held again; and the row rail
+     * is not what stopped it, because past that rail the browser holds more rows
+     * than one keystroke can walk and a wider copy is the wrong offer.
+     */
+    canGetMoreCopy() {
+      const provenance = this.copy?.provenance ?? null;
+      return Boolean(this.source)
+        && !this.copyFetching
+        && Boolean(this.copy?.cursor)
+        && provenance?.complete === false
+        && provenance?.rowLimited !== true;
     },
     // How many rows the map draws for this preview now, so the "Show on map"
     // note does not claim tiles while the layer shows nothing. -1 means the
     // rows are on their way.
     drawnRows() {
       if (!this.mapWantsRows) {return null;}
-      if (this.running || !this.workingSet) {return -1;}
-      // The shapes the map was handed, not the rows the table holds. A row
-      // whose geometry is null, or outside the CRS's own domain, is a row the
-      // map cannot draw, and counting it here would make the note claim a map
-      // full of rows over an empty one.
+      if (this.copyFetching || !this.copy) {return -1;}
+      // The shapes the map was handed, not the rows the view holds. A row
+      // whose geometry is null is a row the map cannot draw, and counting it
+      // here would make the note claim a map full of rows over an empty one.
       return this.drawnFeatures ?? -1;
     },
-    // The statement the disclosure under the table shows. It names the file
-    // the preview read, so it is one a reader can run elsewhere.
+
+    // --- The disclosure under the table -------------------------------------
+
+    // Everything the rows on screen answer: the copy's own definition, then the
+    // live chips over it. The reader can run this statement elsewhere and get
+    // the same rows.
+    appliedConditions() {
+      const bounding = definitionConditions(this.copy?.definition, this.geoInfo.geometryColumn);
+      return [...bounding, ...completeConditions(this.query.conditions)];
+    },
+    appliedShape() {
+      return markRaw(projectConditions(this.appliedConditions, this.geoInfo));
+    },
+    /**
+     * The row cap the disclosed statement carries, or null for none.
+     *
+     * A live view answers over rows the browser already holds, so there is no
+     * cap to disclose: the statement above a filtered table ran with no LIMIT
+     * at all. A copy that a rail stopped short is the exception. Its rows are
+     * the first N of its definition, so the statement states that N and a
+     * reader who runs it elsewhere gets the same rows.
+     */
+    sqlLimit() {
+      const provenance = this.copy?.provenance ?? null;
+      if (!provenance || provenance.complete !== false) {return null;}
+      return this.copy.rows.length || null;
+    },
     sql() {
-      // The query the rows answer, never the draft. A chip the reader edited
-      // and has not run yet is a question, and disclosing it as the statement
-      // behind the table said the table had answered it.
-      const applied = {
-        conditions: this.workingSet?.conditions ?? [],
-        // The order is applied the moment the reader clicks a header: no file
-        // is read for it, so it belongs to the rows on screen.
+      return queryToSql({
+        conditions: this.appliedConditions,
         sort: this.query.sort,
-        limit: this.query.limit,
-      };
-      return queryToSql(applied, {
+        limit: this.sqlLimit,
+      }, {
         table: this.sqlSource(),
-        columns: this.workingSet?.columns ?? null,
-        // The predicate the run actually executes. For a column in metres the
-        // draft compares a lon/lat ring against a column of eastings, which
+        columns: this.copy?.columns ?? null,
+        // The predicate a read would actually execute. For a column in metres
+        // the chips compare a lon/lat ring against a column of eastings, which
         // matches no row in any other engine, so disclosing it would hand the
         // reader a statement that cannot work.
         projectedConditions: this.appliedShape?.conditions ?? null,
@@ -582,88 +784,67 @@ export default {
     partitionCount() {
       return this.partition?.count ?? this.files.length;
     },
-    // How much of the collection the working set covers, when it covers part of
-    // it. Null for a collection of one file, or for a set that covers all of
+    // How much of the collection the copy covers, when it covers part of it.
+    // Null for a collection of one file, or for a copy that covers all of
     // them: there is then nothing to qualify.
     partitionNote() {
-      // What the run covered, not what the collection holds: a key condition
+      // What the fetch covered, not what the collection holds: a key condition
       // that ruled out fifty-seven partitions did not leave the answer short,
       // and "from 1 of 58" would say it did.
       const total = this.runPartitions ?? this.partitionCount;
-      const scanned = this.workingSet?.scanned?.partitions ?? 0;
+      const scanned = this.partitionsScanned;
       if (total < 2 || scanned === 0 || scanned >= total) {return null;}
       return this.$t('parquet.fromPartitions', {
         scanned: scanned.toLocaleString(this.$i18n.locale),
         count: total.toLocaleString(this.$i18n.locale),
       }, total);
     },
-    // The count, when it is the count of the set on screen. A count runs beside
-    // its read, so the run in flight has one of its own, and labelling the
-    // standing set with a partial number of another query is the one thing the
-    // footer must never do.
-    countedRows() {
-      if (this.matchCount === null) {return null;}
-      return this.countRunId === this.shownRunId ? this.matchCount : null;
+    /**
+     * What the copy costs the browser, decoded, over every column it holds.
+     *
+     * The one figure the labels and the footer both state, so a reader never
+     * sees two sizes for the same rows. A copy read before this field existed
+     * reports its geometry instead, which is the smaller of the two and the
+     * only number such a copy has.
+     */
+    copyBytes() {
+      const provenance = this.copy?.provenance ?? null;
+      if (!provenance) {return 0;}
+      return Number(provenance.totalBytes) || Number(provenance.geometryBytes) || 0;
     },
-    // Rows the query matches, which the footer counts the working set against.
-    //
-    // Never fewer than the rows in hand: a count stopped by its own budget is a
-    // lower bound, and "the first 29,808 of 12,000" is not a thing to say.
-    displayRows() {
-      const rows = this.workingSet?.rows?.length ?? 0;
-      if (!this.workingSet || this.workingSet.complete) {return rows;}
-      if (this.countedRows !== null) {return Math.max(this.countedRows, rows);}
-      // The collection states its own row total in its metadata, and an
-      // unfiltered set is a prefix of it.
-      if (!this.workingSet.filtered && this.collectionRows) {
-        return Math.max(this.collectionRows, rows);
-      }
-      return rows;
+    /**
+     * The attribute filters the standing copy was fetched under.
+     *
+     * The copy control states them, because they bound the rows exactly as the
+     * area does. A reader who filtered on a column and then forgot has no
+     * other way to tell a copy of one value from a copy of the lot.
+     */
+    copyFilters() {
+      return completeConditions(this.copy?.definition?.filters ?? []);
     },
-    // Whether the number beside the table is the whole truth.
-    totalExact() {
-      if (!this.workingSet) {return false;}
-      if (this.workingSet.complete) {return true;}
-      if (this.countedRows !== null) {return this.matchExact && !this.counting;}
-      // `table:row_count` is a statement, not an estimate. An unfiltered set
-      // counted against it needs no "at least".
-      return Boolean(!this.workingSet.filtered && this.collectionRows);
-    },
-    // Whether the reader can have the rest of the result.
-    //
-    // Not for a set that is already the whole result, and not at the hard
-    // ceiling, where pressing it would read the same rows again and change
-    // nothing. The ceiling says so itself, in `fetchAllNote`.
-    canFetchAll() {
-      if (!this.workingSet || this.workingSet.complete) {return false;}
-      // The geometry budget is the other ceiling. A set it stopped holds as
-      // much shape as the browser draws, so growing it would hand the reader a
-      // frozen tab instead of more rows. `fetchAllNote` says so.
-      if (this.workingSet.cappedByGeometry) {return false;}
-      return this.workingSet.rows.length < MAX_QUERY_ROWS;
-    },
-    // What the footer says about the set beyond its count: why it is short of
-    // the result, how much of it the map could draw, and why there is no
-    // "Fetch all". At most one of the three is usually true at once.
+    // What the footer says beyond its count. The copy control already states
+    // the scope, so this is only the rail the read stopped at.
     footerNote() {
-      return [this.budgetNote, this.drawNote, this.fetchAllNote].filter(Boolean).join(' · ') || null;
-    },
-    // Why "Fetch all" is not on offer: the browser's own ceiling, in rows or
-    // in the geometry the map must hold.
-    fetchAllNote() {
-      if (!this.workingSet || this.workingSet.complete) {return null;}
-      if (this.workingSet.cappedByGeometry) {
-        return this.$t('parquet.atGeometryBudget', {
-          size: formatBytes(MAX_GEOMETRY_BYTES, this.$i18n.locale),
+      const provenance = this.copy?.provenance ?? null;
+      if (!provenance) {return null;}
+      if (provenance.byteLimited) {
+        return this.$t('query.copy.budgetNote', {
+          size: formatBytes(this.copyBytes, this.$i18n.locale),
         });
       }
-      if (this.workingSet.rows.length < MAX_QUERY_ROWS) {return null;}
-      // The count is left out. The line above the note already states it, and
-      // a reader does not need "100,000" twice in two sentences.
-      return this.$t('query.footer.atCeiling');
+      // A row ceiling stops a read the budget never reached. The count is then
+      // the only figure that says how far it got.
+      if (provenance.complete === false) {
+        return this.$t('query.copy.rowNote', {
+          count: Number(provenance.rowCount || 0).toLocaleString(this.$i18n.locale),
+        });
+      }
+      return null;
     },
-    // Names the result set the table shows. A change means the rows that follow
-    // replace the ones on screen, so the table scrolls back to the top.
+    // Names the copy the table shows. A change means the rows that follow
+    // replace the ones on screen, so the table scrolls back to the top. A live
+    // filter is not such a change: the reader is narrowing the same copy, and
+    // throwing their scroll position away for that would be rude.
     queryKey() {
       return `${this.fileUrl ?? ''}\n${this.generation}`;
     },
@@ -671,6 +852,30 @@ export default {
     // it, as the Iceberg preview keys its own.
     columnStorageKey() {
       return this.fileUrl;
+    },
+    /**
+     * The outline the chips ask for, which over a working copy is a drawn area
+     * and nothing else.
+     *
+     * The mixin outlines whichever spatial chip is in effect. A live extent
+     * chip is the map's own view, and outlining the frame of the canvas says
+     * nothing the reader cannot already see; worse, it would compete with the
+     * copy's boundary, which is the one outline that matters here. A drawn
+     * area is a shape they made, so it stays.
+     */
+    activeArea() {
+      const ring = this.liveAreaRing;
+      return ring ? { ring, origin: 'area' } : null;
+    },
+    // Which of the three the estimate falls in. The dialog's buttons follow.
+    //
+    // Judged on what the browser would hold, not on what the read would move.
+    // A compressed figure called a 60 MB table small, and the reader then met
+    // a row rail they were never warned about.
+    dialogTier() {
+      const bytes = Number(this.dialogEstimate?.totalBytes ?? this.dialogEstimate?.bytes) || 0;
+      if (bytes <= WORKING_COPY_BYTES) {return 'under';}
+      return bytes > WORKING_COPY_MAX_BYTES ? 'ceiling' : 'over';
     }
   },
   watch: {
@@ -682,16 +887,38 @@ export default {
         }
       }
     },
-    // The reader set the "Show on map" box over rows that are already read.
-    // Nothing read their geometry, because nothing needed it, so read it now
-    // and hand the result over.
+    // The reader set the "Show on map" box over rows that are already held, or
+    // the map mounted after this preview published. Either way the copy goes
+    // over again.
     mapWantsRows(wanted) {
-      if (wanted && this.workingSet) {this.publishRows();}
+      if (wanted && this.copy) {this.publishRows();}
     },
-    // The map mounted after this preview published. It has the collection's
-    // styles now, so the set goes over again with the attributes they read.
+    // The reader switched a chip on while the map still painted tiles. Tiles
+    // draw every row, the table no longer holds every row, and the two must
+    // not disagree, which sets the "Show on map" box for them. It never goes
+    // back off by itself: unchecking it is the reader's own call to keep.
+    enabledChipCount(count, before) {
+      if (count > before && !this.mapWantsRows) {
+        this.$emit('update:showOnMap', true);
+      }
+    },
     mapApi(api, before) {
-      if (api && !before && this.workingSet) {this.publishRows();}
+      if (api && !before && this.copy) {this.publishRows();}
+      // A map the page built after the chip went on. The chip follows this one.
+      if (api && this.liveExtentBbox) {this.watchMap();}
+    },
+    // The view changed, so the map's rows did. Every filter keystroke lands
+    // here, which is why the publish itself is deferred to the next frame.
+    view() {
+      this.schedulePublish();
+    },
+    // The live extent chip went on or off. On, it follows the camera; off, it
+    // stops. Arming is cheap and repeats are no-ops, so every view the chip
+    // reports arms it again: an attempt that found no map left nothing
+    // recorded, and the next one has to stand in for it.
+    liveExtentBbox(box, before) {
+      if (box) {this.watchMap();}
+      else if (before) {this.unwatchMap();}
     }
   },
   created() {
@@ -699,36 +926,62 @@ export default {
     // fifty files does not open fifty times the connections one file would.
     // Not reactive: it holds in-flight requests.
     this.limiter = createRangeLimiter();
-    // The partitions a run opened, which readRowGeometries and "zoom to this
-    // row" read from.
-    this.sources = null;
+    // Unsubscribes the live extent chip from the map's own settle event.
+    this._unwatchMap = null;
+    // The frame the next publish is queued on, the frame the next streamed
+    // take runs on, and the reverse index the pointer reads. None is state the
+    // template renders.
+    this._publishFrame = null;
+    this._streamFrame = null;
+    this._reverse = null;
+    this._reverseFor = null;
+    // The copy on screen is part of a read still in flight. Not reactive: the
+    // template reads the copy's own provenance, and this only decides what a
+    // cancelled or failed read leaves behind.
+    this.streamedPartial = false;
+    // Where the read in flight would carry on, as its last progress event
+    // reported it, and the batches it has handed over. Both are what a stopped
+    // read keeps: the rows, and the place they end. Not reactive — nothing
+    // renders them, and the stream holds row objects by the hundred thousand.
+    this._readCursor = null;
+    this._resumeBaseBytes = 0;
+    this._stream = null;
+    // The gate a paused read awaits, as `{ promise, release }`, or null while
+    // nothing is paused.
+    this._pauseGate = null;
+    // The reader left the dialog to draw a rectangle, so the ring they draw
+    // belongs to the dialog rather than to the chip bar.
+    this._dialogWantsRing = false;
   },
   beforeUnmount() {
-    // The reader has navigated away: a bucket listing still walking its pages,
-    // a run still scanning, and a count still counting have nothing left to
-    // answer.
+    // The reader has navigated away: a bucket listing still walking its pages
+    // and a fetch still scanning have nothing left to answer.
     this.loadAbort?.abort();
     this.fileAbort?.abort();
-    this.runAbort?.abort();
-    this.countAbort?.abort();
+    this.copyAbort?.abort();
+    // A read held at the pause gate would otherwise never settle, so its
+    // promise and everything it closes over would outlive the component.
+    this.releasePause();
+    this.unwatchMap();
+    this.cancelPublish();
+    this.cancelStream();
   },
   methods: {
     /**
      * The FROM of the statement the disclosure shows: the files themselves, so
      * the statement is one a reader can run in another tool.
      *
-     * Every partition the run scanned, not the first of them. A scan over a
+     * Every partition the fetch scanned, not the first of them. A scan over a
      * partitioned collection answers from all of the partitions it opened, and
      * a FROM that named only the first described a statement whose rows are a
-     * fraction of the ones above it. The list is the run's own, so a run the
-     * byte budget stopped names the partitions it reached and no more.
+     * fraction of the ones above it.
      *
      * A quote in a URL is doubled, because the statement is text a reader may
      * paste anywhere.
      */
     sqlSource() {
       const quote = url => `'${String(url).replaceAll('\'', '\'\'')}'`;
-      const scanned = this.workingSet?.files ?? [];
+      const scanned = this.copyFiles ?? [];
       if (scanned.length > 1) {
         return `read_parquet([${scanned.map(quote).join(', ')}])`;
       }
@@ -740,21 +993,15 @@ export default {
       this.sceneOpen = !this.sceneOpen;
     },
 
-    // See QueryChipsMixin.clearRunNotices.
+    // See QueryChipsMixin.clearRunNotices. A live bar keeps only the one
+    // notice that belongs to a chip: a shape the data's CRS cannot hold.
     clearRunNotices() {
-      this.warning = null;
-      this.heldRun = null;
-      this.queryError = null;
       this.validationError = null;
     },
 
     /**
      * Open the selected asset: resolve its partitions, read the footer of the
-     * first, and run the default query.
-     *
-     * The default query is the one run nobody asks for. It has no conditions,
-     * so the reader sees the collection's own first rows and gets a sense of
-     * the table before they ask it anything. Every run after it is theirs.
+     * first, and fetch the copy the reader opens with.
      */
     async loadData() {
       if (!this.selectedAsset) {return;}
@@ -763,14 +1010,12 @@ export default {
       this.loadAbort?.abort();
       // The files the preview is leaving have nothing left to answer either.
       this.fileAbort?.abort();
-      this.runAbort?.abort();
-      this.countAbort?.abort();
-      // An abort is not enough on its own. A run already past its last await
+      this.copyAbort?.abort();
+      // An abort is not enough on its own. A fetch already past its last await
       // writes its rows without ever reading the signal, and they would land
       // on the asset the reader selected since, under the new asset's URL.
-      // Every write checks the id, so bumping both ends that run here.
-      this.runId++;
-      this.countId++;
+      // Every write checks the id, so bumping it ends that fetch here.
+      this.copyId++;
       // The limiter holds the files of the asset being left. Nothing reads
       // them again, and a scan of fifty partitions leaves fifty handles.
       this.limiter?.release?.();
@@ -781,34 +1026,38 @@ export default {
       this.loadingMeta = true;
       this.error = null;
       this.errorRetryable = false;
-      this.workingSet = null;
-      this.appliedKey = null;
+      this.setCopy(null);
       this.askedShowOnMap = false;
       this.partition = null;
       this.files = [];
       this.expandAll = null;
       this.allFiles = null;
       this.openSource = null;
-      this.sources = null;
       this.collectionRows = null;
-      this.budgetNote = null;
-      this.warning = null;
-      this.heldRun = null;
-      // Another file has other columns, so the query of the one before ends.
-      this.query = createQueryState({ limit: QUERY_TARGET_ROWS });
+      this.releasePause();
+      this.copyFetching = false;
+      this.copyProgressBytes = 0;
+      this.copyProgressRows = 0;
+      this.copyProgressDecoded = 0;
+      this.copyPaused = false;
+      this._readCursor = null;
+      this._stream = null;
+      this.copyError = null;
+      this.lastRequest = null;
+      this.copyFiles = [];
+      this.extentSeeded = false;
+      this.unwatchMap();
+      // Another file has other columns, so the question asked of the one
+      // before ends with it.
+      this.query = createQueryState({ limit: null });
       this.validationError = null;
-      this.queryError = null;
-      this.drawNote = null;
       this.drawnFeatures = null;
       this.columnFields = [];
-      this.matchCount = null;
-      this.matchExact = true;
-      this.countRunId = null;
-      this.shownRunId = null;
       this.runPartitions = null;
-      this.prunedPartitions = 0;
-      this.appliedShape = null;
-      this.counting = false;
+      this.partitionsScanned = 0;
+      this.dialogOpen = false;
+      this.dialogDrawnRing = null;
+      this.dialogEstimate = null;
       this.endQuery();
 
       try {
@@ -828,7 +1077,7 @@ export default {
           // Not awaited: the table is the point, and the total only labels it.
           this.loadCollectionRows(resolved.partition.mirrorUrl, loadId);
         }
-        // Warm the rest of the expansion in the background, so a run that
+        // Warm the rest of the expansion in the background, so a fetch that
         // covers every partition does not then wait on one request per item.
         if (this.files.length < this.partitionCount && this.expandAll) {
           this.expandAll().then((all) => {
@@ -852,7 +1101,7 @@ export default {
           crsDefinition: meta.crsDefinition,
         };
         this.loadingMeta = false;
-        await this.runQuery({ initial: true });
+        await this.openDefaultCopy();
       } catch (err) {
         if (loadId !== this.loadId) {return;}
         if (abort.signal.aborted || err?.name === 'AbortError') {
@@ -897,8 +1146,8 @@ export default {
     },
 
     // Totals the partitions from the collection's item mirror. A failure leaves
-    // the count at the partitions the working set covers, because the preview
-    // itself does not depend on this number.
+    // the count at the partitions the copy covers, because the preview itself
+    // does not depend on this number.
     async loadCollectionRows(mirrorUrl, loadId) {
       try {
         const total = await readMirrorRowTotal(mirrorUrl);
@@ -910,63 +1159,105 @@ export default {
       }
     },
 
-    // Tell the map that this preview draws nothing.
-    endQuery() {
-      this.$emit('rows-change', { url: this.fileUrl, featureCollection: null, generation: null });
-    },
-
-    // The reader pressed Run, or chose "Run anyway" under the warning.
-    onRun(options = {}) {
-      const held = this.heldRun;
-      this.warning = null;
-      this.heldRun = null;
-      this.queryError = null;
-      return this.runRequested(options.force ? { ...held, force: true } : {});
+    /**
+     * The copy a reader opens a collection with, which they did not ask for.
+     *
+     * Three outcomes, in order of how good an answer they are:
+     *
+     *   1. The whole dataset fits the default budget. Fetch all of it, and
+     *      every question the reader can ask is answerable for ever after.
+     *   2. It does not, but the collection's own footers describe a real
+     *      cluster of rows. Fetch that box as an ordinary geometry-bounded
+     *      copy: the boundary is drawn, and the control says "this area".
+     *   3. The statistics cannot name a place (see `suggestDefaultBox`, which
+     *      returns null rather than invent one). Fetch the first rows and call
+     *      them a sample, which is what they are.
+     *
+     * Outcomes 2 and 3 are bounded by `copyOpeningBudget` rather than by the
+     * default 50 MB. The whole 50 MB of a cluster is minutes of ranged requests
+     * on a collection of many partitions, and the reader is waiting on a page
+     * they have not asked anything of yet. A smaller copy that lands in seconds
+     * answers most of what they will ask, and "Get more" and the update dialog
+     * are there for the rest. Outcome 1 is untouched: the whole collection
+     * already fits the budget, so there is nothing to trade.
+     */
+    openDefaultCopy() {
+      if (!this.source) {return;}
+      const whole = createCopyDefinition();
+      let estimate = null;
+      try {
+        estimate = estimateCopy(this.source, whole, { budget: WORKING_COPY_BYTES });
+      } catch (err) {
+        console.warn('ParquetViewer: failed to estimate the collection', err);
+      }
+      if (estimate && Number(estimate.totalBytes ?? estimate.bytes) <= WORKING_COPY_BYTES) {
+        return this.fetchCopy(whole, { initial: true });
+      }
+      const budget = this.copyOpeningBudget(estimate);
+      const suggestion = suggestDefaultBox(this.source, { targetRows: QUERY_TARGET_ROWS });
+      if (suggestion?.bbox) {
+        const definition = createCopyDefinition({
+          geometry: { kind: GEOMETRY_AUTO, bbox: suggestion.bbox },
+        });
+        // The box is the better copy only when its scan is about as fast as
+        // the first rows would be. A spatial read pays for every geometry in
+        // the row groups the box touches, kept or not, so the kept-byte
+        // budget cannot bound its time: a box over a dense single-file
+        // collection read sixty megabytes to keep a handful of rows. The
+        // box's own estimate prices that scan, and a box that cannot land
+        // soon gives way to the first rows, which cost exactly what they
+        // keep.
+        let placed = null;
+        try {
+          placed = estimateCopy(this.source, definition, { budget });
+        } catch (err) {
+          console.warn('ParquetViewer: failed to estimate the default box', err);
+        }
+        if (placed && placed.seconds <= FAST_COPY_TARGET_SECONDS * 1.5) {
+          return this.fetchCopy(definition, { initial: true, budget });
+        }
+      }
+      // No place to name, or none worth its scan. The first rows, labelled as
+      // the sample they are.
+      return this.fetchCopy(whole, { initial: true, targetRows: QUERY_TARGET_ROWS, budget });
     },
 
     /**
-     * Read one working set, which is one explicit query run.
+     * The decoded budget a copy the reader did not ask for may spend, from what
+     * this reader's own connection has been measured at.
      *
-     * @param options.initial The default run of a freshly opened file, which
-     *   the preview makes and not the reader.
-     * @param options.all "Fetch all": every matching row, up to the hard
-     *   ceiling, with a raised byte allowance.
-     * @param options.force The reader saw the cost and asked for it anyway.
+     * Without an estimate there is nothing to scale and nothing is known to be
+     * too large, so the default budget stands exactly as it did before.
      */
-    async runQuery(options = {}) {
-      if (!this.openSource) {return;}
-      const problem = validateConditions(this.query.conditions);
-      if (problem) {
-        this.validationError = this.$t(`query.errors.${problem.reason}`, { row: problem.index + 1 });
-        return;
-      }
-      this.validationError = null;
-      const conditions = completeConditions(this.query.conditions);
-      // A shape the data's CRS cannot hold. Running the attribute filters
-      // alone would answer over the whole collection and look like an answer
-      // to the area the reader drew, so the run does not start.
-      const shaped = projectConditions(conditions, this.geoInfo);
-      if (!shaped.ok) {
-        const key = shaped.reason === GEOMETRY_SHAPE_UNPROJECTABLE
-          ? 'query.chips.geometryOutsideCrs'
-          : 'query.chips.geometryCrsUnknown';
-        this.validationError = this.$t(key, { crs: this.geoInfo.crs || '?' });
-        return;
-      }
-      const targetRows = options.all ? MAX_QUERY_ROWS : QUERY_TARGET_ROWS;
-      const maxBytes = options.all
-        ? MAX_WORKING_SET_BYTES * FETCH_ALL_BYTE_FACTOR
-        : MAX_WORKING_SET_BYTES;
+    copyOpeningBudget(estimate) {
+      if (!estimate) {return WORKING_COPY_BYTES;}
+      return fastCopyBudget({
+        totalBytes: Number(estimate.totalBytes ?? 0),
+        bytes: Number(estimate.bytes ?? 0),
+        rowGroups: Number(estimate.rowGroups ?? 0),
+        partitions: Number(estimate.partitions ?? 1),
+        bytesPerSecond: observedBytesPerSecond(),
+      });
+    },
 
-      // Every partition, for a run that filters: a drawn area finds its rows
-      // wherever in the collection they live. An unconditioned run stops at the
-      // first partition that fills the target, so it needs no expansion.
+    /**
+     * Which partitions a definition has to open, and which it cannot hold a
+     * matching row in.
+     *
+     * A condition on a partition key answers from the partitions whose path
+     * states a matching value. A box prunes too, from each partition's own
+     * extent: the path states nothing a box can be compared with, so the
+     * extents come from the footers, once per file and cached after that.
+     * Without this a box over one country opens every partition of the
+     * collection in file order, and the budget stops the read before it
+     * reaches the country.
+     */
+    async prepareSource(definition, copyId) {
+      const conditions = definitionConditions(definition, this.geoInfo.geometryColumn);
       let files = this.files;
-      if (conditions.length > 0 || options.all) {
+      if (conditions.length > 0) {
         files = this.allFiles ?? this.files;
         if (files.length < this.partitionCount && this.expandAll) {
-          this.running = true;
-          this.progress = this.$t('parquet.listingPartitions');
           try {
             this.allFiles = await this.expandAll();
             files = this.allFiles;
@@ -975,326 +1266,730 @@ export default {
           }
         }
       }
-      // A condition on a partition key answers from the partitions whose path
-      // states a matching value, and the rest cannot hold a matching row. On a
-      // collection keyed by country this is the difference between opening one
-      // partition and opening fifty-eight.
+      if (copyId !== this.copyId) {return null;}
       const { files: kept, pruned: keyPruned } = prunePartitions(
         files, conditions, readPartitionMetadata(this.partitionContext)?.keyNames,
       );
       files = kept;
       let pruned = keyPruned;
-      // A drawn area prunes too, from each partition's own extent. The path
-      // states nothing a box can be compared with, so the extents come from the
-      // footers, once per file and cached after that. Without this a box over
-      // one country opens every partition of the collection in file order and
-      // the read cap stops the scan before it reaches the country.
+      // The box in the data's own CRS, which is what a partition's extent is
+      // measured in.
+      const shaped = projectConditions(conditions, this.geoInfo);
       if (shaped.bbox && files.length > 1) {
-        const runSeq = this.runId;
-        this.running = true;
-        this.progress = this.$t('parquet.checkingExtents');
         // No limiter of the preview's: the pass reads a 64 KB footer per
         // partition and nothing else, so it is given its own wider request
-        // budget (see utils/partitionExtent.js) and the scan has not started.
-        const spatial = await prunePartitionsByExtent(files, shaped.bbox, {
-          onProgress: ({ checked, total }) => {
-            if (this.runId !== runSeq) {return;}
-            this.progress = this.$t('parquet.checkingExtentsOf', {
-              checked: Number(checked).toLocaleString(this.$i18n.locale),
-              count: Number(total).toLocaleString(this.$i18n.locale),
-            }, total);
-          },
-        });
-        // A run started while the footers were read owns the preview now.
-        if (this.runId !== runSeq) {return;}
+        // budget (see utils/partitionExtent.js).
+        const spatial = await prunePartitionsByExtent(files, shaped.bbox, {});
+        if (copyId !== this.copyId) {return null;}
         files = spatial.files;
         pruned += spatial.pruned;
       }
-      // The partitions this run covers, which is what its set is complete
+      // The partitions this fetch covers, which is what its copy is complete
       // against. Pruning takes partitions out because they cannot hold a
-      // matching row, so a scan of the one that survives is the whole answer.
+      // matching row, so a scan of the ones that survive is the whole answer.
       // Without pruning the collection's own count stands, because a legacy
       // partitioned collection declares more partitions than the preview could
-      // list and a scan of the one it opened is not the whole result.
+      // list.
       this.runPartitions = pruned > 0 ? files.length : this.partitionCount;
-      this.prunedPartitions = pruned;
-      // The partition that is already open goes in as it is, so the scan does
-      // not read its footer twice.
-      const sources = files.map(url => (url === this.openSource.url ? this.openSource : url));
+      return {
+        ...this.source,
+        files: files.map(url => (url === this.openSource.url ? this.openSource : url)),
+        partitions: this.runPartitions,
+      };
+    },
 
-      // What the run costs, from the footers alone. Not a refusal: the reader
-      // decides, and the numbers are what they decide on.
-      if (!options.force) {
-        const estimate = estimateWorkingSet({
-          sources: [this.openSource],
-          conditions,
-          targetRows: options.all ? null : targetRows,
-          partitions: files.length,
-        });
-        if (estimate.slow || estimate.bytes > maxBytes) {
-          // The run the reader asked for replaces the one still reading,
-          // whether or not they then accept the cost. Without the abort the
-          // bar says nothing is running while a scan goes on spending.
-          this.runAbort?.abort();
-          this.runId++;
-          this.running = false;
-          this.progress = null;
-          this.heldRun = options;
-          this.warning = this.estimateWarning(estimate, files.length);
-          return;
-        }
+    /**
+     * Fetch a working copy. The one network action in the whole preview.
+     *
+     * The copy is replaced atomically: the rows, their geometry and the
+     * provenance that describes them land together, or the copy that stood
+     * stays exactly as it was and `copyError` says why.
+     *
+     * @param options.initial The preview's own opening fetch, which the reader
+     *   did not ask for, so it neither empties the map nor ticks the box.
+     * @param options.budget Decoded bytes the copy may hold, over every column.
+     * @param options.maxRows Hard row ceiling.
+     * @param options.targetRows Rows the read aims for, for a labelled sample.
+     * @param options.resume A cursor from an earlier read of the same
+     *   definition. The rows this read brings back are **appended** to the copy
+     *   that stands rather than replacing it, which is what "Get more" is.
+     *
+     * The first copy of a preview fills the table as it reads. A reader who
+     * opens a large collection waits tens of seconds for the whole of it, and
+     * a spinner over an empty drawer for that long says nothing about what is
+     * coming. A fetch that replaces a copy does not stream: the rows on screen
+     * are a true answer until the new ones are all here, and swapping them
+     * group by group would make the table flicker through answers nobody asked
+     * for. A resume streams whatever else is true, because its rows are added
+     * to the ones on screen and never replace them.
+     */
+    async fetchCopy(definition, options = {}) {
+      if (!this.source) {return;}
+      const {
+        initial = false, budget = WORKING_COPY_BYTES,
+        maxRows = WORKING_COPY_MAX_ROWS, targetRows = null, resume = null,
+      } = options;
+      // The copy a resume grows. Read before anything else: every branch below
+      // has to know whether there is a copy being extended or replaced.
+      const base = resume ? this.copy : null;
+      if (resume && !base) {return;}
+      // A shape the data's CRS cannot hold. Fetching the attribute filters
+      // alone would answer over the whole collection and look like an answer
+      // to the area the reader chose, so the fetch does not start.
+      const shaped = projectConditions(
+        definitionConditions(definition, this.geoInfo.geometryColumn), this.geoInfo,
+      );
+      if (!shaped.ok) {
+        this.copyError = this.$t('query.chips.geometryOutsideCrs', { crs: this.geoInfo.crs || '?' });
+        return;
       }
+      this.lastRequest = { definition, options: { ...options, initial: false } };
 
-      // The run reads from here on, so this is where the map is worth asking
-      // for. A run the warning held above reads nothing and asks nothing.
-      if (!options.initial) {this.askShowOnMap();}
-
-      const runId = ++this.runId;
-      this.runAbort?.abort();
+      const copyId = ++this.copyId;
+      this.copyAbort?.abort();
+      // A superseded read may be sitting at the pause gate. Its signal is
+      // aborted now, so letting it through ends it rather than resuming it.
+      this.releasePause();
       const abort = new AbortController();
-      this.runAbort = abort;
-      this.running = true;
-      this.queryError = null;
-      // Filter B's rows must never sit beside filter A's count. The count of
-      // the set on screen stands until this run's own set replaces it, because
-      // the set on screen is still the set on screen: `countRunId` is what
-      // keeps the two apart, not a number thrown away here.
-      this.progress = this.progressText({ rows: 0, partitionsScanned: 0, partitionsTotal: files.length, bytes: 0 });
-      // Take the old data off the map while the new rows read. The default run
-      // is the preview's own, so it leaves the map as it found it.
-      if (!options.initial) {
+      this.copyAbort = abort;
+      this.copyFetching = true;
+      this.copyProgressBytes = 0;
+      this.copyProgressRows = 0;
+      this.copyProgressDecoded = 0;
+      this.copyError = null;
+      this._readCursor = resume ?? null;
+      // What the copy held before this read, so a stop part way through a
+      // resume can state the size of everything kept, not of the one read the
+      // progress counter was watching.
+      this._resumeBaseBytes = resume ? Number(base?.provenance?.totalBytes) || 0 : 0;
+      if (!initial && !resume) {
+        this.askShowOnMap();
+        // Take the old rows off the map while the new ones read. The opening
+        // fetch is the preview's own, so it leaves the map as it found it. A
+        // resume adds to what is drawn, so it leaves the map alone too.
         this.$emit('query-start');
       }
-      // The collection's own partition count, not the files this run opened: a
-      // default run over the first of fifty-four partitions must not report
-      // that one partition's footer as the collection's total.
-      // The run's own allowance, so a count of a "Fetch all" is not stopped by
-      // the allowance of the ordinary run it replaced.
-      this.startCount(conditions, sources, this.runPartitions ?? this.partitionCount, maxBytes, runId);
+      // A copy that is itself part of a read in flight is not a copy the reader
+      // has. The read that was filling it is over, so it goes now. Kept, it
+      // would stop this read from streaming, and a failure here would label its
+      // rows "the copy you had". A resume is the one case that keeps it: those
+      // rows are the copy it is extending.
+      if (this.streamedPartial && !resume) {this.setCopy(null);}
+      // Nothing stands behind this fetch, so its rows go on screen as they
+      // decode. See the note above.
+      const streaming = Boolean(resume) || !this.copy;
+      // The batches the read hands over, and the copy they build. Made once the
+      // partitions are known, because the columns a batch carries come from
+      // them; `stopCopy` finds it null until then, which is right, since a read
+      // that has not opened a partition has handed nothing over.
+      let stream = null;
       try {
-        const result = await readWorkingSet({
-          files: sources,
-          conditions,
+        const prepared = await this.prepareSource(definition, copyId);
+        if (!prepared || copyId !== this.copyId) {return;}
+        // The columns the read fetches, which are not every column the file
+        // declares: the GeoParquet bbox covering struct describes the geometry
+        // rather than the feature, and the read leaves it behind.
+        stream = {
+          definition,
+          copy: base,
+          columns: base?.columns ?? workingCopyColumns(prepared),
+          values: base?.values ?? [],
+          pending: [],
+        };
+        this._stream = stream;
+        const copy = await fetchWorkingCopy(prepared, definition, {
+          budget,
+          maxRows,
           targetRows,
-          maxRows: MAX_QUERY_ROWS,
-          maxBytes,
-          limiter: this.limiter,
-          signal: abort.signal,
+          startCursor: resume,
+          waitToContinue: () => this.waitWhilePaused(),
           onProgress: (progress) => {
-            if (runId === this.runId) {this.progress = this.progressText(progress);}
+            if (copyId === this.copyId) {
+              this.copyProgressBytes = Number(progress?.bytes ?? 0);
+              this.copyProgressDecoded = Number(progress?.decodedBytes ?? 0);
+              this.copyProgressRows = (base?.rows?.length ?? 0) + Number(progress?.rows ?? 0);
+              // Where a read starting now would carry on. Reported with the
+              // batch it belongs to, so the rows the reader has and the place
+              // they end can never describe different reads.
+              this._readCursor = progress?.cursor ?? this._readCursor;
+            }
           },
+          onBatch: streaming
+            ? (batch) => {
+              if (copyId !== this.copyId) {return;}
+              stream.pending.push(batch);
+              this.scheduleStream(definition, stream, copyId);
+            }
+            : null,
+          signal: abort.signal,
         });
-        if (runId !== this.runId) {return;}
-        await this.takeWorkingSet(result, conditions, abort, maxBytes);
-        if (runId !== this.runId) {return;}
+        if (copyId !== this.copyId) {return;}
+        this.copyFiles = (prepared.files ?? [])
+          .map(entry => (typeof entry === 'string' ? entry : entry?.url))
+          .filter(Boolean);
+        // A frame still queued would put the partial copy back over the
+        // finished one.
+        this.cancelStream();
+        if (resume) {this.takeGrownCopy(base, copy, stream);}
+        else {this.takeCopy(copy);}
         this.error = null;
       } catch (err) {
-        if (runId !== this.runId || abort.signal.aborted || err?.name === 'AbortError') {return;}
-        console.error('ParquetViewer: the query failed', err);
-        // The rows of the run before are still the rows of the last query that
-        // answered, so they stay: on the table, in the footer and on the map.
-        // This says why the reader did not get the ones they asked for.
-        this.queryError = this.transportMessage(err)
-          // Without the trim the banner reads "...with 0 bytes.. The rows": the
-          // message ends its own sentence, and so does the one it goes into.
-          || this.$t('query.run.failed', { message: String(err.message ?? '').replace(/\.+$/, '') });
-        if (this.workingSet) {
-          // The map was emptied for this run. The set that still stands goes
+        if (copyId !== this.copyId || abort.signal.aborted || err?.name === 'AbortError') {return;}
+        console.error('ParquetViewer: the working copy failed', err);
+        // A resume that failed part way still leaves the reader with every row
+        // it added to the copy they had. Those rows are honest, so they are
+        // kept and labelled, and the banner says what went wrong above them.
+        if (resume) {
+          this.cancelStream();
+          this.drainStream(stream);
+          if (this.copy) {this.keepPartialCopy(this.copy);}
+        } else if (streaming && this.copy) {
+          // A streamed copy is part of the read that just failed, not a copy the
+          // reader had. It goes, so the banner's "the rows below are from the copy
+          // you had" never describes rows from the failure itself.
+          this.setCopy(null);
+        }
+        // Without the trim the banner reads "...with 0 bytes.. The rows": the
+        // message ends its own sentence, and so does the one it goes into. The
+        // key follows the clear above: with no copy left there are no rows
+        // below to send the reader to.
+        const reason = String(err.message ?? '').replace(/\.+$/, '');
+        this.copyError = this.transportMessage(err)
+          || this.$t(this.copy ? 'query.copy.failed' : 'query.copy.failedNoCopy', { message: reason });
+        if (this.copy) {
+          // The map was emptied for this fetch. The copy that still stands goes
           // back on it, as a result of its own: the map keys a result off the
-          // generation, so drawing the same set again is a new draw.
+          // generation, so drawing the same rows again is a new draw.
           this.generation += 1;
-          await this.publishRows(abort, maxBytes);
+          this.schedulePublish();
         } else {
-          // Nothing to fall back to, so the map returns to what it drew before
-          // the query ran.
+          // Nothing to fall back to, so the map returns to what it drew before.
           this.$emit('query-failed');
         }
       } finally {
-        if (runId === this.runId && !abort.signal.aborted) {
-          this.running = false;
-          this.progress = null;
+        if (copyId === this.copyId && !abort.signal.aborted) {
+          this.copyFetching = false;
+          this.copyPaused = false;
+          this.copyProgressBytes = 0;
+          this.copyProgressRows = 0;
+          this.copyProgressDecoded = 0;
+          this._stream = null;
         }
       }
     },
 
-    // "Fetch all" in the footer, and under the cost warning.
-    //
-    // Never over a run in flight. That run is already reading the set the
-    // footer describes, and starting another aborts it: the reader loses every
-    // partition it scanned and gets back the count they pressed the button to
-    // grow. The footer greys the press out, and this keeps the rule where the
-    // run is made.
-    fetchAll() {
-      if (this.running) {return;}
-      return this.runRequested({ all: true });
+    /**
+     * The reader stopped a fetch.
+     *
+     * Stopping keeps what the read had already brought back. A reader who
+     * stops a long fetch has decided the wait is not worth the rest of it, not
+     * that the rows on screen were a mistake: throwing them away sent them
+     * back to an empty drawer and a second wait for the same first rows. So the
+     * streamed rows become a copy of their own, labelled as the first N rows
+     * they are, with the place the read stopped kept so "Get more" can take it
+     * up again.
+     *
+     * A read that has streamed nothing — a replacement fetch over a copy that
+     * stands — leaves that copy exactly as it was, which is what it already did.
+     */
+    stopCopy() {
+      if (!this.copyFetching) {return;}
+      // Whatever the read has handed over but not yet put on screen. Those rows
+      // are as much the reader's as the ones already there.
+      this.cancelStream();
+      this.drainStream(this._stream);
+      const kept = this.streamedPartial ? this.copy : null;
+      this.copyId++;
+      this.copyAbort?.abort();
+      this.releasePause();
+      this.copyFetching = false;
+      this.copyPaused = false;
+      this.copyProgressBytes = 0;
+      this.copyProgressRows = 0;
+      this._stream = null;
+      if (kept) {
+        this.keepPartialCopy(kept);
+        return;
+      }
+      if (this.copy) {
+        this.generation += 1;
+        this.schedulePublish();
+      }
     },
 
     /**
-     * What to say before a run that costs a lot.
+     * Hold the read still, between row groups.
      *
-     * Pruning can leave a scan with almost no bytes to read and still send it
-     * through every partition of a collection. "Reads about 0 B" is then true
-     * and useless, so the wait is described by what makes it: the partitions
-     * the browser opens.
+     * The scan awaits `waitWhilePaused` before each row group and each
+     * partition, so a pause takes effect as soon as the request in flight comes
+     * back and costs nothing that was already paid for. Nothing is thrown away:
+     * the rows stay on screen, the place is kept, and Resume carries on from it.
      */
-    estimateWarning(estimate, partitions) {
-      // Rounded up. A reader who waits one second less than the warning said
-      // has lost nothing, and one who waits a minute more has been misled.
-      const seconds = Math.max(1, Math.ceil(estimate.seconds)).toLocaleString(this.$i18n.locale);
-      // The data bytes, not the footers. A walk over two thousand footers is a
-      // wait made of round trips, and "reads about 130 MB" describes it less
-      // well than the number of partitions it opens.
-      const dataBytes = estimate.bytes - (estimate.footerBytes ?? 0);
-      if (dataBytes < 1024 * 1024 && partitions > 1) {
-        return this.$t('query.run.estimateScan', {
-          partitions: partitions.toLocaleString(this.$i18n.locale), seconds,
+    pauseCopy() {
+      if (!this.copyFetching || this.copyPaused) {return;}
+      let release = null;
+      const promise = new Promise((resolve) => { release = resolve; });
+      this._pauseGate = { promise, release };
+      this.copyPaused = true;
+    },
+
+    resumeCopy() {
+      if (!this.copyPaused) {return;}
+      this.copyPaused = false;
+      this.releasePause();
+    },
+
+    // What the read awaits between row groups. Undefined when nothing is
+    // paused, which awaits in one microtask and costs the scan nothing.
+    waitWhilePaused() {
+      return this._pauseGate?.promise;
+    },
+
+    // Let a held read through, whatever happens to it next. A read whose signal
+    // has been aborted ends at the abort check the gate is followed by, so this
+    // is how a stopped or superseded read stops sitting on a promise.
+    releasePause() {
+      const gate = this._pauseGate;
+      this._pauseGate = null;
+      gate?.release?.();
+    },
+
+    /**
+     * Extend the copy the reader has, from where its read left off.
+     *
+     * The same definition and the same file list, resumed at the cursor the
+     * copy carries, for another opening budget's worth of rows. The rows are
+     * appended, so the reader keeps every answer they already had and simply
+     * has more of them.
+     */
+    fetchMoreCopy() {
+      const cursor = this.copy?.cursor ?? null;
+      if (!cursor || this.copyFetching || !this.source) {return;}
+      let estimate = null;
+      try {
+        estimate = estimateCopy(this.source, this.copy.definition, { budget: WORKING_COPY_BYTES });
+      } catch (err) {
+        console.warn('ParquetViewer: failed to estimate the rest of the copy', err);
+      }
+      return this.fetchCopy(this.copy.definition, {
+        resume: cursor,
+        budget: this.copyOpeningBudget(estimate),
+      });
+    },
+
+    retryCopy() {
+      if (!this.lastRequest) {return this.openDefaultCopy();}
+      // A failed resume kept the rows it added, so its stored cursor is
+      // stale: replaying it would append the same stretch twice. The copy
+      // carries the cursor those kept rows end at, and `fetchMoreCopy` reads
+      // that one.
+      if (this.lastRequest.options?.resume) {return this.fetchMoreCopy();}
+      return this.fetchCopy(this.lastRequest.definition, this.lastRequest.options);
+    },
+
+    /**
+     * Put the rows read so far on screen, at most once per frame.
+     *
+     * One batch of a working copy can be a whole row group of a hundred
+     * thousand rows, and a read of fifty-eight partitions reports many of
+     * them. A take per batch rebuilt every row read so far, once per batch,
+     * which is quadratic in the rows of the copy and froze the drawer. One
+     * take per frame costs one rebuild per frame, which is the most a reader
+     * can see.
+     */
+    scheduleStream(definition, stream, copyId) {
+      if (this._streamFrame !== null) {return;}
+      const run = () => {
+        this._streamFrame = null;
+        if (copyId !== this.copyId) {return;}
+        this.takeStreamedCopy(definition, stream);
+      };
+      this._streamFrame = typeof requestAnimationFrame === 'function'
+        ? requestAnimationFrame(run)
+        : setTimeout(run, 0);
+    },
+    cancelStream() {
+      if (this._streamFrame === null) {return;}
+      if (typeof cancelAnimationFrame === 'function') {cancelAnimationFrame(this._streamFrame);}
+      else {clearTimeout(this._streamFrame);}
+      this._streamFrame = null;
+    },
+    /**
+     * The copy the batches read so far make up.
+     *
+     * `appendToWorkingCopy` extends the arrays the copy already holds, and the
+     * table's value arrays grow beside them, so a batch costs its own rows and
+     * not the rows before it. The copy object it returns is new, so the view
+     * recomputes; the arrays inside it are the ones that were passed in, so
+     * nothing may hold an older copy's arrays and expect them to stand still.
+     */
+    takeStreamedCopy(definition, stream) {
+      for (const batch of stream.pending) {
+        stream.copy = appendToWorkingCopy(stream.copy, batch, stream.copy ? {} : {
+          definition,
+          columns: stream.columns,
+          fields: this.columnFields,
+          // A copy still reading is no scope at all. It is labelled "Updating…"
+          // while `copyFetching` holds, and the scope the read turned out to be
+          // lands with the finished copy. The appends that follow carry this
+          // provenance on, with the row count brought up to date.
+          provenance: createProvenance({
+            scope: SCOPE_SAMPLE, rowCount: batch.rows.length, complete: false,
+          }),
         });
+        for (const row of batch.rows) {
+          stream.values.push(stream.columns.map(name => row[name]));
+        }
       }
-      return this.$t('query.run.estimate', {
-        size: formatBytes(estimate.bytes, this.$i18n.locale), seconds,
-      });
+      stream.pending.length = 0;
+      this.takeCopy(stream.copy, { streaming: true, values: stream.values });
     },
 
-    // How far the run has got. The engine's reading event matters: one row
-    // group of a large file can take tens of seconds, and without it the
-    // loader would stand still through the whole of it.
-    progressText({ rows, partitionsScanned, partitionsTotal, bytes }) {
-      const n = value => Number(value || 0).toLocaleString(this.$i18n.locale);
-      const parts = [this.$t('parquet.loadingData')];
-      if (rows > 0) {parts.push(this.$t('parquet.rowCount', { count: n(rows) }, rows));}
-      if (partitionsTotal > 1) {
-        parts.push(this.$t('parquet.fromPartitions', {
-          scanned: n(partitionsScanned), count: n(partitionsTotal),
-        }, partitionsTotal));
-      }
-      if (bytes > 0) {parts.push(formatBytes(bytes, this.$i18n.locale));}
-      return parts.join(' · ');
+    // Every batch the read handed over but no frame has shown yet. A reader who
+    // stops a fetch between two frames has paid for those rows, so they go on
+    // screen rather than into the bin.
+    drainStream(stream) {
+      if (!stream || stream.pending.length === 0) {return;}
+      this.takeStreamedCopy(stream.definition, stream);
     },
 
     /**
-     * The rows a run brought back become the working set.
+     * The copy a resume produced: what stood, plus the rows this read added.
      *
-     * The order is applied here and not in the engine: an ORDER BY inside a row
-     * group would interleave the groups, and the set is in hand whole, so one
-     * pass over it is both correct and instant.
+     * The streamed path has already appended every batch into `stream.copy`, so
+     * the rows are in place and only the provenance and the cursor are left to
+     * settle. The read that cannot stream — the one that reads geometry by row
+     * identity afterwards — hands its rows over whole, and they are appended
+     * here instead.
      */
-    async takeWorkingSet(result, conditions, abort, maxBytes = MAX_WORKING_SET_BYTES) {
-      const runId = this.runId;
-      const loadId = this.loadId;
-      const columns = result.columns;
-      const geometryColumn = result.geometryColumn ?? this.geoInfo.geometryColumn;
-      const values = result.rows.map(row => columns.map(name => row[name]));
-      // The geometry a spatial condition already read: a row's shape rides
-      // along with it, because the filter had to read the column to test it.
-      const geometries = result.rows.map(row => (geometryColumn ? row[geometryColumn] ?? null : null));
-      const ordered = await sortRowValues({
-        rows: values, indexes: values.map((_, i) => i), columns, sort: this.query.sort, signal: abort?.signal,
-      });
-      // Checked after the sort as well as before it: a run the reader has moved
-      // on from can be inside that await when the next one starts, and a
-      // selection the reader has left behind takes its rows with it.
-      if (runId !== this.runId || loadId !== this.loadId) {return;}
-      this.sources = result.sources;
-      // A legacy partitioned collection declares more partitions than the
-      // preview could list, and a scan of the one it opened is not the whole
-      // result however the engine's own file list ended.
-      const everyPartition = result.scanned.partitions >= (this.runPartitions ?? this.partitionCount);
-      this.workingSet = markRaw({
-        columns,
-        rows: ordered.rows,
-        ordinals: ordered.indexes,
-        rowByOrdinal: reverseOrdinals(ordered.indexes),
-        refs: result.indexes,
-        // Raw on purpose, and the reason the whole set is: a reactive proxy
-        // over tens of thousands of geometries costs a walk of every
-        // coordinate on every read, and nothing here is edited in place for a
-        // template to watch.
-        geometries,
-        complete: result.complete && everyPartition,
-        scanned: result.scanned,
-        // The geometry budget ended the read, so the set cannot grow: the
-        // rows "Fetch all" would add are the ones the budget refused.
-        cappedByGeometry: Boolean(result.cappedByGeometry),
-        // The partitions the run read, which the statement under the table
-        // names in its FROM.
-        files: (result.sources ?? []).map(source => source?.url).filter(Boolean),
-        // What the run asked, so the footer describes the set and not the
-        // draft the reader has moved on to.
-        filtered: conditions.length > 0,
-        conditions,
-      });
+    takeGrownCopy(base, added, stream) {
+      let grown = stream.copy;
+      let values = stream.values;
+      if (!grown || grown === base) {
+        grown = appendToWorkingCopy(base, {
+          rows: added.rows, refs: added.refs, geometries: added.geometries,
+        }, {});
+        values = [
+          ...(base.values ?? []),
+          ...added.rows.map(row => grown.columns.map(name => row[name])),
+        ];
+      }
+      this.takeCopy({
+        ...grown,
+        cursor: added.cursor ?? null,
+        provenance: mergeProvenance(base.provenance, added.provenance, grown.rows.length),
+      }, { values });
+    },
+
+    /**
+     * The rows a stopped or failed read had already streamed, settled as a copy.
+     *
+     * They are not the copy the reader defined — the read never finished — so
+     * the provenance says `complete: false` and the control says "first N rows"
+     * over the boundary the definition drew. The cursor the read reported last
+     * rides along, which is what lets "Get more" take up exactly where the
+     * reader stopped it.
+     */
+    keepPartialCopy(copy) {
+      const stated = Number(this.source?.totalRows);
+      const rowCount = copy.rows.length;
+      this.takeCopy({
+        ...copy,
+        cursor: this._readCursor ?? null,
+        provenance: createProvenance({
+          ...copy.provenance,
+          complete: false,
+          // The boundary the definition drew is still the truth about where
+          // these rows came from, whatever stopped the read.
+          scope: definitionRing(copy.definition) ? SCOPE_SUBSET : SCOPE_SAMPLE,
+          rowCount,
+          totalBytes: this.copyProgressDecoded
+            ? (this._resumeBaseBytes || 0) + this.copyProgressDecoded
+            : copy.provenance?.totalBytes || 0,
+          totalRows: Number.isFinite(stated) && stated > rowCount ? stated : rowCount,
+          // A read that was stopped counted only what it read, so no total it
+          // reports is a total of the definition.
+          totalRowsExact: false,
+          partitionsScanned: copy.provenance?.partitionsScanned || this.partitionsScanned,
+        }),
+      }, { values: copy.values });
+    },
+
+    /**
+     * A fetched copy becomes the copy. The one place `this.copy` is written.
+     *
+     * The table's value arrays are built here, once: the view maps indexes
+     * through them on every keystroke, and building a row object per rendered
+     * row on a wide table costs more than the render.
+     */
+    takeCopy(copy, { streaming = false, values = null } = {}) {
+      const built = values ?? copy.rows.map(row => copy.columns.map(name => row[name]));
+      this.setCopy(markRaw({ ...copy, values: built }));
+      this.streamedPartial = streaming;
+      this.partitionsScanned = copy.provenance.partitionsScanned ?? 0;
       this.generation += 1;
-      this.shownRunId = runId;
-      this.appliedShape = markRaw(projectConditions(conditions, this.geoInfo));
-      this.markApplied(conditions);
-      this.budgetNote = this.shortReadNote(result, conditions);
-      // The rows are in hand, so the table shows them. What follows is for the
-      // map, and the reader is already reading.
-      this.running = false;
-      this.progress = null;
-      this.drawNote = null;
+      // Only a finished copy offers the extent chip. A read still in flight
+      // would offer it once per row group, and a reader who took it away would
+      // watch it come back.
+      if (!streaming) {this.seedExtentChip();}
+      this.schedulePublish();
+    },
+
+    // The copy, and the boundary the map draws for it. One write, so the
+    // outline can never describe a copy the preview no longer holds.
+    setCopy(copy) {
+      this.copy = copy;
+      this.streamedPartial = false;
       this.drawnFeatures = null;
-      // The geometry read spends what is left of this run's allowance, and not
-      // a budget of its own: the shapes of a working set are part of what the
-      // query costs, and charging them separately turns a read the reader
-      // agreed to into twice that.
-      //
-      // The floor is why there is a `Math.max` here. A run stopped by the
-      // budget has nothing left, and a geometry read with nothing to spend
-      // hands the map an empty collection — a blank map over a table full of
-      // rows, which is the one answer worse than a slow one. The floor buys
-      // the first few row groups of shapes, and `drawNote` says the rest are
-      // missing.
-      const spent = Number(result.scanned?.bytes ?? 0);
-      await this.publishRows(abort, Math.max(maxBytes - spent, maxBytes * GEOMETRY_FLOOR_FRACTION));
+      this._reverse = null;
+      this._reverseFor = null;
+      const ring = copy ? definitionRing(copy.definition) : null;
+      // 'area' and not 'extent', whatever chose the box. This is a boundary
+      // now: the rows inside it are the rows the browser holds, so the outline
+      // has to sit exactly on it. The inset of a captured view belongs to a
+      // shape that only echoes where the reader was looking.
+      this.$emit('copy-overlay', ring ? { ring, origin: 'area' } : null);
     },
 
     /**
-     * Why a run stopped short of the result, for the note beside the count.
+     * Offer the live extent chip, switched off.
      *
-     * The bytes alone are not the whole story on a spatial query. A scan over a
-     * partitioned collection opens the partitions in the order the listing
-     * gives, which is alphabetical and has nothing to do with the area the
-     * reader drew. A byte-capped run over a box across Malawi and Zambia read
-     * 34 of 58 partitions, never opened the Zambian one, and drew the
-     * Mozambique corner of the box. The reader has to be told that part of
-     * their area is not in the answer, not only that the read was large.
+     * Off by default on purpose. A reader who has just opened a collection is
+     * looking at a map that was fitted to the data, so an extent filter would
+     * match everything and teach them nothing; the first time they pan, it
+     * would silently start hiding rows. Off, it is a thing they turn on when
+     * they want it, and from then on it follows the map.
      *
-     * Returns null for a run that read the whole result.
+     * Once per file. A chip the reader removed stays removed.
      */
-    shortReadNote(result, conditions) {
-      if (result.overBytes === undefined) {return null;}
-      const size = formatBytes(result.overBytes, this.$i18n.locale);
-      const unopened = result.unopened?.length ?? 0;
-      const spatial = conditions.some(
-        condition => condition.kind === CONDITION_EXTENT || condition.kind === CONDITION_AREA,
-      );
-      if (unopened === 0 || !spatial) {
-        return this.$t('parquet.stoppedAtBudget', { size });
+    seedExtentChip() {
+      if (this.extentSeeded || !this.canDrawArea) {return;}
+      const held = this.query.conditions.find(c => isExtentChip(c) || isAreaChip(c));
+      if (held) {return;}
+      const box = normalizeBbox(this.mapApi?.getBounds?.());
+      if (!box) {return;}
+      this.extentSeeded = true;
+      this.query = {
+        ...this.query,
+        conditions: [
+          ...this.query.conditions,
+          { ...createExtentCondition(this.geometryColumnForQuery, box), enabled: false },
+        ],
+      };
+    },
+
+    // The reader chose "Map extent" from the geometry menu. In the live tier
+    // that means: filter to the view, and keep following it.
+    captureLiveExtent() {
+      if (!this.captureExtent()) {return false;}
+      this.extentSeeded = true;
+      return true;
+    },
+
+    // --- The map's own view -------------------------------------------------
+
+    /**
+     * Follow the camera, for as long as the extent chip is on.
+     *
+     * Every view the map settles in re-filters the copy. No request is made:
+     * the box is compared against boxes the browser already holds, which is
+     * what makes a filter that follows the map affordable at all.
+     */
+    watchMap() {
+      if (this._unwatchMap || !this.mapApi?.onSettled) {return;}
+      const off = this.mapApi.onSettled(bounds => this.onMapSettled(bounds));
+      // No map to subscribe to yet. Nothing is recorded, so the next view the
+      // chip reports arms the watch again. A no-op unsubscribe recorded here
+      // read as a live subscription, and the filter never followed the map.
+      if (typeof off !== 'function') {return;}
+      this._unwatchMap = off;
+      // The chip may have been switched on over a map that has not moved
+      // since, so take the view it is showing now.
+      this.onMapSettled(this.mapApi.getBounds?.());
+    },
+    unwatchMap() {
+      this._unwatchMap?.();
+      this._unwatchMap = null;
+    },
+    onMapSettled(bounds) {
+      const box = normalizeBbox(bounds ?? this.mapApi?.getBounds?.());
+      if (!box) {return;}
+      const chip = this.query.conditions.find(c => isExtentChip(c) && isEnabledCondition(c));
+      if (!chip) {return;}
+      const same = Array.isArray(chip.bbox) && chip.bbox.length === box.length
+        && box.every((value, index) => value === chip.bbox[index]);
+      if (same) {return;}
+      // Not through `applyConditions`: the reader did not edit anything, the
+      // map moved, so this must not clear the notice that says their view has
+      // left the copy.
+      this.query = {
+        ...this.query,
+        conditions: this.query.conditions.map(c => (c.id === chip.id ? { ...c, bbox: box } : c)),
+      };
+    },
+
+    // --- The update dialog --------------------------------------------------
+
+    /**
+     * Open the dialog. `prefer` forces the geometry it opens on, which is how
+     * "Update working copy to this area" lands on the area that raised it
+     * rather than on the copy the reader is replacing.
+     */
+    openDialog({ prefer = null, ring = null } = {}) {
+      // The copy's own filters come first. They are part of what the reader
+      // has, so the dialog shows them rather than let an Update quietly drop
+      // them. The live chips follow, which is what the reader is asking of
+      // those rows now.
+      const live = completeConditions(this.query.conditions)
+        .filter(condition => !isExtentChip(condition) && !isAreaChip(condition));
+      this.dialogFilters = [...this.copyFilters, ...live].map(condition => ({ ...condition }));
+      this.dialogDrawnRing = ring;
+      this.dialogPreferGeometry = prefer;
+      this.dialogEstimate = null;
+      this.dialogMounted = true;
+      this.dialogOpen = true;
+    },
+
+    // The live extent or drawn area has left the copy, and the reader wants a
+    // copy that covers it.
+    updateToLiveArea() {
+      if (this.liveAreaRing) {
+        this.openDialog({ prefer: 'drawn', ring: this.liveAreaRing });
+        return;
       }
-      return this.$t('parquet.stoppedUncovered', {
-        size,
-        count: unopened.toLocaleString(this.$i18n.locale),
-        total: (this.runPartitions ?? this.partitionCount).toLocaleString(this.$i18n.locale),
-      });
+      this.openDialog({ prefer: 'extent' });
+    },
+
+    // The definition the dialog proposes now, from the choice it reports and
+    // what only this component knows: where the map is looking.
+    definitionFor({ geometry, filters }) {
+      const current = this.copy?.definition ?? null;
+      let shape = null;
+      if (geometry === 'keep') {
+        shape = current?.geometry ?? null;
+      } else if (geometry === 'extent') {
+        const box = normalizeBbox(this.mapApi?.getBounds?.());
+        shape = box ? { kind: GEOMETRY_EXTENT, bbox: box } : null;
+      } else if (geometry === 'drawn' && this.dialogDrawnRing) {
+        shape = { kind: GEOMETRY_AREA, ring: this.dialogDrawnRing };
+      }
+      return createCopyDefinition({ geometry: shape, filters });
+    },
+
+    // The dialog changed, so the number it shows has to. `estimateCopy` reads
+    // footers already in hand and never fetches one, which is what makes this
+    // safe to call on every keystroke.
+    onDialogChange(proposal) {
+      this.dialogChoice = proposal;
+      if (!this.source) {
+        this.dialogEstimate = null;
+        return;
+      }
+      try {
+        // Null target: the whole result, which is the figure the reader is
+        // deciding about. "The first rows" is a budget, not a smaller read.
+        this.dialogEstimate = estimateCopy(this.source, this.definitionFor(proposal), {
+          targetRows: null, budget: WORKING_COPY_MAX_BYTES,
+        });
+      } catch (err) {
+        console.warn('ParquetViewer: failed to estimate the copy', err);
+        this.dialogEstimate = null;
+      }
+    },
+
+    // The reader asked to draw. The map is behind the dialog, so the dialog
+    // closes, the drawing starts, and `setDrawnArea` opens it again.
+    onDialogDraw({ filters }) {
+      this.dialogFilters = (filters ?? []).map(condition => ({ ...condition }));
+      this.dialogOpen = false;
+      this._dialogWantsRing = true;
+      this.$emit('draw-area', null);
     },
 
     /**
-     * Hand the working set to the map — and, when the map is going to draw it,
-     * read the geometry of the rows that have none yet.
+     * The reader pressed one of the dialog's buttons.
      *
-     * The table needs no geometry: its cell for the column is a zoom button.
-     * The map needs all of it, and the read is the expensive half of the whole
-     * query, so it happens only when the rows are bound for the map. With tiles
-     * and the box clear, they are not.
+     * 'default' is the copy as defined, inside the default budget. 'first' is
+     * the same definition bounded by that budget, which is the honest offer
+     * when the whole of it will not fit. 'everything' raises the budget to the
+     * ceiling, which is the most this browser holds.
      */
-    async publishRows(abort = this.runAbort, maxBytes = MAX_WORKING_SET_BYTES) {
-      const set = this.workingSet;
-      if (!set) {return;}
-      // The conditions the SET answers, never the draft. The reader may have
-      // edited a chip since the run landed, and the map would then be told
-      // that these rows answer a query they do not.
-      const conditions = set.conditions ?? [];
+    onDialogFetch({ mode, geometry, filters }) {
+      const definition = this.definitionFor({ geometry, filters });
+      this.dialogOpen = false;
+      // The copy's own filters become the copy's. The chips below the table
+      // start again from nothing, because every row they would filter is now
+      // a row the copy holds by definition.
+      this.query = {
+        ...this.query,
+        conditions: this.query.conditions.filter(c => isExtentChip(c) || isAreaChip(c)),
+      };
+      const options = mode === 'everything'
+        ? { budget: WORKING_COPY_MAX_BYTES, maxRows: WORKING_COPY_MAX_ROWS }
+        : { budget: WORKING_COPY_BYTES, maxRows: WORKING_COPY_MAX_ROWS };
+      return this.fetchCopy(definition, options);
+    },
+
+    /**
+     * The reader drew a rectangle on the map.
+     *
+     * A ring drawn for the dialog goes back to the dialog, which reopens with
+     * it. Any other ring is a live filter over the copy, and the mixin turns
+     * it into the one geometry chip the bar holds.
+     */
+    setDrawnArea(ring, id = null) {
+      if (this._dialogWantsRing) {
+        this._dialogWantsRing = false;
+        if (!ring) {return false;}
+        this.openDialog({ prefer: 'drawn', ring });
+        return true;
+      }
+      return QueryChipsMixin.methods.setDrawnArea.call(this, ring, id);
+    },
+
+    // --- The map ------------------------------------------------------------
+
+    // Tell the map that this preview draws nothing.
+    endQuery() {
+      this.$emit('rows-change', { url: this.fileUrl, featureCollection: null, generation: null });
+    },
+
+    /**
+     * Publish the view on the next frame.
+     *
+     * Every keystroke in a filter changes the view, and handing MapLibre a
+     * fresh feature collection per keystroke is the one thing in the live tier
+     * that is not cheap. One publish per frame keeps the table instant and the
+     * map no more than a frame behind it.
+     */
+    schedulePublish() {
+      if (this._publishFrame !== null) {return;}
+      const run = () => {
+        this._publishFrame = null;
+        this.publishRows();
+      };
+      this._publishFrame = typeof requestAnimationFrame === 'function'
+        ? requestAnimationFrame(run)
+        : setTimeout(run, 0);
+    },
+    cancelPublish() {
+      if (this._publishFrame === null) {return;}
+      if (typeof cancelAnimationFrame === 'function') {cancelAnimationFrame(this._publishFrame);}
+      else {clearTimeout(this._publishFrame);}
+      this._publishFrame = null;
+    },
+
+    /**
+     * Hand the rows the view holds to the map.
+     *
+     * No geometry is read here, and that is the point of the copy: every shape
+     * was read once, in lon/lat, when the copy landed. What the map draws is
+     * exactly the filtered view, so the marks on it and the rows in the table
+     * are always the same rows.
+     */
+    async publishRows() {
+      const copy = this.copy;
+      if (!copy) {return;}
       if (!this.mapWantsRows) {
         this.endQuery();
         return;
@@ -1304,182 +1999,55 @@ export default {
       // publishes first would hand over features with no attributes, and every
       // data-driven expression in the style would paint its fallback.
       await this.mapApi?.awaitStyleFields?.();
-      if (this.workingSet !== set) {return;}
-      if (this.geoInfo.geometryColumn && set.geometries.some(geometry => geometry === null)) {
-        try {
-          // Every row of the set, with no cap of the map's own. The set is
-          // already bounded by MAX_GEOMETRY_BYTES, so what the table holds is
-          // what the map can draw, and one state governs both.
-          const missing = set.refs.filter((_, i) => set.geometries[i] === null);
-          const { geometries, overBytes } = await readRowGeometries({
-            sources: this.sources ?? [this.openSource],
-            indexes: missing,
-            geometryColumn: this.geoInfo.geometryColumn,
-            // The run's own remaining allowance, not a third budget of its
-            // own: the geometry of a working set is part of what the query
-            // cost, and charging it separately is how a read the reader was
-            // warned about becomes three times the size they agreed to.
-            maxBytes,
-            signal: abort?.signal,
-          });
-          if (this.workingSet !== set) {return;}
-          set.refs.forEach((ref, i) => {
-            if (set.geometries[i] === null) {
-              set.geometries[i] = geometries.get(rowRefKey(ref)) ?? null;
-            }
-          });
-          this.drawNote = overBytes === undefined ? null : this.$t('parquet.shapesOverBudget', {
-            size: formatBytes(overBytes, this.$i18n.locale),
-          });
-        } catch (err) {
-          if (abort?.signal?.aborted || err?.name === 'AbortError') {return;}
-          console.warn('ParquetViewer: failed to read the geometry of the working set', err);
-        }
-      }
-      // The geometry read is an await of its own. Another run has started
-      // since, so the map must not draw these rows.
-      if (abort?.signal?.aborted || this.workingSet !== set) {return;}
-      const featureCollection = this.featureCollection(set);
+      if (this.copy !== copy) {return;}
+      const featureCollection = this.featureCollection(copy, this.view.rows);
       this.drawnFeatures = featureCollection.features.length;
       this.$emit('rows-change', {
         url: this.fileUrl,
         generation: this.generation,
-        conditions,
+        conditions: this.appliedConditions,
         featureCollection,
-        // Every row of the set. The map draws the whole set, so a shape the
-        // map does not have is a row with no geometry, which is what the map's
-        // own notice then says.
-        loadedRows: set.rows.length,
+        loadedRows: this.view.count,
       });
     },
 
     /**
-     * The working set as GeoJSON, with the attributes the collection's styles
-     * paint by and no others: a set of thirty thousand rows times every column
-     * of a wide table is a copy of the table nobody looks at.
+     * The rows of the view as GeoJSON, with the attributes the collection's
+     * styles paint by and no others: a view of thirty thousand rows times every
+     * column of a wide table is a copy of the table nobody looks at.
      *
-     * A feature's id is the row's ordinal in the set as it was read, which a
-     * sort never changes, so an order over the table costs the map nothing.
+     * A feature's id is the row's index in the copy, which no filter and no
+     * sort changes, so the map and the table always name the same row by the
+     * same id.
      */
-    featureCollection(set) {
-      const fields = (this.mapApi?.styleFields?.() ?? []).filter(name => set.columns.includes(name));
-      const positions = fields.map(name => set.columns.indexOf(name));
-      // The rows hold the geometry in the file's own CRS. The map reads
-      // lon/lat, so a file in metres draws nowhere and a fit to it throws.
-      // One transform serves the whole set: the CRS is the file's, not the
-      // row's. The guard drops a position the transform is not defined for.
-      const project = this.lonLatProjection();
-      // By ordinal, which is the read order, so a sorted table and the map
-      // still name the same row by the same id.
-      const byOrdinal = new Array(set.rows.length);
-      set.ordinals.forEach((ordinal, row) => { byOrdinal[ordinal] = set.rows[row]; });
+    featureCollection(copy, indexes) {
+      const fields = (this.mapApi?.styleFields?.() ?? []).filter(name => copy.columns.includes(name));
+      const positions = fields.map(name => copy.columns.indexOf(name));
       const features = [];
-      for (let ordinal = 0; ordinal < set.geometries.length; ordinal++) {
-        const geometry = project(set.geometries[ordinal]);
+      for (const index of indexes) {
+        const geometry = copy.geometries[index];
         // A geometry with no coordinates is not a shape. MapLibre reads the
         // member without checking, and one null member of a feature
         // collection throws inside its own render loop, once per frame, for
         // as long as the source is on the map.
         if (!geometry?.type || !(geometry.coordinates || geometry.geometries)) {continue;}
         const properties = {};
-        fields.forEach((name, i) => {
-          properties[name] = mapPropertyValue(byOrdinal[ordinal]?.[positions[i]]);
+        fields.forEach((name, at) => {
+          properties[name] = mapPropertyValue(copy.values[index]?.[positions[at]]);
         });
-        features.push({ type: 'Feature', id: ordinal, geometry, properties });
+        features.push({ type: 'Feature', id: index, geometry, properties });
       }
       return { type: 'FeatureCollection', features };
     },
 
     /**
-     * How to put a row's geometry on the map: a function from the file's CRS
-     * to lon/lat.
+     * A header click reorders the view, in place and at once.
      *
-     * A file the map can read already needs nothing, so that is the identity.
-     * For any other CRS this builds the proj4 transform once and reuses it
-     * over the set. A CRS proj4 cannot resolve has no transform, and then no
-     * row draws: a shape in the wrong units lands in the wrong place, which
-     * is worse than a shape the reader does not see.
+     * No file is read, and nothing is sorted here: the order is part of the
+     * question, and `queryCopy` answers it in the same tick.
      */
-    lonLatProjection() {
-      const { crs, crsDefinition } = this.geoInfo;
-      if (MAP_RENDERABLE_CRS.includes(crs)) {return geometry => geometry ?? null;}
-      const transform = createLonLatTransform(crs, crsDefinition);
-      if (!transform) {return () => null;}
-      const guard = createDomainGuard(crs, crsDefinition);
-      return geometry => (geometry ? reprojectGeometry(geometry, transform, guard) : null);
-    },
-
-    /**
-     * A header click reorders the working set, in place and at once.
-     *
-     * The set is the rows the run found, held whole, so the order covers all of
-     * them. No file is read: a sort is not a question about the data, it is a
-     * question about the answer.
-     */
-    async setSort(sort) {
+    setSort(sort) {
       this.query = { ...this.query, sort };
-      const set = this.workingSet;
-      if (!set) {return;}
-      this.sorting = true;
-      try {
-        const ordered = await sortRowValues({
-          rows: set.rows, indexes: set.ordinals, columns: set.columns, sort,
-        });
-        if (this.workingSet !== set) {return;}
-        this.workingSet = markRaw({
-          ...set,
-          rows: ordered.rows,
-          ordinals: ordered.indexes,
-          rowByOrdinal: reverseOrdinals(ordered.indexes),
-        });
-      } catch (err) {
-        console.warn('ParquetViewer: failed to sort the working set', err);
-      } finally {
-        this.sorting = false;
-      }
-    },
-
-    // Count the rows the conditions match over every partition, beside the run
-    // rather than before it. A superseded count is aborted, so a slow scan of a
-    // query the reader has moved on from spends nothing more.
-    async startCount(conditions, sources, partitions, maxBytes = MAX_WORKING_SET_BYTES, runId = this.runId) {
-      const countId = ++this.countId;
-      const loadId = this.loadId;
-      this.countAbort?.abort();
-      // An unconditioned query over one file needs no count: the footer states
-      // the file's row total, and the collection's own total labels a
-      // partitioned one.
-      if (conditions.length === 0) {
-        this.matchCount = partitions > 1 ? null : Number(this.openSource?.metadata?.num_rows) || 0;
-        this.matchExact = partitions <= 1;
-        this.countRunId = runId;
-        this.counting = false;
-        return;
-      }
-      const abort = new AbortController();
-      this.countAbort = abort;
-      this.counting = true;
-      try {
-        const { count, exact } = await countWorkingSet({
-          files: sources, conditions, limiter: this.limiter, signal: abort.signal, maxBytes,
-        });
-        if (countId !== this.countId || loadId !== this.loadId) {return;}
-        this.matchCount = count;
-        this.matchExact = exact;
-        this.countRunId = runId;
-      } catch (err) {
-        if (countId !== this.countId || loadId !== this.loadId || abort.signal.aborted) {return;}
-        // A count is a label on the table, so a failed one leaves the table
-        // alone: the footer then counts the rows it holds and claims no total.
-        console.warn('ParquetViewer: failed to count the matching rows', err);
-        this.matchCount = null;
-        this.matchExact = false;
-        this.countRunId = runId;
-      } finally {
-        if (countId === this.countId && !abort.signal.aborted) {
-          this.counting = false;
-        }
-      }
     },
 
     // What a reader is told when the bounded transport stopped a read: a server
@@ -1499,17 +2067,21 @@ export default {
       }
     },
 
-    // A row reaches the map as a feature whose id is its ordinal in the working
-    // set. See `featureCollection`.
+    // A row reaches the map as a feature whose id is its index in the copy.
     featureIdForRow(position) {
-      return this.workingSet?.ordinals?.[position] ?? null;
+      return this.view.rows[position] ?? null;
     },
     rowForFeature(id) {
-      if (id === null || id === undefined) {return null;}
-      // Through the reverse index, not a scan. The pointer moves over the map
-      // many times a second, and a walk of fifty thousand ordinals per move is
-      // the whole frame budget.
-      return this.workingSet?.rowByOrdinal?.get(Number(id)) ?? null;
+      if (id === null || id === undefined || !this.copy) {return null;}
+      // Through a reverse index, built when the pointer first asks for this
+      // view. The pointer asks many times a second, and a walk of fifty
+      // thousand indexes per move is the whole frame budget; building the
+      // index for every keystroke that nobody hovers over is no better.
+      if (this._reverseFor !== this.view) {
+        this._reverse = new Map(this.view.rows.map((index, row) => [index, row]));
+        this._reverseFor = this.view;
+      }
+      return this._reverse.get(Number(id)) ?? null;
     },
     // The pointer is over a row. The map marks its shape.
     onHoverRow(index) {
@@ -1521,52 +2093,39 @@ export default {
         mapEl.scrollIntoView({ behavior: 'smooth', block: 'start' });
       }
     },
-    // The box around the shape of one row of the table, read from the partition
-    // the row came from. Null when the table holds no such row.
-    rowBbox(position) {
-      const set = this.workingSet;
-      const ordinal = set?.ordinals?.[position];
-      if (ordinal === undefined || !this.geoInfo.geometryColumn) {return null;}
-      const ref = set.refs[ordinal];
-      const source = (this.sources ?? [this.openSource]).find(entry => entry?.url === ref?.file);
-      if (!source) {return null;}
-      return getBboxForRow(source.file, source.metadata, this.geoInfo.geometryColumn, ref.index);
+    /**
+     * The box around the shape of one row of the table.
+     *
+     * The copy holds it: every geometry was projected to lon/lat and boxed when
+     * the copy landed, so this reads an array rather than the file. The
+     * column-derived box the table offers is in the file's own CRS, and is the
+     * fallback for a row the copy has no shape for.
+     */
+    rowTarget(position, bbox) {
+      const index = this.view.rows[position];
+      const held = index === undefined ? null : copyRowAt(this.copy, index);
+      if (held?.bbox) {
+        return { bbox: held.bbox, crs: 'EPSG:4326', crsDefinition: null };
+      }
+      if (!bbox) {return null;}
+      return { bbox, crs: this.geoInfo.crs || 'EPSG:4326', crsDefinition: this.geoInfo.crsDefinition };
     },
-    async onSelectRow({ origIndex, bbox }) {
-      const crs = this.geoInfo.crs || 'EPSG:4326';
-      const crsDefinition = this.geoInfo.crsDefinition;
-      if (bbox) {
-        this.$emit('highlight-bbox', { bbox, crs, crsDefinition });
-        return;
-      }
+    onSelectRow({ origIndex, bbox }) {
       if (origIndex === null) {return;}
-      try {
-        const parsed = await this.rowBbox(origIndex);
-        if (parsed) {this.$emit('highlight-bbox', { bbox: parsed, crs, crsDefinition });}
-      } catch (err) {
-        console.warn('Failed to parse geometry for highlight', err);
-      }
+      const target = this.rowTarget(origIndex, bbox);
+      if (target) {this.$emit('highlight-bbox', target);}
     },
-    async onZoomToFeature({ origIndex, bbox }) {
-      const crs = this.geoInfo.crs || 'EPSG:4326';
-      const crsDefinition = this.geoInfo.crsDefinition;
-      if (bbox) {
-        this.$emit('zoom-to-bbox', { bbox, crs, crsDefinition });
-        this.scrollToMap();
-        return;
-      }
+    onZoomToFeature({ origIndex, bbox }) {
       if (origIndex === null) {return;}
-      try {
-        const parsed = await this.rowBbox(origIndex);
-        if (parsed) {
-          this.$emit('zoom-to-bbox', { bbox: parsed, crs, crsDefinition });
-          this.scrollToMap();
-        }
-      } catch (err) {
-        console.warn('Failed to parse geometry for zoom', err);
-      }
-    }
-  }
+      const target = this.rowTarget(origIndex, bbox);
+      if (!target) {return;}
+      this.$emit('zoom-to-bbox', target);
+      this.scrollToMap();
+    },
+    // The template draws the copy's own boundary, so it needs the ring the
+    // definition describes.
+    definitionRing,
+  },
 };
 </script>
 
@@ -1597,6 +2156,18 @@ export default {
 
 .parquet-error {
   font-size: 0.8125rem;
+}
+
+.parquet-outside {
+  display: flex;
+  flex-wrap: wrap;
+  gap: 0.25rem;
+  align-items: center;
+  font-size: 0.8125rem;
+}
+
+.parquet-copy-bar {
+  padding: 8px 12px 0;
 }
 
 .parquet-chips {

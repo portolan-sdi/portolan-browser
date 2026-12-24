@@ -387,6 +387,12 @@ export default {
     this._lastFeatureHover = 0;
     // The view as it was when the camera last came to rest. See getBoundsArray.
     this._settledBounds = null;
+    // Who wants to hear that the camera has come to rest. The live extent
+    // filter of a data preview is such a reader: it re-filters the working
+    // copy on every move, locally, so it needs the event and not a poll. Not
+    // reactive: these are plain callbacks, and they outlive the map, because a
+    // new map is a new camera over the same page.
+    this._settledHandlers = new Set();
     // The outlined area of each data preview, by format. Not reactive: each
     // overlay holds MapLibre sources and layers. The rings outlive them: a new
     // map is a new set of sources, and the chips have not changed.
@@ -1116,12 +1122,6 @@ export default {
       this.pulseExtent(bounds);
     },
 
-    // The data preview paged or filtered an Iceberg table. The map draws the new rows.
-    async setIcebergView(view) {
-      await this.stacLayer?.setIcebergView?.(view);
-      this.refreshAfterQuery();
-    },
-
     // A query starts in the data preview. The map drops its old data until the answer comes.
     clearForQuery() {
       this.stacLayer?.clearForQuery?.();
@@ -1153,13 +1153,6 @@ export default {
       return this.stacLayer?.styleFields?.() ?? [];
     },
 
-    // What the shapes of the drawn query cost the browser, or null when
-    // nothing measured them. The Iceberg preview reads it to decide whether
-    // its working set may grow.
-    queryGeometryBytes() {
-      return this.stacLayer?.queryGeometryBytes?.() ?? null;
-    },
-
     // "Zoom to results" in a data preview. Returns whether the map moved.
     zoomToQueryResult() {
       return Boolean(this.stacLayer?.zoomToQueryResult?.());
@@ -1170,6 +1163,28 @@ export default {
     // going, so the last view that settled is what that capture falls back to.
     onMapSettled() {
       this._settledBounds = this.readBounds();
+      for (const handler of this._settledHandlers) {
+        try {
+          handler(this._settledBounds);
+        } catch (err) {
+          console.warn('MapView: a settle handler failed', err);
+        }
+      }
+    },
+
+    /**
+     * Hear about every view the camera comes to rest in. Returns the function
+     * that stops hearing about it.
+     *
+     * A preview whose extent filter follows the map needs this: the filter is
+     * local arithmetic over the working copy, so it can answer every move, and
+     * a reader who pans expects the table to follow. The subscription outlives
+     * the map itself, because the page may build another.
+     */
+    onSettled(handler) {
+      if (typeof handler !== 'function') {return () => {};}
+      this._settledHandlers.add(handler);
+      return () => this._settledHandlers.delete(handler);
     },
 
     /**

@@ -114,8 +114,120 @@ export const SHORT_BODY_RETRIES = 2;
 /** How long to wait before reading a short range again. Doubles per retry. */
 export const SHORT_BODY_BACKOFF_MS = 150;
 
+/**
+ * How long to wait before sending a ranged request again after fetch itself
+ * failed.
+ *
+ * One retry, and only for a failure below HTTP: a reset connection, a dropped
+ * socket or an answer without CORS headers reaches a caller as a bare
+ * TypeError ("Failed to fetch") with no status for the checks above to read. A
+ * scan of a large file makes hundreds of ranged requests over several minutes,
+ * and one such failure ends the whole read; the same range asked again has
+ * answered in full. An abort is not a failure of the network and is never
+ * retried.
+ */
+export const NETWORK_RETRY_DELAY_MS = 500;
+
 const abortReason = (signal) => signal?.reason
   ?? new DOMException('The read was aborted.', 'AbortError');
+
+// ---------------------------------------------------------------------------
+// What this reader's connection turned out to be
+// ---------------------------------------------------------------------------
+//
+// ESTIMATED_BYTES_PER_SECOND is one number for every reader, and it is
+// deliberately pessimistic (see parquetShared.js). A reader on a fast
+// connection is then told a four-second read will take twenty, and the opening
+// working copy is sized for the slowest plausible line. The transport is the one
+// place that knows better: every ranged GET of the session passes through it, so
+// the bytes it moved and the time it spent moving them are already in hand.
+//
+// Time is counted only while a ranged read is in flight. Wall time since the
+// page loaded would charge the rate for every second the reader spent looking at
+// the map, and a connection measured that way reads as slower the longer the
+// reader thinks.
+//
+// The rate this reports is the aggregate of up to MAX_CONCURRENT_RANGES
+// requests, which is faster than the one-row-group-at-a-time pace a scan runs
+// at. It is used to size a budget rather than to promise a duration, and
+// `fastCopyBudget` clamps what it can do either way.
+
+/** Bytes the transport must have moved before it will state a rate. */
+export const BANDWIDTH_MIN_BYTES = 256 * 1024;
+
+/** Seconds of reading the transport must have done before it states a rate. */
+export const BANDWIDTH_MIN_SECONDS = 1;
+
+const now = () => (typeof performance?.now === 'function' ? performance.now() : Date.now());
+
+let observedBytes = 0;
+let observedMs = 0;
+let readingSince = null;
+let inFlight = 0;
+
+function transferStarted() {
+  if (inFlight === 0) {readingSince = now();}
+  inFlight++;
+}
+
+function transferFinished(bytes) {
+  inFlight = Math.max(0, inFlight - 1);
+  if (inFlight === 0 && readingSince !== null) {
+    observedMs += now() - readingSince;
+    readingSince = null;
+  }
+  const moved = Number(bytes);
+  if (Number.isFinite(moved) && moved > 0) {observedBytes += moved;}
+}
+
+/**
+ * How fast this reader's connection has answered ranged reads, in bytes per
+ * second, or **null** until there is enough of a sample to say.
+ *
+ * Null is the honest answer at the start of a session and the one a caller must
+ * handle: it means "fall back to ESTIMATED_BYTES_PER_SECOND", not "no
+ * bandwidth". A sample counts once the transport has moved BANDWIDTH_MIN_BYTES
+ * over at least BANDWIDTH_MIN_SECONDS of reading, which one footer pass does not
+ * reach and one row group usually does.
+ */
+export function observedBytesPerSecond() {
+  const elapsed = observedMs + (readingSince === null ? 0 : now() - readingSince);
+  if (observedBytes < BANDWIDTH_MIN_BYTES || elapsed < BANDWIDTH_MIN_SECONDS * 1000) {return null;}
+  return observedBytes / (elapsed / 1000);
+}
+
+/**
+ * Run one ranged read and count it toward the session's measured rate.
+ *
+ * The GeoParquet stack measures itself, because every range it asks for goes
+ * through `readRange` below. The Iceberg stack does not: icebird brings its own
+ * resolver and fetches the data files itself, so its reads would be invisible
+ * here and an Iceberg session would size every budget from the pessimistic
+ * default. One connection, one measurement — so the Iceberg transport wraps its
+ * own reads in this.
+ *
+ * @param read Returns the bytes, as any ranged read does.
+ * @returns Whatever `read` returned, untouched. A read that throws still counts
+ *   its time and no bytes, which is the truth about a connection that fails.
+ */
+export async function measureTransfer(read) {
+  transferStarted();
+  let buffer = null;
+  try {
+    buffer = await read();
+    return buffer;
+  } finally {
+    transferFinished(buffer?.byteLength ?? 0);
+  }
+}
+
+/** Forget what the connection looked like. For tests, and for them alone. */
+export function resetObservedBandwidth() {
+  observedBytes = 0;
+  observedMs = 0;
+  readingSince = null;
+  inFlight = 0;
+}
 
 // A pause the read's own signal cuts short, so a superseded run does not sit in
 // a backoff with nothing left to answer.
@@ -169,11 +281,28 @@ function withRange(init, start, end) {
  * @returns A fetch with the same contract.
  */
 export function rangeCheckedFetch(baseFetch = globalThis.fetch) {
+  // One ranged request, sent once more when fetch rejects at the network level.
+  // See NETWORK_RETRY_DELAY_MS. An AbortError is the read's own signal and goes
+  // straight back; so does anything that carries a status, which the checks
+  // below answer for.
+  async function sendRange(url, init, signal) {
+    try {
+      return await baseFetch(url, init);
+    } catch (err) {
+      const network = err instanceof TypeError || err?.name === 'TypeError';
+      if (!network || signal?.aborted || err?.name === 'AbortError') {throw err;}
+      await delay(NETWORK_RETRY_DELAY_MS, signal);
+      return baseFetch(url, init);
+    }
+  }
+
   // The checks on one answer: a host that ignored `Range`, a status that is not
   // 206, and a window other than the one that was asked for.
   async function checkOne(url, init) {
     const asked = requestedRange(init);
-    const response = await baseFetch(url, init);
+    const response = asked
+      ? await sendRange(url, init, init?.signal)
+      : await baseFetch(url, init);
     if (!asked) {return response;}
     if (response.status === 200) {
       throw new ParquetTransportError(
@@ -211,9 +340,20 @@ export function rangeCheckedFetch(baseFetch = globalThis.fetch) {
   }
 
   // One attempt at one window: the checks above, then the bytes.
+  //
+  // This is also where the session's own bandwidth is measured, because it is
+  // the one place a ranged read both starts and finishes. A failed attempt
+  // moves no bytes it can account for and so contributes time alone, which is
+  // the truth about a connection that drops requests.
   async function readRange(url, init, start, end) {
-    const response = await checkOne(url, init);
-    const buffer = await response.arrayBuffer();
+    transferStarted();
+    let buffer = null;
+    try {
+      const response = await checkOne(url, init);
+      buffer = await response.arrayBuffer();
+    } finally {
+      transferFinished(buffer?.byteLength ?? 0);
+    }
     const want = end === null ? buffer.byteLength : end - start + 1;
     return { buffer, short: buffer.byteLength < want, want };
   }

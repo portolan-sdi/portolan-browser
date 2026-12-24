@@ -1,0 +1,144 @@
+import { collect, executeSql } from 'squirreling'
+import { describe, expect, it } from 'vitest'
+
+import { conditionsToSql, orderByToSql } from '../../src/utils/queryBuilder.js'
+import { createCopyDefinition, createWorkingCopy, queryCopy } from '../../src/utils/workingCopy.js'
+
+/**
+ * The local query layer against the engine it mirrors.
+ *
+ * utils/workingCopy.js compiles a filter and an order to JavaScript, because a
+ * copy answers inside one keystroke and an engine is asynchronous. That is a
+ * second implementation of the same semantics, and a second implementation
+ * drifts. So each case here runs the question both ways — through `queryCopy`
+ * over the copy, and through squirreling over the same rows, from the SQL
+ * utils/queryBuilder.js compiles — and asserts the two answers are the same
+ * rows in the same order.
+ *
+ * The engine is the authority. It is what the disclosure under the table shows,
+ * what the remote read ran to fill the copy, and what a reader reproduces with
+ * their own tools. A copy that answered differently would show one answer before
+ * a fetch and another after it.
+ */
+
+// The rows as a copy holds them, and as a table the engine reads. One source of
+// rows for both, so the two answers differ only where the semantics do.
+function bothWays(rows, { filters = [], sort = null, fields = null } = {}) {
+  const copy = createWorkingCopy({
+    definition: createCopyDefinition(),
+    rows,
+    columns: Object.keys(rows[0] ?? {}),
+    refs: rows.map((_, index) => ({ file: 't', index })),
+    geometries: rows.map(() => null),
+    fields,
+  })
+  const local = queryCopy(copy, { filters, sort }).rows
+
+  const where = conditionsToSql(filters)
+  const order = orderByToSql(sort)
+  // The row's own position rides through the query, so the engine's answer can
+  // be compared with the copy's, which is a list of positions.
+  const tagged = rows.map((row, index) => ({ ...row, at: index }))
+  const sql = ['SELECT * FROM t']
+  if (where) {sql.push(`WHERE ${where}`)}
+  if (order) {sql.push(`ORDER BY ${order}`)}
+  return collect(executeSql({ tables: { t: tagged }, query: sql.join(' ') }))
+    .then(engine => ({ local, engine: engine.map(row => row.at) }))
+}
+
+describe('the local layer answers as the engine answers', () => {
+  /**
+   * A text column of digits orders as text.
+   *
+   * Every one of '10', '9', '007' and '7' parses as a number, and comparing
+   * them as numbers both reorders the column and ties '007' with '7'. The
+   * engine orders the column as text, which is what the type says it is.
+   */
+  it('orders a text column of digits as text', async () => {
+    const rows = [{ code: '10' }, { code: '9' }, { code: '007' }, { code: '7' }]
+    const { local, engine } = await bothWays(rows, {
+      sort: { column: 'code', dir: 'asc' },
+      fields: [{ name: 'code', type: 'string' }],
+    })
+
+    expect(engine).toEqual([2, 0, 3, 1])
+    expect(local).toEqual(engine)
+  })
+
+  // The same column with no schema in hand. The decoded values are strings, so
+  // they say what the column is and the order still matches.
+  it('orders a text column of digits as text with no schema given', async () => {
+    const rows = [{ code: '10' }, { code: '9' }, { code: '007' }, { code: '7' }]
+    const { local, engine } = await bothWays(rows, { sort: { column: 'code', dir: 'asc' } })
+
+    expect(local).toEqual(engine)
+  })
+
+  // A real number column still orders as numbers, which is the other half of
+  // the rule: the kind decides, and these values are numbers.
+  it('orders a number column as numbers', async () => {
+    const rows = [{ n: 10 }, { n: 9 }, { n: 7 }]
+    const { local, engine } = await bothWays(rows, {
+      sort: { column: 'n', dir: 'asc' },
+      fields: [{ name: 'n', type: 'long' }],
+    })
+
+    expect(engine).toEqual([2, 1, 0])
+    expect(local).toEqual(engine)
+  })
+
+  /**
+   * A null boolean matches neither `= FALSE` nor `<> TRUE`.
+   *
+   * Both comparisons are NULL in SQL and neither row comes back. `Boolean(null)`
+   * is false, so a test built on it matched the null row twice over: a row with
+   * no value is not a row whose value is false.
+   */
+  it('leaves a null boolean out of an equality against false', async () => {
+    const rows = [{ flag: true }, { flag: false }, { flag: null }]
+    const { local, engine } = await bothWays(rows, {
+      filters: [{ id: 1, column: 'flag', valueKind: 'boolean', op: 'eq', value: 'false' }],
+    })
+
+    expect(engine).toEqual([1])
+    expect(local).toEqual(engine)
+  })
+
+  it('leaves a null boolean out of an inequality against true', async () => {
+    const rows = [{ flag: true }, { flag: false }, { flag: null }]
+    const { local, engine } = await bothWays(rows, {
+      filters: [{ id: 1, column: 'flag', valueKind: 'boolean', op: 'ne', value: 'true' }],
+    })
+
+    expect(engine).toEqual([1])
+    expect(local).toEqual(engine)
+  })
+
+  /**
+   * Text equality trims what the reader typed and not what the column holds.
+   *
+   * `sqlValue` quotes the trimmed text, so a typed trailing space reaches the
+   * engine as the trimmed value and matches the row that holds it exactly. An
+   * untrimmed target matched the row with the trailing space instead, which is
+   * the opposite row.
+   */
+  it('trims the typed value of a text equality, as the SQL does', async () => {
+    const rows = [{ name: 'Potok' }, { name: 'Potok ' }]
+    const { local, engine } = await bothWays(rows, {
+      filters: [{ id: 1, column: 'name', valueKind: 'text', op: 'eq', value: 'Potok ' }],
+    })
+
+    expect(engine).toEqual([0])
+    expect(local).toEqual(engine)
+  })
+
+  it('leaves the stored trailing space alone', async () => {
+    const rows = [{ name: 'Potok' }, { name: 'Potok ' }]
+    const { local, engine } = await bothWays(rows, {
+      filters: [{ id: 1, column: 'name', valueKind: 'text', op: 'ne', value: 'Potok' }],
+    })
+
+    expect(engine).toEqual([1])
+    expect(local).toEqual(engine)
+  })
+})

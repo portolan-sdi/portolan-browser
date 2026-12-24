@@ -92,6 +92,9 @@ The override order for the configuration is:
   - [maxQueryRows](#maxqueryrows)
   - [maxTableRows](#maxtablerows)
   - [maxGeometryBytes](#maxgeometrybytes)
+  - [workingCopyBytes](#workingcopybytes)
+  - [workingCopyMaxBytes](#workingcopymaxbytes)
+  - [workingCopyMaxRows](#workingcopymaxrows)
   - [maxMapFeatures](#maxmapfeatures)
   - [crs](#crs)
   - [getMapSourceOptions](#getmapsourceoptions)
@@ -738,9 +741,87 @@ Points and small polygons stay far under the budget.
 The budget stops only the reads that would freeze the tab.
 
 An Iceberg table states no per-row geometry size before a read, so there the figure is measured from the geometry the map received.
-The budget then limits growth only.
-The first run completes at any cost.
-"Fetch all" stops once the geometry on the map uses the full budget.
+The budget then limits growth only, and the first read completes at any cost.
+
+Must be a positive whole number. Any other value falls back to the default.
+
+<!-- vale Portolan-Mechanics.Headings = NO -->
+### workingCopyBytes
+<!-- vale Portolan-Mechanics.Headings = YES -->
+
+The decoded size of a default working copy, in bytes (`52428800`, which is 50 MB, by default).
+
+A working copy is the set of rows the browser keeps in memory.
+The fetch of a copy is the only network action the preview takes.
+Every filter, sort and count after that runs over those rows.
+The result appears inside a keystroke.
+
+The budget counts every column the copy fetches, the geometry column and the attribute columns alike.
+The Parquet footer states the uncompressed size of each column for each row group.
+The read prices the fetch from those figures before it decodes anything.
+A budget on the geometry column alone priced a table of points far too low, because geometry is the smallest column in such a table.
+
+A collection that fits this budget comes down whole, and the preview then calls the copy the entire dataset.
+Past the budget the copy covers one area.
+The map draws the boundary of that area, and the control states the row count.
+Where the row-group statistics state no area, the copy is the first rows of the collection.
+The label then states both figures, as in "sample of the first 350,990 rows (48 MB)".
+
+The copy a reader opens a collection with does not spend this whole budget.
+Its size comes from the transfer rate the browser has measured on this reader's connection.
+The aim is a copy that arrives in about eight seconds.
+The page is then useful at once.
+The reader presses "Get more" for the next rows, or defines a larger copy in the update dialog.
+A collection that fits the budget whole is untouched by this, because the whole of it is already the answer.
+
+The estimate in the update dialog is coarse on a file of few row groups.
+A read prunes by row group.
+The estimate counts every row of every group the area touches.
+The Czech place-name table states 438,738 rows in five row groups.
+The dialog estimated 352,256 rows for an area whose read returned 113,188.
+
+The read copies every vertex of a feature whose bounding box touches the area.
+One member of a MultiPoint feature can then draw outside the boundary the map shows.
+The row belongs in the copy because part of it falls inside the area, and the read keeps every part of a row it took.
+
+An Iceberg table bounds its copy by the same budget, with two differences.
+The read measures the size as it decodes, because an Iceberg table states no decoded size anywhere.
+The estimate is an upper bound, because a snapshot summary counts the whole table and says nothing about where its rows are.
+The update dialog says "at most" for such a figure rather than "about".
+An Iceberg table over the budget also opens on a labelled sample rather than on a suggested area, because no Iceberg statistic states a location.
+
+Must be a positive whole number. Any other value falls back to the default.
+
+<!-- vale Portolan-Mechanics.Headings = NO -->
+### workingCopyMaxBytes
+<!-- vale Portolan-Mechanics.Headings = YES -->
+
+The decoded size of a working copy when the reader asks for the whole definition anyway (`268435456`, which is 256 MB, by default).
+
+This budget counts the same columns [workingCopyBytes](#workingcopybytes) counts.
+
+The update dialog offers this choice for a definition over [workingCopyBytes](#workingcopybytes).
+Past this ceiling the dialog offers the first rows only.
+
+The dialog also watches the compressed bytes a read would move over the network.
+That figure is an honest upper bound.
+The dialog states waits in seconds, minutes or hours.
+A definition with no area cannot prune the scan by location.
+When such a scan tops 150 MB of transfer, the dialog withholds "Get everything anyway".
+It asks for an area or a narrower filter instead.
+
+Must be a positive whole number. Any other value falls back to the default.
+
+<!-- vale Portolan-Mechanics.Headings = NO -->
+### workingCopyMaxRows
+<!-- vale Portolan-Mechanics.Headings = YES -->
+
+The row ceiling on one working copy (`500000` by default).
+
+Bytes decide what a copy covers, and this number is a safety rail for the table and the sort.
+Most collections never meet it.
+A filter over 500,000 rows takes about 16 ms and a sort over them takes about 234 ms.
+At this count the preview still updates inside a keystroke.
 
 Must be a positive whole number. Any other value falls back to the default.
 

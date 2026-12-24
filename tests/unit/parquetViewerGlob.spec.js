@@ -4,6 +4,7 @@ import { nextTick } from 'vue'
 import { createI18n } from 'vue-i18n'
 import ParquetViewer from '../../src/components/ParquetViewer.vue'
 import en from '../../src/locales/en/texts.json'
+import { createCopyDefinition } from '../../src/utils/workingCopy'
 import { loadParquetMetadata, readMirrorRowTotal, resolveParquetGlob } from '../../src/utils/parquet'
 import {
   countWorkingSet, estimateWorkingSet, readWorkingSet,
@@ -13,7 +14,11 @@ import { isPartitionPlaceholder } from '../../src/utils/parquetGlob.js'
 // The placeholder factory comes from the real module: its shape is the
 // contract between the viewer and the resolver, and a hand-written stub here
 // would let the two drift apart.
-vi.mock('../../src/utils/parquet', async () => ({
+vi.mock('../../src/utils/parquet', async (importOriginal) => ({
+  // The geometry helpers keep their real values: utils/workingCopy.js boxes
+  // every row of a copy through `bboxFromGeoJson`, and a stub of it would make
+  // every local spatial test answer the same way.
+  ...(await importOriginal()),
   createPartitionPlaceholder: (await vi.importActual('../../src/utils/parquetGlob.js'))
     .createPartitionPlaceholder,
   findParquetAssets: assets => assets,
@@ -59,8 +64,7 @@ const viewer = (assets = []) => mount(ParquetViewer, {
       // Declares the props the tests read, which a generated stub does not.
       ParquetTable: {
         name: 'ParquetTable',
-        props: ['totalRows', 'loadedRows', 'totalExact', 'counting', 'complete', 'partitionNote',
-          'canFetchAll'],
+        props: ['partitionNote', 'footerCount'],
         template: '<div class="parquet-table-stub" />',
       },
     },
@@ -109,11 +113,12 @@ const partitionOf = (extra = {}) => ({
   title: 'UTM zone 1', count: 54, totalRows: null, mirrorUrl: null, ...extra,
 })
 
-// The rows the table says it covers. The viewer prefers the count of the
-// conditions once it answers, so these tests hold the count open: what they are
-// about is the total the partition metadata and the item mirror supply.
 const tableProps = wrapper => wrapper.findComponent({ name: 'ParquetTable' }).props()
-const tableTotal = wrapper => tableProps(wrapper).totalRows
+// What the copy says the collection holds. The table's own denominator is the
+// copy, never the collection, so the collection's total lives in the copy's
+// provenance: it is what the dialog and the control reason about, and what the
+// partition metadata and the item mirror supply.
+const copyTotal = wrapper => wrapper.vm.copy?.provenance?.totalRows ?? null
 
 beforeEach(() => {
   vi.spyOn(console, 'error').mockImplementation(() => {})
@@ -149,7 +154,6 @@ describe('ParquetViewer glob resolution', () => {
     const wrapper = viewer([globAsset])
     await flushPromises()
     expect(tableProps(wrapper).partitionNote).toBe('from 1 of 54 partitions')
-    expect(tableProps(wrapper).canFetchAll).toBe(true)
     wrapper.unmount()
   })
 
@@ -162,7 +166,6 @@ describe('ParquetViewer glob resolution', () => {
     const wrapper = viewer([globAsset])
     await flushPromises()
     expect(tableProps(wrapper).partitionNote).toBeNull()
-    expect(tableProps(wrapper).canFetchAll).toBe(false)
     wrapper.unmount()
   })
 
@@ -247,16 +250,15 @@ describe('ParquetViewer glob resolution', () => {
     tableLoads(7335)
     const wrapper = viewer([globAsset])
     await flushPromises()
-    expect(tableTotal(wrapper)).toBe(133102683)
-    expect(tableProps(wrapper).loadedRows).toBe(5000)
+    expect(copyTotal(wrapper)).toBe(133102683)
+    expect(wrapper.vm.view.count).toBe(5000)
     expect(readMirrorRowTotal).not.toHaveBeenCalled()
     wrapper.unmount()
   })
 
-  it('keeps the collection total while the reader drafts a filter', async () => {
-    // The footer describes the set the last run found. A chip the reader is
-    // still writing has read nothing, so it must not take the collection's
-    // own total off the footer.
+  it('keeps the collection total while the reader filters the copy', async () => {
+    // A chip filters the rows the copy holds. What the collection itself holds
+    // is a fact about the collection, so no filter changes it.
     resolveParquetGlob.mockResolvedValue(resolved({
       partition: partitionOf({ totalRows: 133102683 }),
     }))
@@ -269,7 +271,7 @@ describe('ParquetViewer glob resolution', () => {
     }])
     await nextTick()
 
-    expect(tableTotal(wrapper)).toBe(133102683)
+    expect(copyTotal(wrapper)).toBe(133102683)
     wrapper.unmount()
   })
 
@@ -282,16 +284,19 @@ describe('ParquetViewer glob resolution', () => {
     const wrapper = viewer([globAsset])
     await flushPromises()
     expect(readMirrorRowTotal).toHaveBeenCalledWith('https://data.test/ftw/2017/items.parquet')
-    expect(tableTotal(wrapper)).toBe(133102683)
+    expect(copyTotal(wrapper)).toBe(133102683)
     wrapper.unmount()
   })
 
-  it('falls back to the rows of the working set when no total is available', async () => {
+  // No declared count and no mirror. The footer of the partition the preview
+  // opened is then the best statement there is, and it is a statement: the
+  // reader is not told a number nobody measured.
+  it('falls back to the footer of the partition it opened', async () => {
     resolveParquetGlob.mockResolvedValue(resolved({ partition: partitionOf() }))
     tableLoads(7335)
     const wrapper = viewer([globAsset])
     await flushPromises()
-    expect(tableTotal(wrapper)).toBe(5000)
+    expect(copyTotal(wrapper)).toBe(7335)
     expect(tableProps(wrapper).partitionNote).toBe('from 1 of 54 partitions')
     wrapper.unmount()
   })
@@ -306,7 +311,7 @@ describe('ParquetViewer glob resolution', () => {
     const wrapper = viewer([globAsset])
     await flushPromises()
     expect(wrapper.find('.parquet-error').exists()).toBe(false)
-    expect(tableTotal(wrapper)).toBe(5000)
+    expect(copyTotal(wrapper)).toBe(7335)
     wrapper.unmount()
   })
 
@@ -317,7 +322,7 @@ describe('ParquetViewer glob resolution', () => {
     tableLoads(7335)
     const wrapper = viewer([{ getKey: () => 'cells', getAbsoluteUrl: () => PARTITION_HREF }])
     await flushPromises()
-    expect(tableTotal(wrapper)).toBe(7335)
+    expect(copyTotal(wrapper)).toBe(7335)
     expect(countWorkingSet).not.toHaveBeenCalled()
     wrapper.unmount()
   })
@@ -340,7 +345,7 @@ describe('ParquetViewer glob resolution', () => {
     await flushPromises()
 
     expect(wrapper.vm.collectionRows).toBeNull()
-    expect(tableTotal(wrapper)).toBe(7335)
+    expect(copyTotal(wrapper)).toBe(7335)
     wrapper.unmount()
   })
 
@@ -539,11 +544,11 @@ describe('ParquetViewer partitioned collection without a concrete asset', () => 
   })
 })
 
-// A run that filters has to look in every partition: a drawn area finds its
-// rows wherever in the collection they live. The resolver hands over the first
-// partition at once and the rest through `expandAll`, so the first rows never
-// wait on one request per item.
-describe('ParquetViewer expanding every partition for a filtered run', () => {
+// A copy a filter bounds has to look in every partition: a drawn area finds
+// its rows wherever in the collection they live. The resolver hands over the
+// first partition at once and the rest through `expandAll`, so the opening copy
+// never waits on one request per item.
+describe('ParquetViewer expanding every partition for a bounded copy', () => {
   const twoMore = ['https://data.test/ftw/2017/zone=02/utm02.parquet',
     'https://data.test/ftw/2017/zone=03/utm03.parquet']
 
@@ -560,21 +565,20 @@ describe('ParquetViewer expanding every partition for a filtered run', () => {
 
     expect(expandAll).toHaveBeenCalledTimes(1)
     expect(wrapper.vm.allFiles).toEqual([PARTITION_HREF, ...twoMore])
-    // The default run does not wait for it: it stops at the first partition
-    // that fills the target.
+    // The opening copy does not wait for it: it reads the partitions the
+    // resolver already named.
     expect(readWorkingSet.mock.calls[0][0].files).toHaveLength(1)
     wrapper.unmount()
   })
 
-  it('reads every partition once the reader runs a filter', async () => {
+  it('reads every partition once a filter bounds the copy', async () => {
     const expandAll = vi.fn(async () => [PARTITION_HREF, ...twoMore])
     resolveParquetGlob.mockResolvedValue(resolved({ expandAll, partition: partitionOf({ count: 3 }) }))
     tableLoads()
     const wrapper = viewer([globAsset])
     await flushPromises()
 
-    wrapper.vm.conditions = [condition]
-    await wrapper.vm.runRequested()
+    await wrapper.vm.fetchCopy(createCopyDefinition({ filters: [condition] }))
     await flushPromises()
 
     const files = readWorkingSet.mock.calls.at(-1)[0].files
@@ -586,7 +590,7 @@ describe('ParquetViewer expanding every partition for a filtered run', () => {
     wrapper.unmount()
   })
 
-  it('lists the partitions when the filtered run is the first to need them', async () => {
+  it('lists the partitions when the bounded copy is the first to need them', async () => {
     const listing = deferred()
     const expandAll = vi.fn(() => listing.promise)
     resolveParquetGlob.mockResolvedValue(resolved({ expandAll, partition: partitionOf({ count: 3 }) }))
@@ -594,13 +598,13 @@ describe('ParquetViewer expanding every partition for a filtered run', () => {
     const wrapper = viewer([globAsset])
     await flushPromises()
 
-    wrapper.vm.conditions = [condition]
-    const run = wrapper.vm.runRequested()
+    const fetch = wrapper.vm.fetchCopy(createCopyDefinition({ filters: [condition] }))
     await flushPromises()
-    expect(wrapper.find('.chip-progress').text()).toContain('Listing the partitions...')
+    // The copy control carries the wait, because the copy is what is changing.
+    expect(wrapper.find('.working-copy-label').text()).toContain('Updating working copy')
 
     listing.resolve([PARTITION_HREF, ...twoMore])
-    await run
+    await fetch
     await flushPromises()
     expect(readWorkingSet.mock.calls.at(-1)[0].files).toHaveLength(3)
     wrapper.unmount()
@@ -608,7 +612,7 @@ describe('ParquetViewer expanding every partition for a filtered run', () => {
 
   // A listing that fails is not a dead end: the partitions the resolver already
   // named are still readable, and rows from them beat no rows at all.
-  it('runs over the known partitions when the listing fails', async () => {
+  it('reads the known partitions when the listing fails', async () => {
     vi.spyOn(console, 'warn').mockImplementation(() => {})
     const expandAll = vi.fn(async () => { throw new Error('listing refused') })
     resolveParquetGlob.mockResolvedValue(resolved({ expandAll, partition: partitionOf({ count: 3 }) }))
@@ -616,8 +620,7 @@ describe('ParquetViewer expanding every partition for a filtered run', () => {
     const wrapper = viewer([globAsset])
     await flushPromises()
 
-    wrapper.vm.conditions = [condition]
-    await wrapper.vm.runRequested()
+    await wrapper.vm.fetchCopy(createCopyDefinition({ filters: [condition] }))
     await flushPromises()
 
     expect(readWorkingSet.mock.calls.at(-1)[0].files).toHaveLength(1)

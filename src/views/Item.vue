@@ -39,7 +39,7 @@
           <ParquetViewer
             ref="parquetViewer"
             v-model:showOnMap="showQueryOnMap" :showingQuery="mapShowsQuery" :assets="assets"
-            :mapApi="previewMapApi"
+            :mapApi="previewMapApi" :columnDescriptions="columnDescriptions"
             :drawing="drawing && drawingSource === 'parquet'" :hoveredFeature="hoveredFeatureFor('parquet')"
             @zoom-to-bbox="zoomToBbox"
             @highlight-bbox="highlightBbox"
@@ -47,7 +47,8 @@
             @query-failed="restoreMapAfterQuery"
             @rows-change="onRowsChange('parquet', $event)"
             @area-overlay="onAreaOverlay('parquet', $event)"
-            @vue:unmounted="forgetArea('parquet')"
+            @copy-overlay="onAreaOverlay('parquet-copy', $event)"
+            @vue:unmounted="forgetArea('parquet'); forgetArea('parquet-copy')"
             @request-show-on-map="onRequestShowOnMap"
             @draw-area="startDraw('parquet', $event)"
             @zoom-to-results="zoomToResults"
@@ -56,13 +57,14 @@
           <IcebergViewer
             ref="icebergViewer"
             v-model:showOnMap="showQueryOnMap" :showingQuery="mapShowsQuery" :assets="assets"
-            :mapApi="previewMapApi"
+            :mapApi="previewMapApi" :columnDescriptions="columnDescriptions"
             :drawing="drawing && drawingSource === 'iceberg'" :hoveredFeature="hoveredFeatureFor('iceberg')"
             @zoom-to-bbox="zoomToBbox"
-            @highlight-bbox="highlightBbox" @page-change="setIcebergView" @query-start="clearMapForQuery" @query-failed="restoreMapAfterQuery"
+            @highlight-bbox="highlightBbox" @query-start="clearMapForQuery" @query-failed="restoreMapAfterQuery"
             @rows-change="onRowsChange('iceberg', $event)"
             @area-overlay="onAreaOverlay('iceberg', $event)"
-            @vue:unmounted="forgetArea('iceberg')"
+            @copy-overlay="onAreaOverlay('iceberg-copy', $event)"
+            @vue:unmounted="forgetArea('iceberg'); forgetArea('iceberg-copy')"
             @request-show-on-map="onRequestShowOnMap"
             @draw-area="startDraw('iceberg', $event)"
             @zoom-to-results="zoomToResults"
@@ -104,7 +106,11 @@ export default defineComponent({
       return {
         getBounds: () => this.$refs.mapView?.getBoundsArray?.() ?? null,
         styleFields: () => this.$refs.mapView?.queryStyleFields?.() ?? [],
-        queryGeometryBytes: () => this.$refs.mapView?.queryGeometryBytes?.() ?? null,
+        // The live extent filter follows the camera, so it hears about every
+        // view the camera settles in. Returns the unsubscribe, or null when
+        // the page has no map yet. A no-op unsubscribe read as a live
+        // subscription, and the filter then never heard the camera at all.
+        onSettled: handler => this.$refs.mapView?.onSettled?.(handler) ?? null,
       };
     },
     ...mapState(['data']),
@@ -162,11 +168,6 @@ export default defineComponent({
     },
     restoreMapAfterQuery() {
       this.$refs.mapView?.restoreAfterQuery?.();
-    },
-    setIcebergView(view) {
-      if (this.$refs.mapView?.setIcebergView) {
-        this.$refs.mapView.setIcebergView(view);
-      }
     },
     highlightBbox({ bbox, crs, crsDefinition }) {
       if (this.$refs.mapView?.highlightBbox) {

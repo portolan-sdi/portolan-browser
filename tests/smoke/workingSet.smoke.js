@@ -10,6 +10,15 @@ import { createRangeLimiter } from '../../src/utils/parquetTransport.js'
 import { canQueryGeometry, projectConditions } from '../../src/utils/queryShape.js'
 import { countWorkingSet, estimateWorkingSet, readWorkingSet } from '../../src/utils/parquetWorkingSet.js'
 import { ensureCrsDefinition } from '../../src/utils/crs.js'
+import { WORKING_COPY_BYTES, WORKING_COPY_MAX_BYTES } from '../../src/utils/parquetShared.js'
+import { ringFromBbox } from '../../src/utils/queryBuilder.js'
+import {
+  createCopyDefinition,
+  definitionConditions,
+  estimateCopy,
+  fetchWorkingCopy,
+  GEOMETRY_AREA,
+} from '../../src/utils/workingCopy.js'
 
 const SUMMERLAND = 'https://data.source.coop/jbants/summerland-open-data/community/cultural-assets/cultural-assets.parquet'
 const DRE_GLOB = 's3://vida/dre-atlas/1.0/settlements/country_iso3=*/*.parquet'
@@ -291,5 +300,76 @@ describe('FEMA flood hazard areas, a bbox covering', () => {
     const kept = groups.filter(group => !rowGroupMissesBbox(group, meta.bboxMapping, inside))
     console.log('fema kept for its own county', kept.length, 'of', groups.length)
     expect(kept.length).toBeGreaterThan(0)
+  })
+})
+
+// The three figures a reader sees for one copy, against each other.
+//
+// A drawn box over this atlas reported "About 0 rows · about 0 B" in the
+// dialog, then fetched 2 of its 4 surviving partitions and said it had stopped
+// at 3.5 MB with a 50 MB budget barely used. Three numbers, none of which
+// agreed with another, and rows missing from inside the boundary the map drew.
+// See utils/workingCopy.js `fetchWorkingCopy` and `estimateCopy`.
+describe('dre-atlas, what the reader is told about one copy', () => {
+  it('prices a box outside the open partition, then fetches every partition of it', async () => {
+    clearExtentCache()
+    const files = await expandPartitionGlob(DRE_GLOB, DRE_SCHEMES)
+    expect(files.length).toBe(58)
+    // Zimbabwe, which is the last partition by ISO3. The preview opens the
+    // first partition of the collection, which this box misses entirely.
+    const open = await loadParquetMetadata(files[0])
+    const geoInfo = {
+      geometryColumn: open.geometryColumn, crs: open.crs, crsDefinition: open.crsDefinition,
+    }
+    const definition = createCopyDefinition({
+      geometry: { kind: GEOMETRY_AREA, ring: ringFromBbox([25.2, -22.4, 33.1, -15.6]) },
+    })
+    const source = {
+      files: files.map(url => (url === files[0] ? { ...open, url } : url)),
+      sources: [{ ...open, url: files[0] }],
+      geoInfo,
+      columns: open.columnNames,
+      totalRows: null,
+      partitions: files.length,
+    }
+
+    const estimate = estimateCopy(source, definition, { budget: WORKING_COPY_MAX_BYTES })
+    console.log('dre dialog estimate', estimate)
+    // Not "about 0 rows · about 0 B" for an area the reader can see data in.
+    expect(estimate.rows).toBeGreaterThan(0)
+    expect(estimate.totalBytes).toBeGreaterThan(0)
+    expect(estimate.bound).toBe('upper')
+
+    const shaped = projectConditions(definitionConditions(definition, open.geometryColumn), geoInfo)
+    const spatial = await prunePartitionsByExtent(source.files, shaped.bbox, {})
+    console.log('dre surviving partitions', spatial.files.length, 'pruned', spatial.pruned)
+
+    const started = Date.now()
+    const copy = await fetchWorkingCopy(
+      { ...source, files: spatial.files, partitions: spatial.files.length },
+      definition,
+      { budget: WORKING_COPY_BYTES },
+    )
+    console.log('dre copy rows', copy.rows.length,
+      'totalBytes', copy.provenance.totalBytes,
+      'partitions scanned', copy.provenance.partitionsScanned,
+      'of', spatial.files.length,
+      'complete', copy.provenance.complete,
+      'byteLimited', copy.provenance.byteLimited,
+      'rowLimited', copy.provenance.rowLimited,
+      'seconds', (Date.now() - started) / 1000)
+
+    // A fetch whose true cost is under budget completes every surviving
+    // partition. Rows inside the boundary the map draws are not silently left
+    // behind by a second budget the reader was never told about.
+    expect(copy.provenance.partitionsScanned).toBe(spatial.files.length)
+    expect(copy.rows.length).toBeGreaterThan(0)
+    // The figure the reader is shown is what the copy holds, and it is inside
+    // the budget the reader was given.
+    expect(copy.provenance.totalBytes).toBeLessThanOrEqual(WORKING_COPY_BYTES)
+    if (copy.provenance.complete) {
+      expect(copy.provenance.byteLimited).toBe(false)
+      expect(copy.provenance.rowLimited).toBe(false)
+    }
   })
 })

@@ -3,20 +3,27 @@ import { flushPromises, mount } from '@vue/test-utils'
 import { nextTick } from 'vue'
 import { createI18n } from 'vue-i18n'
 import ParquetViewer from '../../src/components/ParquetViewer.vue'
+// Imported for their side effect on the module cache. The preview loads both
+// on demand, and the first `import()` of a module the test run has never seen
+// settles too late for any number of promise flushes.
+import '../../src/components/ParquetTable.vue'
+import '../../src/components/WorkingCopyDialog.vue'
 import en from '../../src/locales/en/texts.json'
-import { getBboxForRow, loadParquetMetadata, resolveParquetGlob } from '../../src/utils/parquet'
+import { loadParquetMetadata, resolveParquetGlob } from '../../src/utils/parquet'
+import { readWorkingSet } from '../../src/utils/parquetWorkingSet'
+import { createCopyDefinition, estimateCopy, suggestDefaultBox } from '../../src/utils/workingCopy'
 import {
-  countWorkingSet, estimateWorkingSet, readRowGeometries, readWorkingSet, MAX_WORKING_SET_BYTES,
-} from '../../src/utils/parquetWorkingSet'
-import {
-  FETCH_ALL_BYTE_FACTOR, MAX_MAP_FEATURES, MAX_QUERY_ROWS, QUERY_TARGET_ROWS,
+  QUERY_TARGET_ROWS, WORKING_COPY_BYTES, WORKING_COPY_MAX_BYTES, WORKING_COPY_MAX_ROWS,
 } from '../../src/utils/parquetShared'
 
-vi.mock('../../src/utils/parquet', () => ({
+vi.mock('../../src/utils/parquet', async (importOriginal) => ({
+  // The geometry helpers stay real: utils/workingCopy.js boxes every row of a
+  // copy through `bboxFromGeoJson`, and the local spatial tests read those
+  // boxes. A stub of it would make every one of them answer the same way.
+  ...(await importOriginal()),
   createPartitionPlaceholder: vi.fn(),
   findParquetAssets: assets => assets,
   loadParquetMetadata: vi.fn(),
-  getBboxForRow: vi.fn(),
   GLOB_UNRESOLVED: 'globUnresolved',
   isLoadableParquetAsset: () => true,
   isParquetAsset: asset => /\.parquet/i.test(asset.href || ''),
@@ -25,18 +32,26 @@ vi.mock('../../src/utils/parquet', () => ({
   resolveParquetGlob: vi.fn(),
 }))
 
-// The engine is mocked, but `rowRefKey` and the byte budget are not: the viewer
-// keys its geometry map with the one and spends against the other, so a stub of
-// either would let the two sides of that contract drift apart.
+/**
+ * The read is mocked and the local query layer is not.
+ *
+ * `queryCopy`, `coversBbox` and the provenance rules are the engine this whole
+ * component is built on, so the tests below exercise the real ones: a stubbed
+ * local filter would prove nothing about a preview whose whole promise is that
+ * the filter is exact.
+ *
+ * `estimateCopy` and `suggestDefaultBox` are the two inputs that decide which
+ * copy the preview opens with. Both read row-group statistics that no fixture
+ * can state honestly, so both are stubbed to drive that decision.
+ */
+vi.mock('../../src/utils/workingCopy', async (importOriginal) => {
+  const actual = await importOriginal()
+  return { ...actual, estimateCopy: vi.fn(), suggestDefaultBox: vi.fn() }
+})
+
 vi.mock('../../src/utils/parquetWorkingSet', async (importOriginal) => {
   const actual = await importOriginal()
-  return {
-    ...actual,
-    countWorkingSet: vi.fn(),
-    estimateWorkingSet: vi.fn(),
-    readRowGeometries: vi.fn(),
-    readWorkingSet: vi.fn(),
-  }
+  return { ...actual, readWorkingSet: vi.fn() }
 })
 
 const A = 'https://data.test/a.parquet'
@@ -48,11 +63,10 @@ const asset = (key, href) => ({ getKey: () => key, href, title: key })
 const tableStub = {
   name: 'ParquetTable',
   props: [
-    'columns', 'rows', 'fields', 'totalRows', 'loadedRows', 'sort', 'totalExact', 'counting',
-    'complete', 'sorting', 'partitionNote', 'canFetchAll', 'budgetNote', 'queryKey', 'storageKey',
-    'hoveredIndex', 'running',
+    'columns', 'rows', 'fields', 'sort',
+    'partitionNote', 'budgetNote', 'footerCount', 'queryKey', 'storageKey', 'hoveredIndex',
   ],
-  emits: ['sort', 'fetch-all', 'hover-row'],
+  emits: ['sort', 'hover-row', 'select-row', 'zoom-to-feature'],
   template: '<div class="parquet-table-stub" />',
 }
 
@@ -67,14 +81,48 @@ const viewer = ({
     stubs: {
       BCollapse: { template: '<div><slot /></div>' },
       BBadge: { template: '<span><slot /></span>' },
+      // The real modal teleports its body out of the component, which a
+      // wrapper cannot read. The dialog's own markup is what these tests are
+      // about, so the shell is a passthrough.
+      BModal: { template: '<div class="modal-stub"><slot /><slot name="footer" /></div>' },
+      BButton: { template: '<button><slot /></button>' },
       ...(table === 'stub' ? { ParquetTable: tableStub } : {}),
     },
   },
 })
 
-const condition = {
-  id: 1, kind: 'attribute', enabled: true, column: 'id', valueKind: 'number', op: 'gt', value: '1',
+// A map that reports one view and remembers who wants to hear about the next.
+const mapOf = (view = VIEW) => {
+  const handlers = new Set()
+  return {
+    bounds: [...view],
+    getBounds() {return this.bounds;},
+    styleFields: () => [],
+    onSettled(handler) {
+      handlers.add(handler)
+      return () => handlers.delete(handler)
+    },
+    // The camera came to rest somewhere else.
+    moveTo(box) {
+      this.bounds = box
+      for (const handler of handlers) {handler(box);}
+    },
+    settled: handlers,
+  }
 }
+
+// Everything in this preview that is loaded on demand — the table and the
+// update dialog — mounts a tick or more after the component that asked for it.
+// One flush is not enough for the first mount of either.
+const settle = async (times = 6) => {
+  for (let at = 0; at < times; at++) {
+    await flushPromises()
+  }
+}
+
+// The streamed rows of a first copy land on the next frame, at most once per
+// frame, so a test that reads them waits for one.
+const frame = () => new Promise(resolve => requestAnimationFrame(() => resolve()))
 
 const deferred = () => {
   let resolve, reject
@@ -82,53 +130,70 @@ const deferred = () => {
   return { promise, resolve, reject }
 }
 
+const point = (lon, lat) => ({ type: 'Point', coordinates: [lon, lat] })
+
 /**
- * One working set, as `readWorkingSet` answers with one.
+ * One read, as `readWorkingSet` answers with one.
  *
- * `rows` are row objects, and `indexes` their `{ file, index }` identities in
- * the order they were read.
+ * `rows` are row objects with their geometry among them, which is how a copy
+ * read takes them: the shape rides along in the same span as the rest of the
+ * row.
  */
-const workingSet = ({
-  rows = [{ id: 1 }], file = A, indexes = null, columns = ['id'], complete = true,
-  partitions = 1, geometryColumn = 'geometry', ...rest
+const readOf = ({
+  rows = [{ id: 1, name: 'row 1', geometry: point(0, 0) }], file = A,
+  columns = ['id', 'name', 'geometry'], complete = true, partitions = 1, ...rest
 } = {}) => ({
   rows,
-  indexes: indexes ?? rows.map((_, index) => ({ file, index })),
+  indexes: rows.map((_, index) => ({ file, index })),
   columns,
   totalMatched: { count: rows.length, exact: complete },
-  scanned: { rowGroups: 1, partitions, bytes: 2048 },
+  scanned: { rowGroups: 1, partitions, bytes: 2048, geometryBytes: 1024 },
   complete,
-  sources: [{ url: file, file: {}, metadata: { num_rows: 2 } }],
+  sources: [{ url: file, file: {}, metadata: { num_rows: rows.length } }],
   unopened: [],
   reprojected: null,
-  geometryColumn,
+  geometryColumn: 'geometry',
   reason: null,
   ...rest,
 })
 
+// Rows spread along a line of longitude, so a box over part of it matches part
+// of them. `id` is the ordinal, which the tests filter on.
+const spread = (count, { start = 0 } = {}) => Array.from({ length: count }, (_, i) => ({
+  id: start + i,
+  name: `row ${start + i}`,
+  geometry: point(start + i, 0),
+}))
+
 const metadataOf = (extra = {}) => ({
-  file: {}, metadata: { num_rows: 2 }, columnNames: ['id'],
-  columnFields: [{ name: 'id', type: 'long' }], totalRows: 2,
+  file: {}, metadata: { num_rows: 2 }, columnNames: ['id', 'name', 'geometry'],
+  columnFields: [
+    { name: 'id', type: 'long' },
+    { name: 'name', type: 'string' },
+    { name: 'geometry', type: 'byte_array' },
+  ],
+  totalRows: 2,
   geometryColumn: 'geometry', bboxMapping: null, crs: null, crsDefinition: null,
   ...extra,
 })
 
-// Editing the chips drafts the query. Running it is the reader's own click, so
-// a test that wants rows for a filter has to do both.
-async function runQuery(wrapper, conditions = [condition]) {
-  wrapper.vm.conditions = conditions
-  await nextTick()
-  const run = wrapper.findComponent({ name: 'ConditionChips' })
-  if (run.exists()) {
-    run.vm.$emit('run')
-  } else {
-    await wrapper.vm.runRequested()
-  }
-  await nextTick()
-}
-
+const tableProps = wrapper => wrapper.findComponent({ name: 'ParquetTable' }).props()
 // What the last read was asked for.
 const readOptions = (call = -1) => readWorkingSet.mock.calls.at(call)[0]
+
+// A filter chip, as the bar emits one.
+const filterOn = (column, op, value) => ({
+  id: `${column}-${op}`, kind: 'attribute', enabled: true, column, valueKind: 'number', op, value,
+})
+
+// The whole collection prices slow and the suggested box prices fast. The
+// opening path prices the box for itself and takes it only when its own scan
+// can land soon, so a test that wants the box path has to state both sides.
+const wholeSlowBoxFast = () => estimateCopy.mockImplementation(
+  (source, definition) => (definition?.geometry
+    ? { rows: 8012, bytes: 1024, totalBytes: 2048, seconds: 4, slow: false, partitions: 1 }
+    : { rows: 2e6, bytes: WORKING_COPY_BYTES * 8, seconds: 90, slow: true, partitions: 1 }),
+)
 
 beforeEach(() => {
   vi.spyOn(console, 'error').mockImplementation(() => {})
@@ -136,10 +201,13 @@ beforeEach(() => {
     url: a.href, files: [a.href], expandAll: null, partition: null,
   }))
   loadParquetMetadata.mockImplementation(async () => metadataOf())
-  estimateWorkingSet.mockReturnValue({ bytes: 2048, seconds: 1, slow: false, rows: 2 })
-  readWorkingSet.mockImplementation(async () => workingSet())
-  readRowGeometries.mockImplementation(async () => ({ geometries: new Map() }))
-  countWorkingSet.mockResolvedValue({ count: 2, exact: true })
+  // Under the default budget, so the preview opens with the whole dataset
+  // unless a test says otherwise.
+  estimateCopy.mockReturnValue({
+    rows: 2, bytes: 2048, seconds: 1, slow: false, footerBytes: 0, partitions: 1,
+  })
+  suggestDefaultBox.mockReturnValue(null)
+  readWorkingSet.mockImplementation(async () => readOf())
 })
 
 afterEach(() => {
@@ -147,1150 +215,1287 @@ afterEach(() => {
   vi.restoreAllMocks()
 })
 
-describe('ParquetViewer: one run, one working set', () => {
-  // The preview answers before the reader asks, so the table is never empty.
-  // That one run is unconditioned: the collection's own first rows, which is
-  // what someone who has just opened a table is looking at.
-  describe('the default load', () => {
-    it('reads the first rows with no conditions and asks the map for nothing', async () => {
-      const wrapper = viewer({ mapApi: { getBounds: () => VIEW } })
-      await flushPromises()
+// ---------------------------------------------------------------------------
 
-      expect(readWorkingSet).toHaveBeenCalledTimes(1)
-      expect(readOptions()).toMatchObject({
-        conditions: [], targetRows: QUERY_TARGET_ROWS, maxRows: MAX_QUERY_ROWS,
-        maxBytes: MAX_WORKING_SET_BYTES,
-      })
-      // Not the reader's query, so the map is left as it was found and the
-      // "Show on map" box is not asked for.
-      expect(wrapper.emitted('query-start')).toBeUndefined()
-      expect(wrapper.emitted('request-show-on-map')).toBeUndefined()
-      expect(wrapper.find('.parquet-table-stub').exists()).toBe(true)
-    })
+describe('ParquetViewer: the copy a collection opens with', () => {
+  it('fetches the whole dataset when it fits the default budget', async () => {
+    const wrapper = viewer()
+    await flushPromises()
 
-    // The camera used to be the default filter. A reader who opens a table and
-    // sees no rows cannot tell a filter from a broken file.
-    it('carries no chip at all, whatever the map is showing', async () => {
-      const wrapper = viewer({ mapApi: { getBounds: () => VIEW } })
-      await flushPromises()
-
-      expect(wrapper.vm.conditions).toEqual([])
-      expect(wrapper.findAll('.chip-label')).toHaveLength(0)
-      expect(wrapper.find('.chip-clear').exists()).toBe(false)
-    })
-
-    it('shares one request budget with every partition the preview opens', async () => {
-      const wrapper = viewer()
-      await flushPromises()
-
-      expect(readOptions().limiter).toBe(wrapper.vm.limiter)
-      expect(loadParquetMetadata.mock.calls[0][1].limiter).toBe(wrapper.vm.limiter)
-    })
+    expect(estimateCopy).toHaveBeenCalledWith(
+      expect.objectContaining({ files: [expect.anything()] }),
+      expect.objectContaining({ geometry: null, filters: [] }),
+      expect.objectContaining({ budget: WORKING_COPY_BYTES }),
+    )
+    expect(readOptions().conditions).toEqual([])
+    expect(wrapper.vm.copy.provenance.scope).toBe('entire')
+    // Nothing to narrow: every question the reader can ask is answerable.
+    expect(wrapper.vm.canUpdateCopy).toBe(false)
+    wrapper.unmount()
   })
 
-  // Nothing re-queries on its own. The chips are a draft, and the Run button is
-  // the whole of the reader's control over when a file is read.
-  describe('the explicit run', () => {
-    it('reads nothing while the chips change, and says the draft is unanswered', async () => {
-      const wrapper = viewer()
-      await flushPromises()
-      expect(wrapper.vm.queryDirty).toBe(false)
+  it('states the whole dataset and offers no action', async () => {
+    readWorkingSet.mockImplementation(async () => readOf({ rows: spread(94) }))
+    const wrapper = viewer()
+    await flushPromises()
 
-      wrapper.vm.conditions = [condition]
-      await nextTick()
-
-      expect(readWorkingSet).toHaveBeenCalledTimes(1)
-      expect(wrapper.vm.queryDirty).toBe(true)
-      expect(wrapper.find('.chip-run-note').text()).toBe('Edited since the last run')
-      expect(wrapper.find('.chip-run').classes()).toContain('chip-run-dirty')
-      // The rows of the last run are still a real answer, so they stay.
-      expect(wrapper.find('.parquet-table-stub').exists()).toBe(true)
-    })
-
-    it('reads the drafted query when the reader presses Run', async () => {
-      const wrapper = viewer()
-      await flushPromises()
-
-      await runQuery(wrapper)
-      await flushPromises()
-
-      expect(readWorkingSet).toHaveBeenCalledTimes(2)
-      expect(readOptions().conditions).toEqual([condition])
-      expect(wrapper.vm.queryDirty).toBe(false)
-      expect(wrapper.find('.chip-run-note').exists()).toBe(false)
-    })
-
-    // Their first run of their own is plainly them asking about their own rows,
-    // so the page is asked to tick the box. Once, and never after a decline.
-    it('asks the page for the map on the first run of the reader own', async () => {
-      const wrapper = viewer()
-      await flushPromises()
-
-      await runQuery(wrapper)
-      await flushPromises()
-      expect(wrapper.emitted('request-show-on-map')).toHaveLength(1)
-
-      await runQuery(wrapper, [{ ...condition, value: '2' }])
-      await flushPromises()
-      expect(wrapper.emitted('request-show-on-map')).toHaveLength(1)
-    })
-
-    it('takes the old rows off the map as the run starts', async () => {
-      const wrapper = viewer()
-      await flushPromises()
-      expect(wrapper.emitted('query-start')).toBeUndefined()
-
-      await runQuery(wrapper)
-      await flushPromises()
-
-      expect(wrapper.emitted('query-start')).toHaveLength(1)
-    })
-
-    it('clears the chips as a draft, and reads nothing until Run', async () => {
-      const wrapper = viewer()
-      await flushPromises()
-      await runQuery(wrapper)
-      await flushPromises()
-      expect(wrapper.findAll('.chip-label').map(chip => chip.text())).toEqual(['id is greater than 1'])
-
-      await wrapper.find('.chip-clear').trigger('click')
-      await nextTick()
-
-      expect(wrapper.find('.chip-clear').exists()).toBe(false)
-      expect(readWorkingSet).toHaveBeenCalledTimes(2)
-      expect(wrapper.vm.queryDirty).toBe(true)
-
-      await wrapper.find('.chip-run').trigger('click')
-      await flushPromises()
-
-      expect(readOptions().conditions).toEqual([])
-    })
-
-    it('shows the progress of the run in the chip bar, and the message when it fails', async () => {
-      const wrapper = viewer()
-      await flushPromises()
-      const slow = deferred()
-      readWorkingSet.mockReturnValueOnce(slow.promise)
-
-      await runQuery(wrapper)
-      expect(wrapper.find('.chip-progress').text()).toContain('Loading data...')
-
-      slow.resolve(workingSet())
-      await flushPromises()
-      expect(wrapper.find('.chip-progress').exists()).toBe(false)
-
-      readWorkingSet.mockRejectedValueOnce(new Error('boom'))
-      await runQuery(wrapper, [{ ...condition, value: '3' }])
-      await flushPromises()
-
-      expect(wrapper.find('.parquet-error').text()).toContain('boom')
-    })
-
-    // The sentence the message goes into ends it. A transport failure writes a
-    // sentence of its own, and the banner read "...with 0 bytes.. The rows".
-    it('ends the failure sentence once', async () => {
-      const wrapper = viewer()
-      await flushPromises()
-      readWorkingSet.mockRejectedValueOnce(new Error('The server answered with 0 bytes.'))
-
-      await runQuery(wrapper)
-      await flushPromises()
-
-      const text = wrapper.find('.parquet-error').text()
-      expect(text).toContain('0 bytes. The rows below')
-      expect(text).not.toContain('..')
-    })
-
-    // A run that cannot finish answers nothing, and the rows of the run that
-    // did answer are still the rows of the last query that did. They stay: on
-    // the table, in the footer, and on the map.
-    it('keeps the working set a failed run could not replace', async () => {
-      const wrapper = viewer()
-      await flushPromises()
-      const stood = wrapper.vm.workingSet.rows
-
-      readWorkingSet.mockRejectedValueOnce(new Error('boom'))
-      await runQuery(wrapper, [{ ...condition, value: '3' }])
-      await flushPromises()
-
-      expect(wrapper.vm.workingSet.rows).toBe(stood)
-      // The map is not sent back to the tiles: it is sent the set that stands.
-      expect(wrapper.emitted('query-failed')).toBeUndefined()
-      expect(wrapper.emitted('rows-change').at(-1)[0].featureCollection).not.toBeNull()
-      wrapper.unmount()
-    })
-
-    // With nothing to fall back to there is no set to put back, so the map
-    // returns to what it drew before the query.
-    it('tells the map a first failed run drew nothing', async () => {
-      readWorkingSet.mockRejectedValueOnce(new Error('boom'))
-      const wrapper = viewer()
-      await flushPromises()
-
-      expect(wrapper.vm.workingSet).toBeNull()
-      expect(wrapper.emitted('query-failed')).toHaveLength(1)
-      wrapper.unmount()
-    })
-
-    // The engine reports what it has read while it reads it. One row group of a
-    // large partition can take tens of seconds, so without the event the loader
-    // would stand still through the whole of it.
-    it('counts the rows, the partitions and the bytes as they arrive', async () => {
-      const wrapper = viewer()
-      await flushPromises()
-      const slow = deferred()
-      let report
-      readWorkingSet.mockImplementationOnce((options) => {
-        report = options.onProgress
-        return slow.promise
-      })
-
-      await runQuery(wrapper)
-      report({ rows: 12400, partitionsScanned: 3, partitionsTotal: 58, bytes: 18 * 1024 * 1024 })
-      await nextTick()
-
-      const text = wrapper.find('.chip-progress').text()
-      expect(text).toContain('Loading data...')
-      expect(text).toContain('12,400 rows')
-      expect(text).toContain('from 3 of 58 partitions')
-      expect(text).toContain('18.9 MB')
-
-      slow.resolve(workingSet())
-      await flushPromises()
-    })
-
-    it('shows no chip bar when the file has no columns and no geometry', async () => {
-      loadParquetMetadata.mockResolvedValue(metadataOf({
-        columnNames: [], columnFields: [], geometryColumn: null,
-      }))
-      const wrapper = viewer()
-      await flushPromises()
-
-      expect(wrapper.find('.parquet-chips').exists()).toBe(false)
-    })
-
-    it('puts the chips between the toolbar and the table, and the SQL below both', async () => {
-      const wrapper = viewer()
-      await flushPromises()
-
-      const order = [...wrapper.element.querySelectorAll('.parquet-toolbar, .parquet-chips, .parquet-table-stub, .query-sql')]
-        .map(el => el.className.split(' ')[0])
-      expect(order).toEqual(['parquet-toolbar', 'parquet-chips', 'parquet-table-stub', 'query-sql'])
-    })
+    expect(wrapper.find('.working-copy-label').text())
+      .toBe('Working copy: entire dataset · 94 rows · 1.0 KB')
+    expect(wrapper.find('.working-copy-control').classes()).toContain('working-copy-whole')
+    expect(wrapper.find('.working-copy-update').exists()).toBe(false)
+    wrapper.unmount()
   })
 
-  // A read that costs minutes is not a failure, and a reader who is told "the
-  // query reads too much of the file. Retry?" has been handed a loop. They get
-  // the numbers and the choice instead.
-  describe('the cost of a run the reader has not paid for yet', () => {
-    const expensive = () => estimateWorkingSet.mockReturnValue({
-      bytes: 57 * 1000 * 1000, seconds: 12, slow: true, rows: 400000,
+  // Too large to hold whole, and the statistics name a real cluster of rows. The
+  // copy is that area, fetched as an ordinary geometry-bounded copy.
+  it('fetches the suggested box as a real area when the dataset is too large', async () => {
+    wholeSlowBoxFast()
+    suggestDefaultBox.mockReturnValue({
+      bbox: [0, 0, 10, 10], estimatedRows: 8012, collectionBbox: [-180, -90, 180, 90],
     })
+    readWorkingSet.mockImplementation(async () => readOf({ rows: spread(8012) }))
+    const wrapper = viewer()
+    await flushPromises()
 
-    it('states the size and the wait, and reads nothing until the reader agrees', async () => {
-      const wrapper = viewer()
-      await flushPromises()
-      expensive()
-
-      await runQuery(wrapper)
-      await flushPromises()
-
-      expect(readWorkingSet).toHaveBeenCalledTimes(1)
-      const warning = wrapper.find('.chip-warning-text').text()
-      expect(warning).toContain('57.0 MB')
-      expect(warning).toContain('12 seconds')
-      expect(wrapper.vm.running).toBe(false)
-      // Not an error, so no Retry and no dead end.
-      expect(wrapper.find('.chip-error').exists()).toBe(false)
-    })
-
-    it('rounds the wait up, so the number is never under the one the reader gets', async () => {
-      const wrapper = viewer()
-      await flushPromises()
-      estimateWorkingSet.mockReturnValue({
-        bytes: 57 * 1000 * 1000, seconds: 40.2, slow: true, rows: 400000,
-      })
-
-      await runQuery(wrapper)
-      await flushPromises()
-
-      expect(wrapper.find('.chip-warning-text').text()).toContain('41 seconds')
-    })
-
-    it('runs it anyway when the reader says so, and then warns no more', async () => {
-      const wrapper = viewer()
-      await flushPromises()
-      expensive()
-      await runQuery(wrapper)
-      await flushPromises()
-
-      await wrapper.find('.chip-warning .btn-warning').trigger('click')
-      await flushPromises()
-
-      expect(readWorkingSet).toHaveBeenCalledTimes(2)
-      expect(readOptions().conditions).toEqual([condition])
-      expect(wrapper.find('.chip-warning').exists()).toBe(false)
-    })
-
-    it('drops the run when the reader cancels it', async () => {
-      const wrapper = viewer()
-      await flushPromises()
-      expensive()
-      await runQuery(wrapper)
-      await flushPromises()
-
-      await wrapper.find('.chip-warning .btn-outline-secondary').trigger('click')
-      await nextTick()
-
-      expect(wrapper.find('.chip-warning').exists()).toBe(false)
-      expect(readWorkingSet).toHaveBeenCalledTimes(1)
-      // The draft still says something the rows do not answer, so Run still
-      // offers to answer it.
-      expect(wrapper.vm.queryDirty).toBe(true)
-    })
-
-    it('estimates the run over every partition it would scan', async () => {
-      resolveParquetGlob.mockResolvedValue({
-        url: A, files: [A, B], expandAll: null, partition: { title: 'one', count: 2, totalRows: null, mirrorUrl: null },
-      })
-      const wrapper = viewer()
-      await flushPromises()
-
-      await runQuery(wrapper)
-      await flushPromises()
-
-      expect(estimateWorkingSet.mock.calls.at(-1)[0]).toMatchObject({
-        conditions: [condition], targetRows: QUERY_TARGET_ROWS, partitions: 2,
-      })
-      wrapper.unmount()
-    })
+    expect(suggestDefaultBox).toHaveBeenCalledWith(
+      expect.anything(), { targetRows: QUERY_TARGET_ROWS },
+    )
+    // One spatial condition, built from the box.
+    expect(readOptions().conditions).toEqual([
+      expect.objectContaining({ kind: 'extent', column: 'geometry', bbox: [0, 0, 10, 10] }),
+    ])
+    expect(wrapper.vm.copy.provenance.scope).toBe('subset')
+    expect(wrapper.find('.working-copy-label').text())
+      .toBe('Working copy: this area · 8,012 rows · 1.0 KB')
+    expect(wrapper.find('.working-copy-update').text()).toBe('Update')
+    wrapper.unmount()
   })
 
-  // The working set stops at the target, which is a decision about this
-  // browser and not about the data. So the reader is offered the rest.
-  describe('fetch all', () => {
-    const partial = () => readWorkingSet.mockResolvedValue(workingSet({
-      rows: [{ id: 1 }, { id: 2 }], complete: false,
-    }))
-
-    it('offers the rest only while the set is short of the result', async () => {
-      partial()
-      const wrapper = viewer()
-      await flushPromises()
-      expect(wrapper.findComponent({ name: 'ParquetTable' }).props('canFetchAll')).toBe(true)
-
-      readWorkingSet.mockResolvedValue(workingSet({ complete: true }))
-      await runQuery(wrapper)
-      await flushPromises()
-
-      expect(wrapper.findComponent({ name: 'ParquetTable' }).props('canFetchAll')).toBe(false)
+  // The statistics name a place, but reaching into it costs a slow spatial
+  // scan: the budget bounds what a box keeps, not what its scan reads. A box
+  // that cannot land soon gives way to the first rows, which cost what they
+  // keep.
+  it('passes over a suggested box whose own scan prices slow', async () => {
+    estimateCopy.mockReturnValue({
+      rows: 2e6, bytes: WORKING_COPY_BYTES * 8, seconds: 90, slow: true, partitions: 1,
     })
+    suggestDefaultBox.mockReturnValue({
+      bbox: [0, 0, 10, 10], estimatedRows: 8012, collectionBbox: [-180, -90, 180, 90],
+    })
+    readWorkingSet.mockImplementation(async () => readOf({ rows: spread(500), complete: false }))
+    const wrapper = viewer()
+    await flushPromises()
 
-    it('re-runs the same query for every matching row, with a raised budget', async () => {
-      partial()
-      const wrapper = viewer()
-      await flushPromises()
-      await runQuery(wrapper)
-      await flushPromises()
+    expect(readOptions().conditions).toEqual([])
+    expect(readOptions().targetRows).toBe(QUERY_TARGET_ROWS)
+    expect(wrapper.vm.copy.provenance.scope).toBe('sample')
+    wrapper.unmount()
+  })
 
-      wrapper.findComponent({ name: 'ParquetTable' }).vm.$emit('fetch-all')
-      await flushPromises()
+  /**
+   * The boundary of the copy, drawn for as long as the copy lives.
+   *
+   * Exactly where it is, not inset: this is a boundary and not an echo of a
+   * view the reader has moved on from. A reader who cannot see where their rows
+   * stop cannot tell an empty filter from an unfetched area.
+   */
+  it('draws the copy boundary on the map, exactly where it is', async () => {
+    wholeSlowBoxFast()
+    suggestDefaultBox.mockReturnValue({ bbox: [0, 0, 10, 10], estimatedRows: 10, collectionBbox: null })
+    const wrapper = viewer()
+    await flushPromises()
 
-      expect(readOptions()).toMatchObject({
-        conditions: [condition],
-        targetRows: MAX_QUERY_ROWS,
-        maxRows: MAX_QUERY_ROWS,
-        maxBytes: MAX_WORKING_SET_BYTES * FETCH_ALL_BYTE_FACTOR,
+    const overlay = wrapper.emitted('copy-overlay').at(-1)[0]
+    expect(overlay.origin).toBe('area')
+    expect(overlay.ring[0]).toEqual([0, 0])
+    expect(overlay.ring).toHaveLength(5)
+    wrapper.unmount()
+  })
+
+  // No statistics that name a place. A box invented over scattered data is a
+  // lie the map draws, so the copy is the first rows and says so.
+  it('falls back to a labelled sample when no box can be suggested', async () => {
+    estimateCopy.mockReturnValue({ rows: 2e6, bytes: WORKING_COPY_BYTES * 8, seconds: 90, slow: true })
+    suggestDefaultBox.mockReturnValue(null)
+    readWorkingSet.mockImplementation(async () => readOf({ rows: spread(7874), complete: false }))
+    const wrapper = viewer()
+    await flushPromises()
+
+    expect(readOptions().conditions).toEqual([])
+    expect(readOptions().targetRows).toBe(QUERY_TARGET_ROWS)
+    expect(wrapper.vm.copy.provenance.scope).toBe('sample')
+    expect(wrapper.find('.working-copy-label').text())
+      .toContain('Working copy: sample · first 7,874 rows')
+    // No boundary: a sample promises nothing about any place.
+    expect(wrapper.emitted('copy-overlay').at(-1)[0]).toBeNull()
+    wrapper.unmount()
+  })
+
+  it('shows the progress of the fetch and lets the reader stop it', async () => {
+    const slow = deferred()
+    readWorkingSet.mockImplementation(async ({ onProgress }) => {
+      onProgress?.({ rows: 100, partitionsScanned: 1, partitionsTotal: 1, bytes: 42e6 })
+      return slow.promise
+    })
+    const wrapper = viewer()
+    await flushPromises()
+
+    expect(wrapper.find('.working-copy-label').text()).toBe('Updating working copy… 42.0 MB')
+    expect(wrapper.find('.working-copy-cancel').exists()).toBe(true)
+
+    await wrapper.find('.working-copy-cancel').trigger('click')
+    expect(wrapper.vm.copyFetching).toBe(false)
+    slow.resolve(readOf())
+    await flushPromises()
+    // The cancelled read never becomes the copy.
+    expect(wrapper.vm.copy).toBeNull()
+    wrapper.unmount()
+  })
+
+  // A reader who opens a large collection waits for it. The rows reach the
+  // table as they decode rather than all at the end.
+  it('shows the rows of the first copy as the read decodes them', async () => {
+    const slow = deferred()
+    const first = spread(4)
+    readWorkingSet.mockImplementation(async ({ onProgress }) => {
+      onProgress?.({
+        rows: first.length,
+        partitionsScanned: 1,
+        partitionsTotal: 1,
+        bytes: 1024,
+        batch: { rows: first, indexes: first.map((_, index) => ({ file: A, index })) },
       })
+      return slow.promise
     })
+    const wrapper = viewer()
+    await flushPromises()
+    await frame()
+    await flushPromises()
 
-    // The run in flight is already reading more of this result. A second
-    // "Fetch all" over it aborts a scan that is minutes in, and the rows that
-    // come back are the ones the footer counted before. The table is told a
-    // run reads, so the press is not on offer, and the press itself is a
-    // no-op for anything that reaches the method another way.
-    it('leaves the run in flight alone', async () => {
-      partial()
-      const wrapper = viewer()
-      await flushPromises()
+    // Still reading, and the table already lists what came back.
+    expect(wrapper.vm.copyFetching).toBe(true)
+    expect(wrapper.vm.copy.rows).toHaveLength(4)
+    expect(tableProps(wrapper).rows).toHaveLength(4)
 
-      const held = deferred()
-      readWorkingSet.mockImplementation(() => held.promise)
-      wrapper.vm.fetchAll()
-      await nextTick()
-      expect(wrapper.vm.running).toBe(true)
-      const reads = readWorkingSet.mock.calls.length
-      const abort = wrapper.vm.runAbort
-      expect(wrapper.findComponent({ name: 'ParquetTable' }).props('running')).toBe(true)
+    slow.resolve(readOf({ rows: spread(9) }))
+    await flushPromises()
 
-      await wrapper.vm.fetchAll()
-      await nextTick()
+    // The finished copy replaces the part of it the table showed.
+    expect(wrapper.vm.copy.rows).toHaveLength(9)
+    expect(wrapper.vm.copy.provenance.scope).toBe('entire')
+    wrapper.unmount()
+  })
 
-      expect(readWorkingSet.mock.calls).toHaveLength(reads)
-      expect(wrapper.vm.runAbort).toBe(abort)
-      expect(abort.signal.aborted).toBe(false)
-      expect(wrapper.vm.running).toBe(true)
-
-      held.resolve(workingSet({ rows: [{ id: 1 }, { id: 2 }, { id: 3 }], complete: true }))
-      await flushPromises()
-      expect(wrapper.vm.workingSet.rows).toHaveLength(3)
+  // One row group can be a hundred thousand rows. An append that spread such a
+  // batch into a call passed one argument per row and overran the stack, which
+  // is how the GeoNames gazetteer of 172,694 places failed.
+  it('takes a batch of a hundred thousand rows without overrunning the stack', async () => {
+    const batch = spread(150000)
+    readWorkingSet.mockImplementation(async ({ onProgress }) => {
+      onProgress?.({
+        rows: batch.length,
+        partitionsScanned: 1,
+        partitionsTotal: 1,
+        bytes: 1024,
+        batch: { rows: batch, indexes: batch.map((_, index) => ({ file: A, index })) },
+      })
+      return readOf({ rows: batch })
     })
+    const wrapper = viewer()
+    await flushPromises()
 
-    // The whole result is the number the estimate has to be about, so the
-    // target does not cap it.
-    it('estimates the whole result rather than the target', async () => {
-      partial()
-      const wrapper = viewer()
-      await flushPromises()
+    expect(wrapper.vm.copyError).toBeNull()
+    expect(wrapper.vm.copy.rows).toHaveLength(150000)
+    wrapper.unmount()
+  })
 
-      await wrapper.vm.fetchAll()
-      await flushPromises()
-
-      expect(estimateWorkingSet.mock.calls.at(-1)[0].targetRows).toBeNull()
-    })
-
-    it('says beside the count when the byte budget stopped the read', async () => {
-      readWorkingSet.mockResolvedValue(workingSet({
-        complete: false, overBytes: 80 * 1024 * 1024,
-      }))
-      const wrapper = viewer()
-      await flushPromises()
-
-      expect(wrapper.findComponent({ name: 'ParquetTable' }).props('budgetNote'))
-        .toContain('83.9 MB')
-    })
-
-    // A byte-capped scan over a drawn area stops part way down the partition
-    // list, which is alphabetical. The partitions it never opened hold part of
-    // the area the reader drew, and the map then draws one corner of it. The
-    // bytes alone do not say that.
-    it('says that a stopped scan leaves part of the drawn area uncovered', async () => {
-      const area = {
-        id: 2, kind: 'extent', enabled: true, column: 'geometry', bbox: [30, -18, 34, -9],
+  /**
+   * A read of fifty-eight partitions reports a batch per row group, and a take
+   * per batch rebuilt every row read so far. That is quadratic in the rows of
+   * the copy, and the drawer froze on a large collection. The reader sees one
+   * frame at a time, so one take per frame is all the rows they can read.
+   */
+  it('takes the rows of many batches once per frame', async () => {
+    const slow = deferred()
+    const groups = [spread(3), spread(3, { start: 3 }), spread(3, { start: 6 }), spread(3, { start: 9 })]
+    readWorkingSet.mockImplementation(async ({ onProgress }) => {
+      for (const rows of groups) {
+        onProgress?.({
+          rows: rows.length,
+          partitionsScanned: 1,
+          partitionsTotal: 4,
+          bytes: 1024,
+          batch: { rows, indexes: rows.map((_, index) => ({ file: A, index })) },
+        })
       }
-      readWorkingSet.mockResolvedValue(workingSet({
-        complete: false,
-        overBytes: 105 * 1024 * 1024,
-        partitions: 34,
-        unopened: ['https://data.test/zmb.parquet', 'https://data.test/zwe.parquet'],
-      }))
-      const wrapper = viewer()
-      await flushPromises()
-
-      await runQuery(wrapper, [area])
-      await flushPromises()
-
-      const note = wrapper.findComponent({ name: 'ParquetTable' }).props('budgetNote')
-      expect(note).toContain('2')
-      expect(note).toContain('not covered')
-      // The allowance "Fetch all" raises is what reads the rest, so it stays on
-      // offer.
-      expect(wrapper.findComponent({ name: 'ParquetTable' }).props('canFetchAll')).toBe(true)
+      return slow.promise
     })
+    const wrapper = viewer()
+    const takes = vi.spyOn(wrapper.vm, 'takeCopy')
+    await flushPromises()
+    await frame()
+    await flushPromises()
 
-    // Without a spatial condition the partitions that were not opened cost the
-    // reader rows, not ground, and the count already says the set is short.
-    it('says nothing about coverage when the query has no area', async () => {
-      readWorkingSet.mockResolvedValue(workingSet({
-        complete: false, overBytes: 105 * 1024 * 1024, unopened: ['https://data.test/z.parquet'],
-      }))
-      const wrapper = viewer()
-      await flushPromises()
-
-      await runQuery(wrapper)
-      await flushPromises()
-
-      expect(wrapper.findComponent({ name: 'ParquetTable' }).props('budgetNote'))
-        .not.toContain('not covered')
-    })
+    // One take, and every row of all four batches in it.
+    expect(takes).toHaveBeenCalledTimes(1)
+    expect(wrapper.vm.copy.rows).toHaveLength(12)
+    slow.resolve(readOf({ rows: spread(12) }))
+    await flushPromises()
+    wrapper.unmount()
   })
 
-  describe('the row count under the table', () => {
-    // The table is an async component, so its own module has to land before
-    // the footer it renders can be read.
-    const liveViewer = async (options) => {
-      const wrapper = viewer({ ...options, table: 'real' })
-      await flushPromises()
-      await vi.dynamicImportSettled()
-      await flushPromises()
-      return wrapper
-    }
-
-    // The set is the whole result, so the footer counts it and claims nothing
-    // about rows that are not in it.
-    it('counts the working set alone when the run read every matching row', async () => {
-      const wrapper = await liveViewer()
-
-      expect(wrapper.find('.parquet-table-footer').exists()).toBe(true)
-      expect(wrapper.find('.parquet-row-count').text()).toBe('Showing all 1 row')
-      expect(wrapper.find('.parquet-fetch-all').exists()).toBe(false)
+  /**
+   * An Update in the middle of the opening read replaces a copy that was never
+   * one. Kept, it stopped the second read from streaming, so the reader
+   * watched a spinner over a fragment, and a second failure labelled that
+   * fragment "the copy you had".
+   */
+  it('streams again for an Update that lands mid-stream', async () => {
+    const slow = deferred()
+    const first = spread(4)
+    readWorkingSet.mockImplementation(async ({ onProgress }) => {
+      onProgress?.({
+        rows: first.length,
+        partitionsScanned: 1,
+        partitionsTotal: 1,
+        bytes: 1024,
+        batch: { rows: first, indexes: first.map((_, index) => ({ file: A, index })) },
+      })
+      return slow.promise
     })
+    const wrapper = viewer()
+    await flushPromises()
+    await frame()
+    await flushPromises()
+    expect(wrapper.vm.copy.rows).toHaveLength(4)
 
-    it('counts it against the result when the run stopped at the target', async () => {
-      readWorkingSet.mockResolvedValue(workingSet({ complete: false }))
-      countWorkingSet.mockResolvedValue({ count: 57, exact: true })
-      const wrapper = await liveViewer()
-      await runQuery(wrapper)
-      await flushPromises()
-
-      expect(wrapper.find('.parquet-row-count').text()).toBe('Showing the first 1 of 57 rows')
-      expect(wrapper.find('.parquet-fetch-all').text()).toBe('Fetch all')
+    const second = spread(7)
+    const held = deferred()
+    readWorkingSet.mockImplementation(async ({ onProgress }) => {
+      onProgress?.({
+        rows: second.length,
+        partitionsScanned: 1,
+        partitionsTotal: 1,
+        bytes: 1024,
+        batch: { rows: second, indexes: second.map((_, index) => ({ file: A, index })) },
+      })
+      return held.promise
     })
+    wrapper.vm.fetchCopy(createCopyDefinition())
+    await flushPromises()
+    await frame()
+    await flushPromises()
 
-    it('counts beside the run rather than before it', async () => {
-      const count = deferred()
-      readWorkingSet.mockResolvedValue(workingSet({ complete: false }))
-      countWorkingSet.mockReturnValueOnce(count.promise)
-      const wrapper = await liveViewer()
-      await runQuery(wrapper)
-      await flushPromises()
-
-      // The table is on screen while the count is still scanning. Nobody has
-      // counted the matches yet, so an exact total would be a claim the viewer
-      // cannot make, and so would a lower bound of the rows in hand.
-      expect(wrapper.find('.parquet-counting').exists()).toBe(true)
-      expect(wrapper.find('.parquet-row-count').text()).toBe('Showing the first row. More may match.')
-
-      count.resolve({ count: 57, exact: true })
-      await flushPromises()
-
-      expect(wrapper.find('.parquet-row-count').text()).toBe('Showing the first 1 of 57 rows')
-      expect(wrapper.find('.parquet-counting').exists()).toBe(false)
-    })
-
-    it('shows a count the byte budget cut short as a lower bound', async () => {
-      readWorkingSet.mockResolvedValue(workingSet({ complete: false }))
-      countWorkingSet.mockResolvedValue({ count: 1000, exact: false })
-      const wrapper = await liveViewer()
-      await runQuery(wrapper)
-      await flushPromises()
-
-      expect(wrapper.find('.parquet-row-count').text()).toBe('Showing the first 1 of 1,000+ rows')
-    })
-
-    // An unconditioned query over one file needs no scan at all: the footer of
-    // the file states the number.
-    it('reads an unconditioned count out of the footer and scans nothing', async () => {
-      readWorkingSet.mockResolvedValue(workingSet({ complete: false }))
-      const wrapper = await liveViewer()
-
-      expect(countWorkingSet).not.toHaveBeenCalled()
-      expect(wrapper.find('.parquet-row-count').text()).toBe('Showing the first 1 of 2 rows')
-    })
-
-    it('aborts the count of a query the reader has moved on from', async () => {
-      readWorkingSet.mockResolvedValue(workingSet({ complete: false }))
-      const wrapper = await liveViewer()
-      await runQuery(wrapper)
-      await flushPromises()
-      const first = countWorkingSet.mock.calls[0][0].signal
-      expect(first.aborted).toBe(false)
-
-      await runQuery(wrapper, [{ ...condition, value: '5' }])
-      await flushPromises()
-
-      expect(first.aborted).toBe(true)
-      expect(countWorkingSet.mock.calls[1][0].conditions).toEqual([{ ...condition, value: '5' }])
-    })
-
-    // A failed count is a label the viewer never got, so the footer counts the
-    // rows it holds and claims no total.
-    it('leaves the table alone when the count fails, and claims no exact total', async () => {
-      vi.spyOn(console, 'warn').mockImplementation(() => {})
-      readWorkingSet.mockResolvedValue(workingSet({ complete: false }))
-      countWorkingSet.mockRejectedValue(new Error('boom'))
-      const wrapper = await liveViewer()
-      await runQuery(wrapper)
-      await flushPromises()
-
-      expect(wrapper.vm.matchCount).toBeNull()
-      expect(wrapper.vm.totalExact).toBe(false)
-      expect(wrapper.find('.parquet-row-count').text()).toBe('Showing the first row. More may match.')
-      expect(wrapper.find('.parquet-error').exists()).toBe(false)
-    })
-
-    // Two scans are in flight and the slower one is of the query the reader has
-    // left behind. Its number describes rows that are no longer the result.
-    it('keeps the displayed number when a stale count answers after a newer one', async () => {
-      const stale = deferred()
-      readWorkingSet.mockResolvedValue(workingSet({ complete: false }))
-      countWorkingSet.mockReturnValueOnce(stale.promise)
-      const wrapper = await liveViewer()
-      await runQuery(wrapper)
-      await flushPromises()
-
-      countWorkingSet.mockResolvedValueOnce({ count: 7, exact: true })
-      await runQuery(wrapper, [{ ...condition, value: '5' }])
-      await flushPromises()
-      expect(wrapper.find('.parquet-row-count').text()).toBe('Showing the first 1 of 7 rows')
-
-      stale.resolve({ count: 4000, exact: true })
-      await flushPromises()
-
-      expect(wrapper.vm.matchCount).toBe(7)
-      expect(wrapper.find('.parquet-row-count').text()).toBe('Showing the first 1 of 7 rows')
-    })
-
-    // Filter B's rows beside filter A's count is the one thing the footer must
-    // never show. The count belongs to one run, so a set the next run has not
-    // replaced yet keeps being counted by its own, and the new run's partial
-    // numbers reach the footer only with the new run's rows.
-    it('counts each working set by the count of its own run', async () => {
-      readWorkingSet.mockResolvedValue(workingSet({ complete: false }))
-      const wrapper = viewer()
-      await flushPromises()
-      expect(wrapper.vm.countedRows).toBe(2)
-
-      const slowRows = deferred()
-      readWorkingSet.mockReturnValueOnce(slowRows.promise)
-      countWorkingSet.mockReturnValueOnce(deferred().promise)
-      await runQuery(wrapper)
-
-      // The run is in flight. The set on screen is still the one before it, so
-      // it keeps the count it was labelled with.
-      expect(wrapper.vm.countedRows).toBe(2)
-
-      slowRows.resolve(workingSet({ complete: false }))
-      await flushPromises()
-
-      // The new set has landed and its own count has not, so the footer claims
-      // no total for it rather than borrow the last one.
-      expect(wrapper.vm.countedRows).toBeNull()
-      expect(wrapper.vm.totalExact).toBe(false)
-      wrapper.unmount()
-    })
+    // The fragment went, and the second read fills the table as it decodes.
+    expect(wrapper.vm.copy.rows).toHaveLength(7)
+    held.resolve(readOf({ rows: second }))
+    await flushPromises()
+    wrapper.unmount()
   })
 
-  describe('the SQL disclosure under the table', () => {
-    const sqlText = async (wrapper) => {
-      await wrapper.find('.query-sql-toggle').trigger('click')
-      return wrapper.find('.query-sql-text').text()
-    }
-
-    it('is shut until the reader opens it', async () => {
-      const wrapper = viewer()
-      await flushPromises()
-
-      expect(wrapper.find('.query-sql').exists()).toBe(true)
-      expect(wrapper.find('.query-sql-toggle').attributes('aria-expanded')).toBe('false')
-      expect(wrapper.find('.query-sql-text').exists()).toBe(false)
+  // A reader who stops the opening read has decided the rest of the wait is not
+  // worth it, not that the rows on screen were a mistake. They keep them,
+  // labelled as the first rows they are, with the place the read stopped so the
+  // copy can be extended rather than fetched again from the start.
+  it('keeps the part-read rows when the reader stops the first fetch', async () => {
+    const slow = deferred()
+    const first = spread(4)
+    readWorkingSet.mockImplementation(async ({ onProgress }) => {
+      onProgress?.({
+        rows: first.length,
+        partitionsScanned: 1,
+        partitionsTotal: 1,
+        bytes: 1024,
+        decodedBytes: 4096,
+        cursor: { fileIndex: 0, groupIndex: 1, rowOffset: 0 },
+        batch: { rows: first, indexes: first.map((_, index) => ({ file: A, index })) },
+      })
+      return slow.promise
     })
+    const wrapper = viewer()
+    await flushPromises()
+    await frame()
+    await flushPromises()
+    expect(wrapper.vm.copy.rows).toHaveLength(4)
 
-    it('holds the statement the chips built, over the file the table read', async () => {
-      const wrapper = viewer()
-      await flushPromises()
-      await runQuery(wrapper)
-      await flushPromises()
+    wrapper.vm.stopCopy()
+    await flushPromises()
 
-      expect(await sqlText(wrapper)).toBe([
-        'SELECT "id"',
-        `FROM '${A}'`,
-        'WHERE "id" > 1',
-        `LIMIT ${QUERY_TARGET_ROWS}`,
-      ].join('\n'))
-    })
-
-    // A scan over a partitioned collection answers from every partition it
-    // opened. A FROM that names the first of them is a statement that answers
-    // with part of the rows above it, which is the one thing the disclosure
-    // must not do.
-    it('names every partition the run scanned', async () => {
-      readWorkingSet.mockResolvedValue(workingSet({
-        complete: false,
-        sources: [
-          { url: A, file: {}, metadata: { num_rows: 2 } },
-          { url: B, file: {}, metadata: { num_rows: 2 } },
-        ],
-      }))
-      const wrapper = viewer()
-      await flushPromises()
-      await runQuery(wrapper)
-      await flushPromises()
-
-      expect(await sqlText(wrapper)).toContain(`FROM read_parquet(['${A}', '${B}'])`)
-    })
-
-    it('names a captured extent as a spatial filter in the statement', async () => {
-      const wrapper = viewer({ mapApi: { getBounds: () => VIEW } })
-      await flushPromises()
-      wrapper.vm.captureExtent()
-      await nextTick()
-      await wrapper.find('.chip-run').trigger('click')
-      await flushPromises()
-
-      expect(await sqlText(wrapper))
-        .toContain('WHERE ST_INTERSECTS("geometry", ST_MAKEENVELOPE(-10, -5, 10, 5))')
-    })
-
-    // The statement describes the rows under it. A chip the reader has written
-    // and not run is a question, and a statement that answers it would say the
-    // table had answered it too.
-    it('holds the applied query while the draft says something else', async () => {
-      const wrapper = viewer({ mapApi: { getBounds: () => VIEW } })
-      await flushPromises()
-      await runQuery(wrapper)
-      await flushPromises()
-      expect(await sqlText(wrapper)).toContain('WHERE "id" > 1')
-
-      wrapper.vm.captureExtent()
-      await nextTick()
-
-      expect(wrapper.find('.query-sql-text').text()).toContain('WHERE "id" > 1')
-      expect(wrapper.find('.query-sql-text').text()).not.toContain('ST_INTERSECTS')
-    })
-
-    it('adds the ORDER BY once the reader sorts a column', async () => {
-      const wrapper = viewer()
-      await flushPromises()
-      wrapper.findComponent({ name: 'ParquetTable' }).vm.$emit('sort', { column: 'id', dir: 'desc' })
-      await flushPromises()
-
-      expect(await sqlText(wrapper)).toBe([
-        'SELECT "id"',
-        `FROM '${A}'`,
-        'ORDER BY "id" DESC',
-        `LIMIT ${QUERY_TARGET_ROWS}`,
-      ].join('\n'))
-    })
+    expect(wrapper.vm.copy.rows).toHaveLength(4)
+    expect(wrapper.vm.copy.provenance.complete).toBe(false)
+    expect(wrapper.vm.copy.provenance.totalBytes).toBe(4096)
+    expect(wrapper.vm.copy.cursor).toEqual({ fileIndex: 0, groupIndex: 1, rowOffset: 0 })
+    expect(wrapper.vm.canGetMoreCopy).toBe(true)
+    slow.resolve(readOf())
+    await flushPromises()
+    expect(wrapper.vm.copy.rows).toHaveLength(4)
+    wrapper.unmount()
   })
 
-  // The set is in hand whole, so an order covers all of it. A sort is not a
-  // question about the data: it is a question about the answer.
-  describe('a header sort', () => {
-    const table = wrapper => wrapper.findComponent({ name: 'ParquetTable' })
-
-    it('orders the whole working set without reading the file again', async () => {
-      readWorkingSet.mockResolvedValue(workingSet({
-        rows: [{ id: 3 }, { id: 1 }, { id: 2 }], complete: false,
-      }))
-      const wrapper = viewer()
-      await flushPromises()
-      expect(table(wrapper).props('rows')).toEqual([[3], [1], [2]])
-
-      table(wrapper).vm.$emit('sort', { column: 'id', dir: 'asc' })
-      await flushPromises()
-
-      expect(readWorkingSet).toHaveBeenCalledTimes(1)
-      expect(wrapper.vm.query.sort).toEqual({ column: 'id', dir: 'asc' })
-      expect(table(wrapper).props('rows')).toEqual([[1], [2], [3]])
-      expect(table(wrapper).props('sort')).toEqual({ column: 'id', dir: 'asc' })
-    })
-
-    // The rows the reader sorts are the rows they see and the rows on the map,
-    // so there is nothing left to qualify. The old "sorted within the loaded
-    // rows" note said what this model makes impossible.
-    it('leaves the footer counting the same rows it counted before', async () => {
-      readWorkingSet.mockResolvedValue(workingSet({
-        rows: [{ id: 3 }, { id: 1 }], complete: false,
-      }))
-      const wrapper = viewer()
-      await flushPromises()
-      const before = table(wrapper).props('loadedRows')
-
-      table(wrapper).vm.$emit('sort', { column: 'id', dir: 'asc' })
-      await flushPromises()
-
-      expect(table(wrapper).props('loadedRows')).toBe(before)
-      expect(table(wrapper).props('complete')).toBe(false)
-    })
-
-    it('returns to the read order on the third click of a header', async () => {
-      const wrapper = viewer()
-      await flushPromises()
-      table(wrapper).vm.$emit('sort', null)
-      await flushPromises()
-
-      expect(wrapper.vm.query.sort).toBeNull()
-      expect(table(wrapper).props('sort')).toBeNull()
-    })
-  })
-
-  describe('a change of file', () => {
-    it('takes the working set off the map when another file is chosen', async () => {
-      const wrapper = viewer({ assets: [asset('a', A), asset('b', B)] })
-      await flushPromises()
-      await runQuery(wrapper)
-      await flushPromises()
-      expect(wrapper.emitted('rows-change').at(-1)[0].featureCollection).not.toBeNull()
-
-      await wrapper.find('.parquet-asset-select').setValue('b')
-      await flushPromises()
-
-      const landed = wrapper.emitted('rows-change').map(event => event[0])
-        .filter(payload => payload.featureCollection === null)
-      expect(landed.length).toBeGreaterThan(0)
-      expect(wrapper.emitted('query-failed')).toBeUndefined()
-    })
-
-    it('drops a run that answers after another file is chosen', async () => {
-      const wrapper = viewer({ assets: [asset('a', A), asset('b', B)] })
-      await flushPromises()
-      const slow = deferred()
-      readWorkingSet.mockReturnValueOnce(slow.promise)
-      await runQuery(wrapper)
-
-      await wrapper.find('.parquet-asset-select').setValue('b')
-      await flushPromises()
-      slow.resolve(workingSet({ rows: [{ id: 99 }] }))
-      await flushPromises()
-
-      expect(wrapper.vm.workingSet.rows).toEqual([[1]])
-      expect(wrapper.vm.error).toBeNull()
-    })
-
-    it('starts the next file with its own query and its own column choice', async () => {
-      const wrapper = viewer({ assets: [asset('a', A), asset('b', B)] })
-      await flushPromises()
-      await runQuery(wrapper)
-      await flushPromises()
-      const first = wrapper.findComponent({ name: 'ParquetTable' }).props('storageKey')
-
-      await wrapper.find('.parquet-asset-select').setValue('b')
-      await flushPromises()
-
-      expect(wrapper.vm.conditions).toEqual([])
-      expect(readOptions().conditions).toEqual([])
-      expect(wrapper.findComponent({ name: 'ParquetTable' }).props('storageKey')).not.toBe(first)
-    })
-  })
-
-  // The chips filter the file, not the table: a column the reader hid is still
-  // a column they can ask about. The geometry column is not among them, because
-  // a geometry is filtered by area and a typed-in box is four numbers nobody
-  // should have to produce.
-  it('offers every attribute column to the chips and no geometry column', async () => {
-    loadParquetMetadata.mockResolvedValue(metadataOf({
-      columnNames: ['id', 'name', 'geometry'],
-      columnFields: [
-        { name: 'id', type: 'long' },
-        { name: 'name', type: 'string' },
-        { name: 'geometry', type: 'binary', kind: 'geometry' },
-      ],
+  it('shares one request budget with every partition the preview opens', async () => {
+    const wrapper = viewer()
+    await flushPromises()
+    expect(loadParquetMetadata).toHaveBeenCalledWith(A, expect.objectContaining({
+      limiter: wrapper.vm.limiter,
     }))
+    wrapper.unmount()
+  })
+
+  // The whole 50 MB of a cluster is minutes of ranged requests on a collection
+  // of many partitions, and the reader has not asked anything of the page yet.
+  it('opens a collection it cannot hold with a budget sized to land fast', async () => {
+    estimateCopy.mockReturnValue({
+      rows: 11_000_000,
+      bytes: 900 * 1024 * 1024,
+      totalBytes: 2000 * 1024 * 1024,
+      rowGroups: 93,
+      partitions: 58,
+      seconds: 400,
+      slow: true,
+      footerBytes: 0,
+    })
+    suggestDefaultBox.mockReturnValue({ bbox: [0, 0, 4, 4], estimatedRows: 5000 })
     const wrapper = viewer()
     await flushPromises()
 
-    expect(wrapper.vm.queryColumns.map(c => c.name)).toEqual(['id', 'name'])
-    expect(wrapper.findComponent({ name: 'ParquetTable' }).props('fields').map(f => f.name))
-      .toEqual(['id', 'name', 'geometry'])
+    expect(readOptions().maxDecodedBytes).toBeLessThan(WORKING_COPY_BYTES)
+    wrapper.unmount()
   })
 
-  it('names the result set so the table can tell one run from the next', async () => {
+  // The collection fits, so there is nothing to trade: the whole of it is the
+  // right answer and it arrives in seconds either way.
+  it('leaves the budget alone for a collection that fits', async () => {
     const wrapper = viewer()
     await flushPromises()
-    const first = wrapper.findComponent({ name: 'ParquetTable' }).props('queryKey')
 
-    await runQuery(wrapper)
-    await flushPromises()
-
-    expect(wrapper.findComponent({ name: 'ParquetTable' }).props('queryKey')).not.toBe(first)
+    expect(readOptions().maxDecodedBytes).toBe(WORKING_COPY_BYTES)
+    wrapper.unmount()
   })
 })
 
-// Filtering by area is its own adder, not an entry at the bottom of the field
-// list: an area is a different kind of question from a column test, and the
-// reader asks it on the map.
-describe('ParquetViewer: add geometry', () => {
-  it('captures the camera at the moment of the click, as a chip', async () => {
-    let view = VIEW
-    const wrapper = viewer({ mapApi: { getBounds: () => view } })
-    await flushPromises()
+// ---------------------------------------------------------------------------
+// Extending the copy the reader has
+// ---------------------------------------------------------------------------
 
-    await wrapper.find('.chip-add-geometry').trigger('click')
-    await wrapper.find('.chip-use-extent').trigger('click')
-    await nextTick()
+describe('ParquetViewer: getting more rows', () => {
+  // A copy short of its own definition, with the place its read stopped.
+  const openShort = async () => {
+    estimateCopy.mockReturnValue({
+      rows: 100000, bytes: 400 * 1024 * 1024, totalBytes: 400 * 1024 * 1024,
+      rowGroups: 90, partitions: 1, seconds: 200, slow: true, footerBytes: 0,
+    })
+    readWorkingSet.mockImplementation(async () => readOf({
+      rows: spread(4), complete: false, cappedByBytes: true,
+      cursor: { fileIndex: 0, groupIndex: 1, rowOffset: 0 },
+    }))
+    const wrapper = viewer()
+    await settle()
+    return wrapper
+  }
 
-    expect(wrapper.vm.conditions).toEqual([
-      expect.objectContaining({ kind: 'extent', enabled: true, column: 'geometry', bbox: VIEW }),
-    ])
-    expect(wrapper.find('.chip-label').text()).toBe('Current extent')
-    // The map moves on and the chip does not follow it: the rows answer for the
-    // box that was captured.
-    view = [0, 0, 1, 1]
-    await nextTick()
-    expect(wrapper.vm.conditions[0].bbox).toEqual(VIEW)
+  it('resumes from the cursor the copy carries', async () => {
+    const wrapper = await openShort()
+    expect(wrapper.vm.canGetMoreCopy).toBe(true)
+
+    readWorkingSet.mockImplementation(async () => readOf({
+      rows: spread(4, { start: 4 }), complete: true, cursor: null,
+    }))
+    await wrapper.vm.fetchMoreCopy()
+    await settle()
+
+    expect(readOptions().startCursor).toEqual({ fileIndex: 0, groupIndex: 1, rowOffset: 0 })
+    wrapper.unmount()
   })
 
-  // An area the reader cannot see is a filter they cannot check, so the chip in
-  // effect is outlined on the map for exactly as long as it is enabled.
-  it('outlines the area in effect on the map', async () => {
-    const wrapper = viewer({ mapApi: { getBounds: () => VIEW } })
-    await flushPromises()
-    expect(wrapper.emitted('area-overlay').at(-1)).toEqual([null])
+  // Appended and not replaced: the reader keeps every answer they already had.
+  it('adds the rows to the copy that stood', async () => {
+    const wrapper = await openShort()
+    readWorkingSet.mockImplementation(async () => readOf({
+      rows: spread(4, { start: 4 }), complete: true, cursor: null,
+    }))
+    await wrapper.vm.fetchMoreCopy()
+    await settle()
 
-    wrapper.vm.captureExtent()
-    await nextTick()
-    const { ring, origin } = wrapper.emitted('area-overlay').at(-1)[0]
-    expect(origin).toBe('extent')
-    expect(ring[0]).toEqual([-10, -5])
-    expect(ring.at(-1)).toEqual(ring[0])
-
-    // Switched off, the outline goes with it.
-    wrapper.vm.conditions = wrapper.vm.conditions.map(c => ({ ...c, enabled: false }))
-    await nextTick()
-    expect(wrapper.emitted('area-overlay').at(-1)).toEqual([null])
+    expect(wrapper.vm.copy.rows.map(row => row.id)).toEqual([0, 1, 2, 3, 4, 5, 6, 7])
+    expect(wrapper.vm.copy.provenance.rowCount).toBe(8)
+    expect(wrapper.vm.copy.provenance.complete).toBe(true)
+    // Nothing left to get once the definition is exhausted.
+    expect(wrapper.vm.copy.cursor).toBeNull()
+    expect(wrapper.vm.canGetMoreCopy).toBe(false)
+    wrapper.unmount()
   })
 
-  it('keeps one geometry chip, the newest choice replacing the last', async () => {
-    const wrapper = viewer({ mapApi: { getBounds: () => VIEW } })
-    await flushPromises()
-    wrapper.vm.captureExtent()
-    await nextTick()
-    wrapper.vm.setDrawnArea([[0, 0], [1, 0], [1, 1], [0, 1], [0, 0]])
-    await nextTick()
+  it('totals what both reads cost', async () => {
+    const wrapper = await openShort()
+    const before = wrapper.vm.copy.provenance.totalBytes
+    readWorkingSet.mockImplementation(async () => readOf({
+      rows: spread(4, { start: 4 }),
+      complete: false,
+      cursor: { fileIndex: 0, groupIndex: 2, rowOffset: 0 },
+      scanned: { rowGroups: 1, partitions: 1, bytes: 2048, geometryBytes: 1024, decodedBytes: 5000 },
+    }))
+    await wrapper.vm.fetchMoreCopy()
+    await settle()
 
-    expect(wrapper.vm.conditions).toHaveLength(1)
-    expect(wrapper.vm.conditions[0]).toMatchObject({ kind: 'area', enabled: true })
+    expect(wrapper.vm.copy.provenance.totalBytes).toBe(before + 5000)
+    expect(wrapper.vm.copy.cursor).toEqual({ fileIndex: 0, groupIndex: 2, rowOffset: 0 })
+    expect(wrapper.vm.canGetMoreCopy).toBe(true)
+    wrapper.unmount()
   })
 
-  // The box the chip holds is in lon/lat and the engine compares it with the
-  // column's own numbers. A CRS proj4 cannot construct leaves the column
-  // unfilterable, and the reader is told so rather than handed a blank table.
-  it('disables the adder and says why when the CRS is unknown', async () => {
-    loadParquetMetadata.mockResolvedValue(metadataOf({ crs: 'EPSG:999999', crsDefinition: null }))
-    const wrapper = viewer({ mapApi: { getBounds: () => VIEW } })
-    await flushPromises()
+  it('offers nothing more once a copy holds its whole definition', async () => {
+    const wrapper = viewer()
+    await settle()
 
-    const adder = wrapper.find('.chip-add-geometry')
-    expect(adder.attributes('disabled')).toBeDefined()
-    expect(adder.attributes('title')).toContain('EPSG:999999')
-    expect(wrapper.vm.captureExtent()).toBe(false)
-  })
-
-  it('offers no adder at all when the file has no geometry column', async () => {
-    loadParquetMetadata.mockResolvedValue(metadataOf({ geometryColumn: null }))
-    const wrapper = viewer({ mapApi: { getBounds: () => VIEW } })
-    await flushPromises()
-
-    expect(wrapper.find('.chip-add-geometry').exists()).toBe(false)
-    expect(wrapper.vm.canDrawArea).toBe(false)
-  })
-
-  it('offers an area only when there is a map to take one from', async () => {
-    // The current extent is the camera and a drawn rectangle is a drag on the
-    // canvas, so neither entry means anything without a map.
-    const withMap = viewer({ mapApi: { getBounds: () => VIEW } })
-    await flushPromises()
-    await withMap.find('.chip-add-geometry').trigger('click')
-    expect(withMap.find('.chip-draw-area').exists()).toBe(true)
-    expect(withMap.find('.chip-use-extent').exists()).toBe(true)
-
-    const noMap = viewer()
-    await flushPromises()
-    expect(noMap.find('.chip-add-geometry').attributes('disabled')).toBeDefined()
+    expect(wrapper.vm.copy.provenance.complete).toBe(true)
+    expect(wrapper.vm.canGetMoreCopy).toBe(false)
+    wrapper.unmount()
   })
 })
 
-// Reading the geometry of the rows is the expensive half of a query, and the
-// table has no use for it: its cell for the geometry column is a zoom button.
-// So it happens when, and only when, the rows are bound for the map.
-describe('ParquetViewer handing the working set to the map', () => {
-  const tiled = [asset('a', A), asset('t', 'https://data.test/t.pmtiles')]
-  const mapApi = { getBounds: () => VIEW, styleFields: () => ['id'] }
-
-  const lastRows = wrapper => wrapper.emitted('rows-change').at(-1)[0]
-
-  it('reads no geometry while the map is showing the tiles', async () => {
-    const wrapper = viewer({ assets: tiled, mapApi })
-    await flushPromises()
-
-    expect(readRowGeometries).not.toHaveBeenCalled()
-    expect(lastRows(wrapper).featureCollection).toBeNull()
-    expect(wrapper.vm.drawnRows).toBeNull()
-  })
-
-  it('reads it as soon as the reader sets the box', async () => {
-    const wrapper = viewer({ assets: tiled, mapApi })
-    await flushPromises()
-
-    await wrapper.setProps({ showOnMap: true })
-    await flushPromises()
-
-    expect(readRowGeometries).toHaveBeenCalledTimes(1)
-    expect(lastRows(wrapper).featureCollection).not.toBeNull()
-  })
-
-  // One working set, one state. The set is bounded by its geometry bytes
-  // before it reaches here, so the map asks for every row of it.
-  it('asks for the shapes of every row of the set', async () => {
-    const rows = Array.from({ length: MAX_MAP_FEATURES + 500 }, (_, id) => ({ id }))
-    readWorkingSet.mockImplementation(async () => workingSet({ rows }))
-    viewer({ mapApi })
-    await flushPromises()
-
-    expect(readRowGeometries).toHaveBeenCalledTimes(1)
-    const { indexes } = readRowGeometries.mock.calls[0][0]
-    expect(indexes).toHaveLength(rows.length)
-    expect(indexes.at(-1)).toEqual({ file: A, index: rows.length - 1 })
-  })
-
-  // The map draws the set whole, so there is no cap to apologize for.
-  it('draws every row of the set and says nothing about a map cap', async () => {
-    const rows = Array.from({ length: MAX_MAP_FEATURES + 500 }, (_, id) => ({ id }))
-    readWorkingSet.mockImplementation(async () => workingSet({ rows }))
-    readRowGeometries.mockImplementation(async ({ indexes }) => ({
-      geometries: new Map(indexes.map(ref => [
-        `${ref.file}\n${ref.index}`, { type: 'Point', coordinates: [0, 0] },
-      ])),
-    }))
-    const wrapper = viewer({ mapApi })
-    await flushPromises()
-
-    const payload = lastRows(wrapper)
-    expect(payload.featureCollection.features).toHaveLength(rows.length)
-    expect(payload.loadedRows).toBe(rows.length)
-    expect(wrapper.vm.drawNote).toBeNull()
-    expect(wrapper.vm.footerNote ?? '').not.toContain('The map draws the first')
-  })
-
-  // The geometry budget ended the read, so the rows "Fetch all" would add are
-  // the ones the budget already refused.
-  it('refuses to grow a set the geometry budget stopped', async () => {
-    const rows = Array.from({ length: 4000 }, (_, id) => ({ id }))
-    readWorkingSet.mockImplementation(async () => ({
-      ...workingSet({ rows }), complete: false, cappedByGeometry: true,
-    }))
-    const wrapper = viewer({ mapApi })
-    await flushPromises()
-
-    expect(wrapper.vm.workingSet.cappedByGeometry).toBe(true)
-    expect(wrapper.vm.canFetchAll).toBe(false)
-    expect(wrapper.vm.fetchAllNote).toContain('as much as this browser draws at once')
-  })
-
-  // Without tiles there is nothing else for the map to draw, so the rows of the
-  // default run are already bound for it.
-  it('reads it with no box at all when the collection has no tiles', async () => {
-    viewer({ mapApi })
-    await flushPromises()
-
-    expect(readRowGeometries).toHaveBeenCalledTimes(1)
-    expect(readRowGeometries.mock.calls[0][0]).toMatchObject({
-      indexes: [{ file: A, index: 0 }], geometryColumn: 'geometry',
+describe('ParquetViewer: pausing a read', () => {
+  it('holds the read at its gate and lets it through again', async () => {
+    const slow = deferred()
+    let gate = null
+    readWorkingSet.mockImplementation(async ({ waitToContinue }) => {
+      gate = waitToContinue
+      return slow.promise
     })
-  })
-
-  // A spatial filter had to read the geometry column to test it, so the shape
-  // rides along with the row and nothing reads it twice.
-  it('reads none when the run already brought the shapes back', async () => {
-    readWorkingSet.mockResolvedValue(workingSet({
-      rows: [{ id: 1, geometry: { type: 'Point', coordinates: [0, 0] } }],
-    }))
-    const wrapper = viewer({ mapApi })
+    const wrapper = viewer()
     await flushPromises()
 
-    expect(readRowGeometries).not.toHaveBeenCalled()
-    expect(lastRows(wrapper).featureCollection.features).toEqual([
-      { type: 'Feature', id: 0, geometry: { type: 'Point', coordinates: [0, 0] }, properties: { id: 1 } },
+    expect(gate()).toBeUndefined()
+    wrapper.vm.pauseCopy()
+    expect(wrapper.vm.copyPaused).toBe(true)
+
+    const held = gate()
+    let through = false
+    held.then(() => { through = true })
+    await flushPromises()
+    expect(through).toBe(false)
+
+    wrapper.vm.resumeCopy()
+    await flushPromises()
+    expect(through).toBe(true)
+    expect(wrapper.vm.copyPaused).toBe(false)
+    slow.resolve(readOf())
+    await flushPromises()
+    wrapper.unmount()
+  })
+
+  // A paused read that is superseded must not sit on a promise nobody resolves.
+  it('lets a paused read through when a new fetch replaces it', async () => {
+    const slow = deferred()
+    let gate = null
+    readWorkingSet.mockImplementation(async ({ waitToContinue }) => {
+      gate = waitToContinue
+      return slow.promise
+    })
+    const wrapper = viewer()
+    await flushPromises()
+    wrapper.vm.pauseCopy()
+    const held = gate()
+    let through = false
+    held.then(() => { through = true })
+
+    wrapper.vm.fetchCopy(createCopyDefinition())
+    await flushPromises()
+
+    expect(through).toBe(true)
+    slow.resolve(readOf())
+    await flushPromises()
+    wrapper.unmount()
+  })
+})
+
+// ---------------------------------------------------------------------------
+
+describe('ParquetViewer: the live tier', () => {
+  const liveViewer = async (rows = spread(20), props = {}) => {
+    readWorkingSet.mockImplementation(async () => readOf({ rows }))
+    const wrapper = viewer(props)
+    await flushPromises()
+    readWorkingSet.mockClear()
+    return wrapper
+  }
+
+  it('carries no Run button and no edited note', async () => {
+    const wrapper = await liveViewer()
+    expect(wrapper.find('.chip-run').exists()).toBe(false)
+    expect(wrapper.find('.chip-run-note').exists()).toBe(false)
+    wrapper.unmount()
+  })
+
+  it('filters the moment a chip is added, and reads nothing', async () => {
+    const wrapper = await liveViewer()
+    expect(wrapper.vm.view.count).toBe(20)
+
+    wrapper.vm.conditions = [filterOn('id', 'gt', '14')]
+    await nextTick()
+
+    expect(wrapper.vm.view.count).toBe(5)
+    expect(readWorkingSet).not.toHaveBeenCalled()
+    wrapper.unmount()
+  })
+
+  // Typing into the value box is the filter. Each keystroke is a new answer
+  // over the same rows, which is what makes the Run button unnecessary.
+  it('answers every keystroke in the value box', async () => {
+    const wrapper = await liveViewer()
+    const chips = wrapper.findComponent({ name: 'ConditionChips' })
+
+    chips.vm.$emit('update:modelValue', [filterOn('id', 'gt', '1')])
+    await nextTick()
+    expect(wrapper.vm.view.count).toBe(18)
+
+    chips.vm.$emit('update:modelValue', [filterOn('id', 'gt', '18')])
+    await nextTick()
+    expect(wrapper.vm.view.count).toBe(1)
+
+    expect(readWorkingSet).not.toHaveBeenCalled()
+    wrapper.unmount()
+  })
+
+  it('gives the rows back when the chip goes', async () => {
+    const wrapper = await liveViewer()
+    wrapper.vm.conditions = [filterOn('id', 'gt', '14')]
+    await nextTick()
+    wrapper.vm.conditions = []
+    await nextTick()
+
+    expect(wrapper.vm.view.count).toBe(20)
+    expect(readWorkingSet).not.toHaveBeenCalled()
+    wrapper.unmount()
+  })
+
+  it('sorts the view without reading the file again', async () => {
+    const wrapper = await liveViewer()
+    wrapper.findComponent({ name: 'ParquetTable' }).vm.$emit('sort', { column: 'id', dir: 'desc' })
+    await nextTick()
+
+    expect(tableProps(wrapper).rows[0][0]).toBe(19)
+    expect(tableProps(wrapper).rows.at(-1)[0]).toBe(0)
+    expect(readWorkingSet).not.toHaveBeenCalled()
+    wrapper.unmount()
+  })
+
+  // --- the extent chip ----------------------------------------------------
+
+  it('offers the extent chip switched off', async () => {
+    const wrapper = await liveViewer(spread(20), { mapApi: mapOf() })
+    const chips = wrapper.vm.query.conditions
+    expect(chips).toHaveLength(1)
+    expect(chips[0].kind).toBe('extent')
+    expect(chips[0].enabled).toBe(false)
+    // Off, so it filters nothing: a reader who has just opened a collection
+    // sees every row the copy holds.
+    expect(wrapper.vm.view.count).toBe(20)
+    expect(wrapper.vm.liveExtentBbox).toBeNull()
+    wrapper.unmount()
+  })
+
+  it('filters to the map view once the reader switches the chip on', async () => {
+    const map = mapOf([2.5, -1, 7.5, 1])
+    const wrapper = await liveViewer(spread(20), { mapApi: map })
+
+    wrapper.vm.conditions = wrapper.vm.query.conditions.map(c => ({ ...c, enabled: true }))
+    await nextTick()
+
+    // Rows 3 to 7 sit inside the view; row 2 and row 8 do not.
+    expect(wrapper.vm.view.count).toBe(5)
+    expect(readWorkingSet).not.toHaveBeenCalled()
+    wrapper.unmount()
+  })
+
+  it('re-filters on every map move, with no network', async () => {
+    const map = mapOf([2.5, -1, 7.5, 1])
+    const wrapper = await liveViewer(spread(20), { mapApi: map })
+    wrapper.vm.conditions = wrapper.vm.query.conditions.map(c => ({ ...c, enabled: true }))
+    await nextTick()
+    expect(wrapper.vm.view.count).toBe(5)
+
+    map.moveTo([11.5, -1, 15.5, 1])
+    await nextTick()
+
+    expect(wrapper.vm.view.count).toBe(4)
+    expect(readWorkingSet).not.toHaveBeenCalled()
+    wrapper.unmount()
+  })
+
+  /**
+   * The page may have no map when the chip goes on, and build one after.
+   *
+   * The map api answered an absent map with a no-op unsubscribe, which the
+   * preview recorded as a live subscription. The chip then never heard the
+   * camera, and the table stopped following the map for the life of the page.
+   * Null says there is nothing to unsubscribe, so the next view arms it again.
+   */
+  it('arms the extent watch again when the first attempt found no map', async () => {
+    const map = mapOf([2.5, -1, 7.5, 1])
+    const subscribe = vi.spyOn(map, 'onSettled').mockReturnValueOnce(null)
+    const wrapper = await liveViewer(spread(20), { mapApi: map })
+
+    wrapper.vm.conditions = wrapper.vm.query.conditions.map(c => ({ ...c, enabled: true }))
+    await nextTick()
+    expect(map.settled.size).toBe(0)
+
+    // The reader takes the chip off and puts it back, now that the map is up.
+    wrapper.vm.conditions = wrapper.vm.query.conditions.map(c => ({ ...c, enabled: false }))
+    await nextTick()
+    wrapper.vm.conditions = wrapper.vm.query.conditions.map(c => ({ ...c, enabled: true }))
+    await nextTick()
+
+    expect(map.settled.size).toBe(1)
+    expect(subscribe).toHaveBeenCalledTimes(2)
+    wrapper.unmount()
+  })
+
+  it('stops following the map once the chip goes off', async () => {
+    const map = mapOf([2.5, -1, 7.5, 1])
+    const wrapper = await liveViewer(spread(20), { mapApi: map })
+    wrapper.vm.conditions = wrapper.vm.query.conditions.map(c => ({ ...c, enabled: true }))
+    await nextTick()
+    expect(map.settled.size).toBe(1)
+
+    wrapper.vm.conditions = wrapper.vm.query.conditions.map(c => ({ ...c, enabled: false }))
+    await nextTick()
+
+    expect(map.settled.size).toBe(0)
+    expect(wrapper.vm.view.count).toBe(20)
+    wrapper.unmount()
+  })
+
+  // A drawn area is a shape the reader made, so it stays outlined. The extent
+  // chip is the map's own frame, and outlining that says nothing.
+  it('outlines a drawn area and never the live extent', async () => {
+    const wrapper = await liveViewer(spread(20), { mapApi: mapOf() })
+    wrapper.vm.conditions = wrapper.vm.query.conditions.map(c => ({ ...c, enabled: true }))
+    await nextTick()
+    expect(wrapper.emitted('area-overlay').at(-1)[0]).toBeNull()
+
+    wrapper.vm.setDrawnArea([[0, 0], [4, 0], [4, 4], [0, 4], [0, 0]])
+    await nextTick()
+
+    expect(wrapper.emitted('area-overlay').at(-1)[0]).toMatchObject({ origin: 'area' })
+    wrapper.unmount()
+  })
+
+  // --- the footer ---------------------------------------------------------
+
+  it('counts exactly, against the whole dataset when the copy is all of it', async () => {
+    const wrapper = await liveViewer(spread(17335))
+    wrapper.vm.conditions = [filterOn('id', 'lt', '3214')]
+    await nextTick()
+
+    expect(wrapper.vm.footerCountText).toBe('3,214 of 17,335 rows match')
+    wrapper.unmount()
+  })
+
+  it('counts against the copy when the copy is a sample of the data', async () => {
+    estimateCopy.mockReturnValue({ rows: 2e6, bytes: WORKING_COPY_BYTES * 8, seconds: 90, slow: true })
+    readWorkingSet.mockImplementation(async () => readOf({ rows: spread(7874), complete: false }))
+    const wrapper = viewer()
+    await flushPromises()
+
+    wrapper.vm.conditions = [filterOn('id', 'lt', '100')]
+    await nextTick()
+
+    expect(wrapper.vm.copy.provenance.scope).toBe('sample')
+    expect(wrapper.vm.footerCountText).toBe('100 of the 7,874 rows in the working copy match')
+    wrapper.unmount()
+  })
+
+  it('says it plainly when every row of the copy matches', async () => {
+    const wrapper = await liveViewer(spread(94))
+    expect(wrapper.vm.footerCountText).toBe('Showing all 94 rows')
+    wrapper.unmount()
+  })
+})
+
+// ---------------------------------------------------------------------------
+
+describe('ParquetViewer: the honesty guard', () => {
+  // A copy of one area, and a map looking at `view`.
+  const awayFromCopy = async (view) => {
+    wholeSlowBoxFast()
+    suggestDefaultBox.mockReturnValue({ bbox: [0, -1, 10, 1], estimatedRows: 11, collectionBbox: null })
+    readWorkingSet.mockImplementation(async () => readOf({ rows: spread(11) }))
+    const map = mapOf(view)
+    const wrapper = viewer({ mapApi: map })
+    await flushPromises()
+    wrapper.vm.conditions = wrapper.vm.query.conditions.map(c => ({ ...c, enabled: true }))
+    await nextTick()
+    return { wrapper, map }
+  }
+
+  it('says nothing while the view is inside the copy', async () => {
+    const { wrapper } = await awayFromCopy([2, -0.5, 6, 0.5])
+    expect(wrapper.vm.copyCoverage).toBe('inside')
+    expect(wrapper.find('.parquet-outside').exists()).toBe(false)
+    wrapper.unmount()
+  })
+
+  it('says part of the view is outside the copy', async () => {
+    const { wrapper } = await awayFromCopy([5, -1, 25, 1])
+    expect(wrapper.vm.copyCoverage).toBe('partial')
+    expect(wrapper.find('.parquet-outside-text').text())
+      .toBe('Part of this view is outside your working copy.')
+    wrapper.unmount()
+  })
+
+  // The worst case the live tier can produce: an empty table that looks like
+  // "no such row" and means "not fetched".
+  it('says so in the empty state when nothing in the view was fetched', async () => {
+    const { wrapper } = await awayFromCopy([40, -1, 50, 1])
+    expect(wrapper.vm.view.count).toBe(0)
+    expect(wrapper.vm.copyCoverage).toBe('outside')
+    expect(wrapper.find('.parquet-outside-text').text())
+      .toBe('This view is outside your working copy. No row here is in the copy.')
+    wrapper.unmount()
+  })
+
+  it('offers one action, which opens the dialog on that area', async () => {
+    const { wrapper } = await awayFromCopy([40, -1, 50, 1])
+    expect(wrapper.find('.parquet-outside button').text()).toBe('Update working copy to this area')
+
+    await wrapper.find('.parquet-outside button').trigger('click')
+    expect(wrapper.vm.dialogOpen).toBe(true)
+    // On the area that raised the notice, not on the copy being replaced.
+    expect(wrapper.vm.dialogPreferGeometry).toBe('extent')
+    wrapper.unmount()
+  })
+
+  // The entire dataset answers for everywhere, so there is nothing to warn
+  // about however far the reader pans.
+  it('never warns over a copy of the entire dataset', async () => {
+    readWorkingSet.mockImplementation(async () => readOf({ rows: spread(20) }))
+    const wrapper = viewer({ mapApi: mapOf([40, -1, 50, 1]) })
+    await flushPromises()
+    wrapper.vm.conditions = wrapper.vm.query.conditions.map(c => ({ ...c, enabled: true }))
+    await nextTick()
+
+    expect(wrapper.vm.copy.provenance.scope).toBe('entire')
+    expect(wrapper.vm.copyCoverage).toBe('inside')
+    expect(wrapper.find('.parquet-outside').exists()).toBe(false)
+    wrapper.unmount()
+  })
+})
+
+// ---------------------------------------------------------------------------
+
+describe('ParquetViewer: the update dialog', () => {
+  const openDialog = async (estimate) => {
+    estimateCopy.mockReturnValue({ rows: 2e6, bytes: WORKING_COPY_BYTES * 8, seconds: 90, slow: true })
+    suggestDefaultBox.mockReturnValue({ bbox: [0, -1, 10, 1], estimatedRows: 11, collectionBbox: null })
+    readWorkingSet.mockImplementation(async () => readOf({ rows: spread(11) }))
+    const wrapper = viewer({ mapApi: mapOf() })
+    await flushPromises()
+    if (estimate) {estimateCopy.mockReturnValue(estimate);}
+    wrapper.vm.openDialog()
+    await settle()
+    return wrapper
+  }
+  const dialogOf = wrapper => wrapper.findComponent({ name: 'WorkingCopyDialog' })
+
+  /**
+   * A reader who decides part way through a long fetch that they wanted a
+   * different copy must be able to say so without waiting for the one they no
+   * longer want. The dialog's buttons are live during a read, and the fetch
+   * they confirm supersedes the one in flight through the usual copy id.
+   */
+  it('defines a new copy while a read is still running', async () => {
+    const slow = deferred()
+    estimateCopy.mockReturnValue({ rows: 2e6, bytes: WORKING_COPY_BYTES * 8, seconds: 90, slow: true })
+    suggestDefaultBox.mockReturnValue({ bbox: [0, -1, 10, 1], estimatedRows: 11, collectionBbox: null })
+    readWorkingSet.mockReturnValue(slow.promise)
+    const wrapper = viewer({ mapApi: mapOf() })
+    await flushPromises()
+    expect(wrapper.vm.copyFetching).toBe(true)
+
+    wrapper.vm.openDialog()
+    await settle()
+    expect(dialogOf(wrapper).props('busy')).toBe(false)
+
+    readWorkingSet.mockImplementation(async () => readOf({ rows: spread(3) }))
+    dialogOf(wrapper).vm.fetch('default')
+    await settle()
+
+    expect(wrapper.vm.copy.rows).toHaveLength(3)
+    // The read the reader left behind lands on nothing: its copy id is stale.
+    slow.resolve(readOf({ rows: spread(99) }))
+    await settle()
+    expect(wrapper.vm.copy.rows).toHaveLength(3)
+    wrapper.unmount()
+  })
+
+  it('estimates the whole result on every change, and never reads a footer', async () => {
+    const wrapper = await openDialog({ rows: 38000, bytes: 95e6, seconds: 25, slow: true })
+    estimateCopy.mockClear()
+
+    dialogOf(wrapper).vm.setChoice('extent')
+    await nextTick()
+
+    expect(estimateCopy).toHaveBeenCalledWith(expect.anything(), expect.anything(),
+      expect.objectContaining({ targetRows: null, budget: WORKING_COPY_MAX_BYTES }))
+    expect(readWorkingSet).toHaveBeenCalledTimes(1)
+    expect(dialogOf(wrapper).vm.estimateText).toBe('About 38,000 rows · about 95.0 MB · about 25 s')
+    wrapper.unmount()
+  })
+
+  it('offers one button under the default budget', async () => {
+    const wrapper = await openDialog({ rows: 900, bytes: 1024 * 1024, seconds: 1 })
+    expect(dialogOf(wrapper).vm.tier).toBe('under')
+    expect(dialogOf(wrapper).text()).toContain('Get working copy')
+    expect(dialogOf(wrapper).text()).not.toContain('Get everything anyway')
+    wrapper.unmount()
+  })
+
+  it('offers both, and a nudge, over the default budget', async () => {
+    const wrapper = await openDialog({ rows: 38000, bytes: 95e6, seconds: 25, slow: true })
+    expect(dialogOf(wrapper).vm.tier).toBe('over')
+    expect(dialogOf(wrapper).find('.working-copy-nudge').text()).toContain('A smaller area')
+    expect(dialogOf(wrapper).text()).toContain('Get the first rows')
+    expect(dialogOf(wrapper).text()).toContain('Get everything anyway (about 25 s)')
+    wrapper.unmount()
+  })
+
+  // Past the ceiling "everything" is a button that cannot work, so it is not
+  // offered, and the ceiling is named.
+  it('offers only the first rows past the ceiling, and names the ceiling', async () => {
+    const wrapper = await openDialog({
+      rows: 9e6, bytes: WORKING_COPY_MAX_BYTES * 3, seconds: 900, slow: true,
+    })
+    expect(dialogOf(wrapper).vm.tier).toBe('ceiling')
+    expect(dialogOf(wrapper).text()).toContain('Get the first rows')
+    expect(dialogOf(wrapper).text()).not.toContain('Get everything anyway')
+    expect(dialogOf(wrapper).find('.working-copy-nudge').text())
+      .toBe('This browser holds at most 268 MB, or 500,000 rows.')
+    wrapper.unmount()
+  })
+
+  it('fetches the first rows inside the default budget', async () => {
+    const wrapper = await openDialog({ rows: 38000, bytes: 95e6, seconds: 25, slow: true })
+    readWorkingSet.mockClear()
+    readWorkingSet.mockImplementation(async () => readOf({ rows: spread(500) }))
+
+    dialogOf(wrapper).vm.fetch('first')
+    await flushPromises()
+
+    expect(readOptions().maxDecodedBytes).toBe(WORKING_COPY_BYTES)
+    expect(wrapper.vm.dialogOpen).toBe(false)
+    expect(wrapper.vm.copy.rows).toHaveLength(500)
+    wrapper.unmount()
+  })
+
+  it('raises the budget to the ceiling when the reader asks for everything', async () => {
+    const wrapper = await openDialog({ rows: 38000, bytes: 95e6, seconds: 25, slow: true })
+    readWorkingSet.mockClear()
+
+    dialogOf(wrapper).vm.fetch('everything')
+    await flushPromises()
+
+    expect(readOptions().maxDecodedBytes).toBe(WORKING_COPY_MAX_BYTES)
+    expect(readOptions().maxRows).toBe(WORKING_COPY_MAX_ROWS)
+    wrapper.unmount()
+  })
+
+  it('fetches the area the reader drew', async () => {
+    const wrapper = await openDialog({ rows: 900, bytes: 1024 * 1024, seconds: 1 })
+
+    // Drawing closes the dialog and sends the reader to the map.
+    dialogOf(wrapper).vm.setChoice('drawn')
+    await nextTick()
+    expect(wrapper.vm.dialogOpen).toBe(false)
+    expect(wrapper.emitted('draw-area').at(-1)[0]).toBeNull()
+
+    const ring = [[20, 0], [30, 0], [30, 10], [20, 10], [20, 0]]
+    wrapper.vm.setDrawnArea(ring)
+    await flushPromises()
+
+    // The dialog reopens with the ring in hand, and no chip was made for it.
+    expect(wrapper.vm.dialogOpen).toBe(true)
+    expect(wrapper.vm.dialogDrawnRing).toEqual(ring)
+    expect(wrapper.vm.liveAreaRing).toBeNull()
+
+    readWorkingSet.mockClear()
+    dialogOf(wrapper).vm.fetch('default')
+    await flushPromises()
+
+    expect(readOptions().conditions).toEqual([
+      expect.objectContaining({ kind: 'area', column: 'geometry', ring }),
     ])
+    expect(wrapper.vm.copy.definition.geometry).toMatchObject({ kind: 'area', ring })
+    wrapper.unmount()
   })
 
-  // The map keys its result off the generation, so two runs of the same query
-  // are two results and the second redraws and refits.
-  it('names each run, so the same query twice is two results', async () => {
-    const wrapper = viewer({ mapApi })
-    await flushPromises()
-    const first = lastRows(wrapper).generation
+  /**
+   * A fetch that fails leaves the reader with the copy they had.
+   *
+   * The alternative is an empty table where a working answer stood, which costs
+   * them every row they had and the wait to get it back.
+   */
+  it('keeps the old copy when the fetch fails, and says why', async () => {
+    const wrapper = await openDialog({ rows: 900, bytes: 1024 * 1024, seconds: 1 })
+    const before = wrapper.vm.copy
+    readWorkingSet.mockRejectedValue(new Error('the server hung up.'))
 
-    await runQuery(wrapper)
+    dialogOf(wrapper).vm.fetch('default')
     await flushPromises()
 
-    expect(lastRows(wrapper).generation).toBeGreaterThan(first)
-    expect(lastRows(wrapper)).toMatchObject({ url: A, conditions: [condition], loadedRows: 1 })
+    expect(wrapper.vm.copy).toBe(before)
+    expect(wrapper.find('.parquet-error').text())
+      .toContain('The working copy could not finish: the server hung up.')
+    wrapper.unmount()
   })
 
-  it('carries the attributes the styles paint by, and no others', async () => {
-    readWorkingSet.mockResolvedValue(workingSet({
-      rows: [{ id: 1, name: 'one', geometry: { type: 'Point', coordinates: [0, 0] } }],
-      columns: ['id', 'name'],
-    }))
-    const wrapper = viewer({ mapApi })
+  it('keeps the old copy when the reader stops the fetch', async () => {
+    const wrapper = await openDialog({ rows: 900, bytes: 1024 * 1024, seconds: 1 })
+    const before = wrapper.vm.copy
+    const slow = deferred()
+    readWorkingSet.mockReturnValue(slow.promise)
+
+    dialogOf(wrapper).vm.fetch('default')
+    await flushPromises()
+    wrapper.vm.stopCopy()
+    slow.resolve(readOf({ rows: spread(2) }))
     await flushPromises()
 
-    expect(lastRows(wrapper).featureCollection.features[0].properties).toEqual({ id: 1 })
+    expect(wrapper.vm.copy).toBe(before)
+    expect(wrapper.vm.copyFetching).toBe(false)
+    wrapper.unmount()
   })
 
-  // A sort reorders the table and nothing else: the feature id is the row's
-  // place in the set as it was read, which no order changes.
-  it('keeps the feature of a row the same through a sort', async () => {
-    readRowGeometries.mockResolvedValue({
-      geometries: new Map([
-        [`${A}\n0`, { type: 'Point', coordinates: [0, 0] }],
-        [`${A}\n1`, { type: 'Point', coordinates: [1, 1] }],
-      ]),
+  // The filters a copy was fetched with become the copy's own. A chip that
+  // repeated them below the table would filter rows the copy holds by
+  // definition.
+  it('moves the filters it fetched with into the copy', async () => {
+    const wrapper = await openDialog({ rows: 900, bytes: 1024 * 1024, seconds: 1 })
+
+    dialogOf(wrapper).vm.$emit('fetch', {
+      mode: 'default', geometry: 'keep', filters: [filterOn('id', 'gt', '4')],
     })
-    readWorkingSet.mockResolvedValue(workingSet({ rows: [{ id: 3 }, { id: 1 }] }))
-    const wrapper = viewer({ mapApi })
-    await flushPromises()
-    const before = lastRows(wrapper).featureCollection
-    expect(before.features.map(f => f.id)).toEqual([0, 1])
-
-    wrapper.findComponent({ name: 'ParquetTable' }).vm.$emit('sort', { column: 'id', dir: 'asc' })
     await flushPromises()
 
-    // Row 0 of the table is now the row that was read second.
-    expect(wrapper.vm.featureIdForRow(0)).toBe(1)
-    expect(wrapper.vm.rowForFeature(0)).toBe(1)
-    // And the map was told nothing: the shapes never moved.
-    expect(lastRows(wrapper).featureCollection).toBe(before)
+    expect(wrapper.vm.copy.definition.filters).toEqual([expect.objectContaining({ op: 'gt' })])
+    expect(wrapper.vm.query.conditions.filter(c => c.kind === 'attribute')).toEqual([])
+    wrapper.unmount()
+  })
+
+  /**
+   * Those filters are then the only record of what the copy is, so the reader
+   * has to be able to see them.
+   *
+   * An Update that moved them into the definition and showed them nowhere left
+   * a copy of one value of one column reading as a copy of the whole area. The
+   * control names them, and the dialog opens on them, so the next Update edits
+   * what they have rather than start from nothing.
+   */
+  it('names the filters the copy was fetched under, and reopens on them', async () => {
+    const wrapper = await openDialog({ rows: 900, bytes: 1024 * 1024, seconds: 1 })
+
+    dialogOf(wrapper).vm.$emit('fetch', {
+      mode: 'default', geometry: 'keep', filters: [filterOn('localtype', 'eq', 'Potok')],
+    })
+    await flushPromises()
+
+    expect(wrapper.find('.working-copy-label').text())
+      .toContain('this area · localtype is Potok')
+
+    wrapper.vm.openDialog()
+    await settle()
+
+    expect(dialogOf(wrapper).vm.filters)
+      .toEqual([expect.objectContaining({ column: 'localtype', value: 'Potok' })])
+    wrapper.unmount()
+  })
+})
+
+// ---------------------------------------------------------------------------
+
+describe('ParquetViewer: what the working-copy model deletes', () => {
+  it('offers no "Fetch all" and keeps none of its plumbing', async () => {
+    readWorkingSet.mockImplementation(async () => readOf({ rows: spread(20), complete: false }))
+    const wrapper = viewer({ table: 'real' })
+    await settle()
+
+    expect(wrapper.find('.parquet-fetch-all').exists()).toBe(false)
+    expect(wrapper.vm.canFetchAll).toBeUndefined()
+    expect(wrapper.vm.fetchAll).toBeUndefined()
+    wrapper.unmount()
+  })
+
+  it('never says "the first N of M" over a copy', async () => {
+    readWorkingSet.mockImplementation(async () => readOf({ rows: spread(20), complete: false }))
+    const wrapper = viewer({ table: 'real' })
+    await settle()
+
+    expect(wrapper.find('.parquet-row-count').text()).toBe('Showing all 20 rows')
+    expect(wrapper.text()).not.toMatch(/first \d+ of/)
+    wrapper.unmount()
+  })
+
+  it('raises no cost warning outside the dialog', async () => {
+    estimateCopy.mockReturnValue({ rows: 2e6, bytes: WORKING_COPY_BYTES * 8, seconds: 90, slow: true })
+    const wrapper = viewer()
+    await flushPromises()
+
+    expect(wrapper.find('.chip-warning').exists()).toBe(false)
+    expect(wrapper.vm.warning).toBeUndefined()
+    wrapper.unmount()
+  })
+})
+
+// ---------------------------------------------------------------------------
+
+describe('ParquetViewer: the SQL disclosure', () => {
+  it('states the copy definition and the live chips together', async () => {
+    wholeSlowBoxFast()
+    suggestDefaultBox.mockReturnValue({ bbox: [0, -1, 10, 1], estimatedRows: 11, collectionBbox: null })
+    readWorkingSet.mockImplementation(async () => readOf({ rows: spread(11) }))
+    const wrapper = viewer()
+    await flushPromises()
+
+    wrapper.vm.conditions = [filterOn('id', 'gt', '4')]
+    await nextTick()
+
+    const sql = wrapper.vm.sql
+    expect(sql).toContain(`'${A}'`)
+    expect(sql).toContain('"id" > 4')
+    // The copy's own boundary is part of what these rows answer.
+    expect(sql).toContain('geometry')
+    wrapper.unmount()
+  })
+
+  it('adds the ORDER BY once the reader sorts a column', async () => {
+    const wrapper = viewer()
+    await flushPromises()
+    wrapper.vm.setSort({ column: 'id', dir: 'desc' })
+    await nextTick()
+    expect(wrapper.vm.sql).toContain('ORDER BY "id" DESC')
+    wrapper.unmount()
+  })
+
+  /**
+   * A live view runs no query, so it carries no cap.
+   *
+   * The statement inherited the preview's old working-set target and claimed a
+   * LIMIT 5000 that no read ever applied. A reader who ran it elsewhere got
+   * 5,000 rows where the table showed every row of the copy.
+   */
+  it('discloses no row cap over a copy it holds all of', async () => {
+    readWorkingSet.mockImplementation(async () => readOf({ rows: spread(11) }))
+    const wrapper = viewer()
+    await flushPromises()
+
+    expect(wrapper.vm.sql).not.toContain('LIMIT')
+    wrapper.unmount()
+  })
+
+  // A copy a rail stopped short holds the first N rows of its definition, and
+  // the statement says which N.
+  it('discloses the copy count as the cap when a rail stopped the read', async () => {
+    readWorkingSet.mockImplementation(async () => readOf({ rows: spread(37), complete: false }))
+    const wrapper = viewer()
+    await flushPromises()
+
+    expect(wrapper.vm.copy.provenance.complete).toBe(false)
+    expect(wrapper.vm.sql).toContain('LIMIT 37')
+    wrapper.unmount()
+  })
+})
+
+// ---------------------------------------------------------------------------
+
+describe('ParquetViewer: handing the view to the map', () => {
+  const published = wrapper => wrapper.emitted('rows-change').at(-1)[0]
+
+  const drawn = async (rows = spread(6), props = {}) => {
+    readWorkingSet.mockImplementation(async () => readOf({ rows }))
+    const wrapper = viewer({ showOnMap: true, mapApi: mapOf(), ...props })
+    await flushPromises()
+    await wrapper.vm.publishRows()
+    return wrapper
+  }
+
+  it('draws exactly the filtered view', async () => {
+    const wrapper = await drawn()
+    expect(published(wrapper).featureCollection.features).toHaveLength(6)
+
+    wrapper.vm.conditions = [filterOn('id', 'gt', '3')]
+    await nextTick()
+    await wrapper.vm.publishRows()
+
+    const features = published(wrapper).featureCollection.features
+    expect(features).toHaveLength(2)
+    expect(features.map(feature => feature.id)).toEqual([4, 5])
+    wrapper.unmount()
+  })
+
+  // The id is the row's place in the copy, which no filter and no sort moves,
+  // so the map and the table always name the same row by the same id.
+  it('keeps a row the same feature through a sort', async () => {
+    const wrapper = await drawn()
+    wrapper.vm.setSort({ column: 'id', dir: 'desc' })
+    await nextTick()
+    await wrapper.vm.publishRows()
+
+    expect(published(wrapper).featureCollection.features.map(feature => feature.id))
+      .toEqual([5, 4, 3, 2, 1, 0])
+    // The table's first row is the copy's last, and the hover maps both ways.
+    expect(wrapper.vm.featureIdForRow(0)).toBe(5)
+    expect(wrapper.vm.rowForFeature(5)).toBe(0)
+    wrapper.unmount()
   })
 
   it('marks the row the pointer is over on the map', async () => {
-    readWorkingSet.mockResolvedValue(workingSet({ rows: [{ id: 1 }, { id: 2 }] }))
-    const wrapper = viewer({ mapApi })
-    await flushPromises()
-
-    expect(wrapper.vm.hoveredRow).toBeNull()
-    await wrapper.setProps({ hoveredFeature: 1 })
-
-    expect(wrapper.vm.hoveredRow).toBe(1)
-    expect(wrapper.findComponent({ name: 'ParquetTable' }).props('hoveredIndex')).toBe(1)
+    const wrapper = await drawn()
+    await wrapper.setProps({ hoveredFeature: 3 })
+    expect(wrapper.vm.hoveredRow).toBe(3)
+    expect(tableProps(wrapper).hoveredIndex).toBe(3)
+    wrapper.unmount()
   })
 
-  // The toggle must never claim tiles while the layer shows nothing.
+  it('carries the attributes the styles paint by, and no others', async () => {
+    const map = mapOf()
+    map.styleFields = () => ['name']
+    const wrapper = await drawn(spread(3), { mapApi: map })
+    const properties = published(wrapper).featureCollection.features[0].properties
+    expect(properties).toEqual({ name: 'row 0' })
+    wrapper.unmount()
+  })
+
+  it('tells the map it draws nothing while the tiles are shown', async () => {
+    readWorkingSet.mockImplementation(async () => readOf({ rows: spread(4) }))
+    const wrapper = viewer({
+      showOnMap: false,
+      assets: [asset('a', A), { getKey: () => 'tiles', href: 'https://t.test/x.pmtiles' }],
+    })
+    await flushPromises()
+    await wrapper.vm.publishRows()
+    expect(published(wrapper).featureCollection).toBeNull()
+    wrapper.unmount()
+  })
+
   it('says how many rows the map is drawing for this preview', async () => {
+    const wrapper = await drawn(spread(4))
+    expect(wrapper.vm.drawnRows).toBe(4)
+
+    wrapper.vm.conditions = [filterOn('id', 'gt', '2')]
+    await nextTick()
+    await wrapper.vm.publishRows()
+
+    expect(wrapper.vm.drawnRows).toBe(1)
+    wrapper.unmount()
+  })
+
+  // The copy holds every shape in lon/lat already, so a zoom reads an array.
+  it('zooms to a row out of the copy it holds', async () => {
+    const wrapper = await drawn(spread(4))
+    wrapper.findComponent({ name: 'ParquetTable' })
+      .vm.$emit('zoom-to-feature', { origIndex: 2, bbox: null })
+    await nextTick()
+
+    expect(wrapper.emitted('zoom-to-bbox').at(-1)[0])
+      .toEqual({ bbox: [2, 0, 2, 0], crs: 'EPSG:4326', crsDefinition: null })
+    wrapper.unmount()
+  })
+})
+
+// ---------------------------------------------------------------------------
+
+describe('ParquetViewer: a change of file', () => {
+  it('takes the copy off the map when another file is chosen', async () => {
+    const wrapper = viewer({ assets: [asset('a', A), asset('b', B)], showOnMap: true })
+    await flushPromises()
+    expect(wrapper.vm.copy).not.toBeNull()
+
+    await wrapper.setData({ selectedAssetKey: 'b' })
+    expect(wrapper.vm.copy).toBeNull()
+    expect(wrapper.emitted('rows-change').at(-1)[0].featureCollection).toBeNull()
+    // The boundary of the copy that is gone goes with it.
+    expect(wrapper.emitted('copy-overlay').at(-1)[0]).toBeNull()
+    wrapper.unmount()
+  })
+
+  it('drops a fetch that answers after another file is chosen', async () => {
     const slow = deferred()
-    readWorkingSet.mockReturnValueOnce(slow.promise)
-    const wrapper = viewer({ mapApi })
+    readWorkingSet.mockImplementationOnce(() => slow.promise)
+    const wrapper = viewer({ assets: [asset('a', A), asset('b', B)] })
     await flushPromises()
-    expect(wrapper.vm.drawnRows).toBe(-1)
 
-    slow.resolve(workingSet({ rows: [] }))
+    await wrapper.setData({ selectedAssetKey: 'b' })
+    readWorkingSet.mockImplementation(async () => readOf({ rows: spread(3), file: B }))
     await flushPromises()
-    expect(wrapper.vm.drawnRows).toBe(0)
+    slow.resolve(readOf({ rows: spread(99) }))
+    await flushPromises()
+
+    expect(wrapper.vm.copy.rows).toHaveLength(3)
+    wrapper.unmount()
   })
 
-  // "Zoom to this row" reads the shape out of the partition the row came from,
-  // which on a partitioned collection is not the file the preview opened.
-  it('zooms to a row through the partition that row came from', async () => {
-    getBboxForRow.mockResolvedValue([0, 0, 1, 1])
-    readWorkingSet.mockResolvedValue(workingSet({
-      rows: [{ id: 1 }, { id: 2 }],
-      indexes: [{ file: A, index: 4 }, { file: B, index: 9 }],
-      sources: [
-        { url: A, file: 'fileA', metadata: { num_rows: 2 } },
-        { url: B, file: 'fileB', metadata: { num_rows: 2 } },
-      ],
-    }))
-    const wrapper = viewer({ mapApi })
+  it('starts the next file with its own question and its own column choice', async () => {
+    const wrapper = viewer({ assets: [asset('a', A), asset('b', B)] })
+    await flushPromises()
+    wrapper.vm.conditions = [filterOn('id', 'gt', '1')]
+    await nextTick()
+
+    await wrapper.setData({ selectedAssetKey: 'b' })
     await flushPromises()
 
-    await wrapper.vm.onZoomToFeature({ origIndex: 1, bbox: null })
+    expect(wrapper.vm.query.conditions).toEqual([])
+    expect(tableProps(wrapper).storageKey).toBe(B)
+    wrapper.unmount()
+  })
+})
 
-    expect(getBboxForRow).toHaveBeenCalledWith('fileB', { num_rows: 2 }, 'geometry', 9)
-    expect(wrapper.emitted('zoom-to-bbox').at(-1)[0]).toMatchObject({ bbox: [0, 0, 1, 1] })
+// ---------------------------------------------------------------------------
+
+describe('ParquetViewer: the chip bar', () => {
+  it('offers every attribute column to the chips and no geometry column', async () => {
+    const wrapper = viewer()
+    await flushPromises()
+    expect(wrapper.vm.queryColumns.map(column => column.name)).toEqual(['id', 'name'])
+    wrapper.unmount()
   })
 
-  it('zooms nowhere when the row names a partition the run never opened', async () => {
-    readWorkingSet.mockResolvedValue(workingSet({
-      indexes: [{ file: 'https://data.test/other.parquet', index: 4 }], sources: [],
+  it('shows no chip bar when the file has no columns and no geometry', async () => {
+    loadParquetMetadata.mockImplementation(async () => metadataOf({
+      columnNames: [], columnFields: [], geometryColumn: null,
     }))
-    const wrapper = viewer({ mapApi })
+    const wrapper = viewer()
+    await flushPromises()
+    expect(wrapper.find('.parquet-chips').exists()).toBe(false)
+    wrapper.unmount()
+  })
+
+  it('disables the geometry adder and says why when the CRS is unknown', async () => {
+    loadParquetMetadata.mockImplementation(async () => metadataOf({ crs: 'EPSG:999999' }))
+    const wrapper = viewer({ mapApi: mapOf() })
+    await flushPromises()
+    const adder = wrapper.find('.chip-add-geometry')
+    expect(adder.attributes('disabled')).toBeDefined()
+    expect(adder.attributes('title')).toContain('EPSG:999999')
+    wrapper.unmount()
+  })
+
+  it('offers an area only when there is a map to take one from', async () => {
+    const wrapper = viewer({ mapApi: null })
+    await flushPromises()
+    expect(wrapper.find('.chip-add-geometry').attributes('disabled')).toBeDefined()
+    wrapper.unmount()
+  })
+
+  it('keeps one geometry chip, the newest choice replacing the last', async () => {
+    const wrapper = viewer({ mapApi: mapOf() })
     await flushPromises()
 
-    await wrapper.vm.onZoomToFeature({ origIndex: 0, bbox: null })
-
-    expect(getBboxForRow).not.toHaveBeenCalled()
-    expect(wrapper.emitted('zoom-to-bbox')).toBeUndefined()
+    wrapper.vm.setDrawnArea([[0, 0], [1, 0], [1, 1], [0, 1], [0, 0]])
+    await nextTick()
+    const spatial = wrapper.vm.query.conditions.filter(
+      c => c.kind === 'extent' || c.kind === 'area',
+    )
+    expect(spatial).toHaveLength(1)
+    expect(spatial[0].kind).toBe('area')
+    wrapper.unmount()
   })
 })

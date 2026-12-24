@@ -16,13 +16,17 @@
       <table class="table table-sm table-striped parquet-data-table">
         <thead>
           <tr>
-            <th v-if="geometryColumn" class="parquet-header-cell parquet-geom-col">
+            <th
+              v-if="geometryColumn" class="parquet-header-cell parquet-geom-col"
+              :title="descriptions[geometryColumn]"
+            >
               {{ geometryColumn }}
             </th>
             <th
               v-for="col in displayColumns"
               :key="col"
               class="parquet-header-cell"
+              :title="descriptions[col]"
               @click="toggleSort(col)"
             >
               <span class="parquet-header-text">{{ col }}</span>
@@ -83,31 +87,13 @@
     </div>
     <div class="parquet-table-footer">
       <span
-        v-if="counting || sorting" class="spinner-border spinner-border-sm text-primary parquet-counting"
+        v-if="sorting" class="spinner-border spinner-border-sm text-primary parquet-counting"
         aria-hidden="true"
       />
-      <span class="parquet-row-count" role="status" aria-live="polite">{{ countText }}</span>
+      <span class="parquet-row-count" role="status" aria-live="polite">{{ footerCount }}</span>
       <!-- Which part of a partitioned collection these rows came from. The
            footer counts rows; this says where they are from. -->
       <span v-if="partitionNote" class="parquet-partition-note">{{ partitionNote }}</span>
-      <!-- The reader can have the rest. Offered where the shortfall is stated,
-           because that is where they notice it.
-
-           Dead while a run reads. The count beside it belongs to the set that
-           stands, and the run in flight is already replacing that set: a press
-           aborts a scan that can be minutes in and answers with the rows the
-           footer counted before it. Dead rather than hidden, so the footer
-           does not jump on every run. -->
-      <button
-        v-if="canFetchAll"
-        type="button"
-        class="btn btn-sm btn-link parquet-fetch-all p-0"
-        :disabled="running"
-        :title="running ? $t('query.footer.fetchAllRunning') : $t('query.footer.fetchAllHelp')"
-        @click="$emit('fetch-all')"
-      >
-        {{ $t('query.footer.fetchAll') }}
-      </button>
       <span v-if="budgetNote" class="parquet-budget-note">{{ budgetNote }}</span>
       <span class="grow" />
       <ColumnPicker
@@ -150,13 +136,12 @@ export default {
       type: Array,
       default: () => []
     },
-    totalRows: {
-      type: Number,
-      required: true
-    },
-    loadedRows: {
-      type: Number,
-      required: true
+    // What each column means, by name, from the entity's `table:columns`.
+    // A header with a description shows it on hover; one without shows
+    // nothing, because an empty tooltip is noise.
+    descriptions: {
+      type: Object,
+      default: () => ({})
     },
     geometryColumn: {
       type: String,
@@ -174,23 +159,6 @@ export default {
       type: Object,
       default: null
     },
-    // The rows are the whole result: the run read every matching row. The
-    // footer then counts them and claims nothing further.
-    complete: {
-      type: Boolean,
-      default: false
-    },
-    // `totalRows` is the whole truth. False makes it a lower bound, because a
-    // count is still running or a budget cut it short.
-    totalExact: {
-      type: Boolean,
-      default: true
-    },
-    // The count of the current query has not answered yet.
-    counting: {
-      type: Boolean,
-      default: false
-    },
     // The order is being applied over the rows the table holds.
     sorting: {
       type: Boolean,
@@ -201,17 +169,17 @@ export default {
       type: String,
       default: null
     },
-    // The reader can ask for every matching row.
-    canFetchAll: {
-      type: Boolean,
-      default: false
-    },
-    // A run is reading the next working set. The rows and the count on screen
-    // are the set it replaces, so "Fetch all" asks about a set that is on its
-    // way out and the press is not on offer.
-    running: {
-      type: Boolean,
-      default: false
+    /**
+     * What the footer says about the rows.
+     *
+     * The parent writes the sentence. Every preview reads a working copy and
+     * counts exactly against it, and the sentence names that copy as the
+     * denominator. The table cannot derive it: the table holds rows, not
+     * provenance.
+     */
+    footerCount: {
+      type: String,
+      default: null
     },
     // Why the run stopped short of the result, when it did — a byte budget,
     // for instance. Shown beside the count.
@@ -241,7 +209,7 @@ export default {
       default: null
     }
   },
-  emits: ['zoom-to-feature', 'select-row', 'hover-row', 'sort', 'fetch-all'],
+  emits: ['zoom-to-feature', 'select-row', 'hover-row', 'sort'],
   data() {
     return {
       selectedIndex: null,
@@ -316,45 +284,6 @@ export default {
     },
     cellCount() {
       return this.displayColumns.length + (this.geometryColumn ? 1 : 0);
-    },
-    /**
-     * What the rows on screen are, said in one line.
-     *
-     * The table holds exactly the rows the last run produced, so the footer has
-     * only three things to say. The run read every matching row, and these are
-     * all of them. Or it stopped at the target, and these are the first of a
-     * known total, with "M+" where that total is itself a lower bound. Or
-     * nothing above the rows in hand is known at all, and the line says only
-     * that more may match.
-     *
-     * A total that is only a lower bound never makes the count complete. The
-     * run says whether it read everything; a count that is still open, or that
-     * a budget cut short, cannot.
-     */
-    countText() {
-      const format = n => n.toLocaleString(this.$i18n.locale);
-      // A query that matched nothing. "Showing all 0 rows" is grammar bent
-      // around a count, and in Spanish it reads "las 0 filas"; the plain
-      // statement is what a reader who drew over empty ground needs.
-      if (this.loadedRows === 0) {
-        return this.$t('query.footer.matched', { count: format(0) }, 0);
-      }
-      if (this.complete || (this.totalExact && this.loadedRows >= this.totalRows)) {
-        return this.$t('query.footer.all', { count: format(this.loadedRows) }, this.loadedRows);
-      }
-      // A lower bound that is no higher than the rows in hand says nothing
-      // about the rest of the result, and "the first 2,384 of 2,384+ rows"
-      // makes a reader read it twice. The count that is known is the rows, and
-      // what is not known is whether more match.
-      if (!this.totalExact && this.loadedRows >= this.totalRows) {
-        return this.$t('query.footer.firstMore', { loaded: format(this.loadedRows) }, this.loadedRows);
-      }
-      const total = this.totalExact
-        ? format(this.totalRows)
-        : this.$t('query.footer.atLeast', { count: format(this.totalRows) });
-      return this.$t('query.footer.first', {
-        loaded: format(this.loadedRows), total
-      }, this.totalRows);
     },
     rowCap() {
       return windowRowCap(this.cellCount);
@@ -554,7 +483,6 @@ export default {
 
 .parquet-row-count,
 .parquet-partition-note,
-.parquet-fetch-all,
 .parquet-budget-note {
   font-size: 0.8rem;
   color: $secondary;
