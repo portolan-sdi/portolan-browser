@@ -43,16 +43,18 @@ stop a large file from locking up the tab, and the browser says so when it decli
 **A table view of that same GeoParquet.** A data preview panel lists the rows with a per-column filter.
 Reading the attributes no longer means downloading the file and opening something else.
 
-**Cloud-Optimized GeoTIFF rendered client-side.** COG assets decode through
+**Cloud-Optimized GeoTIFF on the map.** Where the central tile server renders a COG, the map draws its
+tiles. Otherwise the asset decodes in the browser through
 [deck.gl-geotiff](https://github.com/developmentseed/deck.gl-raster) in a Web Worker, which keeps decompression
-off the main thread. A categorical raster takes its colours from the `color_hint` values of its own
+off the main thread. The rules below describe that second path, because a server-rendered tile already
+carries the server's colours. A categorical raster takes its colours from the `color_hint` values of its own
 [classification classes](https://github.com/stac-extensions/classification), and the layer control lists those
 classes as a legend. Where a collection uses the STAC [render extension](https://github.com/stac-extensions/render),
 the browser applies its colormap, rescale, and nodata values, and lists each named render as a style you
 can switch between. See [rasters.md](docs/rasters.md) for the full order of precedence.
 
-**Zarr and Icechunk rendered client-side.** The browser renders a Zarr or Icechunk asset with no tile
-server. It reads the chunks from object storage and colours them through the `renders` the catalog
+**Zarr and Icechunk on the map.** The tile server renders a Zarr store where it has one. Otherwise the
+browser reads the chunks from object storage itself and colours them through the `renders` the catalog
 declares, one layer per variable. The map refuses a store that would render badly, and the notice
 states the reason. [zarr.md](docs/zarr.md) sets out those rules for publishers.
 
@@ -72,6 +74,27 @@ different list.
 **MapLibre GL throughout.** Upstream maps with OpenLayers. This fork replaced it with MapLibre GL so that
 publisher styles, PMTiles, and deck.gl layers all run on one renderer. Basemaps are MapLibre style
 documents, and the map expands in place instead of going fullscreen.
+
+**Rasters rendered by a central tile server.** A COG, a Zarr store, a PMTiles collection or a
+collection-wide mosaic can draw as XYZ tiles the Portolan tile server rendered, rather than as a file the
+tab decodes. The browser resolves a tileset by the asset's own href, and falls back to decoding the file
+where the server has nothing to offer. A mosaic of a whole collection draws its item footprints over
+itself at high zoom, so a reader can click through to the item a pixel came from.
+[rasters.md](docs/rasters.md) describes which path a raster takes.
+
+**Apache Iceberg tables.** An Iceberg table draws on the map and lists its rows in the data preview,
+read through [icebird](https://github.com/hyparam/icebird). The Snapshots tab names each snapshot of the
+table and badges the tags that point at it.
+
+**In progress: imagery searched scene by scene.** A **Scenes** mode beside **Query** searches a collection
+of imagery that publishes an item mirror, by viewport, time range, cloud cover and platform. The mode is
+unfinished and should not be relied on yet.
+[scene-search.md](docs/scene-search.md) covers what a collection needs to support it.
+
+**In progress: links that preview themselves.** The browser keeps Open Graph and X tags current as it
+navigates, and `build:social` bakes them into a page per STAC object. Serving those pages needs an
+infrastructure change that is not in place, so a shared link does not preview yet.
+[social-cards.md](docs/social-cards.md) describes the `socialImage` option and that step.
 
 ## Quick Start
 
@@ -154,6 +177,7 @@ The full list is in the **[options documentation](docs/options.md)**.
 | Metadata rendering and custom fields | [metadata.md](docs/metadata.md) |
 | Raster rendering, colormaps, and legends | [rasters.md](docs/rasters.md) |
 | Searching a collection of imagery scene by scene | [scene-search.md](docs/scene-search.md) |
+| Social preview cards for shared links | [social-cards.md](docs/social-cards.md) |
 | Zarr and Icechunk on the map | [zarr.md](docs/zarr.md) |
 | Widgets | [widgets.md](docs/widgets.md) |
 | Actions on links and assets | [actions.md](docs/actions.md) |
@@ -172,7 +196,7 @@ Upstream STAC Browser is the foundation, and this fork tracks it. Fixes and feat
 in through periodic sync pull requests, and fixes that are not Portolan-specific go back upstream where
 they apply.
 
-The two projects version independently. The current release is 0.2.0, and it implements the
+The two projects version independently. The current release is 0.3.0, and it implements the
 [Portolan 0.3 specification](https://github.com/portolan-sdi/portolan-spec). Upstream's version is
 recorded in the changelog when a sync lands. The changelog keeps upstream's history below the fork's
 own entries, and [release.md](docs/release.md) describes how a release is cut.

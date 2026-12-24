@@ -1,9 +1,11 @@
 # Zarr on the map
 
-Portolan Browser draws a Zarr store directly in the browser. It reads the
-chunks from object storage, reprojects them to Web Mercator on the GPU, and
-colours them with the same `renders` entries that colour a COG. The browser
-reads the store directly, without a tile server.
+Portolan Browser draws a Zarr store in the browser where no tile server
+renders it. It reads the chunks from object storage, reprojects them to Web
+Mercator on the GPU, and colours them with the same `renders` entries that
+colour a COG. Where the central tile server does render the store, the map
+draws its tiles instead, and this page describes nothing the reader sees. See
+[server-rendered rasters](./rasters.md#server-rendered-rasters).
 
 This page describes what the browser does with a Zarr asset, and what a store
 must look like for the browser to draw it well.
