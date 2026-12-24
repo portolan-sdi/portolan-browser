@@ -679,6 +679,11 @@ export default {
       if (this.copyFetching || !this.copy) {return -1;}
       return this.drawnFeatures ?? -1;
     },
+    // How many chips the reader has switched on, enabled and only enabled:
+    // the number grows exactly when they ask a narrower question.
+    enabledChipCount() {
+      return this.query.conditions.filter(isEnabledCondition).length;
+    },
 
     // --- The disclosure under the table -------------------------------------
 
@@ -791,6 +796,15 @@ export default {
       this.boxSetHere = false;
       if (!value || !setHere || !this.copy) {return;}
       this.schedulePublish();
+    },
+    // The reader switched a chip on while the map still painted tiles. Tiles
+    // draw every row, the table no longer holds every row, and the two must
+    // not disagree, which sets the "Show on map" box for them. It never goes
+    // back off by itself: unchecking it is the reader's own call to keep.
+    enabledChipCount(count, before) {
+      if (count > before && !this.showOnMap) {
+        this.setShowOnMap(true);
+      }
     },
     mapApi(api, before) {
       if (api && !before && this.copy) {this.schedulePublish();}

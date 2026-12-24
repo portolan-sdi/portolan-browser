@@ -547,6 +547,11 @@ export default {
     mapWantsRows() {
       return Boolean(this.showOnMap) || !hasTileAsset(this.assets);
     },
+    // How many chips the reader has switched on, enabled and only enabled:
+    // the number grows exactly when they ask a narrower question.
+    enabledChipCount() {
+      return this.query.conditions.filter(isEnabledCondition).length;
+    },
     // Whether a geometry column can be filtered by area at all.
     //
     // Every shape a chip holds is in lon/lat. A column in a projected CRS, such
@@ -847,6 +852,15 @@ export default {
     // over again.
     mapWantsRows(wanted) {
       if (wanted && this.copy) {this.publishRows();}
+    },
+    // The reader switched a chip on while the map still painted tiles. Tiles
+    // draw every row, the table no longer holds every row, and the two must
+    // not disagree, which sets the "Show on map" box for them. It never goes
+    // back off by itself: unchecking it is the reader's own call to keep.
+    enabledChipCount(count, before) {
+      if (count > before && !this.mapWantsRows) {
+        this.$emit('update:showOnMap', true);
+      }
     },
     mapApi(api, before) {
       if (api && !before && this.copy) {this.publishRows();}
