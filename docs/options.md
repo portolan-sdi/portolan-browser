@@ -773,7 +773,7 @@ The estimate counts every row of every group the area touches.
 The Czech place-name table states 438,738 rows in five row groups.
 The dialog estimated 352,256 rows for an area whose read returned 113,188.
 
-The copy keeps a feature whole when the feature's bounding box touches the area.
+The read copies every vertex of a feature whose bounding box touches the area.
 One member of a MultiPoint feature can then draw outside the boundary the map shows.
 The row belongs in the copy because part of it falls inside the area, and the read keeps every part of a row it took.
 
