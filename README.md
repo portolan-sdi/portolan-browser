@@ -86,15 +86,15 @@ itself at high zoom, so a reader can click through to the item a pixel came from
 read through [icebird](https://github.com/hyparam/icebird). The Snapshots tab names each snapshot of the
 table and badges the tags that point at it.
 
-**Imagery searched scene by scene.** A **Scenes** mode beside **Query** searches a collection of imagery
-that publishes an item mirror, by viewport, time range, cloud cover and platform. Results come back as
-cards, and a click draws that scene's COG.
+**In progress: imagery searched scene by scene.** A **Scenes** mode beside **Query** searches a collection
+of imagery that publishes an item mirror, by viewport, time range, cloud cover and platform. The mode is
+unfinished and should not be relied on yet.
 [scene-search.md](docs/scene-search.md) covers what a collection needs to support it.
 
-**Links that preview themselves.** A link to a catalog, collection or item shared in chat or on social
-shows its title, the start of its description, and its thumbnail.
-[social-cards.md](docs/social-cards.md) describes the `socialImage` option and the `build:social` step
-that bakes the tags for readers that run no JavaScript.
+**In progress: links that preview themselves.** The browser keeps Open Graph and X tags current as it
+navigates, and `build:social` bakes them into a page per STAC object. Serving those pages needs an
+infrastructure change that is not in place, so a shared link does not preview yet.
+[social-cards.md](docs/social-cards.md) describes the `socialImage` option and that step.
 
 ## Quick Start
 
