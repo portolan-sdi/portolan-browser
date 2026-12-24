@@ -134,6 +134,7 @@
             :columns="copy.columns"
             :rows="tableRows"
             :fields="columnFields"
+            :descriptions="columnDescriptions"
             :footerCount="footerCountText"
             :geometryColumn="geoInfo.geometryColumn"
             :bboxMapping="geoInfo.bboxMapping"
@@ -374,6 +375,12 @@ export default {
     hoveredFeature: {
       type: [Number, String],
       default: null
+    },
+    // What each column means, by name, from the entity's `table:columns`.
+    // Shown as the tooltip of the table's column headers.
+    columnDescriptions: {
+      type: Object,
+      default: () => ({})
     }
   },
   emits: [

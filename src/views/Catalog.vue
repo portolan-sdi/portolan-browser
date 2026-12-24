@@ -69,6 +69,7 @@
             ref="parquetViewer"
             v-model:showOnMap="showQueryOnMap" :showingQuery="mapShowsQuery" :assets="assets"
             :stac="data" :mapApi="sceneMapApi" :hasMosaic="hasMosaic"
+            :columnDescriptions="columnDescriptions"
             :sceneClick="sceneClick" :sceneHover="sceneHover"
             :drawing="drawing && drawingSource === 'parquet'" :hoveredFeature="hoveredFeatureFor('parquet')"
             @zoom-to-bbox="zoomToBbox"
@@ -87,7 +88,7 @@
           <IcebergViewer
             ref="icebergViewer"
             v-model:showOnMap="showQueryOnMap" :showingQuery="mapShowsQuery" :assets="assets"
-            :mapApi="sceneMapApi"
+            :mapApi="sceneMapApi" :columnDescriptions="columnDescriptions"
             :drawing="drawing && drawingSource === 'iceberg'" :hoveredFeature="hoveredFeatureFor('iceberg')"
             @zoom-to-bbox="zoomToBbox"
             @highlight-bbox="highlightBbox" @query-start="clearMapForQuery" @query-failed="restoreMapAfterQuery"
