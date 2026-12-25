@@ -94,7 +94,7 @@ source added below one would not show.
 
 ```js
 {
-  url: 'https://tiles.portolan-sdi.org/basemaps/styles/portolan-hybrid.json',
+  url: 'https://tiles.portolan-sdi.org/basemaps/styles/portolan-paper-hybrid.json',
   title: 'Satellite',
   underlay: {
     id: 'esri-imagery',
