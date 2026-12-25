@@ -3246,12 +3246,17 @@ export default class StacMapLayer {
   }
 
   // Anchoring before the first symbol layer is only an approximation of "below
-  // the labels", because a basemap's first symbol layer is rarely the bottom of
-  // its label band. Carto Voyager and Positron — the two basemaps this app ships
-  // first — open their labels with `waterway_label` at index 13 of 93, beneath
-  // every tunnel, road and building layer. Anchoring there alone would bury the
-  // data under 53 of them, `building` and `building-top` included, which is the
-  // complaint this change exists to answer.
+  // the labels", because a basemap's first symbol layer need not be the bottom
+  // of its label band. The Carto styles this pass was written against opened
+  // their labels with `waterway_label` at index 13 of 93, beneath every tunnel,
+  // road and building layer, so anchoring there alone buried the data under 53
+  // of them, `building` and `building-top` included.
+  //
+  // The Protomaps styles the app ships now do not need the pass: their label
+  // band is contiguous and last, `address_label` onward at index 57 of 71 in
+  // Light, Positron and Dark and at 41 of 55 in the hybrid, with no other kind
+  // of layer above it. The pass stays because a basemap is configurable, and
+  // because a style revision can split the band again without warning.
   //
   // So the anchor only gets the data close, and this pass finishes the job:
   // every basemap layer still drawn above the data that is not a label sinks
