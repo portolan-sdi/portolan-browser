@@ -18,6 +18,11 @@ const listedCatalogs = registry.links.filter(
   link => link.rel === 'child' && link['portolan_registry:status'] !== 'removed'
 );
 import CONFIG from '../../config.js';
+// The start page heading is `index.title`, translated. Read the Spanish text
+// from the locale, so a copy change does not break this test.
+const spanishTitle = JSON.parse(fs.readFileSync(
+  new URL('../../src/locales/es/texts.json', import.meta.url), 'utf-8'
+)).index.title;
 
 test.describe('STAC Browser Data Source Selection', () => {
   // ensure every test uses the mocked registry response
@@ -254,9 +259,9 @@ test.describe('STAC Browser Data Source Selection', () => {
     await page.getByRole('button', { name: 'More' }).click();
     await page.getByRole('menuitem', { name: /language/i }).click();
     await page.locator('.more-menu-list .lang-item').filter({ hasText: /español/i }).click();
-    await expect(page.getByRole('heading', { level: 1, name: 'Catálogos' })).toBeVisible();
+    await expect(page.getByRole('heading', { level: 1, name: spanishTitle })).toBeVisible();
     // navigate away and back
     await page.goto(HOME_PATH);
-    await expect(page.getByRole('heading', { level: 1, name: 'Catálogos' })).toBeVisible();
+    await expect(page.getByRole('heading', { level: 1, name: spanishTitle })).toBeVisible();
   });
 });
