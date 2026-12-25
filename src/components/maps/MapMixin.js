@@ -111,7 +111,13 @@ export default {
         return;
       }
       this.map.addSource(underlay.id, underlay.source);
-      const first = this.map.getStyle()?.layers?.[0]?.id;
+      // Below the style's first drawn layer, but never below a background:
+      // a background paints over the whole viewport, so imagery under one is
+      // invisible, with no error and no failing test to say so. A hybrid
+      // style carries no background today. The other Portolan styles open
+      // with an opaque one, so this cannot rest on the style's goodwill.
+      const layers = this.map.getStyle()?.layers ?? [];
+      const first = layers.find(layer => layer.type !== 'background')?.id;
       this.map.addLayer({
         id: underlay.id,
         type: 'raster',
@@ -150,6 +156,14 @@ export default {
       this.map.setStyle(style);
 
       await new Promise(resolve => { this.map.once('style.load', resolve); });
+
+      // A second choice made while the style was loading supersedes this run.
+      // MapLibre resolves this awaiter on the later style's load, so without
+      // the check the superseded run adds its underlay to the wrong style and
+      // the map fetches imagery nothing draws.
+      if (this.activeBasemapIndex !== index) {
+        return;
+      }
 
       this.addBasemapUnderlay(basemap);
 

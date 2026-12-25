@@ -63,7 +63,8 @@ function createFakeMap(layerIds) {
     added,
     getSource: id => sources.get(id),
     addSource: (id, source) => sources.set(id, source),
-    getStyle: () => ({ layers: layerIds.map(id => ({ id })) }),
+    // An entry is an id, or a { id, type } pair where the type matters.
+    getStyle: () => ({ layers: layerIds.map(l => (typeof l === 'string' ? { id: l } : l)) }),
     addLayer: (layer, before) => added.push({ layer, before }),
   }
 }
@@ -97,6 +98,25 @@ describe('addBasemapUnderlay', () => {
     addBasemapUnderlay.call({ map }, satellite)
     addBasemapUnderlay.call({ map }, satellite)
     expect(map.added).toHaveLength(1)
+  })
+
+  it('inserts the imagery below the first drawn layer, never below a background', () => {
+    // The Light, Positron and Dark styles each open with an opaque
+    // background. Imagery under one of those is invisible, and nothing in the
+    // interface or the console says why.
+    const map = createFakeMap([
+      { id: 'background', type: 'background' },
+      { id: 'earth', type: 'fill' },
+      { id: 'roads_runway', type: 'line' },
+    ])
+    addBasemapUnderlay.call({ map }, satellite)
+    expect(map.added[0].before).toBe('earth')
+  })
+
+  it('appends the imagery when the style holds nothing but a background', () => {
+    const map = createFakeMap([{ id: 'background', type: 'background' }])
+    addBasemapUnderlay.call({ map }, satellite)
+    expect(map.added[0].before).toBeUndefined()
   })
 
   it('appends the imagery when the style holds no layer', () => {
