@@ -26,7 +26,8 @@ const BASEMAPS = {
     },
     {
       // The hybrid style carries only lines and labels. The map puts this
-      // raster source under its first layer, so the imagery shows through.
+      // raster source under its first drawn layer, so the imagery shows
+      // through.
       url: `${PORTOLAN_STYLES}/portolan-hybrid.json`,
       title: 'Satellite',
       underlay: {

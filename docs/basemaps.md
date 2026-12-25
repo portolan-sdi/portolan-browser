@@ -82,7 +82,9 @@ See below for more details regarding each source and its specific configuration.
 
 A hybrid style has lines and labels, and no imagery. Set `underlay` to draw a
 raster source below the style. The map adds the source below the first layer of
-the style, so the lines and the labels of the style stay on top of the imagery.
+the style that is not a background, so the lines and the labels of the style
+stay on top of the imagery. A background paints over the whole viewport, so a
+source added below one would not show.
 
 - `id`: The id the map gives the source and the layer.
 - `source`: A raster source, in the form MapLibre defines.
