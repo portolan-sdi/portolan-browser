@@ -2,6 +2,7 @@
 
 - [Overview](#overview)
 - [Options](#options)
+  - [Underlay](#underlay)
   - [layerCreated](#layercreated)
   - [Sources](#sources)
     - [Vector Tiles (Mapbox)](#vector-tiles-mapbox)
@@ -32,8 +33,14 @@ It supports providing different basemaps per celestial body (e.g. Earth, Moon, M
 
 The default basemaps are:
 
-- For the Earth it is OpenStreetMaps as XYZ in EPSG:3857
+- For the Earth they are four styles. Light, Positron and Dark come from the
+  [Portolan tile service](https://tiles.portolan-sdi.org/basemaps/). Satellite draws
+  Esri World Imagery under the Portolan hybrid style, which draws roads,
+  boundaries and labels only. See [underlay](#underlay).
 - For the other celestial bodies it is USGS Planetary Maps as WMS in EPSG:4326
+
+> The paragraph above describes Portolan Browser. Upstream STAC Browser defaults to
+> OpenStreetMap as XYZ in EPSG:3857 for the Earth.
 
 The easiest way to add or change the maps for the Earth, is to update the `earth` array in the `BASEMAPS` object.
 Each object in the arrays defines the [basemap options](#options).
@@ -68,6 +75,36 @@ See below for more details regarding each source and its specific configuration.
 > [!IMPORTANT]
 > If you set a projection that is not `EPSG:4326` or `EPSG:3857`, you need to provide information about the
 > CRS in the `config.js` file, property `crs`. See the [CRS documentation](options.md#crs) for more details.
+
+### Underlay
+
+> This option is specific to Portolan Browser.
+
+A hybrid style has lines and labels, and no imagery. Set `underlay` to draw a
+raster source below the style. The map adds the source below the first layer of
+the style that is not a background, so the lines and the labels of the style
+stay on top of the imagery. A background paints over the whole viewport, so a
+source added below one would not show.
+
+- `id`: The id the map gives the source and the layer.
+- `source`: A raster source, in the form MapLibre defines.
+
+```js
+{
+  url: 'https://tiles.portolan-sdi.org/basemaps/styles/portolan-hybrid.json',
+  title: 'Satellite',
+  underlay: {
+    id: 'esri-imagery',
+    source: {
+      type: 'raster',
+      tiles: ['https://server.arcgisonline.com/ArcGIS/rest/services/World_Imagery/MapServer/tile/{z}/{y}/{x}'],
+      tileSize: 256,
+      maxzoom: 19,
+      attribution: 'Esri, Maxar, Earthstar Geographics',
+    },
+  },
+}
+```
 
 ### layerCreated
 

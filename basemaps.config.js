@@ -1,33 +1,41 @@
 import { Collection, STAC } from 'stac-js';
 
+const ESRI_IMAGERY = {
+  type: 'raster',
+  tiles: ['https://server.arcgisonline.com/ArcGIS/rest/services/World_Imagery/MapServer/tile/{z}/{y}/{x}'],
+  tileSize: 256,
+  maxzoom: 19,
+  attribution: 'Esri, Maxar, Earthstar Geographics',
+};
+
+const PORTOLAN_STYLES = 'https://tiles.portolan-sdi.org/basemaps/styles';
+
 const BASEMAPS = {
   earth: [
     {
-      url: 'https://basemaps.cartocdn.com/gl/voyager-gl-style/style.json',
-      title: 'Voyager',
+      url: `${PORTOLAN_STYLES}/portolan-light.json`,
+      title: 'Light',
     },
     {
-      url: 'https://basemaps.cartocdn.com/gl/positron-gl-style/style.json',
+      url: `${PORTOLAN_STYLES}/portolan-positron.json`,
       title: 'Positron',
     },
     {
-      url: 'https://basemaps.cartocdn.com/gl/dark-matter-gl-style/style.json',
-      title: 'Dark Matter',
+      url: `${PORTOLAN_STYLES}/portolan-dark.json`,
+      title: 'Dark',
     },
     {
-      url: 'https://cholmes.github.io/overture-pmtiles-styles/style-satellite.json',
+      // The hybrid style carries only lines and labels. The map puts this
+      // raster source under its first drawn layer, so the imagery shows
+      // through.
+      url: `${PORTOLAN_STYLES}/portolan-hybrid.json`,
       title: 'Satellite',
+      underlay: {
+        id: 'esri-imagery',
+        source: ESRI_IMAGERY,
+      },
     },
   ],
-//'earth-dark': [
-//  {
-//    url: 'https://cartodb-basemaps-{a-d}.global.ssl.fastly.net/dark_all/{z}/{x}/{y}.png',
-//    is: 'XYZ',
-//    title: 'Carto Dark',
-//    attributions: 'Map tiles by Carto, under CC BY 3.0. Data by OpenStreetMap, under ODbL.',
-//    projection: "EPSG:3857"
-//  }
-//],
   europa: [
     {
       title: 'USGS Europa',
