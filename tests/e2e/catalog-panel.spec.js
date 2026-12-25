@@ -219,6 +219,24 @@ test.describe('Catalog - panel', () => {
     await summary.click();
     await expect(details).not.toHaveAttribute('open');
   });
+
+  test('the items tab in the URL falls back to the children when there are none', async ({ page, worker }) => {
+    const { catalog } = createCatalog();
+    await catalog.createServer(worker);
+    await mockImage(worker, LOGO_URL);
+    // A URL copied from a catalog that has items, opened on one that has none.
+    await page.goto(`${catalog.root.getBrowserPath()}?.childTab=items`);
+    await waitForBrowserReady(page);
+
+    // The children are on screen, rather than an empty stage with no way out.
+    // The pane is hidden with v-show, so this has to assert visibility: a
+    // count passes on a display:none grid.
+    await expect(tiles(page)).toHaveCount(CHILDREN.length);
+    await expect(tiles(page).first()).toBeVisible();
+    await expect(stage(page).locator('#catalog-children')).toBeVisible();
+    // The catalog has no items side, so there is no switch to change tab with.
+    await expect(stage(page).locator('.child-switch')).toHaveCount(0);
+  });
 });
 
 test.describe('Catalog - keyboard', () => {
@@ -260,9 +278,13 @@ test.describe('Catalog - keyboard', () => {
     const { catalog } = createCatalog();
     await open(page, worker, catalog);
 
-    await page.locator('body').click({ position: { x: 600, y: 400 } });
+    // Start from no focused field. A coordinate click would land on whatever
+    // tile sits there and navigate away from the catalog page.
+    const url = page.url();
+    await page.evaluate(() => document.activeElement?.blur());
     await page.keyboard.press('/');
     await expect(page.getByRole('combobox', { name: 'Jump to a collection or catalog' })).toBeFocused();
+    expect(page.url()).toBe(url);
   });
 
   test('arrow keys move the panel tabs', async ({ page, worker }) => {

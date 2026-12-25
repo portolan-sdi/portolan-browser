@@ -37,7 +37,14 @@ export function formatBytes(bytes, locale) {
     value /= 1000;
     unit++;
   }
-  const digits = unit === 0 || value >= 100 ? 0 : 1;
+  let digits = unit === 0 || value >= 100 ? 0 : 1;
+  // Rounding can carry the value up to 1000, so 999,999 B reads "1,000 KB".
+  // Promote it, so no reader sees a number the next unit already covers.
+  if (unit < UNITS.length - 1 && Number(value.toFixed(digits)) >= 1000) {
+    value /= 1000;
+    unit++;
+    digits = value >= 100 ? 0 : 1;
+  }
   const number = numberFormat(locale, digits).format(value);
   return `${number} ${UNITS[unit]}`;
 }

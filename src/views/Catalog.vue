@@ -271,6 +271,12 @@ export default defineComponent({
     // choice, so the Items view of such a catalog is a link.
     childTab: {
       get() {
+        // A shared or copied URL can name the items tab on a catalog that has
+        // no items. The switch then does not render either, so fall back,
+        // rather than leave an empty stage with no control to leave it.
+        if (!(this.hasItems || this.hasItemAssets)) {
+          return 'catalogs';
+        }
         return this.stateQueryParameters.childTab === 'items' ? 'items' : 'catalogs';
       },
       set(value) {

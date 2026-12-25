@@ -62,6 +62,16 @@ describe('formatBytes and formatCount', () => {
     expect(formatBytes(4997791821756, 'en')).toBe('5.0 TB')
   })
 
+  it('promotes a size that rounding carries up to the next unit', () => {
+    // 999,999 B is 999.999 KB, which one decimal place rounds to 1,000 KB.
+    expect(formatBytes(999999, 'en')).toBe('1.0 MB')
+    expect(formatBytes(999500, 'en')).toBe('1.0 MB')
+    expect(formatBytes(999999999, 'en')).toBe('1.0 GB')
+    // A value that does not reach the boundary keeps its unit.
+    expect(formatBytes(999, 'en')).toBe('999 B')
+    expect(formatBytes(994000, 'en')).toBe('994 KB')
+  })
+
   it('returns nothing for a value that is not a size', () => {
     expect(formatBytes(null)).toBe('')
     expect(formatBytes(-1)).toBe('')

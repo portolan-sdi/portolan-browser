@@ -165,7 +165,14 @@ export default defineComponent({
       ];
     },
     pagedCatalogs() {
-      const start = (this.page - 1) * this.pageSize;
+      // A page past the end of a shorter list reads as the last page, as it
+      // does in Catalogs.vue. The list shrinks under the pager when a row
+      // leaves the shown set, as unfavoriting one on the Favorites filter
+      // does. Without the clamp the table renders empty, the pager unmounts
+      // at one page, and no empty-state text fires because the list is not
+      // empty, so the reader has no way back.
+      const pageCount = Math.max(1, Math.ceil(this.shownCatalogs.length / this.pageSize));
+      const start = (Math.min(this.page, pageCount) - 1) * this.pageSize;
       return this.shownCatalogs.slice(start, start + this.pageSize);
     },
     // The shown page, with everything a row says computed once per entry.

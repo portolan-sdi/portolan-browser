@@ -97,8 +97,15 @@ export default {
         return;
       }
       let hit;
+      // A basemap switch drops every layer before the layer set reports a
+      // change, so the held ids can name layers the style no longer has.
+      // MapLibre answers an unknown id with an error event and an empty result
+      // for every layer in the call, which the catch below cannot see, so the
+      // card dies and the console fills one error per frame. Ask for the
+      // layers the style holds right now.
+      const present = layers.filter(id => this.map.getLayer(id));
       try {
-        hit = this.map.queryRenderedFeatures(event.point, { layers })[0];
+        hit = present.length ? this.map.queryRenderedFeatures(event.point, { layers: present })[0] : null;
       } catch {
         hit = null;
       }

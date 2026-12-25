@@ -65,7 +65,7 @@
       "portolan_registry:id": "beta-geospatial-api",
       "portolan_registry:status": "valid",
       "portolan_registry:api_type": "api",
-      "portolan_registry:collection_count": 4,
+      "portolan_registry:collection_count": 1,
       "portolan_registry:feature_count": 2000,
       "portolan_registry:asset_count": 11,
       "portolan_registry:counts_partial": false,

@@ -36,7 +36,20 @@ describe('groupAssets', () => {
 
   it('reads a readme by its file name and a COG as data', () => {
     expect(groupOf({ href: 'https://x/AGENTS.md' })).toBe('docs')
+    expect(groupOf({ href: 'https://x/README.md' })).toBe('docs')
+    expect(groupOf({ href: 'https://x/readme' })).toBe('docs')
     expect(groupOf({ href: 'https://x/a.tif', type: 'image/tiff; application=geotiff; profile=cloud-optimized' })).toBe('data')
+  })
+
+  it('keeps a declared data asset in the data group whatever it is served as', () => {
+    // A catalog that serves its data as text or PDF still declared it data.
+    // Filing it under Documentation would also drop it from "Use this data".
+    expect(groupOf({ href: 'https://x/a.txt', type: 'text/plain', roles: ['data'] })).toBe('data')
+    expect(groupOf({ href: 'https://x/a.html', type: 'text/html', roles: ['data'] })).toBe('data')
+    expect(groupOf({ href: 'https://x/a.csv', type: 'text/plain', roles: ['data', 'metadata'] })).toBe('data')
+    expect(primaryDataAsset([asset('a', { href: 'https://x/a.txt', type: 'text/plain', roles: ['data'] })]).key).toBe('a')
+    // A sidecar that claims no data role still reads as documentation.
+    expect(groupOf({ href: 'https://x/a.json', type: 'text/plain', roles: ['metadata'] })).toBe('docs')
   })
 
   it('reads the version time from the asset fields', () => {

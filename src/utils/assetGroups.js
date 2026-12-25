@@ -49,11 +49,18 @@ export function groupOf(asset) {
   }
   const type = mediaType(asset);
   const name = basename(asset);
+  // An author who wrote the `data` role has answered the question. Take that
+  // answer before the documentation rules, which otherwise file a declared
+  // data asset served as text or PDF under Documentation, and so keep it out
+  // of "Use this data".
+  if (r.includes('data')) {
+    return 'data';
+  }
   if (r.some(role => DOC_ROLES.includes(role)) || DOC_TYPES.some(t => type.startsWith(t))
     || /^(readme|agents)(\.[a-z]+)?$/.test(name)) {
     return 'docs';
   }
-  if (r.includes('data') || isParquetAsset(asset) || isCogAsset(asset) || isZarrAsset(asset)
+  if (isParquetAsset(asset) || isCogAsset(asset) || isZarrAsset(asset)
     || DATA_TYPES.some(t => type.startsWith(t))) {
     return 'data';
   }
@@ -61,7 +68,8 @@ export function groupOf(asset) {
 }
 
 // The time an earlier version stands for: the asset's own datetime, or when
-// it was made, or the time named in its version.
+// it was made. Reads metadata only; it does not parse a time out of the
+// version string or the file name.
 export function versionTime(asset) {
   for (const key of ['datetime', 'end_datetime', 'created', 'updated']) {
     const value = asset?.[key] ?? asset?.getMetadata?.(key);

@@ -95,7 +95,9 @@ test.describe('STAC Browser Data Source Selection', () => {
     await expect(firstName()).toHaveText('NDVI Time Series Catalog');
     await collections.getByRole('button').click();
     await expect(collections).toHaveAttribute('aria-sort', 'ascending');
-    await expect(firstName()).toHaveText('Alpha Earth Observation Catalog');
+    // Beta holds the fewest collections and is second by title, so this tells
+    // an ascending count sort apart from a fall back to the title order.
+    await expect(firstName()).toHaveText('Beta Geospatial API');
   });
 
   test('should render the language choice in the More menu with correct defaults', async ({ page }) => {

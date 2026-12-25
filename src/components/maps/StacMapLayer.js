@@ -3027,7 +3027,15 @@ export default class StacMapLayer {
   // changes (see _bumpRevision).
   getDataLayerIds() {
     if (this._dataLayerIds) {return this._dataLayerIds;}
-    const skip = new Set([...this.getFootprintLayerIds(), ...this.getChildrenLayerIds()]);
+    // The mosaic footprint tier is tracked as an overlay too, so it has to be
+    // named here as well. Left in, it is the topmost hit over a mosaiced
+    // collection and the hover card reads the mirror's item attributes
+    // instead of the data under the pointer.
+    const skip = new Set([
+      ...this.getFootprintLayerIds(),
+      ...this.getChildrenLayerIds(),
+      ...this.getMosaicFootprintLayerIds()
+    ]);
     this._dataLayerIds = [...new Set([...this._glStyleLayerIds, ...this._overlayLayerIds])]
       .filter(id => !skip.has(id) && this.map?.getLayer?.(id));
     return this._dataLayerIds;
