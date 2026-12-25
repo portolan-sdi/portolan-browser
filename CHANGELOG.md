@@ -19,6 +19,13 @@ Portolan Browser 0.1.0 forked from upstream 5.1.0-dev.
 
 ## [Unreleased][]
 
+## [0.3.0][] - 2026-12-23
+
+Third release of the Portolan fork, and the reference implementation for
+[Portolan 0.3](https://github.com/portolan-sdi/portolan-spec). The release moves raster
+rendering to the central tile server, adds Iceberg tables and a scene-by-scene search of an
+imagery collection, and gives a shared link a preview card.
+
 ### Added
 
 - The app bar shows a language button when the data of the current page is available in more than one
@@ -33,11 +40,11 @@ Portolan Browser 0.1.0 forked from upstream 5.1.0-dev.
 
 - The map zooms to fit the rows of a GeoParquet or Iceberg query when it draws them. A page of the same query
   and a basemap switch do not move the map. A rerun of the query zooms again, and a failed rerun keeps the camera.
-- Links to a page show a preview card in chat and social apps: the title of the catalog, collection or item,
-  about 200 characters of its description, and its thumbnail as a large image. A page without a thumbnail shows
-  a Portolan card instead, which the new `socialImage` option replaces. The page now keeps the Open Graph and X tags
-  current as it navigates, and `pnpm run build:social` bakes them into a page per STAC object so the apps that do
-  not run JavaScript see them too. See [social cards](docs/social-cards.md).
+- Groundwork for link preview cards in chat and social apps. The page keeps Open Graph and X tags current as it
+  navigates, `pnpm run build:social` bakes them into a page per STAC object, and the new `socialImage` option
+  names the fallback card. The cards do not work yet: serving the baked pages to the apps that do not run
+  JavaScript needs an infrastructure change that is not in place, so a shared link still previews as it did
+  before. See [social cards](docs/social-cards.md).
 - The Snapshots tab of an Iceberg table shows each tag of a snapshot as a badge next to the snapshot id. The
   snapshot drop-down above the data table also names the tags. A table with no tags looks the same as before.
 - The map draws raster tiles the central tile server renders. It resolves a COG, a Zarr store or a
@@ -51,16 +58,12 @@ Portolan Browser 0.1.0 forked from upstream 5.1.0-dev.
   same item mirror the mosaic is keyed by. A click opens the item the reader pointed at. The tier
   starts nine zoom levels under the mosaic's own maximum, where a scene covers enough of the screen
   to click, and the layer picker lists a row that switches it off.
-- A **Scenes** mode beside **Query** in the item table's toolbar searches a collection of imagery that
-  has an item mirror. A search takes the current viewport, a time range and the filters of the mirror,
-  such as cloud cover, platform and constellation. The answer is a list of cards. A card shows a
-  thumbnail where the table has one. A click on a card draws that scene's COG, or takes it off the map.
-  A double click on a card takes the map to the scene, and so does the card's zoom icon. A click on a
-  footprint acts on the top result under the pointer. "Add all" draws up to ten scenes. Where the tile
-  server renders the collection's mosaic and the footprints of the answer do not overlap, the mode
-  offers no per-scene layer. A result then takes the map over the pixels the mosaic draws. The search
-  reads the mirror over ranged requests, so it works on a mirror the footprint tier refuses as too
-  large. See [Scene search](docs/scene-search.md).
+- Groundwork for a **Scenes** mode beside **Query** in the item table's toolbar, which searches a collection
+  of imagery that has an item mirror by viewport, time range and the filters of the mirror, such as cloud
+  cover, platform and constellation, and answers with a list of cards. The mode is incomplete and should not
+  be relied on: handling a raster result well is unfinished, and the mode offers no per-scene layer where the
+  tile server's mosaic and the footprints of the answer do not overlap. Further work is to come.
+  See [Scene search](docs/scene-search.md).
 - A row of the layer picker shows a "zoom to" button where the layer knows its own extent. The button
   takes the map to the layer, and switches nothing on or off.
 
@@ -610,7 +613,8 @@ project this fork is based on. These version numbers are upstream's, not Portola
 For releases prior to v4.0.0, please refer to the
 [release notes in the GitHub Releases](https://github.com/radiantearth/stac-browser/releases).
 
-[Unreleased]: https://github.com/portolan-sdi/portolan-browser/compare/v0.2.0...HEAD
+[Unreleased]: https://github.com/portolan-sdi/portolan-browser/compare/v0.3.0...HEAD
+[0.3.0]: https://github.com/portolan-sdi/portolan-browser/releases/tag/v0.3.0
 [0.2.0]: https://github.com/portolan-sdi/portolan-browser/releases/tag/v0.2.0
 [0.1.0]: https://github.com/portolan-sdi/portolan-browser/releases/tag/v0.1.0
 [5.1.0]: https://github.com/radiantearth/stac-browser/compare/v5.1.0-rc.1...v5.1.0

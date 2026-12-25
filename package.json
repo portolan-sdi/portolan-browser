@@ -1,6 +1,6 @@
 {
   "name": "portolan-browser",
-  "version": "0.2.0",
+  "version": "0.3.0",
   "private": true,
   "type": "module",
   "description": "A web viewer for Portolan catalogs, forked from STAC Browser.",
@@ -75,8 +75,8 @@
     "@radiantearth/stac-fields": "~1.6.2",
     "@radiantearth/stac-migrate": "~2.1.1",
     "@turf/mask": "^7.2.0",
-    "@vuepic/vue-datepicker": "^12.1.0",
-    "@vueuse/core": "^14.2.1",
+    "@vuepic/vue-datepicker": "^14.0.0",
+    "@vueuse/core": "^15.0.0",
     "ajv-i18n": "^4.2.0",
     "axios": "^1.2.0",
     "bootstrap": "^5.3.8",
