@@ -70,6 +70,10 @@ imagery collection, and gives a shared link a preview card.
 
 ### Fixed
 
+- The data preview and the map of an Iceberg snapshot count only its live rows. A snapshot with position
+  deletes showed `total-records` as its size, for example 1,002 rows where 501 are live, and the preview then
+  offered an empty page. A snapshot with equality deletes shows a row range, because its summary cannot give
+  the live count.
 - The map finds a collection's item mirror by key as well as by role, so a served mosaic of the collection
   draws. A mirror keyed `geoparquet-items`, `items` or `quads`, or roled `stac-items`, now reaches the tile
   server's raster index. Before, only the role `collection-mirror` did, and collections that role their
