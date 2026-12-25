@@ -5,7 +5,7 @@
  * item listing, and detail controls.
  */
 import { test, expect } from './fixtures.js';
-import { clearClipboard, readClipboard, waitForBrowserReady } from './helpers.js';
+import { clearClipboard, openPanelTab, openSourcePanel, readClipboard, waitForBrowserReady } from './helpers.js';
 import StaticCatalog from '../fixtures/instances/static.js';
 import API from '../fixtures/instances/api.js';
 
@@ -66,7 +66,7 @@ test.describe('Collection Metadata', () => {
 
     // Default collection fixture has an open-ended interval, e.g. ["2020-01-01T00:00:00Z", null].
     const year = collection.getMetadata().extent.temporal.interval[0][0].slice(0, 4);
-    const temporalValue = page.locator('section.metadata .row', { hasText: 'Zeitliche Ausdehnung' }).locator('.value');
+    const temporalValue = page.locator('.facts > div', { hasText: 'Zeitliche Ausdehnung' }).locator('dd');
     // The start date must be present alongside the German "until present" marker,
     // not just "bis jetzt" on its own.
     await expect(temporalValue).toContainText(year);
@@ -104,20 +104,25 @@ test.describe('Collection Metadata', () => {
     const start = collection.getMetadata().extent.temporal.interval[0][0].split('T')[0];
     await expect(page.locator('span', { hasText: new RegExp(start) }).first()).toBeVisible();  
     
-    // Collections render a hero map (MapLibre) with the spatial extent;
-    // thumbnails moved to a collapsible section below the map.
-    await expect(page.locator('.hero-map .map')).toBeVisible();
-    const zoomIn = page.locator('.hero-map .maplibregl-ctrl-zoom-in');
-    const zoomOut = page.locator('.hero-map .maplibregl-ctrl-zoom-out');
-    const expand = page.locator('.hero-map button[title="Expand map"]');
+    // Collections render the map (MapLibre) on the stage beside the panel.
+    const stage = page.locator('.split-layout > .stage');
+    await expect(stage.locator('.map')).toBeVisible();
+    const zoomIn = stage.locator('.maplibregl-ctrl-zoom-in');
+    const zoomOut = stage.locator('.maplibregl-ctrl-zoom-out');
+    const expand = stage.locator('button[title="Expand map"]');
     await expect(zoomIn).toBeEnabled();
     await expect(zoomOut).toHaveCount(1);
     await expect(expand).toBeEnabled();
-    
-    // metadata, assets, providers sections should render
-    await expect(page.locator('section.metadata.mb-4').first()).toBeVisible();
-    await expect(page.locator('.providers')).toBeVisible();
-    await expect(page.locator('.assets').first()).toBeVisible();
+
+    // The facts, the providers and the asset definitions render. Providers and
+    // the other metadata are under "More details". The collection has items,
+    // so the asset definitions of its items are in the Items tab.
+    await expect(page.locator('.facts')).toBeVisible();
+    await page.getByText('More details').click();
+    await expect(page.locator('.details .providers')).toBeVisible();
+    await expect(page.locator('.details .metadata').first()).toBeVisible();
+    await openPanelTab(page, 'Items');
+    await expect(page.locator('#panel-items .assets').first()).toBeVisible();
   });
 });
 
@@ -135,13 +140,11 @@ test.describe('Collection - toolBar', () => {
     await page.goto(collection.getBrowserPath());
     await waitForBrowserReady(page);
     
-    const sourceButton = page.getByRole('button', { name: /source/i });
-    await expect(sourceButton).toBeVisible();
-    await sourceButton.click();
+    const sourcePanel = await openSourcePanel(page);
     
-    // Confirm the source popover shows the STAC version label and value
-    await expect(page.getByText(/STAC Version/i)).toBeVisible();
-    await expect(page.getByText(/1\.1\.0/)).toBeVisible();
+    // Confirm the source panel shows the STAC version label and value
+    await expect(sourcePanel.getByText(/STAC Version/i)).toBeVisible();
+    await expect(sourcePanel.getByText(/1\.1\.0/)).toBeVisible();
   });
   
   test('source view closes on outside click', async ({ page, worker }) => {
@@ -151,14 +154,12 @@ test.describe('Collection - toolBar', () => {
     await page.goto(collection.getBrowserPath());
     await waitForBrowserReady(page);
     
-    const sourceButton = page.getByRole('button', { name: /source/i });
-    await expect(sourceButton).toBeVisible();
-    await sourceButton.click();
+    const sourcePanel = await openSourcePanel(page);
     
-    await expect(page.getByText(/STAC Version/i)).toBeVisible();
-    // Click outside the popover to close it
-    await page.locator('body').click({ position: { x: 0, y: 0 } });
-    await expect(page.getByText(/STAC Version/i)).not.toBeVisible();
+    await expect(sourcePanel.getByText(/STAC Version/i)).toBeVisible();
+    // Click outside the dialog to close it
+    await page.mouse.click(5, 400);
+    await expect(sourcePanel).not.toBeVisible();
   });
   
   test('share button is visible', async ({ page, worker }) => {
@@ -185,7 +186,7 @@ test.describe('Collection - toolBar', () => {
     await shareButton.click();
     
     // The share popover contains a copy button; click it to copy the current page URL
-    const copyButton = page.getByRole('button', { name: /copy/i });
+    const copyButton = page.locator('#popover-share').getByRole('button', { name: /copy/i });
     await expect(copyButton).toBeVisible();
     await clearClipboard(page);
     await copyButton.click();
@@ -195,16 +196,17 @@ test.describe('Collection - toolBar', () => {
     await expect.poll(() => readClipboard(page)).toBe(page.url());
   });
   
-  test('should have a working back to catalog button', async ({ page, worker }) => {
+  test('the breadcrumb leads back to the catalog', async ({ page, worker }) => {
     const { catalog, collection } = createStaticCatalog();
     await catalog.createServer(worker);
     
     await page.goto(collection.getBrowserPath());
     await waitForBrowserReady(page);
     
-    const upButton = page.getByRole('button', { name: /up/i });
-    await expect(upButton).toBeVisible();
-    await upButton.click();
+    const crumbs = page.getByRole('navigation', { name: 'Breadcrumb' });
+    const upLink = crumbs.getByRole('link', { name: /example catalog/i });
+    await expect(upLink).toBeVisible();
+    await upLink.click();
     
     // Should navigate back to the catalog page
     await expect(page.getByRole('heading', { name: /example catalog/i })).toBeVisible();
@@ -235,6 +237,7 @@ test.describe('Collection - Items', () => {
     
     await page.goto(collection.getBrowserPath());
     await waitForBrowserReady(page);
+    await openPanelTab(page, 'Items');
     
     // The child item should be rendered as a link with the item ID
     const itemLink = page.getByRole('link', { name: new RegExp(item.getMetadata().title, 'i')  });
@@ -250,24 +253,30 @@ test.describe('Collection - Items', () => {
     
     await page.goto(collection.getBrowserPath());
     await waitForBrowserReady(page);
+    await openPanelTab(page, 'Items');
     
-    await expect(page.locator('.items .card-grid > *')).toHaveCount(2);
+    // The Items tab lists the items in list view.
+    await expect(page.locator('.items .card-list > *')).toHaveCount(2);
     
     await expect(page.getByRole('link', { name: new RegExp(item1.getMetadata().title, 'i') })).toBeVisible();
     await expect(page.getByRole('link', { name: new RegExp(item2.getMetadata().title, 'i') })).toBeVisible();
   });
   
-  test('Catalog - renders no items message when collection has no item links', async ({ page, worker }) => {
+  test('Catalog - a collection without item links has no Items tab', async ({ page, worker }) => {
     const { catalog, collection } = createStaticCatalog();
     await catalog.createServer(worker);
     
     await page.goto(collection.getBrowserPath());
     await waitForBrowserReady(page);
+    await expect(page.getByRole('heading', { level: 1, name: 'Example Collection' })).toBeVisible();
     
-    await expect(page.locator('.items .card-grid > *')).toHaveCount(0);
+    const tabs = page.locator('.panel-tabs').getByRole('tab');
+    await expect(tabs).toHaveText(['Overview', 'Files']);
+    await expect(page.locator('.items')).toHaveCount(0);
     
-    // A message indicating no items should be visible
-    await expect(page.getByText(/No items available for this collection./i)).toBeVisible();
+    // The asset definitions of its items are in the Files tab.
+    await openPanelTab(page, 'Files');
+    await expect(page.locator('#panel-files .assets').first()).toBeVisible();
   });
   
   test('Catalog - navigates into an item on click → URL matches item.getBrowserPath()', async ({ page, worker }) => {
@@ -278,6 +287,7 @@ test.describe('Collection - Items', () => {
     
     await page.goto(collection.getBrowserPath());
     await waitForBrowserReady(page);
+    await openPanelTab(page, 'Items');
     
     const itemLink = page.getByRole('link', { name: new RegExp(item.getMetadata().title, 'i') });
     await expect(itemLink).toBeVisible();
@@ -294,6 +304,7 @@ test.describe('Collection - Items', () => {
     
     await page.goto(collection.getBrowserPath());
     await waitForBrowserReady(page);
+    await openPanelTab(page, 'Items');
     
     // items from "item" links should be visible
     const itemLinks = page.getByRole('link', { name: /example-item-/i });
@@ -306,6 +317,7 @@ test.describe('Collection - Items', () => {
     
     await page.goto(collection.getBrowserPath());
     await waitForBrowserReady(page);
+    await openPanelTab(page, 'Items');
     
     // click the first item link to navigate to item view
     const itemLink = page.getByRole('link', { name: /example-item-0/i }).first();
@@ -343,6 +355,7 @@ test.describe('STAC Collection item search', () => {
     await api.createServer(worker);
     await page.goto(collection.getBrowserPath());
     await expect(page.getByRole('heading', { name: collection.getMetadata().title })).toBeVisible();
+    await openPanelTab(page, 'Items');
       
     // show filter button should be visible and open the search form
     const showFilterButton = page.getByRole('button', { name: /show filters/i });
@@ -358,6 +371,7 @@ test.describe('STAC Collection item search', () => {
     const { api, collection } = createAPIWithSearch();
     await api.createServer(worker);
     await page.goto(collection.getBrowserPath());
+    await openPanelTab(page, 'Items');
       
     // open filters and set limit to 5
     const showFilterButton = page.getByRole('button', { name: /show filters/i });
@@ -376,6 +390,7 @@ test.describe('STAC Collection item search', () => {
     const { api, collection } = createAPIWithSearch();
     await api.createServer(worker);
     await page.goto(collection.getBrowserPath());
+    await openPanelTab(page, 'Items');
       
     // open filters and submit search with default limit of 5
     const showFilterButton = page.getByRole('button', { name: /show filters/i });
@@ -409,6 +424,7 @@ test.describe('STAC Collection item search', () => {
     const { api, collection } = createAPIWithSearch();
     await api.createServer(worker);
     await page.goto(collection.getBrowserPath());
+    await openPanelTab(page, 'Items');
       
     // open filters and submit search with default limit of 5
     const showFilterButton = page.getByRole('button', { name: /show filters/i });

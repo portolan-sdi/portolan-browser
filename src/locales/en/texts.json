@@ -55,23 +55,41 @@
     "unsupportedLong": "Sorry, the authentication method {method} is not supported by STAC Browser.",
     "user": "User"
   },
+  "bar": {
+    "breadcrumb": "Breadcrumb",
+    "home": "Portolan home",
+    "jump": {
+      "catalog": "Catalog in the registry",
+      "inCatalog": "In {catalog}",
+      "label": "Jump to a collection or catalog",
+      "noMatch": "Nothing matches \"{query}\".",
+      "placeholder": "Jump to",
+      "searchApi": "Search this API for \"{query}\""
+    },
+    "menu": {
+      "aboutService": "About this {type}",
+      "language": "Language",
+      "source": "View source and validation"
+    },
+    "more": "More",
+    "morePlaces": "Show the hidden levels",
+    "registry": "Registry"
+  },
   "browse": "Browse",
   "builtOn": "built on",
   "cancel": "Cancel",
   "catalog": {
-    "details": {
-      "hide": "Hide links and details",
-      "label": "Links and details",
-      "show": "Show links and details"
-    },
     "license": "License",
     "temporalExtent": "Temporal Extent"
   },
   "catalogs": {
     "filterByTitle": "Filter catalogs by title",
     "filterByTitleAndMore": "Filter catalogs by title, description or keywords",
+    "filterRows": "Filter",
     "loadMore": "Load more...",
-    "noMatches": "No catalogs match the given search criteria."
+    "noMatches": "No catalogs match the given search criteria.",
+    "rowsCatalogs": "{count} catalog | {count} catalogs",
+    "rowsCollections": "{count} collection | {count} collections"
   },
   "checkbox": {
     "false": "no",
@@ -140,7 +158,7 @@
   },
   "favorites": {
     "add": "Add to favorites",
-    "empty": "No favorites have been added yet. To add favorites, use the 'Favorite' button on the page of a catalog, collection, or item.",
+    "empty": "No favorites have been added yet. To add one, open a catalog, collection, or item and select the star in the bar.",
     "export": "Export",
     "exportDescription": "Export the favorites to a file, e.g. to import them in another browser.",
     "exportFormats": {
@@ -156,6 +174,7 @@
     "label": "Favorite",
     "localOnly": "Favorites are stored only locally in this web browser. They are not synchronized across devices or browsers.",
     "remove": "Remove from favorites",
+    "saved": "Favorited",
     "title": "Favorites"
   },
   "featureExperimental": "This feature is still experimental and may give unexpected results!",
@@ -186,7 +205,7 @@
     "label": "Up"
   },
   "iceberg": {
-    "dataPreview": "Iceberg data preview",
+    "dataPreview": "Iceberg table",
     "loadFailed": "Failed to load Iceberg data: {message}",
     "loadingRows": "Loading rows...",
     "pager": {
@@ -222,20 +241,37 @@
   },
   "in": "in {catalog}",
   "index": {
+    "all": "All",
     "api": "API",
+    "byLine": {
+      "andMore": "{producer} and {count} more | {producer} and {count} more",
+      "hosted": "{producer}, hosted on {host}",
+      "official": "Official catalog from {producer}"
+    },
     "catalog": "Static Catalog",
+    "columns": {
+      "catalog": "Catalog",
+      "collections": "Collections",
+      "features": "Features",
+      "size": "Size"
+    },
+    "countsPartialTitle": "so far: the registry has not counted every collection yet",
+    "filterLabel": "Show catalogs",
     "load": "Load",
+    "noFavorites": "No registered catalog is in your favorites yet. Open a catalog and select the star in the bar to add it.",
     "portolanRegistry": "Portolan registry",
-    "registryCollections": "{count} collection | {count} collections",
-    "registryCountsPartial": "{counts} so far",
-    "registryFeatures": "{count} feature | {count} features",
+    "pressEnterToLoad": "Press Enter to load this address.",
     "registryLoading": "Loading the Portolan registry…",
+    "registrySource": "From the {registry}",
     "registryUnavailable": "Could not load the Portolan registry. You can still enter a catalog URL above.",
-    "selectFromRegistry": "... or select a catalog from the {registry}:",
+    "registryUnavailableField": "Could not load the Portolan registry. You can still paste a catalog address above and press Enter.",
+    "registryUpdated": "From the {registry}, updated {date}",
+    "searchOrPaste": "Search catalogs, or paste a catalog.json address",
     "searchRegistry": "Search the registry by name or URL",
     "searchRegistryNoMatch": "No registered catalog matches \"{query}\".",
     "selectStacIndex": "... or select one from {stacIndex}:",
     "specifyCatalog": "Please enter a Portolan catalog.json file",
+    "title": "Search the Portolan registry",
     "urlInvalid": "The URL is invalid.",
     "urlMissingHost": "The URL is missing a host.",
     "urlMissingProtocol": "The URL is missing a protocol."
@@ -312,6 +348,11 @@
       "unnamed": "Unnamed #{id}",
       "zoomTo": "Zoom to {layer}"
     },
+    "legend": {
+      "card": "Map style, legend and layers",
+      "hide": "Hide the legend",
+      "show": "Show the legend"
+    },
     "location": {
       "description": "Go to your location"
     },
@@ -331,6 +372,10 @@
     "styles": {
       "legend": "Legend",
       "select": "Select map style"
+    },
+    "terrain": {
+      "enable": "Show the terrain in 3D",
+      "disable": "Show the map in 2D"
     },
     "vectorFallback": {
       "loadError": "Could not load the GeoParquet data for display.",
@@ -383,18 +428,87 @@
     "next": "Next ›",
     "previous": "‹ Previous"
   },
+  "panel": {
+    "byLine": {
+      "updated": "{who}, updated {date}",
+      "updatedOnly": "Updated {date}"
+    },
+    "childrenLabel": "Contents of the catalog",
+    "columns": {
+      "filter": "Filter columns",
+      "noMatch": "No column matches \"{query}\"."
+    },
+    "facts": {
+      "crs": "Coordinate system",
+      "datetime": "Date and time",
+      "features": "Features",
+      "geometry": "Geometry",
+      "source": "Source",
+      "version": "Current version"
+    },
+    "files": {
+      "groups": {
+        "archive": "Earlier versions",
+        "data": "Data",
+        "docs": "Documentation",
+        "other": "Other",
+        "styles": "Styles",
+        "tiles": "Map tiles"
+      },
+      "none": "This entry has no files.",
+      "onMap": "on the map"
+    },
+    "label": "Details",
+    "links": {
+      "agents": "Agent guide",
+      "download": "Download",
+      "issues": "Issues",
+      "readme": "README",
+      "vcs": "Repository"
+    },
+    "mapLabel": "Map",
+    "mapStyle": "Map style",
+    "moreDetails": "More details",
+    "providers": {
+      "hosted": "hosted on {names}",
+      "processed": "processed by {names}",
+      "produced": "produced by {names}"
+    },
+    "resizeTable": "Resize the table. Drag, or use the arrow keys.",
+    "sections": "Sections",
+    "tabs": {
+      "catalogs": "Catalogs",
+      "collections": "Collections",
+      "columns": "Columns",
+      "files": "Files",
+      "items": "Items",
+      "overview": "Overview"
+    },
+    "tile": {
+      "features": "{count} feature | {count} features"
+    },
+    "use": {
+      "duckdb": "DuckDB",
+      "formats": "Ways to read the data",
+      "python": "Python",
+      "url": "URL"
+    },
+    "useThisData": "Use this data"
+  },
   "parquet": {
     "allColumns": "All columns",
-    "dataPreview": "Data Preview",
+    "chooseFile": "Choose the file to show",
+    "dataPreview": "Table",
     "filterPlaceholder": "Filter rows...",
     "globUnresolved": "Unable to preview: the href is a pattern over many files, and the collection's item metadata does not name a file for it.",
+    "hideTable": "Hide the table",
     "loadFailed": "Failed to load parquet data: {message}",
     "loadedRowCount": "{loaded} / {total} row | {loaded} / {total} rows",
     "loadingMetadata": "Loading metadata...",
     "loadingRows": "Loading row ({count})... | Loading rows ({count})...",
     "networkError": "Unable to preview: cross-origin access not allowed or network error.",
     "pageRows": "Row {from}–{to} of {total} | Rows {from}–{to} of {total}",
-    "parquetDataPreview": "Parquet data preview",
+    "parquetDataPreview": "Parquet table",
     "partitionedData": "Partitioned data | Partitioned data ({count} file) | Partitioned data ({count} files)",
     "partitionPreview": "Preview of the only partition: {name}. | Preview of the first of {count} partitions: {name}.",
     "partitionLoadedRowCount": "{loaded} of {total} row in this partition | {loaded} of {total} rows in this partition",
@@ -402,6 +516,7 @@
     "retry": "Retry",
     "rowCount": "{count} row | {count} rows",
     "showingOf": "Showing first {loaded} of {total} row | Showing first {loaded} of {total} rows",
+    "showTable": "Show the table",
     "zoomToFeature": "Zoom to feature"
   },
   "poweredBy": "Powered by {link}",
@@ -714,5 +829,12 @@
     "toggle": "Show or hide the query builder",
     "true": "true",
     "value": "Value"
+  },
+  "pager": {
+    "label": "Pages",
+    "next": "Next page",
+    "page": "Page {page}",
+    "previous": "Previous page",
+    "range": "{from}–{to} of {total}"
   }
 }

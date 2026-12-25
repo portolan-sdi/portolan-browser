@@ -336,13 +336,14 @@ function normalizePmtilesUrl(url, base) {
 // touching the parquet file at all. Null when nothing is declared.
 // `geoparquet:feature_count` is a Portolan-catalog convention (this browser
 // is Portolan's STAC Browser fork), not a published STAC extension field;
-// the published equivalent is the table extension's `table:row_count`,
-// checked as a fallback.
+// the published equivalent is the table extension's `table:row_count`, which
+// is read first. The panel's feature-count helper shares this precedence, so
+// the map and the panel report one count for the same collection.
 function declaredFeatureCount(asset) {
-  const count = asset['geoparquet:feature_count']
-    ?? asset['table:row_count']
-    ?? asset.getMetadata?.('geoparquet:feature_count')
-    ?? asset.getMetadata?.('table:row_count');
+  const count = asset['table:row_count']
+    ?? asset['geoparquet:feature_count']
+    ?? asset.getMetadata?.('table:row_count')
+    ?? asset.getMetadata?.('geoparquet:feature_count');
   return typeof count === 'number' ? count : null;
 }
 
@@ -456,6 +457,15 @@ export default class StacMapLayer {
     this.assets = null;
     this.layerIds = [];
     this.sourceIds = [];
+    // How many times this instance has changed its own layer set. A host that
+    // lists the layers reads it to tell that its snapshot is stale. Vue holds
+    // this object with markRaw, so the property is not reactive and the host
+    // needs `onLayersChanged` to learn when to look. See MapView.
+    this.revision = 0;
+    this._onLayersChanged = options.onLayersChanged || null;
+    // getDataLayerIds answers once per revision. The hover card asks for every
+    // pointer frame, and the answer only changes with the layer set.
+    this._dataLayerIds = null;
     this._cogList = [];
     // The scenes a reader added from the scene search, in the same descriptor
     // shape as the COG list and drawn by the same deck overlay. Kept apart
@@ -1765,6 +1775,7 @@ export default class StacMapLayer {
     if (!this._isOverlayVisible(sourceId)) {
       this.map.setLayoutProperty(layerId, 'visibility', 'none');
     }
+    this._bumpRevision();
   }
 
   // The user's choice wins. Without one, a tile asset shows only when it is
@@ -2187,6 +2198,7 @@ export default class StacMapLayer {
       legend: [],
       visible: true,
     });
+    this._bumpRevision();
     // The open happens inside the sync, which swallows a failure so one bad
     // COG cannot take the others off the map. The panel needs the answer for
     // this one scene, so its cache entry is read back here.
@@ -2241,13 +2253,16 @@ export default class StacMapLayer {
     if (this._sceneList.length === 0) {return;}
     for (const descriptor of this._sceneList) {this._cogLayerCache.delete(descriptor.id);}
     this._sceneList = [];
+    this._bumpRevision();
     this._syncCogLayers();
   }
 
   _dropSceneDescriptor(id) {
     const before = this._sceneList.length;
     this._sceneList = this._sceneList.filter(d => d.sceneId !== id);
-    return this._sceneList.length !== before;
+    const dropped = this._sceneList.length !== before;
+    if (dropped) {this._bumpRevision();}
+    return dropped;
   }
 
   /**
@@ -2385,6 +2400,7 @@ export default class StacMapLayer {
       const { descriptors, overflow } = this._buildZarrList(assets);
       this._cogList = descriptors;
       this._cogOverflow = overflow;
+      this._bumpRevision();
       await this._syncCogLayers(epoch);
       return;
     }
@@ -2420,6 +2436,7 @@ export default class StacMapLayer {
     // _buildCogList records the COGs it had to leave out; the Zarr list adds
     // the variables it had to leave out to the same count.
     this._cogOverflow += zarrOverflow;
+    this._bumpRevision();
     await this._syncCogLayers(epoch);
   }
 
@@ -2953,7 +2970,7 @@ export default class StacMapLayer {
     this._zarrZoomNoticeShown = true;
   }
 
-  fit(padding = { top: 160, bottom: 50, left: 50, right: 50 }) {
+  fit(padding = { top: 50, bottom: 50, left: 50, right: 60 }) {
     if (!this.stac || !this.map) {return;}
     const bbox = this.stac.getBoundingBox();
     if (!bbox || bbox.length < 4) {return;}
@@ -2962,7 +2979,7 @@ export default class StacMapLayer {
 
   // Move the map to show the bbox [west, south, east, north]. With `overview`,
   // a bbox that spans the world starts 2 zoom levels in.
-  _fitBbox(bbox, padding = { top: 160, bottom: 50, left: 50, right: 50 }, { overview = true } = {}) {
+  _fitBbox(bbox, padding = { top: 50, bottom: 50, left: 50, right: 60 }, { overview = true } = {}) {
     if (!this.map || typeof this.map.fitBounds !== 'function') {return;}
     const bounds = [[bbox[0], bbox[1]], [bbox[2], bbox[3]]];
 
@@ -3001,6 +3018,27 @@ export default class StacMapLayer {
     return [STAC_FILL_LAYER, STAC_LINE_LAYER].filter(id =>
       this.layerIds.includes(id)
     );
+  }
+
+  // The layers that draw the data itself, from a style or the default
+  // layers: what a pointer over the map can point at. Footprints and
+  // children are left out.
+  // The pointer asks once per frame, so the answer is held until the layer set
+  // changes (see _bumpRevision).
+  getDataLayerIds() {
+    if (this._dataLayerIds) {return this._dataLayerIds;}
+    // The mosaic footprint tier is tracked as an overlay too, so it has to be
+    // named here as well. Left in, it is the topmost hit over a mosaiced
+    // collection and the hover card reads the mirror's item attributes
+    // instead of the data under the pointer.
+    const skip = new Set([
+      ...this.getFootprintLayerIds(),
+      ...this.getChildrenLayerIds(),
+      ...this.getMosaicFootprintLayerIds()
+    ]);
+    this._dataLayerIds = [...new Set([...this._glStyleLayerIds, ...this._overlayLayerIds])]
+      .filter(id => !skip.has(id) && this.map?.getLayer?.(id));
+    return this._dataLayerIds;
   }
 
   getAllOverlayLayerIds() {
@@ -3152,6 +3190,15 @@ export default class StacMapLayer {
     }
   }
 
+  // Record a change to the layer set. Every method that adds or removes a
+  // layer, or rebuilds the raster list, calls this. A host listener may run
+  // several times for one draw: a draw passes through several of them.
+  _bumpRevision() {
+    this.revision++;
+    this._dataLayerIds = null;
+    this._onLayersChanged?.(this.revision);
+  }
+
   _addSource(id, spec) {
     if (this.map.getSource(id)) {
       const style = this.map.getStyle();
@@ -3248,6 +3295,7 @@ export default class StacMapLayer {
     const beforeId = spec.type === 'symbol' ? undefined : this._labelInsertionPoint(spec.id);
     this.map.addLayer(spec, beforeId);
     this._sinkBasemapGeometry(spec.id);
+    this._bumpRevision();
   }
 
   _addLayer(spec) {
@@ -3282,6 +3330,7 @@ export default class StacMapLayer {
       }
       this.layerIds = this.layerIds.filter(lid => lid !== id);
     }
+    this._bumpRevision();
   }
 
   _removeSourceById(id) {
@@ -3303,6 +3352,7 @@ export default class StacMapLayer {
       if (this.map.getLayer(layer.id)) {this.map.removeLayer(layer.id);}
       this.layerIds = this.layerIds.filter(lid => lid !== layer.id);
     }
+    this._bumpRevision();
   }
 
   _clearLayers() {
@@ -3321,6 +3371,7 @@ export default class StacMapLayer {
     }
     this.layerIds = [];
     this.sourceIds = [];
+    this._bumpRevision();
   }
 
   _removeCogLayers() {
@@ -3341,6 +3392,7 @@ export default class StacMapLayer {
     // rebuild. A successful setAssets run re-records the signature at its end;
     // failed runs leave it cleared so an identical retry actually retries.
     this._assetsSig = null;
+    this._bumpRevision();
   }
 
   _removeOverlayLayers() {
@@ -3398,6 +3450,7 @@ export default class StacMapLayer {
       try { if (this.map.getSource(id)) {this.map.removeSource(id);} } catch { /* ignore */ }
     }
     this._glStyleSourceIds = [];
+    this._bumpRevision();
   }
 
   // Bind a MapLibre GL style document to the loaded overlay sources.

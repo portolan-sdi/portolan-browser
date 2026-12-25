@@ -14,6 +14,8 @@ import {
   hasHeader,
   hasQuery,
   mockImage,
+  openMoreMenu,
+  openPanelTab,
   recordRequestHeaders,
   requireAuth,
   submitApiKey,
@@ -56,8 +58,9 @@ test.describe('Global authConfig (legacy single scheme)', () => {
 
     await waitForBrowserReady(page);
     await expect(page.getByRole('heading', { name: /Example Catalog/ })).toBeVisible();
-    // Logged in: the header button offers logout
-    await expect(page.getByRole('button', { name: /log out/i })).toBeVisible();
+    // Logged in: the More menu offers logout
+    const menu = await openMoreMenu(page);
+    await expect(menu.getByRole('menuitem', { name: /log out/i })).toBeVisible();
   });
 
   test('apiKey in query: retry succeeds with query parameter', async ({ page, worker }) => {
@@ -143,7 +146,7 @@ test.describe('Global authConfig (legacy single scheme)', () => {
     await submitApiKey(page, 'secret');
     await waitForBrowserReady(page);
 
-    await page.getByRole('button', { name: /log out/i }).click();
+    await (await openMoreMenu(page)).getByRole('menuitem', { name: /log out/i }).click();
     await expect(page.getByText(/logged out successfully/i)).toBeVisible();
 
     // Without the credentials the catalog asks for a login again.
@@ -191,11 +194,12 @@ test.describe('Authenticated media', () => {
     await waitForBrowserReady(page);
   }
 
+  // The thumbnails are in the Files tab of the panel.
   async function openThumbnailsTab(page) {
-    const tab = page.getByRole('tab', { name: /thumbnails/i });
-    await expect(tab).toBeVisible();
-    await tab.click();
-    return page.locator('.previews img.thumbnail').first();
+    await openPanelTab(page, 'Files');
+    const thumbnails = page.locator('#panel-files section.file-thumbnails');
+    await expect(thumbnails).toBeVisible();
+    return thumbnails.locator('img.thumbnail').first();
   }
 
   test('thumbnails load with the auth header via object URLs', async ({ page, worker }) => {
@@ -538,6 +542,7 @@ test.describe('External viewer actions', () => {
     await expectLoginModal(page);
     await submitApiKey(page, 'secret');
     await waitForBrowserReady(page);
+    await openPanelTab(page, 'Files');
 
     await page.getByRole('button', { name: /vector data/i }).click();
     await expect(page.getByRole('button', { name: /download/i }).first()).toBeVisible();
@@ -550,6 +555,7 @@ test.describe('External viewer actions', () => {
 
     await page.goto(item.getBrowserPath());
     await waitForBrowserReady(page);
+    await openPanelTab(page, 'Files');
 
     await page.getByRole('button', { name: /vector data/i }).click();
     await expect(page.getByRole('button', { name: /geojson\.io/i })).toBeVisible();
@@ -580,7 +586,8 @@ test.describe('STAC Authentication extension', () => {
     await page.goto(item.getBrowserPath());
     await waitForBrowserReady(page);
 
-    // Expand the accordion of the asset that requires authentication
+    // Expand the file that requires authentication
+    await openPanelTab(page, 'Files');
     await page.getByRole('button', { name: /measurements/i }).click();
 
     const authButton = page.getByRole('button', { name: /authentication required/i }).first();

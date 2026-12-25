@@ -3,6 +3,14 @@ import { hasText, isObject } from 'stac-js/src/utils.js';
 import { toAbsolute } from 'stac-js/src/http.js';
 import BrowserStorage from '../browser-store';
 import { getDisplayTitle } from '../models/stac';
+import { catalogKey } from '../utils/registry';
+
+// The key two spellings of one address share: a link to a folder and a link
+// to its catalog.json are the same favorite. A href catalogKey cannot read
+// keys as itself, so favorites stored before this normalization still match.
+function keyOf(href) {
+  return catalogKey(href) || href;
+}
 
 const STORAGE_KEY = 'favorites';
 const TYPES = ['Catalog', 'Collection', 'Item'];
@@ -215,18 +223,29 @@ export default {
     favorites: loadFromStorage()
   },
   getters: {
-    isFavorite: state => source => {
+    // The stored favorite of a source, under any spelling of its address.
+    findFavorite: state => source => {
       const favorite = toFavorite(source);
-      return Boolean(favorite) && state.favorites.some(other => other.href === favorite.href);
-    }
+      if (!favorite) {
+        return null;
+      }
+      const key = keyOf(favorite.href);
+      return state.favorites.find(other => keyOf(other.href) === key) || null;
+    },
+    isFavorite: (state, getters) => source => Boolean(getters.findFavorite(source))
   },
   mutations: {
     add(state, favorite) {
+      // One entry per address, whatever its spelling.
+      if (state.favorites.some(other => keyOf(other.href) === keyOf(favorite.href))) {
+        return;
+      }
       state.favorites.push(favorite);
       persist(state.favorites);
     },
     remove(state, href) {
-      state.favorites = state.favorites.filter(favorite => favorite.href !== href);
+      const key = keyOf(href);
+      state.favorites = state.favorites.filter(favorite => keyOf(favorite.href) !== key);
       persist(state.favorites);
     },
     set(state, favorites) {
@@ -240,8 +259,9 @@ export default {
       if (!favorite) {
         return;
       }
-      if (cx.getters.isFavorite(source)) {
-        cx.commit('remove', favorite.href);
+      const stored = cx.getters.findFavorite(source);
+      if (stored) {
+        cx.commit('remove', stored.href);
       }
       else {
         cx.commit('add', favorite);
@@ -257,7 +277,7 @@ export default {
       let added = 0;
       for (const entry of data) {
         const favorite = toFavorite(entry);
-        if (favorite && !merged.some(other => other.href === favorite.href)) {
+        if (favorite && !merged.some(other => keyOf(other.href) === keyOf(favorite.href))) {
           merged.push(favorite);
           added++;
         }

@@ -1,5 +1,5 @@
 import { describe, it, expect } from 'vitest';
-import { parseRegistryExport } from '../../src/utils/registry.js';
+import { catalogKey, parseRegistryExport, registryGenerated, splitTitle } from '../../src/utils/registry.js';
 
 function child(props = {}) {
   return Object.assign({
@@ -26,12 +26,51 @@ describe('parseRegistryExport', () => {
       id: 'example-catalog',
       title: 'Example Catalog',
       url: 'https://stac.example/catalog.json',
+      key: 'https://stac.example',
       isApi: false,
       logo: null,
       collectionCount: 3,
       featureCount: 1234567,
-      countsPartial: false
+      countsPartial: false,
+      totalSizeBytes: null,
+      kind: null,
+      producers: [],
+      processors: [],
+      host: null,
+      updated: null
     });
+  });
+
+  it('reads the kind, the parties, the size and the update time', () => {
+    const [entry] = parseRegistryExport(exportDoc([child({
+      'portolan_registry:kind': 'official',
+      'portolan_registry:producers': [
+        { name: ' City of Philadelphia ', url: 'https://www.phila.gov/' },
+        { name: '' },
+        'not-an-object'
+      ],
+      'portolan_registry:processors': [{ name: 'Radiant Earth', url: 'javascript:alert(1)' }],
+      'portolan_registry:host': { name: 'Source Cooperative', url: 'https://source.coop/' },
+      'portolan_registry:total_size_bytes': 84938497,
+      'portolan_registry:updated': '2026-11-24T18:37:19Z'
+    })]));
+    expect(entry.kind).toBe('official');
+    expect(entry.producers).toEqual([{ name: 'City of Philadelphia', url: 'https://www.phila.gov/' }]);
+    expect(entry.processors).toEqual([{ name: 'Radiant Earth', url: null }]);
+    expect(entry.host).toEqual({ name: 'Source Cooperative', url: 'https://source.coop/' });
+    expect(entry.totalSizeBytes).toBe(84938497);
+    expect(entry.updated).toBe('2026-11-24T18:37:19Z');
+  });
+
+  it('drops an unknown kind, a negative size and a date that does not parse', () => {
+    const [entry] = parseRegistryExport(exportDoc([child({
+      'portolan_registry:kind': 'unofficial',
+      'portolan_registry:total_size_bytes': -1,
+      'portolan_registry:updated': 'yesterday'
+    })]));
+    expect(entry.kind).toBeNull();
+    expect(entry.totalSizeBytes).toBeNull();
+    expect(entry.updated).toBeNull();
   });
 
   it('ignores the root and self links', () => {
@@ -148,5 +187,43 @@ describe('parseRegistryExport', () => {
     expect(parseRegistryExport(null)).toEqual([]);
     expect(parseRegistryExport({})).toEqual([]);
     expect(parseRegistryExport(exportDoc([{ rel: 'child' }]))).toEqual([]);
+  });
+});
+
+describe('registryGenerated', () => {
+  it('returns the time the export was made', () => {
+    expect(registryGenerated({ generated: '2026-12-18T04:00:00Z' })).toBe('2026-12-18T04:00:00Z');
+  });
+
+  it('returns null for a missing or broken time', () => {
+    expect(registryGenerated({})).toBeNull();
+    expect(registryGenerated({ generated: 'soon' })).toBeNull();
+    expect(registryGenerated(null)).toBeNull();
+  });
+});
+
+describe('catalogKey', () => {
+  it('gives one key for the forms of one catalog address', () => {
+    const key = catalogKey('https://data.example/cat/catalog.json');
+    expect(catalogKey('https://data.example/cat/')).toBe(key);
+    expect(catalogKey('https://data.example/cat')).toBe(key);
+    expect(catalogKey('https://data.example/cat/catalog.json?x=1#top')).toBe(key);
+  });
+
+  it('keeps two catalogs apart', () => {
+    expect(catalogKey('https://data.example/a/catalog.json')).not.toBe(catalogKey('https://data.example/b/catalog.json'));
+  });
+});
+
+describe('splitTitle', () => {
+  it('splits at a spaced dash or a colon', () => {
+    expect(splitTitle('Bologna Open Data - dati geografici')).toEqual({ name: 'Bologna Open Data', rest: 'dati geografici' });
+    expect(splitTitle('California: statewide GIS layers')).toEqual({ name: 'California', rest: 'statewide GIS layers' });
+    expect(splitTitle('AGEA – Agenzia')).toEqual({ name: 'AGEA', rest: 'Agenzia' });
+  });
+
+  it('keeps a title without a separator whole', () => {
+    expect(splitTitle('AGEA Orthophotos of Italy, 2022–2024')).toEqual({ name: 'AGEA Orthophotos of Italy, 2022–2024', rest: null });
+    expect(splitTitle('BAFU Portolan')).toEqual({ name: 'BAFU Portolan', rest: null });
   });
 });

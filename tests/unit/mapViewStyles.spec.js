@@ -200,6 +200,25 @@ describe('MapView style orchestration', () => {
     expect(view.emitted.map(e => e[0])).toContain('changed')
   })
 
+  it('writes nothing to a map that was taken down during the asset load', async () => {
+    // beforeUnmount nulls stacLayer while setAssets is still reading. The tail
+    // of addStacLayer must not touch the layer or the map after that.
+    const view = createView({
+      stac: collection({ 'style-main': styleAsset({ href: './styles/main.json' }) }),
+      assets: [{ href: 'https://example.com/d.parquet' }],
+      popover: true,
+    })
+
+    const done = view.addStacLayer()
+    const layer = layerCalls.instances[0]
+    view.stacLayer = null
+    layer.releaseStyleFields()
+    await expect(done).resolves.toBeUndefined()
+
+    expect(view.emitted.map(e => e[0])).not.toContain('changed')
+    expect(layer.applied).toEqual([])
+  })
+
   describe('releasing the field gate', () => {
     // Each of these leaves setStyleFields uncalled. Without the release, the
     // parquet read waits forever and the map stays blank.

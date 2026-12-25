@@ -51,6 +51,72 @@ function positiveInteger(value) {
   return Number.isInteger(value) && value > 0 ? value : null;
 }
 
+// A producer, processor or host is a name with an optional link. The link
+// goes through the same gate as a catalog URL, and a party without a name is
+// dropped.
+function party(value) {
+  if (!isObject(value) || !hasText(value.name)) {
+    return null;
+  }
+  return { name: value.name.trim(), url: catalogUrl(value.url) };
+}
+
+function parties(value) {
+  return Array.isArray(value) ? value.map(party).filter(Boolean) : [];
+}
+
+const KINDS = ['official', 'mirror'];
+
+function timestamp(value) {
+  return hasText(value) && !Number.isNaN(Date.parse(value)) ? value : null;
+}
+
+/**
+ * Returns the time the registry export was generated, or null.
+ *
+ * @param {object} data The parsed `exports/catalogs.json` of the registry.
+ * @returns {string|null}
+ */
+export function registryGenerated(data) {
+  return isObject(data) ? timestamp(data.generated) : null;
+}
+
+/**
+ * Normalises a catalog URL so that two spellings of one catalog compare equal:
+ * no hash or query, and no trailing `catalog.json` or slash.
+ *
+ * @param {string} href
+ * @returns {string|null}
+ */
+export function catalogKey(href) {
+  const url = catalogUrl(href);
+  if (url === null) {
+    return null;
+  }
+  const parsed = new URL(url);
+  parsed.hash = '';
+  parsed.search = '';
+  return parsed.toString().replace(/\/catalog\.json$/i, '').replace(/\/+$/, '');
+}
+
+/**
+ * Splits a catalog title at its first dash or colon. The part before is the
+ * name, the part after a subtitle. A title without one is all name.
+ *
+ * @param {string} title
+ * @returns {{name: string, rest: string|null}}
+ */
+export function splitTitle(title) {
+  if (!hasText(title)) {
+    return { name: '', rest: null };
+  }
+  const match = /^(.+?)(?:\s+[-–—]\s+|:\s+)(.+)$/u.exec(title.trim());
+  if (!match) {
+    return { name: title.trim(), rest: null };
+  }
+  return { name: match[1], rest: match[2] };
+}
+
 /**
  * Converts a Portolan registry export into catalog entries for the data source list.
  *
@@ -62,7 +128,9 @@ function positiveInteger(value) {
  * localise them.
  *
  * @param {object} data The parsed `exports/catalogs.json` of the registry.
- * @returns {Array.<object>} Entries with `id`, `title`, `url`, `isApi`, `logo` and counts.
+ * @returns {Array.<object>} Entries with `id`, `title`, `url`, `key`, `isApi`, `logo`,
+ *   counts, `kind`, `producers`, `processors`, `host`, `totalSizeBytes` and `updated`.
+ *   `key` is the `catalogKey` of `url`, computed once here so lookups need no URL parse.
  */
 export function parseRegistryExport(data) {
   if (!isObject(data) || !Array.isArray(data.links)) {
@@ -92,11 +160,18 @@ export function parseRegistryExport(data) {
       id,
       title: hasText(link.title) ? link.title : id,
       url,
+      key: catalogKey(url),
       isApi: link['portolan_registry:api_type'] === 'api',
       logo: catalogLogo(link['portolan_registry:logo']),
       collectionCount: positiveInteger(link['portolan_registry:collection_count']),
       featureCount: positiveInteger(link['portolan_registry:feature_count']),
-      countsPartial: link['portolan_registry:counts_partial'] === true
+      countsPartial: link['portolan_registry:counts_partial'] === true,
+      totalSizeBytes: positiveInteger(link['portolan_registry:total_size_bytes']),
+      kind: KINDS.includes(link['portolan_registry:kind']) ? link['portolan_registry:kind'] : null,
+      producers: parties(link['portolan_registry:producers']),
+      processors: parties(link['portolan_registry:processors']),
+      host: party(link['portolan_registry:host']),
+      updated: timestamp(link['portolan_registry:updated'])
     });
   }
   return entries;

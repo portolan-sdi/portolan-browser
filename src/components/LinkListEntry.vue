@@ -1,6 +1,5 @@
 <template>
   <li class="link">
-    <slot name="icon" />
     <StacLink :id="popoverId" :data="link" :fallbackTitle="fallbackTitle" class="pe-1" />
     <b-popover
       :target="popoverId" placement="auto" teleport-to="#stac-browser" class="link-more"

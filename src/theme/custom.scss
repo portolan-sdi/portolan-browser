@@ -1,71 +1,673 @@
 @import "variables";
 
+// Portolan design tokens. The values come from the redesign handoff. Each
+// rule below reads them through these custom properties, so a deployment can
+// override one value at runtime without a rebuild.
+:root {
+  --pb-bg: #{$body-bg};
+  --pb-surface: #{$surface};
+  --pb-raised: #{$raised};
+  --pb-ink: #{$body-color};
+  --pb-ink-2: #{$body-secondary-color};
+  --pb-ink-3: #{$body-tertiary-color};
+  // $border-color in variables.scss is the one source of the hairline color.
+  --pb-line: #{$border-color};
+  --pb-line-2: rgba(27, 26, 23, 0.17);
+  --pb-fill: rgba(27, 26, 23, 0.05);
+  --pb-fill-2: rgba(27, 26, 23, 0.085);
+  --pb-accent: #{$primary};
+  --pb-accent-pressed: #{$primary-pressed};
+  --pb-accent-ink: #ffffff;
+  --pb-accent-soft: rgba(65, 99, 204, 0.1);
+  --pb-map-bg: #ECEAE4;
+  --pb-glass: rgba(251, 250, 247, 0.86);
+  --pb-shadow-1: 0 1px 2px rgba(27, 26, 23, 0.06);
+  --pb-shadow-2: 0 10px 30px -12px rgba(27, 26, 23, 0.28), 0 1px 2px rgba(27, 26, 23, 0.06);
+  --pb-ease: cubic-bezier(0.3, 0.7, 0.2, 1);
+  // The focus ring every focusable control shares.
+  --pb-focus-ring: 0 0 0 1px var(--pb-line-2), 0 0 0 4px var(--pb-accent-soft);
+  --pb-bar-height: 52px;
+  --pb-mono: #{$font-family-monospace};
+
+  // Bootstrap reads these for its secondary text and hairlines.
+  --bs-secondary-color: #{$body-secondary-color};
+  --bs-tertiary-color: #{$body-tertiary-color};
+  --bs-border-color: rgba(27, 26, 23, 0.1);
+  --bs-border-color-translucent: rgba(27, 26, 23, 0.1);
+}
+
+@media (prefers-reduced-motion: reduce) {
+  *,
+  *::before,
+  *::after {
+    animation: none !important;
+    transition: none !important;
+  }
+}
+
+body {
+  -webkit-font-smoothing: antialiased;
+  font-feature-settings: "cv11", "ss03";
+  line-height: 1.5;
+}
+
+:focus-visible {
+  outline: 2px solid var(--pb-accent);
+  outline-offset: 2px;
+}
+
 #stac-browser {
-  // The bar's colour comes from $header / $header-background in variables.scss.
-  // Only the accent rule under it lives here.
-  > header .site {
-    border-bottom: 2px solid $primary;
-  }
-
-  > header .page {
-    padding-top: 0.75rem;
-    padding-bottom: 0.5rem;
-
-    h1 {
-      color: #202a4f;
-    }
-  }
-
-  h2 {
-    color: #202a4f;
-    font-weight: 700;
-    letter-spacing: -0.01em;
-  }
-
-  .card {
-    border: 1px solid rgba(0, 0, 0, 0.08);
-    border-radius: 0.5rem;
-    transition: box-shadow 0.15s ease, border-color 0.15s ease;
-
-    &:hover {
-      border-color: rgba(65, 99, 204, 0.3);
-      box-shadow: 0 2px 8px rgba(65, 99, 204, 0.1);
-    }
-  }
-
-  .catalog-card .card-title {
-    font-family: "Archivo", sans-serif;
+  h1 {
+    font-size: 1.75rem;
+    line-height: 1.16;
     font-weight: 600;
-    font-size: 1.05rem;
+    letter-spacing: -0.024em;
+    text-wrap: balance;
+    color: var(--pb-ink);
   }
 
-  .catalog-card .intro {
-    color: #343e63;
-    font-size: 0.875rem;
-    line-height: 1.6;
+  // Section labels: 13px, weight 600, in the text colour.
+  h2,
+  h3,
+  h4 {
+    font-size: 0.8125rem;
+    font-weight: 600;
+    letter-spacing: -0.005em;
+    color: var(--pb-ink);
+  }
+
+  // Headings inside a description keep a readable scale.
+  .styled-description {
+    h1 { font-size: 1.25rem; }
+    h2 { font-size: 1.05rem; }
+    h3,
+    h4 { font-size: 0.95rem; }
+    color: color-mix(in srgb, var(--pb-ink) 84%, var(--pb-surface));
+    text-wrap: pretty;
+  }
+
+  code,
+  kbd,
+  pre,
+  .mono {
+    font-family: var(--pb-mono);
+  }
+
+  .num,
+  td.number,
+  .tabular {
+    font-variant-numeric: tabular-nums;
+  }
+
+  a {
+    text-underline-offset: 2px;
+  }
+
+  .text-body-secondary,
+  .text-muted {
+    color: var(--pb-ink-2) !important;
+  }
+
+  // Controls: hairlines, small radius, no heavy fill.
+  .btn {
+    border-radius: 8px;
+    font-weight: 500;
+    font-size: 0.8125rem;
+    transition: background-color 0.12s, color 0.12s, box-shadow 0.12s, transform 0.12s;
+
+    &:active {
+      transform: scale(0.97);
+    }
   }
 
   .btn-primary {
+    --bs-btn-bg: var(--pb-accent);
+    --bs-btn-border-color: var(--pb-accent);
+    --bs-btn-hover-bg: var(--pb-accent-pressed);
+    --bs-btn-hover-border-color: var(--pb-accent-pressed);
+    --bs-btn-active-bg: var(--pb-accent-pressed);
+    --bs-btn-active-border-color: var(--pb-accent-pressed);
+  }
+
+  .btn-outline-primary,
+  .btn-outline-secondary,
+  .btn-secondary,
+  .btn-light {
+    --bs-btn-color: var(--pb-ink);
+    --bs-btn-bg: var(--pb-raised);
+    --bs-btn-border-color: var(--pb-line-2);
+    --bs-btn-hover-color: var(--pb-ink);
+    --bs-btn-hover-bg: var(--pb-fill);
+    --bs-btn-hover-border-color: var(--pb-line-2);
+    --bs-btn-active-color: var(--pb-accent);
+    --bs-btn-active-bg: var(--pb-accent-soft);
+    --bs-btn-active-border-color: var(--pb-line-2);
+    box-shadow: var(--pb-shadow-1);
+  }
+
+  .btn-group,
+  .btn-group-vertical {
+    .btn-secondary {
+      background-color: var(--pb-raised);
+      border-color: var(--pb-line-2);
+
+      &:hover {
+        background-color: var(--pb-fill);
+        border-color: var(--pb-line-2);
+      }
+    }
+  }
+
+  .form-control,
+  .form-select {
+    border-color: var(--pb-line-2);
+    border-radius: 8px;
+    background-color: var(--pb-raised);
+    font-size: 0.8125rem;
+
+    &:focus {
+      border-color: var(--pb-line-2);
+      box-shadow: var(--pb-focus-ring);
+    }
+  }
+
+  .card {
+    background: var(--pb-raised);
+    border: 1px solid var(--pb-line);
+    border-radius: 12px;
+  }
+
+  .catalog-card .card-title {
     font-weight: 500;
+    font-size: 0.875rem;
+    letter-spacing: -0.005em;
   }
 
-  .btn-outline-primary {
-    font-weight: 500;
+  .catalog-card .intro {
+    color: var(--pb-ink-2);
+    font-size: 0.8125rem;
   }
 
-  > footer {
-    border-top: 1px solid #d4d8e8;
-    padding-top: 1rem;
-    margin-top: 1rem;
-  }
-
-  .description {
-    color: #343e63;
-    line-height: 1.7;
-  }
-
+  // A badge reads as plain secondary text.
   .badge {
-    font-weight: 500;
-    letter-spacing: 0.02em;
+    background: none !important;
+    color: var(--pb-ink-3) !important;
+    border: 0;
+    padding: 0;
+    font-weight: 400;
+    font-size: 0.75rem;
+    letter-spacing: 0;
+    text-transform: none !important;
+  }
+
+  .accordion {
+    --bs-accordion-bg: transparent;
+    --bs-accordion-border-color: var(--pb-line);
+    --bs-accordion-active-bg: var(--pb-accent-soft);
+    --bs-accordion-active-color: var(--pb-ink);
+    --bs-accordion-btn-focus-box-shadow: var(--pb-focus-ring);
+  }
+
+  .list-group {
+    --bs-list-group-bg: transparent;
+    --bs-list-group-border-color: var(--pb-line);
+  }
+
+  .table {
+    --bs-table-bg: transparent;
+    --bs-table-border-color: var(--pb-line);
+    font-variant-numeric: tabular-nums;
+  }
+
+  pre {
+    background: var(--pb-raised);
+    color: color-mix(in srgb, var(--pb-ink) 88%, var(--pb-raised));
+    border-color: var(--pb-line-2);
+    border-radius: 11px;
+    font-size: 0.75rem;
+  }
+}
+
+// Things that float: menus, popovers and modals.
+.dropdown-menu {
+  --bs-dropdown-bg: var(--pb-raised);
+  --bs-dropdown-border-color: var(--pb-line);
+  --bs-dropdown-border-radius: 11px;
+  --bs-dropdown-box-shadow: var(--pb-shadow-2);
+  --bs-dropdown-link-hover-bg: var(--pb-fill);
+  --bs-dropdown-link-active-bg: var(--pb-accent-soft);
+  --bs-dropdown-link-active-color: var(--pb-ink);
+  --bs-dropdown-font-size: 0.8125rem;
+  --bs-dropdown-item-border-radius: 7px;
+  --bs-dropdown-padding-x: 5px;
+  --bs-dropdown-padding-y: 5px;
+  --bs-dropdown-item-padding-x: 10px;
+  --bs-dropdown-item-padding-y: 7px;
+  --bs-dropdown-divider-bg: var(--pb-line);
+  --bs-dropdown-header-color: var(--pb-ink-3);
+  box-shadow: var(--pb-shadow-2);
+}
+
+.popover {
+  --bs-popover-bg: var(--pb-raised);
+  --bs-popover-border-color: var(--pb-line);
+  --bs-popover-border-radius: 12px;
+  --bs-popover-box-shadow: var(--pb-shadow-2);
+  --bs-popover-header-bg: transparent;
+  --bs-popover-header-font-size: 0.8125rem;
+  --bs-popover-font-size: 0.8125rem;
+  box-shadow: var(--pb-shadow-2);
+}
+
+.modal {
+  --bs-modal-bg: var(--pb-raised);
+  --bs-modal-border-color: var(--pb-line);
+  --bs-modal-border-radius: 12px;
+  --bs-modal-header-border-color: var(--pb-line);
+  --bs-modal-footer-border-color: var(--pb-line);
+
+  .modal-title {
+    font-size: 1rem;
+    font-weight: 600;
+    letter-spacing: -0.01em;
+  }
+}
+
+.offcanvas {
+  --bs-offcanvas-bg: var(--pb-surface);
+  --bs-offcanvas-border-color: var(--pb-line);
+}
+
+// Page frame: the bar, then either a split view that fills the screen or a
+// centred reading column.
+#stac-browser {
+  max-width: none;
+  min-height: 100vh;
+  padding: 0;
+  gap: 0;
+  background: var(--pb-bg);
+
+  > main,
+  > .page-head {
+    width: 100%;
+    max-width: 960px;
+    margin: 0 auto;
+    padding: 32px 24px 56px;
+  }
+
+  > .page-head {
+    padding-bottom: 0;
+
+    + main {
+      padding-top: 20px;
+    }
+  }
+
+  // An entity page is a split view that fills the screen under the bar.
+  > main.browse:has(.split-layout) {
+    max-width: none;
+    padding: 0;
+  }
+}
+
+// Floating cards over the map: the only place that uses blur.
+#stac-browser .glass {
+  background: var(--pb-glass);
+  backdrop-filter: blur(16px) saturate(1.3);
+  -webkit-backdrop-filter: blur(16px) saturate(1.3);
+  border: 1px solid var(--pb-line);
+  border-radius: 12px;
+  box-shadow: var(--pb-shadow-2);
+}
+
+// Map controls: one glass stack at the top right.
+#stac-browser .map {
+  background: var(--pb-map-bg);
+
+  .maplibregl-ctrl-top-right {
+    top: 4px;
+    right: 4px;
+
+    .maplibregl-ctrl-group {
+      margin: 10px 10px 0 0;
+      background: var(--pb-glass);
+      backdrop-filter: blur(16px) saturate(1.3);
+      -webkit-backdrop-filter: blur(16px) saturate(1.3);
+      border: 1px solid var(--pb-line);
+      border-radius: 10px;
+      box-shadow: var(--pb-shadow-2);
+      overflow: hidden;
+
+      // The groups stack into one control.
+      + .maplibregl-ctrl-group {
+        margin-top: 0;
+        border-top: 0;
+        border-top-left-radius: 0;
+        border-top-right-radius: 0;
+      }
+
+      &:has(+ .maplibregl-ctrl-group) {
+        border-bottom-left-radius: 0;
+        border-bottom-right-radius: 0;
+      }
+
+      button {
+        width: 34px;
+        height: 34px;
+        display: grid;
+        place-items: center;
+        color: var(--pb-ink);
+        background-color: transparent;
+
+        + button {
+          border-top: 1px solid var(--pb-line);
+        }
+
+        &:hover {
+          background-color: var(--pb-fill);
+        }
+
+        &:active {
+          background-color: var(--pb-fill-2);
+        }
+
+        svg {
+          width: 14px;
+          height: 14px;
+        }
+      }
+    }
+  }
+
+  .maplibregl-ctrl-attrib {
+    background: var(--pb-glass);
+    border-radius: 7px;
+    font-size: 0.6875rem;
+    color: var(--pb-ink-2);
+  }
+}
+
+// The table drawer under the map: a bar with a fold button, then the table.
+#stac-browser .table-drawer {
+  background: var(--pb-surface);
+  border-top: 1px solid var(--pb-line);
+
+  .drawer-bar {
+    display: flex;
+    flex-wrap: wrap;
+    align-items: center;
+    gap: 10px;
+    min-height: 44px;
+    padding: 6px 12px 6px 6px;
+
+    .grow {
+      flex: 1;
+    }
+  }
+
+  .drawer-fold {
+    width: 30px;
+    height: 30px;
+    display: grid;
+    place-items: center;
+    border: 0;
+    border-radius: 7px;
+    background: transparent;
+    color: var(--pb-ink-2);
+
+    &:hover {
+      background: var(--pb-fill);
+      color: var(--pb-ink);
+    }
+
+    .chev {
+      width: 12px;
+      height: 12px;
+      transition: transform 0.22s var(--pb-ease);
+
+      &.shut {
+        transform: rotate(180deg);
+      }
+    }
+  }
+
+  .parquet-title,
+  .iceberg-title {
+    font-size: 0.8125rem;
+    font-weight: 600;
+    letter-spacing: -0.005em;
+  }
+
+  .parquet-meta-info,
+  .iceberg-meta-info {
+    font-size: 0.8125rem;
+    color: var(--pb-ink-3);
+    font-variant-numeric: tabular-nums;
+    white-space: nowrap;
+  }
+
+  .parquet-toolbar,
+  .iceberg-toolbar {
+    display: flex;
+    align-items: center;
+    gap: 8px;
+    padding: 0;
+  }
+
+  .parquet-query-toggle,
+  .parquet-scene-toggle {
+    display: inline-flex;
+    align-items: center;
+    white-space: nowrap;
+    height: 28px;
+    padding: 0 11px;
+  }
+
+  .drawer-body {
+    border-top: 1px solid var(--pb-line);
+    // SplitLayout sets the height that the reader drags.
+    height: var(--pb-drawer-height, 236px);
+    overflow: auto;
+
+    th {
+      font-family: var(--pb-mono);
+      font-size: 0.75rem;
+      font-weight: 400;
+      color: var(--pb-ink-2);
+      background: var(--pb-surface);
+    }
+
+    td {
+      font-size: 0.8125rem;
+      font-variant-numeric: tabular-nums;
+    }
+  }
+}
+
+// In the stage the drawer keeps its height, and the map takes the rest.
+#stac-browser .split-layout > .stage .table-drawer {
+  flex: none;
+}
+
+// The map fills the stage of a split page.
+#stac-browser .split-layout > .stage > .stage-main {
+  > .map-container {
+    flex: 1;
+    min-height: 0;
+    display: flex;
+    flex-direction: column;
+
+    > .map {
+      flex: 1;
+      height: auto;
+      min-height: 0;
+    }
+  }
+}
+
+// "More" under a clamped description: a plain link, no rule and no fade.
+#stac-browser .text-overflow {
+  .hide-text {
+    display: none;
+  }
+
+  .read-more-button {
+    width: auto;
+    height: auto;
+    margin: 6px 0 0;
+    border: 0;
+    text-align: left;
+
+    span {
+      position: static;
+      padding: 0;
+      background: none;
+      color: var(--pb-accent);
+      font-size: 0.8125rem;
+      font-weight: 500;
+    }
+
+    &:hover span {
+      color: var(--pb-accent-pressed);
+    }
+  }
+}
+
+// Inline code reads as text in a monospace face, not in Bootstrap's pink.
+#stac-browser code {
+  color: inherit;
+  font-family: var(--pb-mono);
+  font-size: 0.92em;
+}
+
+// Metadata and asset actions in the narrow panel of a split page. The upstream
+// components lay out for a full-width page: label and value side by side, in
+// several card columns, and a joined row of tall buttons. In a 384px panel
+// that crushes every label to one letter per line. Here a field is a row with
+// the label above the value, the cards stack, and wide tables scroll.
+#stac-browser .split-layout > .panel {
+  .metadata {
+    .card-columns,
+    .card-group {
+      display: flex;
+      flex-direction: column;
+      column-count: 1 !important;
+      gap: 16px;
+    }
+
+    .metadata-card {
+      width: 100%;
+      margin: 0;
+      border: 0;
+      background: none;
+      box-shadow: none;
+
+      .card-title {
+        margin: 0 0 4px;
+        font-size: 0.75rem;
+        font-weight: 500;
+        color: var(--pb-ink-3);
+      }
+    }
+
+    .metadata-rows {
+      border: 0 !important;
+      padding: 0;
+      background: none;
+
+      > .row {
+        flex-direction: column;
+        gap: 2px;
+        margin: 0;
+        padding: 7px 0;
+        border-top: 1px solid var(--pb-line);
+        background: none;
+
+        > .label,
+        > .value {
+          flex: 1 1 auto;
+          width: 100%;
+          max-width: 100%;
+          padding: 0;
+          margin: 0 !important;
+        }
+
+        > .label {
+          font-size: 0.75rem;
+          color: var(--pb-ink-2);
+        }
+
+        > .value {
+          font-size: 0.8125rem;
+          overflow-wrap: anywhere;
+          min-width: 0;
+
+          table {
+            display: block;
+            max-width: 100%;
+            overflow-x: auto;
+            font-size: 0.75rem;
+          }
+        }
+      }
+    }
+
+    .additional-metadata-header {
+      margin-top: 12px;
+      font-size: 0.8125rem;
+    }
+  }
+
+  .actions.btn-group {
+    display: flex;
+    flex-wrap: wrap;
+    gap: 6px;
+
+    > .btn {
+      flex: 0 0 auto;
+      display: inline-flex;
+      align-items: center;
+      gap: 6px;
+      margin: 0 !important;
+      padding: 5px 10px;
+      border-radius: 8px !important;
+      font-size: 0.8125rem;
+      white-space: nowrap;
+
+      &:not(:first-child) {
+        background: var(--pb-raised);
+        border: 1px solid var(--pb-line-2);
+        color: var(--pb-ink);
+
+        &:hover {
+          background: var(--pb-fill);
+        }
+      }
+
+      svg {
+        flex: none;
+        margin: 0 !important;
+      }
+    }
+  }
+
+  .asset-alternative > h4 {
+    display: none;
+  }
+
+  .providers .list-group-item {
+    font-size: 0.8125rem;
+  }
+}
+
+// The 3D button in the group of map view controls.
+#stac-browser .maplibregl-ctrl-group .map-terrain-button {
+  font-size: 0.6875rem;
+  font-weight: 600;
+  letter-spacing: 0.01em;
+  color: var(--pb-ink);
+
+  &[aria-pressed="true"] {
+    color: var(--pb-accent);
   }
 }
