@@ -274,16 +274,24 @@ function liveRows(summary) {
   return { rows: Math.max(0, total - positionDeletes), exact: true };
 }
 
-// Live rows in a snapshot, from the snapshot summary. The snapshot is
+// Live rows in a snapshot, as `liveRows` reports them. The snapshot is
 // `snapshotId` when the caller reads one, and the table's current snapshot
-// otherwise. Null when the summary cannot give an exact count (see liveRows).
-function totalRecords(metadata, snapshotId) {
+// otherwise. A caller that can show an inexact count reads this; one that
+// needs an exact count or nothing reads `totalRecords`.
+function snapshotLiveRows(metadata, snapshotId) {
   // icebird parses a snapshot id as a number when it fits in 53 bits and as a
   // BigInt when it does not, and `===` finds no match between the two. Compare
   // the ids as text.
   const wanted = String(snapshotId ?? metadata['current-snapshot-id']);
   const snapshot = metadata.snapshots?.find(s => String(s['snapshot-id']) === wanted);
-  const { rows, exact } = liveRows(snapshot?.summary);
+  return liveRows(snapshot?.summary);
+}
+
+// Live rows in a snapshot, from the snapshot summary. The snapshot is
+// `snapshotId` when the caller reads one, and the table's current snapshot
+// otherwise. Null when the summary cannot give an exact count (see liveRows).
+function totalRecords(metadata, snapshotId) {
+  const { rows, exact } = snapshotLiveRows(metadata, snapshotId);
   return exact ? rows : null;
 }
 
@@ -581,7 +589,7 @@ export async function loadIcebergRows(url, {
  * Returns `{ count, exact }`. `exact` says whether the count is the real one:
  * a count the engine computed always is, and a count read from the snapshot
  * summary is only when the summary can account for every deleted row (see
- * `liveRowCount`).
+ * `liveRows`).
  *
  * Without a `where` the count comes from the snapshot summary and no query
  * runs, so the whole call is one small metadata read. `count` is then null when
@@ -600,8 +608,8 @@ export async function countIcebergRows(url, { signal, snapshotId, where = '' } =
 
   const condition = whereClause(where);
   if (!condition) {
-    const { rows, known } = totalRecords(metadata, snapshot);
-    return { count: rows, exact: known };
+    const { rows, exact } = snapshotLiveRows(metadata, snapshot);
+    return { count: rows, exact };
   }
 
   const source = await icebergDataSource({ tableUrl, metadata, snapshotId: snapshot, resolver });
