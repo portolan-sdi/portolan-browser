@@ -822,13 +822,16 @@ describe('data preview and map row counts with merge-on-read deletes', () => {
     rowsAre([{ id: 1n, object_geometry: null }])
     const preview = await loadIcebergRows(URL)
 
-    // total-records stands in, unchanged, and is not reported as exact.
-    expect(preview.totalRows).toBe(1002)
+    // An equality delete hides rows by value, so the summary cannot say how
+    // many rows are live. `total-records` would overstate the table, so the
+    // preview reports the rows it loaded and marks the count as not known.
+    // The pager then shows a row range instead of a total.
+    expect(preview.totalRows).toBe(1)
     expect(preview.totalKnown).toBe(false)
 
     rowsAre([])
     const map = await loadGeoJsonFromIceberg(URL)
-    expect(map.totalRows).toBe(1002)
+    expect(map.totalRows).toBe(null)
   })
 
   it('reports the exact total-records count when the snapshot has no deletes', async () => {
