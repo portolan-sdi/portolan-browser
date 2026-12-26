@@ -945,7 +945,7 @@ export async function fetchIcebergWorkingCopy(url, {
   const whole = definitionIsEmpty(copyDefinition);
   // The snapshot's own stated count is the better total for a copy no filter
   // narrows: the read reports what it matched, which is what it read.
-  const stated = whole ? totalRecords(metadata, snapshot) : { rows: null, known: false };
+  const stated = whole ? snapshotLiveRows(metadata, snapshot) : { rows: null, exact: false };
   // A geometry bounds the copy, so the copy is that area whether or not the
   // budget cut it short. Without one there is nothing to show and nothing to
   // promise, so a short read is a sample and says so.
@@ -975,7 +975,7 @@ export async function fetchIcebergWorkingCopy(url, {
           totalBytes,
           rowCount: rows.length,
           totalRows: stated.rows ?? rows.length,
-          totalRowsExact: stated.rows === null ? complete : stated.known,
+          totalRowsExact: stated.rows === null ? complete : stated.exact,
           partitionsScanned: 1,
           byteLimited,
           rowLimited,
