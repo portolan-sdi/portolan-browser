@@ -13,8 +13,8 @@ const PORTOLAN_STYLES = 'https://tiles.portolan-sdi.org/basemaps/styles';
 const BASEMAPS = {
   earth: [
     {
-      url: `${PORTOLAN_STYLES}/portolan-light.json`,
-      title: 'Light',
+      url: `${PORTOLAN_STYLES}/portolan-paper.json`,
+      title: 'Paper',
     },
     {
       url: `${PORTOLAN_STYLES}/portolan-positron.json`,
@@ -28,7 +28,7 @@ const BASEMAPS = {
       // The hybrid style carries only lines and labels. The map puts this
       // raster source under its first drawn layer, so the imagery shows
       // through.
-      url: `${PORTOLAN_STYLES}/portolan-hybrid.json`,
+      url: `${PORTOLAN_STYLES}/portolan-paper-hybrid.json`,
       title: 'Satellite',
       underlay: {
         id: 'esri-imagery',
