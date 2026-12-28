@@ -194,4 +194,58 @@ describe('the local layer answers as the engine answers', () => {
     expect(engine).toEqual([1, 2, 0])
     expect(local).toEqual(engine)
   })
+  /**
+   * An int64 past the safe range of a double keeps every digit.
+   *
+   * `numberLiteral` emits a BigInt literal for such an integer on purpose, so
+   * the engine never matches 9007199254740993 against 9007199254740992. A local
+   * test that read both sides through `Number` did exactly that, and showed a
+   * row the SQL excluded.
+   */
+  it('matches an int64 past the safe range digit for digit', async () => {
+    const rows = [{ n: 9007199254740992n }, { n: 9007199254740993n }]
+    const { local, engine } = await bothWays(rows, {
+      filters: [{ id: 1, column: 'n', valueKind: 'number', op: 'eq', value: '9007199254740993' }],
+      fields: [{ name: 'n', type: 'long' }],
+    })
+
+    expect(engine).toEqual([1])
+    expect(local).toEqual(engine)
+  })
+
+  // The other way round: rounding hid a row the SQL returns.
+  it('orders an int64 past the safe range above its neighbour', async () => {
+    const rows = [{ n: 9007199254740993n }]
+    const { local, engine } = await bothWays(rows, {
+      filters: [{ id: 1, column: 'n', valueKind: 'number', op: 'gt', value: '9007199254740992' }],
+      fields: [{ name: 'n', type: 'long' }],
+    })
+
+    expect(engine).toEqual([0])
+    expect(local).toEqual(engine)
+  })
+
+  it('sorts two int64 values past the safe range apart', async () => {
+    const rows = [{ n: 9007199254740993n }, { n: 9007199254740992n }]
+    const { local, engine } = await bothWays(rows, {
+      sort: { column: 'n', dir: 'asc' },
+      fields: [{ name: 'n', type: 'long' }],
+    })
+
+    expect(engine).toEqual([1, 0])
+    expect(local).toEqual(engine)
+  })
+
+  // An int64 inside the safe range still compares as the number it is, which is
+  // the behaviour the BigInt path must leave alone.
+  it('matches an int64 inside the safe range against a typed number', async () => {
+    const rows = [{ n: 3n }, { n: 4n }]
+    const { local, engine } = await bothWays(rows, {
+      filters: [{ id: 1, column: 'n', valueKind: 'number', op: 'gte', value: '4' }],
+      fields: [{ name: 'n', type: 'long' }],
+    })
+
+    expect(engine).toEqual([1])
+    expect(local).toEqual(engine)
+  })
 })

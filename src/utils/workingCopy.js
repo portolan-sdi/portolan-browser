@@ -844,6 +844,43 @@ function numberOf(value) {
   return Number.isFinite(number) ? number : null;
 }
 
+// The safe range of a double, as the BigInts an int64 is tested against.
+const MAX_SAFE_BIGINT = BigInt(Number.MAX_SAFE_INTEGER);
+const MIN_SAFE_BIGINT = -MAX_SAFE_BIGINT;
+
+// An integer as a reader types one, which is the form `numberLiteral` reads.
+const TYPED_INTEGER = /^-?\d+$/;
+
+/**
+ * A value as a BigInt, when reading it as a double would lose digits: an int64
+ * past the safe range, or such an integer a reader typed. Null for every other
+ * value, which is every value a double holds exactly.
+ *
+ * `numberLiteral` emits a BigInt literal for exactly these, so the engine keeps
+ * every digit rather than matching 9007199254740993 against
+ * 9007199254740992. Reading both sides through `Number` here answered such a
+ * filter one way locally and the other way in the SQL beside it.
+ */
+function bigOf(value) {
+  if (typeof value === 'bigint') {
+    return value >= MIN_SAFE_BIGINT && value <= MAX_SAFE_BIGINT ? null : value;
+  }
+  if (typeof value === 'number') {
+    return Number.isInteger(value) && !Number.isSafeInteger(value) ? BigInt(value) : null;
+  }
+  const text = typeof value === 'string' ? value.trim() : '';
+  if (!TYPED_INTEGER.test(text) || Number.isSafeInteger(Number(text))) {return null;}
+  return BigInt(text);
+}
+
+// Two numbers in order when either of them is such a BigInt. A BigInt is never
+// strictly equal to a number, so the equal case is read off the relational
+// operators, which compare the two as the mathematical values they are.
+function ascendingBig(left, right) {
+  if (left < right) {return -1;}
+  return left > right ? 1 : 0;
+}
+
 // A value as a moment in time, for a date column. A parquet timestamp decodes to
 // a Date or to a number of milliseconds, and a reader types a string.
 function timeOf(value) {
@@ -908,6 +945,17 @@ export function compareValues(a, b, kind = null) {
   if (bNull) {return 1;}
   const which = kind ?? (valueKind(a) === valueKind(b) ? valueKind(a) : 'text');
   if (which === 'number' || which === 'date') {
+    if (which === 'number') {
+      // An int64 past the safe range of a double, which `numberOf` rounds into
+      // a tie with its neighbour. See `bigOf`.
+      const aBig = bigOf(a);
+      const bBig = bigOf(b);
+      if (aBig !== null || bBig !== null) {
+        const aValue = aBig ?? numberOf(a);
+        const bValue = bBig ?? numberOf(b);
+        if (aValue !== null && bValue !== null) {return ascendingBig(aValue, bValue);}
+      }
+    }
     const read = which === 'date' ? timeOf : numberOf;
     const left = read(a);
     const right = read(b);
@@ -915,6 +963,19 @@ export function compareValues(a, b, kind = null) {
   }
   if (which === 'boolean') {return ascending(Number(a === true), Number(b === true));}
   return ascending(String(textOf(a)), String(textOf(b)));
+}
+
+// The same comparison when either side is a BigInt, read off `ascendingBig`.
+function compareBigs(value, target, op) {
+  const order = ascendingBig(value, target);
+  switch (op) {
+    case OPERATORS.ne: return order !== 0;
+    case OPERATORS.gt: return order > 0;
+    case OPERATORS.gte: return order >= 0;
+    case OPERATORS.lt: return order < 0;
+    case OPERATORS.lte: return order <= 0;
+    default: return order === 0;
+  }
 }
 
 function compareNumbers(value, target, op) {
@@ -983,8 +1044,18 @@ function attributeTest(copy, condition) {
     const target = kind === 'date' ? timeOf(raw) : numberOf(raw);
     if (target === null) {return () => false;}
     const read = kind === 'date' ? timeOf : numberOf;
+    // The typed target as a BigInt, when a double cannot hold it. See `bigOf`:
+    // the SQL compares such an integer digit for digit, so this must too.
+    const bigTarget = kind === 'number' ? bigOf(raw) : null;
     return (index) => {
-      const value = read(rows[index][column]);
+      const held = rows[index][column];
+      const bigValue = kind === 'number' ? bigOf(held) : null;
+      if (bigValue !== null || bigTarget !== null) {
+        const value = bigValue ?? numberOf(held);
+        if (value === null) {return false;}
+        return compareBigs(value, bigTarget ?? target, op);
+      }
+      const value = read(held);
       if (value === null) {return false;}
       return compareNumbers(value, target, op);
     };
