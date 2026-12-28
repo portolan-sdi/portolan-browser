@@ -509,6 +509,7 @@
     "columnsSearch": "Buscar columnas",
     "columnsShowAll": "Mostrar todas",
     "dataPreview": "Tabla",
+    "byteBudget": "No se puede mostrar la vista previa: la lectura alcanzó {size}, el máximo que esta vista previa descarga para responder una pregunta. Elija un área más pequeña, o pida menos filas, y la vista previa podrá responderla.",
     "footerTooLarge": "No se puede mostrar la vista previa: solo los metadatos del archivo ocupan {size}, más de lo que este navegador lee para una vista previa.",
     "fromPartitions": "de {scanned} de {count} partición | de {scanned} de {count} particiones",
     "globUnresolved": "No se puede mostrar la vista previa: el href es un patrón sobre muchos archivos y los metadatos de los elementos de la colección no nombran un archivo para él.",

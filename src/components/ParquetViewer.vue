@@ -208,8 +208,8 @@ import {
   resolveParquetGlob,
 } from '../utils/parquet';
 import {
-  FAST_COPY_TARGET_SECONDS, fastCopyBudget, PARQUET_FOOTER_TOO_LARGE, PARQUET_RANGE_IGNORED,
-  QUERY_TARGET_ROWS, remainingCopyBytes,
+  FAST_COPY_TARGET_SECONDS, fastCopyBudget, PARQUET_BYTE_BUDGET, PARQUET_FOOTER_TOO_LARGE,
+  PARQUET_RANGE_IGNORED, QUERY_TARGET_ROWS, remainingCopyBytes,
 } from '../utils/parquetShared';
 import { createRangeLimiter, observedBytesPerSecond } from '../utils/parquetTransport';
 import { formatBytes } from '../utils/format';
@@ -2102,6 +2102,13 @@ export default {
           });
         case PARQUET_RANGE_IGNORED:
           return this.$t('parquet.rangeIgnored');
+        // The transfer ceiling, which is the preview's own bound and not a
+        // failure of the file or the network. The reader is told the size it
+        // stopped at and the two things that make the question answerable.
+        case PARQUET_BYTE_BUDGET:
+          return this.$t('parquet.byteBudget', {
+            size: formatBytes(err.maxBytes, this.$i18n.locale),
+          });
         default:
           return null;
       }

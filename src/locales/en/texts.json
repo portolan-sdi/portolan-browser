@@ -509,6 +509,7 @@
     "columnsSearch": "Search columns",
     "columnsShowAll": "Show all",
     "dataPreview": "Table",
+    "byteBudget": "Unable to preview: the read reached {size}, the most this preview downloads to answer one question. Choose a smaller area, or ask for fewer rows, and the preview can answer it.",
     "footerTooLarge": "Unable to preview: the file's metadata alone is {size}, more than this browser reads for a preview.",
     "fromPartitions": "from {scanned} of {count} partition | from {scanned} of {count} partitions",
     "globUnresolved": "Unable to preview: the href is a pattern over many files, and the collection's item metadata does not name a file for it.",

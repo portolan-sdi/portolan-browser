@@ -410,6 +410,27 @@ describe('ParquetViewer: the copy a collection opens with', () => {
   })
 
   /**
+   * The transfer ceiling is not a network failure.
+   *
+   * A read that crosses it is refused by the browser's own transport, and
+   * "Failed to load parquet data" blamed the server for a bound the preview
+   * imposed. The reader is told what stopped and what they can do about it.
+   */
+  it('says the transfer ceiling stopped the read, not the network', async () => {
+    const err = new Error('over its 157286400 byte budget')
+    err.code = 'byteBudget'
+    err.bytes = 160_000_000
+    err.maxBytes = 157_286_400
+    readWorkingSet.mockRejectedValue(err)
+    const wrapper = viewer()
+    await settle()
+
+    expect(wrapper.vm.copyError).toBe(en.parquet.byteBudget.replace('{size}', '157 MB'))
+    expect(wrapper.vm.copyError).not.toContain('Failed to load')
+    wrapper.unmount()
+  })
+
+  /**
    * A read of fifty-eight partitions reports a batch per row group, and a take
    * per batch rebuilt every row read so far. That is quadratic in the rows of
    * the copy, and the drawer froze on a large collection. The reader sees one
