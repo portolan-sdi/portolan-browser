@@ -22,7 +22,9 @@
 //     follows `coalescingDataSource` in utils/cogSource.js, which does the same
 //     for COG tiles; the difference is that hyparquet queues its whole read
 //     synchronously, so the batch is collected in one microtask rather than
-//     behind a timer.
+//     behind a timer. It also charges every byte a run receives against
+//     MAX_TRANSFER_BYTES, which is the one budget in the read path that a
+//     file's own footer cannot understate.
 //   - `rangeCheckedFetch` refuses a ranged response that is not a 206 over the
 //     range that was asked for.
 //   - `openParquetFile` reads the Parquet trailer first and refuses a footer
@@ -34,11 +36,13 @@
 
 import { asyncBufferFromUrl } from 'hyparquet';
 import {
+  PARQUET_BYTE_BUDGET,
   PARQUET_FOOTER_INVALID,
   PARQUET_FOOTER_TOO_LARGE,
   PARQUET_RANGE_IGNORED,
   PARQUET_RANGE_MISMATCH,
   ParquetTransportError,
+  WORKING_COPY_MAX_BYTES,
 } from './parquetShared.js';
 
 // The failure codes and the error class live in parquetShared.js, which pulls
@@ -76,6 +80,31 @@ export const MAX_MERGED_RANGE = 8 * 1024 * 1024;
  * read stops and says so rather than spending the transfer.
  */
 export const MAX_FOOTER_BYTES = 16 * 1024 * 1024;
+
+/**
+ * Most bytes one read run may actually receive, over every file it opens.
+ *
+ * Every other byte budget in the read path is denominated in numbers the remote
+ * host wrote into the file's own footer: the compressed chunk sizes a scan
+ * totals before it fetches anything, and the uncompressed sizes a working copy
+ * charges itself for what it keeps. A footer that understates those numbers, or
+ * leaves them out, costs the host nothing to write and makes every one of those
+ * budgets read as "this read is free" — so a file with honest offsets, real
+ * multi-megabyte chunks and no stated uncompressed size is fetched row group by
+ * row group with no budget binding at all. This one counts the bytes that
+ * arrived, which no footer can talk down.
+ *
+ * It is a backstop and not the budget a reader meets. The budgets above it are
+ * the ones that shape a read: WORKING_COPY_BYTES opens a collection,
+ * WORKING_COPY_MAX_BYTES is the most a copy may hold, and
+ * WORKING_COPY_MAX_TRANSFER_BYTES is the most a scan may move to find it. Twice
+ * WORKING_COPY_MAX_BYTES clears the largest of them with room to spare —
+ * a copy at its ceiling plus the scan that found it — so a read that reaches
+ * this has been told a lie about its own size rather than asked for too much.
+ * Derived from that constant rather than written as a number, so a deployment
+ * that raises its copy ceiling does not run into this one.
+ */
+export const MAX_TRANSFER_BYTES = 2 * WORKING_COPY_MAX_BYTES;
 
 // `Range: bytes=<start>-<end>` as the request carries it, or null when the
 // request is not ranged (the byte-length probe is a plain HEAD). `end` is null
@@ -433,14 +462,23 @@ export function rangeCheckedFetch(baseFetch = globalThis.fetch) {
  * abort by one file never touches another: each file has its own queue, and
  * ranges are only ever merged within a file.
  *
+ * Every file the limiter wraps under one `signal` also shares one transfer
+ * budget, which is what stops a read whose own budgets were priced from a
+ * footer that lies. See MAX_TRANSFER_BYTES.
+ *
  * @param options.max Most fetches in flight over every wrapped file.
  * @param options.gap Merge ranges this far apart. Defaults to MAX_RANGE_GAP.
  * @param options.maxMerged Cap on one fetch. Defaults to MAX_MERGED_RANGE.
+ * @param options.maxTransferBytes Bytes one run may receive. Defaults to
+ *   MAX_TRANSFER_BYTES.
  * @returns `{ wrap(file, options), release(handle), size() }`. `wrap` returns
  *   an AsyncBuffer with file's contract.
  */
 export function createRangeLimiter({
-  max = MAX_CONCURRENT_RANGES, gap = MAX_RANGE_GAP, maxMerged = MAX_MERGED_RANGE,
+  max = MAX_CONCURRENT_RANGES,
+  gap = MAX_RANGE_GAP,
+  maxMerged = MAX_MERGED_RANGE,
+  maxTransferBytes = MAX_TRANSFER_BYTES,
 } = {}) {
   let active = 0;
   // One entry per wrapped file: its own queue and its own slice. A file is
@@ -460,6 +498,25 @@ export function createRangeLimiter({
   const drop = (source) => {
     const at = sources.indexOf(source);
     if (at !== -1) {sources.splice(at, 1);}
+  };
+
+  // What one read run has received so far, against MAX_TRANSFER_BYTES.
+  //
+  // A run is identified by its own `AbortSignal`, because that is what a run is
+  // here: a working set over 58 partitions opens 58 files under one signal and
+  // has to meet one ceiling, not 58 of them. A file wrapped without a signal is
+  // a run of its own, so a limiter that outlives a single read (ParquetViewer
+  // keeps one per asset) cannot add a session's worth of honest reads together
+  // into a refusal nobody earned.
+  const budgets = new WeakMap();
+  const budgetFor = (signal) => {
+    if (!signal) {return { spent: 0 };}
+    let budget = budgets.get(signal);
+    if (!budget) {
+      budget = { spent: 0 };
+      budgets.set(signal, budget);
+    }
+    return budget;
   };
 
   // Reject everything this file still has queued, without fetching any of it.
@@ -487,17 +544,41 @@ export function createRangeLimiter({
       }
       return buffer;
     };
-    if (total <= maxMerged) {return expect(await source.slice(from, to), from, to);}
+    // The run's transfer budget, charged before a request goes out so that a
+    // range which would cross the ceiling is never asked for, and settled
+    // afterwards with what actually came back. Concurrent ranges may each pass
+    // the check before any of them has arrived, so the ceiling can be crossed by
+    // at most the requests in flight — bounded, and bounded by the same `max`
+    // and `maxMerged` that bound everything else here.
+    const { budget } = source;
+    const ask = (bytes) => {
+      if (budget.spent + bytes <= maxTransferBytes) {return;}
+      throw new ParquetTransportError(
+        PARQUET_BYTE_BUDGET,
+        `This read has received ${budget.spent} bytes and asked for ${bytes} more, `
+        + `over its ${maxTransferBytes} byte budget.`,
+        { bytes: budget.spent + bytes, maxBytes: maxTransferBytes },
+      );
+    };
+    const received = (buffer) => {
+      budget.spent += buffer.byteLength;
+      return buffer;
+    };
+    if (total <= maxMerged) {
+      ask(total);
+      return received(expect(await source.slice(from, to), from, to));
+    }
     const out = new Uint8Array(total);
     for (let at = from; at < to; at += maxMerged) {
       // An abort part way through stops the rest of the pieces, rather than
       // fetching bytes for a read whose caller has already gone.
       if (source.signal?.aborted || source.released) {throw abortError(source.signal);}
       const stop = Math.min(at + maxMerged, to);
+      ask(stop - at);
       // Sequential on purpose: the pieces of one range share the slot the
       // limiter already granted, so they must not fan out past the budget.
       // eslint-disable-next-line no-await-in-loop
-      const part = expect(await source.slice(at, stop), at, stop);
+      const part = received(expect(await source.slice(at, stop), at, stop));
       out.set(new Uint8Array(part, 0, stop - at), at - from);
     }
     return out.buffer;
@@ -596,7 +677,11 @@ export function createRangeLimiter({
      */
     wrap(file, { signal = null } = {}) {
       const source = {
-        queue: [], signal, released: false, slice: (start, end) => file.slice(start, end),
+        queue: [],
+        signal,
+        released: false,
+        budget: budgetFor(signal),
+        slice: (start, end) => file.slice(start, end),
       };
       sources.push(source);
       const handle = {
@@ -640,6 +725,8 @@ export function createRangeLimiter({
  * @param options.max Most fetches in flight. Defaults to MAX_CONCURRENT_RANGES.
  * @param options.gap Merge ranges this far apart. Defaults to MAX_RANGE_GAP.
  * @param options.maxMerged Cap on one fetch. Defaults to MAX_MERGED_RANGE.
+ * @param options.maxTransferBytes Bytes this read may receive. Defaults to
+ *   MAX_TRANSFER_BYTES.
  * @param options.signal The run's signal, whose abort drops the queue.
  * @returns An AsyncBuffer with the same contract.
  */

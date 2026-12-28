@@ -1,10 +1,13 @@
 import { afterEach, beforeEach, describe, expect, it, vi } from 'vitest'
 import {
   BANDWIDTH_MIN_BYTES,
+  createRangeLimiter,
   limitConcurrency,
   MAX_FOOTER_BYTES,
+  MAX_TRANSFER_BYTES,
   observedBytesPerSecond,
   openParquetFile,
+  PARQUET_BYTE_BUDGET,
   PARQUET_FOOTER_INVALID,
   PARQUET_FOOTER_TOO_LARGE,
   PARQUET_RANGE_IGNORED,
@@ -13,6 +16,7 @@ import {
   rangeCheckedFetch,
   resetObservedBandwidth,
 } from '../../src/utils/parquetTransport.js'
+import { WORKING_COPY_MAX_BYTES } from '../../src/utils/parquetShared.js'
 // The codes themselves live in parquetShared.js, which loads no reader; taking
 // them from the transport here also covers its re-export of them.
 import * as shared from '../../src/utils/parquetShared.js'
@@ -206,6 +210,78 @@ describe('limitConcurrency', () => {
     })
 
     await expect(limited.slice(0, 100)).rejects.toMatchObject({ code: PARQUET_RANGE_MISMATCH })
+  })
+})
+
+// The ceiling that a footer cannot talk down. Every other budget in the read
+// path is priced from numbers the remote host wrote into the file: a footer
+// that omits its uncompressed sizes prices a multi-gigabyte scan at nothing,
+// and the decoded budget that should have stopped it never fires. This one
+// counts what arrived.
+describe('the transfer budget', () => {
+  // A file of `size` bytes whose host answers every range in full.
+  const host = (size = 1_000_000) => ({
+    byteLength: size,
+    slice: async (start, end = size) => new ArrayBuffer(end - start),
+  })
+
+  it('stops a read that has received more than its budget', async () => {
+    const limited = limitConcurrency(host(), { maxTransferBytes: 1000 })
+
+    expect((await limited.slice(0, 600)).byteLength).toBe(600)
+    await expect(limited.slice(600, 1800))
+      .rejects.toMatchObject({ code: PARQUET_BYTE_BUDGET, maxBytes: 1000 })
+  })
+
+  it('asks for nothing once the budget is spent', async () => {
+    const file = host()
+    const slice = vi.fn(file.slice)
+    const limited = limitConcurrency({ ...file, slice }, { maxTransferBytes: 1000 })
+
+    await limited.slice(0, 1000)
+    await expect(limited.slice(1000, 1100)).rejects.toMatchObject({ code: PARQUET_BYTE_BUDGET })
+    expect(slice).toHaveBeenCalledTimes(1)
+  })
+
+  // One read run is one signal, however many partitions it opens. A working set
+  // over 58 files has to meet one ceiling and not 58 of them, which is the whole
+  // reason the budget is not per file.
+  it('is shared by every file a run opens under one signal', async () => {
+    const signal = new AbortController().signal
+    const limiter = createRangeLimiter({ maxTransferBytes: 1000 })
+    const first = limiter.wrap(host(), { signal })
+    const second = limiter.wrap(host(), { signal })
+
+    await first.slice(0, 800)
+    await expect(second.slice(0, 800))
+      .rejects.toMatchObject({ code: PARQUET_BYTE_BUDGET, maxBytes: 1000 })
+  })
+
+  // A limiter outlives one read: ParquetViewer keeps one per asset. A file
+  // wrapped with no signal of its own is a run of its own, so honest reads of
+  // one session never add up into a refusal nobody earned.
+  it('is not shared between runs of one limiter', async () => {
+    const limiter = createRangeLimiter({ maxTransferBytes: 1000 })
+    const first = limiter.wrap(host(), { signal: new AbortController().signal })
+    const second = limiter.wrap(host(), { signal: new AbortController().signal })
+
+    await first.slice(0, 900)
+    expect((await second.slice(0, 900)).byteLength).toBe(900)
+  })
+
+  // A range over MAX_MERGED_RANGE is fetched in pieces, and every piece is
+  // charged: that is the shape of the unbounded read, which walks row group
+  // after row group of real compressed bytes.
+  it('charges each piece of a range too large for one request', async () => {
+    const limited = limitConcurrency(host(32_000), { maxTransferBytes: 12_000, maxMerged: 4_000 })
+
+    await expect(limited.slice(0, 32_000)).rejects.toMatchObject({ code: PARQUET_BYTE_BUDGET })
+  })
+
+  // A backstop and not a product budget: it clears the largest copy the app
+  // itself allows, plus the scan that found it.
+  it('defaults to twice the most a working copy may hold', () => {
+    expect(MAX_TRANSFER_BYTES).toBe(2 * WORKING_COPY_MAX_BYTES)
   })
 })
 

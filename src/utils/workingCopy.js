@@ -656,12 +656,18 @@ export async function fetchWorkingCopy(source, definition, {
     // ceilings of the same size counting different things, only one of which
     // the reader was ever told about.
     //
-    // The read is bounded three other ways. The partition list is pruned to
-    // the files that can hold a matching row, `maxDecodedBytes` bounds what
-    // the copy keeps, and `maxRows` is the rail behind both. What the scan
-    // reads to find those rows is the cost of the question the reader asked,
-    // and the estimate they approved already counted it.
-    maxBytes: Number.POSITIVE_INFINITY,
+    // So the transfer bound here is the rail and not the budget: what the scan
+    // reads to find the rows is the cost of the question the reader asked, and
+    // the estimate they approved already counted it, but no read may be
+    // unbounded on the strength of numbers the file states about itself.
+    // `maxDecodedBytes` is priced from the uncompressed sizes in the footer, so
+    // a footer that omits them prices the whole scan at nothing and that budget
+    // never fires; `maxRows` is then the only live bound, and a collection of
+    // large geometries reaches gigabytes well inside it.
+    // WORKING_COPY_MAX_TRANSFER_BYTES is the same ceiling the dialog shows a
+    // reader before it offers "get everything anyway".
+    // eslint-disable-next-line no-use-before-define -- declared below, beside the rail the dialog shows
+    maxBytes: WORKING_COPY_MAX_TRANSFER_BYTES,
     startCursor,
     waitToContinue,
     onProgress: onProgress || streams
