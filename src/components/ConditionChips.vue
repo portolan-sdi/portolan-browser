@@ -65,7 +65,7 @@
             :aria-label="$t('query.value')"
             spellcheck="false"
             @input="setValue(condition, $event.target.value)"
-            @keydown.enter.prevent="doneAndRun"
+            @keydown.enter.prevent="closeEditor"
           >
           <button type="button" class="btn btn-sm btn-primary chip-done" @click="closeEditor">
             {{ $t('query.chips.done') }}
@@ -142,45 +142,7 @@
           {{ $t('query.chips.clearAll') }}
         </button>
       </li>
-      <!-- The Run button belongs to the model where a chip is a draft. Over a
-           working copy a chip is the answer: the filter runs as it is typed,
-           so there is nothing left to press. See the `live` prop. -->
-      <li v-if="!live" class="chip-item chip-run-item">
-        <button
-          type="button"
-          class="btn btn-sm btn-primary chip-run"
-          :class="{ 'chip-run-dirty': dirty }"
-          :disabled="(Boolean(warning) || running) && !dirty"
-          :title="dirty ? $t('query.run.edited') : $t('query.run.help')"
-          @click="$emit('run')"
-        >
-          <span v-if="running" class="spinner-border spinner-border-sm me-1" aria-hidden="true" />
-          {{ $t('query.run.button') }}
-        </button>
-        <!-- A cost warning takes the button's place. The warning carries its
-             own "Run anyway", so this one would only raise the same warning
-             again. -->
-        <!-- The chips say something the rows do not yet answer. Said beside the
-             button rather than over the table: the rows on screen are still a
-             real answer, to the query that ran before. -->
-        <span v-if="dirty" class="chip-run-note" role="status">{{ $t('query.run.edited') }}</span>
-      </li>
     </ul>
-    <!-- The read is going to be expensive. Not a refusal: the reader decides,
-         and the numbers are what they decide on. -->
-    <div v-if="warning && !live" class="chip-warning alert alert-warning mt-2 mb-0" role="alert">
-      <span class="chip-warning-text">{{ warning }}</span>
-      <button type="button" class="btn btn-sm btn-warning ms-2" @click="$emit('run', { force: true })">
-        {{ $t('query.run.anyway') }}
-      </button>
-      <button type="button" class="btn btn-sm btn-outline-secondary ms-1" @click="$emit('cancel-warning')">
-        {{ $t('query.run.cancel') }}
-      </button>
-    </div>
-    <div v-if="progress" class="chip-progress" role="status" aria-live="polite">
-      <span class="spinner-border spinner-border-sm text-primary" aria-hidden="true" />
-      <span class="ms-2">{{ progress }}</span>
-    </div>
     <div v-if="error" class="chip-error alert alert-warning mt-2 mb-0" role="alert">{{ error }}</div>
   </div>
 </template>
@@ -192,13 +154,11 @@ import {
 } from '../utils/queryBuilder';
 
 /**
- * The query bar of a data preview: one chip per condition, two adders, and the
- * Run button that applies them.
+ * The query bar of a data preview: one chip per condition and two adders.
  *
- * The chips are a draft. Editing one changes `modelValue` and nothing else: no
- * read starts until the reader presses Run, which is what `dirty` says is
- * worth doing. The parent owns the working set, so it owns the comparison
- * between what the chips say and what the rows answer.
+ * Every chip answers as it is edited. Editing one emits `modelValue` and the
+ * parent filters the rows the browser already holds, so the bar carries no
+ * button to press and nothing it shows is ever a draft waiting on a read.
  *
  * `columns` are the attribute columns a filter can be built on, as
  * `attributeColumns` returns them. The geometry column is not among them: it
@@ -214,17 +174,6 @@ export default {
     columns: {
       type: Array,
       default: () => []
-    },
-    // The chips say something the last run did not answer.
-    dirty: {
-      type: Boolean,
-      default: false
-    },
-    // A read is in flight. The button spins, and it still takes a click while
-    // the chips are dirty: that click replaces the run with the newer query.
-    running: {
-      type: Boolean,
-      default: false
     },
     // The file has a geometry column at all. Without one there is no area to
     // filter by, and the adder does not appear.
@@ -250,36 +199,24 @@ export default {
       type: Boolean,
       default: false
     },
-    // What the run about to start costs, when that is worth saying first.
-    warning: {
-      type: String,
-      default: null
-    },
-    // How far the run in flight has got.
-    progress: {
-      type: String,
-      default: null
-    },
     error: {
       type: String,
       default: null
     },
     /**
-     * The chips answer as they are edited, over rows the browser already
-     * holds, so the bar carries no Run button and no cost warning.
+     * The bar sits over rows the browser already holds.
      *
-     * Both data previews are live over a working copy, and so is the copy
-     * dialog. The prop remains because a bar over rows that are not yet read
-     * would need the button back, and because the two spatial entries word
-     * themselves differently under it: a live extent follows the map, where a
-     * captured one is a box the reader took once.
+     * All it governs now is how the two spatial entries word themselves: a
+     * live extent follows the map, where a captured one is a box the reader
+     * took once. Every mount site is live today, so the false wording is there
+     * for a bar over rows that are not yet read.
      */
     live: {
       type: Boolean,
       default: false
     }
   },
-  emits: ['update:modelValue', 'run', 'cancel-warning', 'draw-area', 'use-extent'],
+  emits: ['update:modelValue', 'draw-area', 'use-extent'],
   data() {
     return {
       // The chip whose editor is open, by id.
@@ -407,15 +344,6 @@ export default {
       this.editing = null;
       this.focusChip = null;
     },
-    // Enter in a value input finishes the chip and runs the query: the reader
-    // typed the value they want rows for, and asking them to then find a
-    // button is asking them twice.
-    doneAndRun() {
-      this.closeEditor();
-      // A live bar has already answered: the rows below changed as the value
-      // was typed, so Enter only puts the editor away.
-      if (!this.live) {this.$emit('run');}
-    },
     toggleAdd(which) {
       this.closeEditor();
       this.adding = this.adding === which ? null : which;
@@ -480,8 +408,8 @@ export default {
       // chip does not read as filtering by a value it no longer uses.
       this.patch(condition.id, needsValue(op) ? { op } : { op, value: '' });
     },
-    // Straight into the draft, with no debounce: nothing reads a file until
-    // the reader presses Run, so there is nothing for a debounce to save.
+    // Straight through, with no debounce: the parent filters rows it already
+    // holds, so there is no read for a debounce to save.
     setValue(condition, value) {
       this.patch(condition.id, { value });
     },
@@ -562,25 +490,6 @@ export default {
     border: 1px solid rgba(0, 0, 0, 0.15);
   }
 
-  // The run button sits at the end of the bar, pushed clear of the adders so
-  // it does not read as one more chip.
-  .chip-run-item {
-    display: flex;
-    align-items: center;
-    gap: 0.375rem;
-    margin-left: 0.25rem;
-  }
-
-  .chip-run-dirty {
-    box-shadow: 0 0 0 0.2rem rgba(var(--bs-primary-rgb), 0.25);
-  }
-
-  .chip-run-note {
-    color: $secondary;
-    font-size: 0.75rem;
-    font-style: italic;
-  }
-
   .chip-popover {
     position: absolute;
     z-index: 5;
@@ -637,16 +546,7 @@ export default {
     white-space: nowrap;
   }
 
-  .chip-warning,
   .chip-error {
-    font-size: 0.8125rem;
-  }
-
-  .chip-progress {
-    display: flex;
-    align-items: center;
-    margin-top: 0.5rem;
-    color: var(--pb-ink-2);
     font-size: 0.8125rem;
   }
 }

@@ -516,7 +516,6 @@
     "loadFailed": "No se pudieron cargar los datos parquet: {message}",
     "loadingData": "Cargando datos...",
     "loadingFileDetails": "Cargando los detalles del archivo...",
-    "loadingMetadata": "Cargando metadatos...",
     "networkError": "No se puede mostrar la vista previa: el acceso entre orígenes no está permitido o hay un error de red.",
     "parquetDataPreview": "Tabla Parquet",
     "partitionedData": "Datos particionados | Datos particionados ({count} archivo) | Datos particionados ({count} archivos)",
@@ -674,13 +673,6 @@
       "notNull": "no está vacío",
       "starts": "empieza por",
       "within": "está dentro del cuadro"
-    },
-    "run": {
-      "anyway": "Ejecutar de todos modos",
-      "button": "Ejecutar consulta",
-      "cancel": "Cancelar",
-      "edited": "Editada desde la última ejecución",
-      "help": "Lee las filas que pide esta consulta."
     },
     "showOnMap": "Mostrar en el mapa",
     "showingPmtiles": "(Mostrando actualmente PMTiles)",

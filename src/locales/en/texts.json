@@ -516,7 +516,6 @@
     "loadFailed": "Failed to load parquet data: {message}",
     "loadingData": "Loading data...",
     "loadingFileDetails": "Loading file details...",
-    "loadingMetadata": "Loading metadata...",
     "networkError": "Unable to preview: cross-origin access not allowed or network error.",
     "parquetDataPreview": "Parquet table",
     "partitionedData": "Partitioned data | Partitioned data ({count} file) | Partitioned data ({count} files)",
@@ -674,13 +673,6 @@
       "notNull": "is not empty",
       "starts": "starts with",
       "within": "is within the box"
-    },
-    "run": {
-      "anyway": "Run anyway",
-      "button": "Run query",
-      "cancel": "Cancel",
-      "edited": "Edited since the last run",
-      "help": "Read the rows this query asks for."
     },
     "showOnMap": "Show on map",
     "showingPmtiles": "(Currently showing PMTiles)",

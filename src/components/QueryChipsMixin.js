@@ -1,12 +1,10 @@
 // What the query bar of a data preview does beyond editing conditions.
 //
-// The chips are a draft. A reader edits them and nothing reads a file: the
-// preview holds one working set, the rows of the last run, and only Run
-// replaces it. So this owns the three things that follow from that:
+// The preview holds one working copy and filters it locally, so a chip answers
+// as it is typed. So this owns the three things that follow from that:
 //
-// - Dirty. `appliedKey` is the query the rows on screen answer. While the draft
-//   says something else, the Run button says so, and the rows stay: a draft is
-//   not a reason to take away an answer.
+// - What the rows on screen answer. `appliedKey` is that query, and
+//   `queryDirty` compares it with the chips.
 // - The area. "Current extent" captures the camera as a chip, "Draw an area"
 //   turns a dragged rectangle into one, and at most one of them exists — two
 //   areas would both have to hold, which is an intersection nobody asked for.
@@ -14,13 +12,13 @@
 //   one in effect is outlined on the map (see maps/QueryAreaOverlay), because
 //   an area the reader cannot see is a filter they cannot check.
 // - "Show on map". The map keeps showing what the collection publishes until
-//   the reader says otherwise. Their first explicit Run is plainly them asking
-//   about their own rows, so this asks the page to tick the box with
-//   `request-show-on-map`. The page answers once, and never after they untick
-//   it. The default load is not such a run: the preview ran it, not them.
+//   the reader says otherwise. A copy the reader asked for themselves is
+//   plainly them asking about their own rows, so this asks the page to tick
+//   the box with `request-show-on-map`. The page answers once, and never after
+//   they untick it. The copy the preview fetches on open is not such a fetch.
 //
 // The host component provides `query` (the query state), `showOnMap`,
-// `runQuery()`, `geometryColumnForQuery` and `mapApi`.
+// `geometryColumnForQuery` and `mapApi`.
 
 import {
   CONDITION_AREA, CONDITION_EXTENT, bboxFromRing, closedRing, completeConditions, conditionType,
@@ -96,8 +94,8 @@ export default {
   },
   methods: {
     /**
-     * The chip bar emitted a new draft. Nothing is read: the draft is the
-     * question, and Run is the asking.
+     * The chip bar emitted new conditions. Nothing is read: the host filters
+     * the working copy it already holds.
      */
     applyConditions(conditions) {
       this.query = { ...this.query, conditions: this.reconcileAreas(conditions) };
@@ -105,13 +103,12 @@ export default {
     },
 
     /**
-     * Forget what the last run said about itself.
+     * Forget what the last read said about itself.
      *
-     * A cost warning and an error belong to the query that raised them. Once
-     * the draft says something else neither describes anything: a warning left
-     * standing offers "Run anyway" for a run nobody asked for, and an error
-     * left standing reports the failure of a query the reader has moved on
-     * from. The host overrides this with the notices it actually keeps.
+     * An error belongs to the query that raised it. Once the chips say
+     * something else it describes nothing: it reports the failure of a query
+     * the reader has moved on from. The host overrides this with the notices
+     * it actually keeps.
      */
     clearRunNotices() {},
 
@@ -138,50 +135,12 @@ export default {
       ));
     },
 
-    // The reader pressed Run. A "Current extent" chip means the view they are
-    // looking at now, so the run reads the camera again first: running a box
-    // the map has moved away from would answer a question nobody is asking.
-    runRequested(options = {}) {
-      this.refreshExtentCondition();
-      return this.runQuery(options);
-    },
-
-    /**
-     * Re-capture the camera into the enabled "Current extent" chip, if there is
-     * one. Called as a run starts, synchronously, so a map that is mid-move
-     * still answers with where it is at this moment. The chip's stored box and
-     * its outline (through `activeArea`) both follow, so the box on screen
-     * after the run is the box that ran. A drawn area is the reader's own
-     * shape and is never recaptured; a chip they switched off asked for
-     * nothing and gets nothing.
-     */
-    refreshExtentCondition() {
-      const conditions = this.query?.conditions ?? [];
-      const held = conditions.find(c => isExtent(c) && isEnabledCondition(c));
-      if (!held) {return;}
-      // Through `normalizeBbox`, as in `captureExtent`: a view that crosses
-      // the antimeridian keeps its west edge east of its east edge.
-      const box = normalizeBbox(this.mapApi?.getBounds?.());
-      if (!box) {return;}
-      const same = Array.isArray(held.bbox) && held.bbox.length === box.length
-        && box.every((v, i) => v === held.bbox[i]);
-      if (same) {return;}
-      // Not through `applyConditions`: this is part of the run the reader just
-      // asked for, not an edit, so it must not clear the notices a forced
-      // "Run anyway" is answering.
-      this.query = {
-        ...this.query,
-        conditions: conditions.map(c => (c.id === held.id ? { ...c, bbox: box } : c)),
-      };
-    },
-
     /**
      * Ask the page to draw this preview's rows, once.
      *
-     * The host calls this when a run truly starts reading, not when the reader
-     * presses Run. A run the cost warning holds reads nothing, so ticking the
-     * box for it puts the map on a set the reader has not asked for and takes
-     * the collection's tiles away for nothing.
+     * The host calls this when a fetch truly starts reading. Ticking the box
+     * for a fetch that reads nothing puts the map on a set the reader has not
+     * asked for and takes the collection's tiles away for nothing.
      *
      * Once per page, and never after the reader has cleared the box
      * themselves: the box is theirs from the first time they touch it.
@@ -192,8 +151,8 @@ export default {
       if (!this.showOnMap) {this.$emit('request-show-on-map');}
     },
 
-    // The query the rows now on screen answer. Called by the host when a run
-    // lands, so the Run button stops saying "edited".
+    // The query the rows now on screen answer. Called by the host when a read
+    // lands, so `queryDirty` compares against it.
     markApplied(conditions) {
       this.appliedKey = conditionsKey(completeConditions(conditions));
     },
