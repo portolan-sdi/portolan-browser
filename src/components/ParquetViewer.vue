@@ -1417,6 +1417,12 @@ export default {
           maxRows,
           targetRows,
           startCursor: resume,
+          // What the reader already holds, so the budget bounds the copy and
+          // not each read of it. `fetchMoreCopy` clamps the budget itself the
+          // same way, from `remainingCopyBytes`; this is the other half of it,
+          // because a resume that fits its clamped budget can still carry the
+          // copy past the ceiling on the group it reads first.
+          heldBytes: this._resumeBaseBytes,
           waitToContinue: () => this.waitWhilePaused(),
           onProgress: (progress) => {
             if (copyId === this.copyId) {

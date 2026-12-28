@@ -861,6 +861,38 @@ describe('the decoded budget of a working set', () => {
     expect(byDecoded.rows).toHaveLength(8)
   })
 
+  // What a resume is charged. Every counter a read has starts at zero, so the
+  // copy's own size has to be handed back in: without it the first row group of
+  // every resume took the exemption meant for the first group of the copy, and
+  // ten presses of "Get more" grew the copy by ten budgets.
+  it('seeds the decoded budget with the bytes the copy already holds', async () => {
+    const result = await readWorkingSet({
+      files: [wide()],
+      columns: copyColumns,
+      maxDecodedBytes: 500,
+      heldBytes: 420,
+      startCursor: { fileIndex: 0, groupIndex: 2, rowOffset: 0 },
+    })
+
+    // The copy holds two groups' worth. The third would carry it to 630 of a
+    // budget of 500, so the resume stops before reading it.
+    expect(result.rows).toHaveLength(0)
+    expect(result.cappedByBytes).toBe(true)
+  })
+
+  it('still reads the first group of a resume the copy has room for', async () => {
+    const result = await readWorkingSet({
+      files: [wide()],
+      columns: copyColumns,
+      maxDecodedBytes: 700,
+      heldBytes: 420,
+      startCursor: { fileIndex: 0, groupIndex: 2, rowOffset: 0 },
+    })
+
+    expect(result.rows).toHaveLength(4)
+    expect(result.cappedByBytes).toBeUndefined()
+  })
+
   it('charges a filter only for the share of the rows it keeps', async () => {
     // Unfiltered this budget stops after two groups. The filter keeps four rows
     // of twelve, so the set holds a third of the file and every group is read.

@@ -327,6 +327,14 @@ function wantedColumns({ columns, columnNames, geometryColumn, tested }) {
  *   `cursor` is where a read would resume given exactly the rows reported so
  *   far, which is what lets a caller stop a scan and keep both the rows and the
  *   place.
+ * @param options.heldBytes Decoded bytes a caller already holds from earlier
+ *   reads of the same copy, which `maxDecodedBytes` is measured against as well
+ *   as the bytes of this read. A read starts every counter it has at zero, so
+ *   without this the first row group of **every resume** took the exemption the
+ *   first group of a copy is given, and a copy grew by another budget's worth
+ *   on each resume. The bytes reported back still cover this read alone: the
+ *   caller holds the rest and states the total. See `remainingCopyBytes` in
+ *   utils/parquetShared.js, which bounds the budget itself the same way.
  * @param options.limiter A shared `createRangeLimiter`. Without one the read
  *   makes its own, so every partition it opens shares one request budget.
  * @returns `{ rows, indexes, columns, totalMatched, scanned, complete, cursor,
@@ -349,6 +357,7 @@ export async function readWorkingSet({
   maxBytes = MAX_WORKING_SET_BYTES,
   maxGeometryBytes = MAX_GEOMETRY_BYTES,
   maxDecodedBytes = Number.POSITIVE_INFINITY,
+  heldBytes = 0,
   signal,
   startCursor = null,
   waitToContinue = null,
@@ -372,6 +381,11 @@ export async function readWorkingSet({
   const rows = [];
   const indexes = [];
   const sources = [];
+  // What the copy this read extends already holds. Charged against the decoded
+  // budget alongside the bytes of this read, and never added to what the read
+  // reports: the caller states the whole copy's size, and this read states its
+  // own part of it.
+  const heldDecoded = Number.isFinite(Number(heldBytes)) ? Math.max(0, Number(heldBytes)) : 0;
   const scanned = { rowGroups: 0, partitions: 0, bytes: 0, geometryBytes: 0, decodedBytes: 0 };
   let matched = 0;
   // Rows the test looked at, for the share of a group's geometry the set
@@ -569,11 +583,15 @@ export async function readWorkingSet({
       }
       // The same rule over every column the read takes. Checked before the
       // group as well, so the set ends on a group boundary and holds every row
-      // of the groups it paid for, and the first group is exempt for the same
-      // reason: an empty set is a dead end.
+      // of the groups it paid for.
+      //
+      // The exemption is for a set with nothing in it, and a resume onto a copy
+      // that holds rows is not that: `heldBytes` is what the reader already
+      // has, so a resume that would carry the copy past its budget stops before
+      // its first group rather than after it.
       const groupDecoded = decodedBytes ? decodedBytes[index] : 0;
-      if (rows.length > 0 && Number.isFinite(maxDecodedBytes)
-        && scanned.decodedBytes + groupDecoded * share > maxDecodedBytes) {
+      if ((rows.length > 0 || heldDecoded > 0) && Number.isFinite(maxDecodedBytes)
+        && heldDecoded + scanned.decodedBytes + groupDecoded * share > maxDecodedBytes) {
         stopped = 'decoded';
         break;
       }

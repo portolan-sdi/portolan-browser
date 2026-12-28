@@ -601,6 +601,11 @@ function provenanceOf(result, definition, source) {
  *   `readCursor` names it. The copy that comes back holds the rows **after**
  *   that point and nothing before it, so a caller that wants a longer copy
  *   appends rather than replaces.
+ * @param options.heldBytes Decoded bytes the copy being extended already holds,
+ *   which is its provenance's `totalBytes`. `budget` is measured against this
+ *   plus what the read adds, so a resume onto a copy that is already at its
+ *   budget reads nothing rather than one more row group. A fetch that replaces
+ *   a copy holds nothing yet and passes nothing.
  * @param options.waitToContinue The pause gate. See `readWorkingSet`.
  * @returns A copy, as `createWorkingCopy` builds it, carrying `cursor`: where a
  *   later read would take over, or null once the definition is exhausted.
@@ -613,6 +618,7 @@ export async function fetchWorkingCopy(source, definition, {
   onBatch = null,
   signal = null,
   startCursor = null,
+  heldBytes = 0,
   waitToContinue = null,
 } = {}) {
   const geoInfo = source?.geoInfo ?? {};
@@ -632,6 +638,8 @@ export async function fetchWorkingCopy(source, definition, {
     targetRows: targetRows ?? maxRows,
     maxRows,
     maxDecodedBytes: budget,
+    // The copy's budget covers the copy, not one read of it. See the option.
+    heldBytes,
     // The copy's budget is the only byte ceiling it meets.
     //
     // `readWorkingSet` also carries a transfer budget, and it defaults to the

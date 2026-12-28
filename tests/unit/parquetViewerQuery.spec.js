@@ -613,7 +613,7 @@ describe('ParquetViewer: the copy a collection opens with', () => {
 
 describe('ParquetViewer: getting more rows', () => {
   // A copy short of its own definition, with the place its read stopped.
-  const openShort = async () => {
+  const openShort = async ({ decodedBytes = 0 } = {}) => {
     estimateCopy.mockReturnValue({
       rows: 100000, bytes: 400 * 1024 * 1024, totalBytes: 400 * 1024 * 1024,
       rowGroups: 90, partitions: 1, seconds: 200, slow: true, footerBytes: 0,
@@ -621,6 +621,7 @@ describe('ParquetViewer: getting more rows', () => {
     readWorkingSet.mockImplementation(async () => readOf({
       rows: spread(4), complete: false, cappedByBytes: true,
       cursor: { fileIndex: 0, groupIndex: 1, rowOffset: 0 },
+      scanned: { rowGroups: 1, partitions: 1, bytes: 2048, geometryBytes: 1024, decodedBytes },
     }))
     const wrapper = viewer()
     await settle()
@@ -724,6 +725,32 @@ describe('ParquetViewer: getting more rows', () => {
     expect(wrapper.vm.copy.provenance.rowCount).toBe(8)
     expect(wrapper.vm.copy.provenance.complete).toBe(true)
     vi.unstubAllGlobals()
+    wrapper.unmount()
+  })
+
+  // The budget a resume is measured against is the copy's, not the read's. The
+  // read starts every counter at zero, so the viewer hands it the size of what
+  // the reader already holds; otherwise the first row group of each resume
+  // takes the exemption that belongs to the first group of a copy.
+  it('tells the read what the copy it extends already holds', async () => {
+    const wrapper = await openShort({ decodedBytes: 3000 })
+    const held = wrapper.vm.copy.provenance.totalBytes
+    expect(held).toBe(3000)
+    readWorkingSet.mockImplementation(async () => readOf({
+      rows: spread(4, { start: 4 }), complete: true, cursor: null,
+    }))
+    await wrapper.vm.fetchMoreCopy()
+    await settle()
+
+    expect(readOptions().heldBytes).toBe(held)
+    wrapper.unmount()
+  })
+
+  it('starts an opening fetch against an empty copy', async () => {
+    const wrapper = viewer()
+    await settle()
+
+    expect(readOptions().heldBytes).toBe(0)
     wrapper.unmount()
   })
 
