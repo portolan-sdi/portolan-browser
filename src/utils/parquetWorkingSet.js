@@ -116,14 +116,26 @@ function groupStatistics(group, path) {
   return chunk?.meta_data?.statistics ?? null;
 }
 
+// Past this, a double no longer counts in ones, so neither a bound nor a value
+// of that size says which side of the other it falls on.
+const SAFE = BigInt(Number.MAX_SAFE_INTEGER);
+
 // A statistic as a number, or null when nothing orders it. hyparquet decodes a
 // statistic to the column's own type, so an integer column answers with a
 // BigInt and a byte-array column with bytes that no numeric comparison can
 // order — and a pruning rule that guessed at those bytes would drop rows. Only
 // numbers prune, which is also why the comparisons below are offered for the
 // `number` column kind alone.
+//
+// An int64 outside the safe range is the companion case, and it is not a number
+// either: `Number(9007199254740993n)` is 9007199254740992, which is a bound
+// moved one step towards the value it is compared with, and a bound that moves
+// the wrong way prunes a group holding the very row it was asked for. So the
+// statistic is declined rather than rounded, and the group is read.
 function statisticNumber(value) {
-  if (typeof value === 'bigint') {return Number(value);}
+  if (typeof value === 'bigint') {
+    return value > SAFE || value < -SAFE ? null : Number(value);
+  }
   if (typeof value === 'number') {return Number.isFinite(value) ? value : null;}
   return null;
 }
@@ -149,6 +161,11 @@ function conditionMissesGroup(group, condition) {
   if (!PRUNING_OPERATORS.has(condition.op)) {return false;}
   const value = Number(String(condition.value ?? '').trim());
   if (!Number.isFinite(value)) {return false;}
+  // The reader's own value is parsed the same way, and `9007199254740993`
+  // parses to ...992. Comparing a rounded value against an exact bound prunes a
+  // group that satisfies the filter as typed, so this side of the comparison
+  // fails open too.
+  if (Math.abs(value) > Number.MAX_SAFE_INTEGER) {return false;}
   const range = groupRange(group, condition.column);
   if (!range) {return false;}
   const [min, max] = range;

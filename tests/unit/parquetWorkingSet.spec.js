@@ -570,6 +570,35 @@ describe('pruning a row group by attribute statistics', () => {
     expect(estimateWorkingSet({ sources: plain, conditions: numeric }).rowGroups).toBe(3)
   })
 
+  // hyparquet decodes an int64 statistic to a BigInt, and `Number` rounds one
+  // past 2^53 to the nearest even. A bound rounded towards the value it is
+  // compared with reads as settling a comparison it does not settle, and the
+  // group holding the matching row is dropped. Neither side of the comparison
+  // prunes outside the safe range.
+  it('fails open on an int64 bound too large to count in ones', () => {
+    const huge = [yearSource('a.parquet', [[9007199254740993n, 9007199254740993n]])]
+    // The row satisfies `> 9007199254740992`, but both sides round to ...992,
+    // which read as `max <= value`.
+    const over = [{
+      id: 1, kind: 'attribute', enabled: true, column: 'year',
+      valueKind: 'number', op: 'gt', value: '9007199254740992',
+    }]
+
+    expect(estimateWorkingSet({ sources: huge, conditions: over }).rowGroups).toBe(1)
+  })
+
+  it('fails open on a value too large to count in ones', () => {
+    const edge = [yearSource('a.parquet', [[9007199254740992n, 9007199254740992n]])]
+    // The row satisfies `< 9007199254740993`, but the value parses to ...992,
+    // which reads as `min >= value`.
+    const under = [{
+      id: 1, kind: 'attribute', enabled: true, column: 'year',
+      valueKind: 'number', op: 'lt', value: '9007199254740993',
+    }]
+
+    expect(estimateWorkingSet({ sources: edge, conditions: under }).rowGroups).toBe(1)
+  })
+
   it('fails open on a text comparison, whose statistics no number can order', () => {
     const texts = [{
       ...yearSource('a.parquet', [[1900, 1950], [1979, 1979], [2000, 2010]]),
