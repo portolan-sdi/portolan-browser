@@ -308,8 +308,9 @@ const isAreaChip = condition => conditionType(condition) === CONDITION_AREA;
  * The same model as the GeoParquet preview beside it: **fetching is the only
  * network action.** The reader's copy — the whole table when it fits, one area
  * of it when they narrow it, or a labelled sample — is read once, and every
- * question after that is arithmetic over the rows in hand. No Run button, no
- * "Fetch all", no "showing the first N of M+".
+ * question after that is arithmetic over the rows in hand. No Run button and no
+ * fetch behind a filter: a copy that holds part of the table says so, as the
+ * first N rows it is, and "Get more" reads on from where it stopped.
  *
  * Two places where an Iceberg table honestly cannot match the GeoParquet tier,
  * and says so rather than pretending:

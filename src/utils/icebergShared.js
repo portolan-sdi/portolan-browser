@@ -21,11 +21,11 @@ export const MAX_ICEBERG_PREVIEW_ROWS = QUERY_TARGET_ROWS;
 
 // The most rows the map will draw for one Iceberg working set.
 //
-// The whole set, and nothing less. "Fetch all" grows the set to MAX_QUERY_ROWS,
-// and a map held below that would draw a fraction of the rows the table lists
-// while claiming to draw the set. The rows the map draws are the rows the table
-// shows, because both come from one read with the same filter, order and
-// offset. What bounds the set is the geometry the map must hold, which the
+// The whole set, and nothing less. A copy the reader asks for reaches
+// MAX_QUERY_ROWS, and a map held below that would draw a fraction of the rows
+// the table lists while claiming to draw the set. The rows the map draws are
+// the rows the table shows, because both come from one read with the same
+// filter, order and offset. What bounds the set is the geometry the map must hold, which the
 // preview applies (see MAX_GEOMETRY_BYTES), not a feature count of the map's.
 export const MAX_ICEBERG_MAP_ROWS = MAX_QUERY_ROWS;
 

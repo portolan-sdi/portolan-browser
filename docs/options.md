@@ -692,7 +692,7 @@ The number of matching rows one query run brings back from a Parquet or GeoParqu
 A query run produces one working set. The table scrolls and sorts over that set, and the map draws the same rows.
 This is a target and not a cap.
 The read stops once it holds this many rows, and it finishes the row group it is in, because the bytes of that group are already paid for.
-A reader who wants more rows runs a larger query.
+A reader who wants more rows asks for a larger copy in the update dialog.
 
 Must be a positive whole number. Any other value falls back to the default.
 
@@ -700,10 +700,11 @@ Must be a positive whole number. Any other value falls back to the default.
 ### maxQueryRows
 <!-- vale Portolan-Mechanics.Headings = YES -->
 
-The ceiling on one working set, "Fetch all" included (`100000` by default).
+The ceiling on one working set, whatever the reader asked for (`100000` by default).
 
 Past this the browser stores more rows than it can sort and draw.
 The read stops there even in the middle of a row group.
+A working copy the reader asked for anyway is bounded by [workingCopyMaxRows](#workingcopymaxrows) instead, which is the larger of the two.
 
 Must be a positive whole number. Any other value falls back to the default.
 
@@ -713,9 +714,10 @@ Must be a positive whole number. Any other value falls back to the default.
 
 The older spelling of [queryTargetRows](#querytargetrows), kept for deployments that set it (`null` by default).
 
-A value here overrides `queryTargetRows`. New deployments set `queryTargetRows` instead.
+> Portolan Browser accepts this option and nothing reads it. A deployment that sets it sees no change in behaviour.
 
-Must be a positive whole number. Any other value falls back to `queryTargetRows`.
+The table shows the rows of the working copy the reader holds, and no separate row cap applies to it.
+Set [queryTargetRows](#querytargetrows) for the rows a query run brings back, and [workingCopyMaxRows](#workingcopymaxrows) for the rail on a copy.
 
 <!-- vale Portolan-Mechanics.Headings = NO -->
 ### maxGeometryBytes
@@ -727,7 +729,7 @@ A row count alone bounds a working set poorly.
 100,000 points are a few megabytes, and 10,000 coastline polygons are hundreds.
 So a query run also charges the geometry column's own uncompressed size, which the Parquet footer states per row group, and it stops before the row group that would cross this budget.
 The set is then short of the result, exactly as it is at [maxQueryRows](#maxqueryrows).
-The footer says so, and "Fetch all" is not on offer, because the rows it would add are the rows the budget refused.
+The preview says so, and it offers no way to grow the set, because the rows a larger read would add are the rows the budget refused.
 The first row group always completes, whatever it costs.
 The table then shows rows for the data the reader can see.
 
@@ -833,7 +835,7 @@ The maximum number of features the map draws from a GeoParquet file or an Iceber
 
 Above this count the map shows a notice instead of the features, because the download and the decode both happen on the main thread. The browser also refuses a file over 50 MB, whatever its row count.
 
-This option does not bound a query result. One query run makes one working set, the table and the map both show that whole set, and [maxGeometryBytes](#maxgeometrybytes) is what bounds it.
+This option does not bound a query result. One fetch makes one working copy, the table and the map both show that whole copy, and [maxGeometryBytes](#maxgeometrybytes) is what bounds it.
 
 Must be a positive whole number. Any other value falls back to the default.
 

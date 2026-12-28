@@ -1,11 +1,11 @@
 // The read cache the three readers of one query run share.
 //
-// One "Run query" asks the same file three questions: the first page of rows,
-// the count of the matches, and the shapes the map draws. Each of them used to
-// scan the tested columns of the file for itself, so a 9 MB partition moved
-// about 27 MB for one view. The transport bounds and coalesces the ranges of
-// one read (see utils/parquetTransport.js), but it cannot join two reads that
-// ask the same question a second apart.
+// One view of a file asks it the same question more than once: the rows of the
+// copy, the shapes the map draws, and the rows a resume adds on top. Each of
+// them used to scan the tested columns of the file for itself, so a 9 MB
+// partition moved about 27 MB for one view. The transport bounds and coalesces
+// the ranges of one read (see utils/parquetTransport.js), but it cannot join
+// two reads that ask the same question a second apart.
 //
 // This module joins them. Three stores, each with a different lifetime:
 //
