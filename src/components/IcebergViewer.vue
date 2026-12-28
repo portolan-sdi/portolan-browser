@@ -1121,8 +1121,14 @@ export default {
         // A frame still queued would put the partial copy back over the
         // finished one.
         this.cancelStream();
-        if (resume) {this.takeGrownCopy(base, result.copy, stream);}
-        else {this.takeCopy(result.copy);}
+        if (resume) {
+          // The batches no frame reached. The read hands its last batch over
+          // and resolves in the microtask after it, so one is nearly always
+          // waiting; dropped, those rows are gone for good, because the cursor
+          // the grown copy takes has already moved past them.
+          this.drainStream(stream);
+          this.takeGrownCopy(base, result.copy, stream);
+        } else {this.takeCopy(result.copy);}
         this.error = null;
       } catch (err) {
         if (copyId !== this.copyId || isAbort(err, abort.signal)) {return;}

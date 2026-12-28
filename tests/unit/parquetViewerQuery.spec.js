@@ -625,6 +625,74 @@ describe('ParquetViewer: getting more rows', () => {
     wrapper.unmount()
   })
 
+  /**
+   * A resume that streamed more than one batch keeps every one of them.
+   *
+   * The read emits its last batch and resolves in the microtask after it, so a
+   * frame has nearly never shown that batch when the grown copy is taken. Taken
+   * from the streamed copy alone, those rows went in the bin while the cursor
+   * moved past them for ever, and the copy then called itself complete over
+   * rows it did not hold.
+   */
+  it('keeps the batches no frame reached when a resume finishes', async () => {
+    const wrapper = await openShort()
+    const groups = [spread(2, { start: 4 }), spread(2, { start: 6 })]
+    // The frames are run by hand here, because the one case this is about is a
+    // batch that no frame reached: a frame the environment runs on a timer of
+    // its own would drain it and prove nothing.
+    let nextFrame = 1
+    const frames = new Map()
+    vi.stubGlobal('requestAnimationFrame', (run) => {
+      const id = nextFrame++
+      frames.set(id, run)
+      return id
+    })
+    vi.stubGlobal('cancelAnimationFrame', id => frames.delete(id))
+    const runFrames = () => {
+      const due = [...frames.values()]
+      frames.clear()
+      for (const run of due) { run() }
+    }
+    // Held between the two batches, so the first is on screen and the second is
+    // still pending when the read resolves.
+    const held = deferred()
+    readWorkingSet.mockImplementation(async ({ onProgress }) => {
+      onProgress?.({
+        rows: 2,
+        partitionsScanned: 1,
+        partitionsTotal: 1,
+        bytes: 1024,
+        batch: { rows: groups[0], indexes: groups[0].map((_, index) => ({ file: A, index })) },
+      })
+      await held.promise
+      onProgress?.({
+        rows: 4,
+        partitionsScanned: 1,
+        partitionsTotal: 1,
+        bytes: 2048,
+        batch: { rows: groups[1], indexes: groups[1].map((_, index) => ({ file: A, index })) },
+      })
+      return readOf({ rows: spread(4, { start: 4 }), complete: true, cursor: null })
+    })
+    const done = wrapper.vm.fetchMoreCopy()
+    await settle()
+    // The first batch is shown, so the streamed copy is no longer the copy that
+    // stood and the fallback that appends the whole read cannot fire.
+    runFrames()
+    await settle()
+    expect(wrapper.vm.copy.rows.map(row => row.id)).toEqual([0, 1, 2, 3, 4, 5])
+
+    held.resolve()
+    await done
+    await settle()
+
+    expect(wrapper.vm.copy.rows.map(row => row.id)).toEqual([0, 1, 2, 3, 4, 5, 6, 7])
+    expect(wrapper.vm.copy.provenance.rowCount).toBe(8)
+    expect(wrapper.vm.copy.provenance.complete).toBe(true)
+    vi.unstubAllGlobals()
+    wrapper.unmount()
+  })
+
   it('totals what both reads cost', async () => {
     const wrapper = await openShort()
     const before = wrapper.vm.copy.provenance.totalBytes

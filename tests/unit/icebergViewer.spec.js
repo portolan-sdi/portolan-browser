@@ -1290,6 +1290,81 @@ describe('IcebergViewer', () => {
       expect(wrapper.emitted('query-start')).toBeUndefined()
     })
 
+    /**
+     * A resume that streamed more than one batch keeps every one of them.
+     *
+     * The read hands its last batch over and resolves in the microtask after
+     * it, so a frame has nearly never shown that batch when the grown copy is
+     * taken. Taken from the streamed copy alone, those rows went in the bin
+     * while the cursor moved past them for ever, and the copy then called
+     * itself complete over rows it did not hold.
+     */
+    it('keeps the batches no frame reached when a resume finishes', async () => {
+      fetchIcebergWorkingCopy.mockResolvedValue(copyOf({
+        rows: [ROWS[0]],
+        geometries: [GEOMETRIES[0]],
+        scope: SCOPE_SAMPLE,
+        complete: false,
+        byteLimited: true,
+        cursor: { rowOffset: 1, snapshotId: '900' },
+      }))
+      const wrapper = viewer()
+      await settle()
+
+      // The frames are run by hand here, because the one case this is about is
+      // a batch that no frame reached: a frame the environment runs on a timer
+      // of its own would drain it and prove nothing.
+      let nextFrame = 1
+      const frames = new Map()
+      vi.stubGlobal('requestAnimationFrame', (run) => {
+        const id = nextFrame++
+        frames.set(id, run)
+        return id
+      })
+      vi.stubGlobal('cancelAnimationFrame', id => frames.delete(id))
+      const runFrames = () => {
+        const due = [...frames.values()]
+        frames.clear()
+        for (const run of due) { run() }
+      }
+
+      // Held between the two batches, so the first is on screen and the second
+      // is still pending when the read resolves.
+      const held = deferred()
+      fetchIcebergWorkingCopy.mockImplementation(async (url, options) => {
+        options.onBatch?.({
+          rows: [ROWS[1]], refs: [{ file: url, index: 1 }], geometries: [GEOMETRIES[1]],
+        })
+        await held.promise
+        options.onBatch?.({
+          rows: [ROWS[2]], refs: [{ file: url, index: 2 }], geometries: [GEOMETRIES[2]],
+        })
+        return copyOf({
+          rows: [ROWS[1], ROWS[2]],
+          geometries: [GEOMETRIES[1], GEOMETRIES[2]],
+          scope: SCOPE_SAMPLE,
+          complete: true,
+          cursor: null,
+        })
+      })
+      const done = wrapper.vm.fetchMoreCopy()
+      await settle()
+      // The first batch is shown, so the streamed copy is no longer the copy
+      // that stood and the fallback that appends the whole read cannot fire.
+      runFrames()
+      await settle()
+      expect(parquetTable(wrapper).props('rows')).toHaveLength(2)
+
+      held.resolve()
+      await done
+      await settle()
+
+      expect(parquetTable(wrapper).props('rows')).toHaveLength(3)
+      expect(wrapper.vm.copy.provenance.rowCount).toBe(3)
+      expect(wrapper.vm.copy.provenance.complete).toBe(true)
+      vi.unstubAllGlobals()
+    })
+
     it('offers nothing more for a copy the row rail stopped', async () => {
       fetchIcebergWorkingCopy.mockResolvedValue(copyOf({
         scope: SCOPE_SAMPLE, complete: false, rowLimited: true,
