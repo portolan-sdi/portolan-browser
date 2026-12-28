@@ -216,6 +216,10 @@ Portolan Browser 0.1.0 forked from upstream 5.1.0-dev.
 - The `mapping by position` warning names the style sources that fall back, and stays quiet
   when each source matched by URL. It fired on a count mismatch before, which is the normal
   shape of an item that carries more archives than one style names.
+- A collection that registers its PMTiles through the `rel: "pmtiles"` link the Portolan
+  specification requires, and publishes no matching asset, now renders those tiles. Until
+  now only a PMTiles asset reached the map, and the specification makes that asset
+  optional, so a conformant collection fell through to reading its GeoParquet instead.
 
 ## [0.3.0][] - 2026-12-23
 
