@@ -1,0 +1,33 @@
+{
+  "type": "Collection",
+  "stac_version": "1.1.0",
+  "id": "pmtiles-link-only",
+  "title": "Charging points",
+  "description": "A conformant Portolan collection that registers its PMTiles visualization derivative through a collection-level `rel: \"pmtiles\"` link and publishes no PMTiles asset. PORTO-FMT-011 makes the link a MUST and PORTO-FMT-013 makes the asset a MAY, so this is what a publisher that does only what the specification requires ships. The browser must render tiles from it rather than fall through to reading the GeoParquet.",
+  "license": "CC-BY-4.0",
+  "extent": {
+    "spatial": {
+      "bbox": [[-1.0, -1.0, 1.0, 1.0]]
+    },
+    "temporal": {
+      "interval": [["2020-01-01T00:00:00Z", null]]
+    }
+  },
+  "links": [
+    {
+      "rel": "pmtiles",
+      "href": "data.pmtiles",
+      "type": "application/vnd.pmtiles",
+      "title": "Vector tiles",
+      "pmtiles:layers": ["features"]
+    }
+  ],
+  "assets": {
+    "data": {
+      "href": "data.parquet",
+      "type": "application/vnd.apache.parquet",
+      "roles": ["data"],
+      "title": "GeoParquet"
+    }
+  }
+}

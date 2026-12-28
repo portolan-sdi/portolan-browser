@@ -71,6 +71,7 @@ import {
   isTileJsonAsset,
   isImageryCollection,
   pickCollectionMirror,
+  renderableSources,
   serverRasterTileset,
   hasServerRaster,
 } from '../../utils/mapAssets.js';
@@ -786,7 +787,12 @@ export default class StacMapLayer {
 
   async autoLoadVisualAssets(stac) {
     if (!stac || typeof stac.getAssets !== 'function') {return;}
-    const assets = stac.getAssets();
+    // renderableSources, not getAssets: a Portolan collection is required to
+    // register its PMTiles through a `rel: "pmtiles"` link and may publish no
+    // matching asset, and then the link is the only place the tiles appear.
+    // The raster probe below filters to COG and Zarr assets, so the extra
+    // PMTiles entries never reach the tile server lookup.
+    const assets = renderableSources(stac);
     // `stac` rather than `this.stac`: this call chooses the assets of the STAC
     // object it was handed, which on a navigation is not yet the one the layer
     // holds. See _rasterLookupCandidates.
@@ -1527,7 +1533,10 @@ export default class StacMapLayer {
   // are no tiles, so the box does not show.
   _queriesShown() {
     if (this._showQueries) {return true;}
-    const candidates = this._autoStac?.getAssets?.() ?? this.assets ?? [];
+    // renderableSources, as in autoLoadVisualAssets: a collection whose tiles
+    // come only from a `rel: "pmtiles"` link does have tiles, so an unset box
+    // must hold its query off the map.
+    const candidates = (this._autoStac ? renderableSources(this._autoStac) : this.assets) ?? [];
     return preferredTileAssets(candidates).length === 0;
   }
 
@@ -1568,7 +1577,11 @@ export default class StacMapLayer {
   // table, and the tiles return when the query ends), and that needs a new
   // setAssets. A table that already draws takes the new rows in place.
   async _onQueryChanged(format, { retarget = false } = {}) {
-    const candidates = this._autoStac?.getAssets?.() ?? this.assets;
+    // renderableSources, matching autoLoadVisualAssets: this gate decides
+    // whether a query start or a query clear needs a fresh setAssets. Reading
+    // the assets alone would call a link-only PMTiles collection a GeoParquet
+    // one, and clearing a query would then never bring the tiles back.
+    const candidates = this._autoStac ? renderableSources(this._autoStac) : this.assets;
     if (!candidates?.length) {return;}
     const next = renderKind(preferredVisualAssets(candidates, this._query(), this._serverRasters));
     // A GeoParquet read has no in-place refresh, so its query redraws. So does a
