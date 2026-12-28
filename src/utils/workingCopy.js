@@ -877,6 +877,11 @@ function valueKind(value) {
   return 'text';
 }
 
+// Whether a value is one the engine reads as NULL.
+function isAbsent(value) {
+  return value === null || value === undefined;
+}
+
 /**
  * The order of two values, with the rules the SQL engine applies: nulls first,
  * dates as dates, numbers as numbers and everything else as text.
@@ -896,8 +901,8 @@ function valueKind(value) {
  * is given the same values and reads their types the same way.
  */
 export function compareValues(a, b, kind = null) {
-  const aNull = a === null || a === undefined;
-  const bNull = b === null || b === undefined;
+  const aNull = isAbsent(a);
+  const bNull = isAbsent(b);
   if (aNull && bNull) {return 0;}
   if (aNull) {return -1;}
   if (bNull) {return 1;}
@@ -1100,10 +1105,17 @@ export function queryCopy(copy, { filters = [], extentBbox = null, areaRing = nu
     // as the SQL beside the table orders it. See `compareValues`.
     const kind = copy.kinds?.[column] ?? null;
     rows.sort((a, b) => {
-      const order = compareValues(values[a][column], values[b][column], kind);
+      const left = values[a][column];
+      const right = values[b][column];
+      const order = compareValues(left, right, kind);
       // A tie keeps the read order, so a sort over a column of repeats does not
       // reshuffle the table on every keystroke.
       if (order === 0) {return a - b;}
+      // A null stays first in both directions, where the engine puts it: it
+      // decides null placement before it negates for DESC, and negates only the
+      // order of two values. Negating the null case with them sent every null
+      // of a descending sort to the end.
+      if (isAbsent(left) || isAbsent(right)) {return order;}
       return descending ? -order : order;
     });
   }

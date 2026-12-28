@@ -141,4 +141,57 @@ describe('the local layer answers as the engine answers', () => {
     expect(engine).toEqual([1])
     expect(local).toEqual(engine)
   })
+  /**
+   * A descending sort keeps the nulls first.
+   *
+   * The engine decides where a null goes before it negates for DESC, and
+   * negates only the order of two values. A comparator that negated the null
+   * case along with them read the same ascending order and then put every null
+   * at the other end of it.
+   */
+  it('keeps nulls first in a descending sort of numbers', async () => {
+    const rows = [{ n: 3 }, { n: null }, { n: 1 }]
+    const { local, engine } = await bothWays(rows, {
+      sort: { column: 'n', dir: 'desc' },
+      fields: [{ name: 'n', type: 'long' }],
+    })
+
+    expect(engine).toEqual([1, 0, 2])
+    expect(local).toEqual(engine)
+  })
+
+  it('keeps nulls first in a descending sort of text', async () => {
+    const rows = [{ s: 'b' }, { s: null }, { s: 'a' }]
+    const { local, engine } = await bothWays(rows, {
+      sort: { column: 's', dir: 'desc' },
+      fields: [{ name: 's', type: 'string' }],
+    })
+
+    expect(engine).toEqual([1, 0, 2])
+    expect(local).toEqual(engine)
+  })
+
+  it('keeps nulls first in a descending sort of booleans', async () => {
+    const rows = [{ b: true }, { b: false }, { b: null }]
+    const { local, engine } = await bothWays(rows, {
+      sort: { column: 'b', dir: 'desc' },
+      fields: [{ name: 'b', type: 'boolean' }],
+    })
+
+    expect(engine).toEqual([2, 0, 1])
+    expect(local).toEqual(engine)
+  })
+
+  // The ascending half of the same three, which agreed all along and must keep
+  // agreeing: the fix moves the nulls of a descending sort and nothing else.
+  it('keeps nulls first in an ascending sort of numbers', async () => {
+    const rows = [{ n: 3 }, { n: null }, { n: 1 }]
+    const { local, engine } = await bothWays(rows, {
+      sort: { column: 'n', dir: 'asc' },
+      fields: [{ name: 'n', type: 'long' }],
+    })
+
+    expect(engine).toEqual([1, 2, 0])
+    expect(local).toEqual(engine)
+  })
 })
