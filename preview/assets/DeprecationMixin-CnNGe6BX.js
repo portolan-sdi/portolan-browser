@@ -1,0 +1,2 @@
+const t={computed:{isDeprecated(){return!!this.data.getMetadata("deprecated")},showDeprecation(){return this.isDeprecated||this.latestLink||this.successorLink||this.predecessorLink},latestLink(){return this.data.getStacLinkWithRel("latest-version")},successorLink(){const e=this.data.getStacLinkWithRel("successor-version");return e&&this.latestLink&&e.href===this.latestLink.href?null:e},predecessorLink(){return!this.isDeprecated&&this.data.getStacLinkWithRel("predecessor-version")}}};export{t as D};
+//# sourceMappingURL=DeprecationMixin-CnNGe6BX.js.map

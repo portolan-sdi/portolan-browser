@@ -1,0 +1,2 @@
+import{b7 as i}from"./runtime-core.esm-bundler-5S8ysVmh.js";const e=i({text:"",collapsed:!1}),l=52;let t=0;function f(r,c){const s=++t;e.text=c,e.collapsed=!1;const o=()=>{s===t&&(e.text="",e.collapsed=!1)};if(!r||typeof IntersectionObserver>"u")return o;const n=new IntersectionObserver(([a])=>{s===t&&(e.collapsed=!a.isIntersecting)},{rootMargin:`-${l}px 0px 0px 0px`,threshold:0});return n.observe(r),()=>{n.disconnect(),o()}}export{e as b,f as w};
+//# sourceMappingURL=barTitle-77GtB-9d.js.map

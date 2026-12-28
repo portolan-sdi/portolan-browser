@@ -1,0 +1,2 @@
+import{af as r,bu as n}from"./runtime-core.esm-bundler-5S8ysVmh.js";const e=t=>r(()=>{let a=n(t);return a={variant:a.variant??null,bgVariant:a.bgVariant??null,textVariant:a.textVariant??null,borderVariant:a.borderVariant??null},{[`text-bg-${a.variant}`]:a.variant!==null,[`text-${a.textVariant}`]:a.textVariant!==null,[`bg-${a.bgVariant}`]:a.bgVariant!==null,[`border-${a.borderVariant}`]:a.borderVariant!==null}});export{e as u};
+//# sourceMappingURL=useColorVariantClasses-ZDE19TZw-BjuEcVDm.js.map

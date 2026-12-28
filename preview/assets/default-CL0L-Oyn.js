@@ -1,0 +1,2 @@
+import{U as t}from"./utils-DbxuSONi.js";import"./reference-CYqewj_3.js";import"./_commonjsHelpers-DcSH3K6N.js";import"./utils-Cjt5NgQp.js";import"./link-Dhl1ccMd.js";import"./relationtypes-DYzcgZ4U.js";import"./preload-helper-nZZIpHPZ.js";const o={},s={description:""},r={},e={authConfig:s,fields:r},i={"Normalised Radar Backscatter":"Normalized Radar Backscatter"},f=t.mergeDeep({fields:i},o,e);export{f as default};
+//# sourceMappingURL=default-CL0L-Oyn.js.map

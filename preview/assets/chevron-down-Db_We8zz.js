@@ -1,0 +1,2 @@
+import{m as o,o as n,c as a,a as t}from"./runtime-core.esm-bundler-5S8ysVmh.js";const l={viewBox:"0 0 16 16",width:"1.2em",height:"1.2em"};function r(s,e){return n(),a("svg",l,[...e[0]||(e[0]=[t("path",{fill:"currentColor","fill-rule":"evenodd",d:"M1.646 4.646a.5.5 0 0 1 .708 0L8 10.293l5.646-5.647a.5.5 0 0 1 .708.708l-6 6a.5.5 0 0 1-.708 0l-6-6a.5.5 0 0 1 0-.708"},null,-1)])])}const i=o({name:"bi-chevron-down",render:r});export{i as _};
+//# sourceMappingURL=chevron-down-Db_We8zz.js.map

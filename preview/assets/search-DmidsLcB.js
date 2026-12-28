@@ -1,0 +1,2 @@
+import{m as a,o,c as t,a as n}from"./runtime-core.esm-bundler-5S8ysVmh.js";const r={viewBox:"0 0 16 16",width:"1.2em",height:"1.2em"};function s(l,e){return o(),t("svg",r,[...e[0]||(e[0]=[n("path",{fill:"currentColor",d:"M11.742 10.344a6.5 6.5 0 1 0-1.397 1.398h-.001q.044.06.098.115l3.85 3.85a1 1 0 0 0 1.415-1.414l-3.85-3.85a1 1 0 0 0-.115-.1zM12 6.5a5.5 5.5 0 1 1-11 0a5.5 5.5 0 0 1 11 0"},null,-1)])])}const i=a({name:"bi-search",render:s});export{i as _};
+//# sourceMappingURL=search-DmidsLcB.js.map

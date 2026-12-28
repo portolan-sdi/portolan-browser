@@ -1,0 +1,2 @@
+import{m as a,o,c as t,a as n}from"./runtime-core.esm-bundler-5S8ysVmh.js";const r={viewBox:"0 0 16 16",width:"1.2em",height:"1.2em"};function s(m,e){return o(),t("svg",r,[...e[0]||(e[0]=[n("path",{fill:"currentColor",d:"M3 9.5a1.5 1.5 0 1 1 0-3a1.5 1.5 0 0 1 0 3m5 0a1.5 1.5 0 1 1 0-3a1.5 1.5 0 0 1 0 3m5 0a1.5 1.5 0 1 1 0-3a1.5 1.5 0 0 1 0 3"},null,-1)])])}const i=a({name:"bi-three-dots",render:s});export{i as _};
+//# sourceMappingURL=three-dots-D-RSWJPR.js.map
