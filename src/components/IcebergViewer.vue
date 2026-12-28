@@ -893,6 +893,10 @@ export default {
     // read keeps: the rows, and the place they end. Not reactive — nothing
     // renders them, and the stream holds row objects by the hundred thousand.
     this._readCursor = null;
+    // What the copy held before this read, so a stop part way through a resume
+    // can state the size of everything kept, not of the one read the progress
+    // counter was watching.
+    this._resumeBaseBytes = 0;
     this._stream = null;
     // The gate a paused read awaits, as `{ promise, release }`, or null while
     // nothing is paused.
@@ -1073,6 +1077,9 @@ export default {
       // control offers Resume for a read that is running at full speed.
       this.copyPaused = false;
       this._readCursor = resume ?? null;
+      // What the copy held before this read, so a stop part way through a
+      // resume states the size of everything kept, not of this read alone.
+      this._resumeBaseBytes = resume ? Number(base?.provenance?.totalBytes) || 0 : 0;
       if (!initial && !resume) {
         this.askShowOnMap();
         // Take the old rows off the map while the new ones read. The opening
@@ -1413,6 +1420,9 @@ export default {
     keepPartialCopy(copy, decodedBytes = null) {
       const stated = Number(this.shownSnapshotSummary?.rows);
       const rowCount = copy.rows.length;
+      // What this read brought back, which over a resume is only the part the
+      // copy grew by. The copy holds the bytes it already held as well.
+      const read = decodedBytes || this.copyProgressBytes || 0;
       this.takeCopy({
         ...copy,
         cursor: this._readCursor ?? null,
@@ -1423,7 +1433,7 @@ export default {
           // these rows came from, whatever stopped the read.
           scope: definitionRing(copy.definition) ? SCOPE_SUBSET : SCOPE_SAMPLE,
           rowCount,
-          totalBytes: decodedBytes || this.copyProgressBytes || copy.provenance?.totalBytes || 0,
+          totalBytes: read ? (this._resumeBaseBytes || 0) + read : copy.provenance?.totalBytes || 0,
           totalRows: Number.isFinite(stated) && stated > rowCount ? stated : rowCount,
           // A read that was stopped counted only what it read, so no total it
           // reports is a total of the definition.

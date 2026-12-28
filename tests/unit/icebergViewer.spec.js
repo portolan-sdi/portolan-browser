@@ -1451,6 +1451,41 @@ describe('IcebergViewer', () => {
       await settle()
     })
 
+    /**
+     * A stop part way through a grow states the size of the whole copy.
+     *
+     * The progress counter watches this read alone, so a stopped resume over a
+     * 30 MB copy labelled it with the few megabytes the resume had read.
+     */
+    it('states the bytes of both reads when a grow is stopped', async () => {
+      fetchIcebergWorkingCopy.mockResolvedValue(copyOf({
+        rows: [ROWS[0]],
+        geometries: [GEOMETRIES[0]],
+        scope: SCOPE_SAMPLE,
+        complete: false,
+        byteLimited: true,
+        totalBytes: 4096,
+        cursor: { rowOffset: 1, snapshotId: '900' },
+      }))
+      const wrapper = viewer()
+      await settle()
+      expect(wrapper.vm.copy.provenance.totalBytes).toBe(4096)
+
+      const pending = streamingRead([ROWS[1]])
+      control(wrapper).vm.$emit('get-more')
+      await settle()
+      await frame()
+      await settle()
+
+      control(wrapper).vm.$emit('cancel')
+      await settle()
+
+      // The 4 KB the copy held, plus the 2 KB the resume read.
+      expect(wrapper.vm.copy.provenance.totalBytes).toBe(6144)
+      pending.resolve(copyOf())
+      await settle()
+    })
+
     it('offers nothing more for a copy the row rail stopped', async () => {
       fetchIcebergWorkingCopy.mockResolvedValue(copyOf({
         scope: SCOPE_SAMPLE, complete: false, rowLimited: true,
