@@ -69,6 +69,7 @@ import {
 } from './parquetShared.js';
 import { extentOfSource, partitionMissesBbox, readExtentCache } from './partitionExtent.js';
 import {
+  bboxCrossesDateline,
   bboxFromRing,
   closedRing,
   columnKind,
@@ -827,11 +828,35 @@ function extentTest(copy, bbox) {
   return boxes.length > 0 ? shapeTest(copy, boxes, null) : null;
 }
 
-// The test for a drawn area: the ring, exactly.
+/**
+ * The rings a drawn area is: the ring itself, or the two halves of a rectangle
+ * that wraps the antimeridian.
+ *
+ * `map.unproject` does not fold its longitudes, so a rectangle drawn after
+ * panning east arrives as `[170, -5, 190, 5]`. `sqlCondition` splits such a box
+ * into the two rectangles it is and ORs them, and a remote read therefore fills
+ * the copy with rows on both sides of the line. Reading the raw ring on a plane
+ * here then hid every one of them past 180.
+ *
+ * The ring is in lon/lat. A shape reprojected into the data's own CRS carries no
+ * longitudes and never reaches the local layer, exactly as `sqlCondition` leaves
+ * it out of this rule.
+ */
+function areaRings(ring) {
+  const box = bboxFromRing(ring);
+  if (box && bboxCrossesDateline(box)) {
+    return splitBbox(box).map(part => ringFromBbox(part)).filter(Boolean);
+  }
+  const closed = closedRing(ring);
+  return closed ? [closed] : [];
+}
+
+// The test for a drawn area: the ring, exactly, as the rings it is.
 function areaTest(copy, ring) {
-  const polygon = ringPolygon(ring);
-  if (!polygon) {return null;}
-  return shapeTest(copy, [ringBbox(ring)], [polygon]);
+  const rings = areaRings(ring);
+  const polygons = rings.map(part => ringPolygon(part));
+  if (polygons.length === 0 || polygons.some(polygon => !polygon)) {return null;}
+  return shapeTest(copy, rings.map(part => ringBbox(part)), polygons);
 }
 
 // A value as a number, taking the bigint a parquet int64 column decodes to and
@@ -1587,15 +1612,8 @@ export const COVERS_PARTIAL = 'partial';
 /** None of the asked area is local. */
 export const COVERS_OUTSIDE = 'outside';
 
-/**
- * Whether a copy can answer for a lon/lat ring: 'inside', 'partial' or
- * 'outside'. See `coversBbox`.
- */
-export function coversRing(copy, ring) {
-  const asked = ringPolygon(ring);
-  if (!copy || !asked) {return COVERS_PARTIAL;}
-  if (copy.provenance?.scope === SCOPE_ENTIRE) {return COVERS_INSIDE;}
-
+// Whether a copy covers one polygon of the question. See `coversRing`.
+function coversPolygon(copy, asked) {
   const boundary = ringPolygon(definitionRing(copy.definition));
   if (!boundary) {
     // No boundary: a sample. Its rows are the only thing it knows about.
@@ -1613,6 +1631,23 @@ export function coversRing(copy, ring) {
     return copy.provenance?.complete === false ? COVERS_PARTIAL : COVERS_INSIDE;
   }
   return intersectsGeometry(boundary, asked) ? COVERS_PARTIAL : COVERS_OUTSIDE;
+}
+
+/**
+ * Whether a copy can answer for a lon/lat ring: 'inside', 'partial' or
+ * 'outside'. See `coversBbox`.
+ */
+export function coversRing(copy, ring) {
+  if (!copy) {return COVERS_PARTIAL;}
+  if (copy.provenance?.scope === SCOPE_ENTIRE) {return COVERS_INSIDE;}
+  // A ring that wraps the antimeridian is the two rings `areaRings` makes of
+  // it, and the copy answers the question only if it answers both halves.
+  const polygons = areaRings(ring).map(part => ringPolygon(part)).filter(Boolean);
+  if (polygons.length === 0) {return COVERS_PARTIAL;}
+  const answers = polygons.map(polygon => coversPolygon(copy, polygon));
+  if (answers.every(answer => answer === COVERS_INSIDE)) {return COVERS_INSIDE;}
+  if (answers.every(answer => answer === COVERS_OUTSIDE)) {return COVERS_OUTSIDE;}
+  return COVERS_PARTIAL;
 }
 
 /**

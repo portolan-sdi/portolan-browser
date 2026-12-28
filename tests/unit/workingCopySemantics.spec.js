@@ -29,13 +29,13 @@ process.env.TZ = 'Europe/Amsterdam'
 
 // The rows as a copy holds them, and as a table the engine reads. One source of
 // rows for both, so the two answers differ only where the semantics do.
-function bothWays(rows, { filters = [], sort = null, fields = null } = {}) {
+function bothWays(rows, { filters = [], sort = null, fields = null, geometries = null } = {}) {
   const copy = createWorkingCopy({
     definition: createCopyDefinition(),
     rows,
     columns: Object.keys(rows[0] ?? {}),
     refs: rows.map((_, index) => ({ file: 't', index })),
-    geometries: rows.map(() => null),
+    geometries: geometries ?? rows.map(() => null),
     fields,
   })
   const local = queryCopy(copy, { filters, sort }).rows
@@ -43,8 +43,14 @@ function bothWays(rows, { filters = [], sort = null, fields = null } = {}) {
   const where = conditionsToSql(filters)
   const order = orderByToSql(sort)
   // The row's own position rides through the query, so the engine's answer can
-  // be compared with the copy's, which is a list of positions.
-  const tagged = rows.map((row, index) => ({ ...row, at: index }))
+  // be compared with the copy's, which is a list of positions. The geometry is
+  // a column of the table the engine reads and an array beside the copy's rows,
+  // which is where each layer keeps it.
+  const tagged = rows.map((row, index) => ({
+    ...row,
+    ...(geometries ? { geom: geometries[index] } : {}),
+    at: index,
+  }))
   const sql = ['SELECT * FROM t']
   if (where) {sql.push(`WHERE ${where}`)}
   if (order) {sql.push(`ORDER BY ${order}`)}
@@ -305,6 +311,55 @@ describe('the local layer answers as the engine answers', () => {
     })
 
     expect(engine).toEqual([])
+    expect(local).toEqual(engine)
+  })
+  /**
+   * A drawn rectangle that wraps the antimeridian is two rectangles.
+   *
+   * `map.unproject` does not fold its longitudes, so a rectangle drawn after
+   * panning east arrives as `[170, -5, 190, 5]`. The SQL splits it at the line
+   * and ORs the halves, so the read fills the copy with rows on both sides. The
+   * local test read the raw ring on a plane and hid the rows past 180.
+   */
+  it('splits a drawn area that wraps the antimeridian', async () => {
+    const rows = [{ name: 'east' }, { name: 'west' }]
+    const geometries = [
+      { type: 'Point', coordinates: [175, 0] },
+      { type: 'Point', coordinates: [-175, 0] },
+    ]
+    const { local, engine } = await bothWays(rows, {
+      geometries,
+      filters: [{
+        id: 1,
+        kind: 'area',
+        column: 'geom',
+        ring: [[170, -5], [190, -5], [190, 5], [170, 5]],
+      }],
+    })
+
+    expect(engine).toEqual([0, 1])
+    expect(local).toEqual(engine)
+  })
+
+  // A rectangle that stays one side of the line still compiles and answers as
+  // the single polygon it is.
+  it('leaves a drawn area clear of the antimeridian whole', async () => {
+    const rows = [{ name: 'in' }, { name: 'out' }]
+    const geometries = [
+      { type: 'Point', coordinates: [175, 0] },
+      { type: 'Point', coordinates: [-175, 0] },
+    ]
+    const { local, engine } = await bothWays(rows, {
+      geometries,
+      filters: [{
+        id: 1,
+        kind: 'area',
+        column: 'geom',
+        ring: [[170, -5], [179, -5], [179, 5], [170, 5]],
+      }],
+    })
+
+    expect(engine).toEqual([0])
     expect(local).toEqual(engine)
   })
 })
