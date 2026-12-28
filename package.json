@@ -81,7 +81,7 @@
     "ajv-i18n": "^4.2.0",
     "axios": "^1.2.0",
     "bootstrap": "^5.3.8",
-    "bootstrap-vue-next": "^0.46.0",
+    "bootstrap-vue-next": "^0.42.0",
     "chart.js": "^4.3.0",
     "commonmark": "^0.31.2",
     "content-type": "^2.0.0",
