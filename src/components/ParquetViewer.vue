@@ -123,6 +123,10 @@ import {
   readMirrorRowTotal,
   resolveParquetGlob,
 } from '../utils/parquet';
+import {
+  PARQUET_BYTE_BUDGET, PARQUET_FOOTER_TOO_LARGE, PARQUET_RANGE_IGNORED,
+} from '../utils/parquetShared';
+import { formatBytes } from '../utils/format';
 import { readPartitionMetadata } from '../utils/partitionList';
 import { isLoadableIcebergAsset } from '../utils/icebergShared';
 import {
@@ -479,6 +483,8 @@ export default {
             return;
           }
           this.error = this.$t('parquet.globUnresolved');
+        } else if (this.transportMessage(err)) {
+          this.error = this.transportMessage(err);
         } else if (err.message?.includes('Failed to fetch') || err.message?.includes('NetworkError')) {
           this.error = this.$t('parquet.networkError');
         } else {
@@ -590,7 +596,8 @@ export default {
         console.error('ParquetViewer: query failed', err);
         this.mapCleared = false;
         this.$emit('query-failed');
-        this.validationError = this.$t('parquet.loadFailed', { message: err.message });
+        this.validationError = this.transportMessage(err)
+          || this.$t('parquet.loadFailed', { message: err.message });
         // The query builder shows the message, so it opens if it was closed.
         this.queryOpen = true;
       } finally {
@@ -598,6 +605,27 @@ export default {
           this.loading = false;
           this.loadingMessage = '';
         }
+      }
+    },
+    // What a reader is told when the bounded transport stopped a read: a
+    // budget or a server that ignored a range request is not a failed read, and
+    // "Failed to load parquet data" would point at the network instead of at
+    // the file. Null for any other error, which keeps its own message.
+    transportMessage(err) {
+      switch (err?.code) {
+        case PARQUET_BYTE_BUDGET:
+          return this.$t('parquet.queryTooLarge', {
+            size: formatBytes(err.bytes, this.$i18n.locale),
+            max: formatBytes(err.maxBytes, this.$i18n.locale),
+          });
+        case PARQUET_FOOTER_TOO_LARGE:
+          return this.$t('parquet.footerTooLarge', {
+            size: formatBytes(err.bytes, this.$i18n.locale),
+          });
+        case PARQUET_RANGE_IGNORED:
+          return this.$t('parquet.rangeIgnored');
+        default:
+          return null;
       }
     },
     // A filtered row sits elsewhere in the file than in the table.

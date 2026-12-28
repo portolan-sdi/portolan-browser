@@ -250,5 +250,23 @@ describe('ParquetViewer query and the map', () => {
       expect(wrapper.find('.query-builder-error').text()).toContain('boom')
       expect(wrapper.find('.parquet-query-count').exists()).toBe(false)
     })
+
+    it('says that the query reads too much of the file when the byte budget stopped it', async () => {
+      const wrapper = viewer([asset('a', A)])
+      await flushPromises()
+      loadParquetRows.mockRejectedValueOnce(Object.assign(new Error('over the budget'), {
+        code: 'byteBudget', bytes: 120_000_000, maxBytes: 50_000_000,
+      }))
+
+      await runQuery(wrapper)
+      await flushPromises()
+
+      const message = wrapper.find('.query-builder-error').text()
+      expect(message).toContain('reads too much of the file')
+      expect(message).toContain('120 MB')
+      expect(message).toContain('50.0 MB')
+      // Not the generic "failed to load" message.
+      expect(message).not.toContain('over the budget')
+    })
   })
 })

@@ -1,4 +1,4 @@
-import { asyncBufferFromUrl, parquetMetadataAsync, parquetRead, parquetReadObjects, parquetSchema } from 'hyparquet';
+import { parquetMetadataAsync, parquetRead, parquetReadObjects, parquetSchema } from 'hyparquet';
 import { compressors } from 'hyparquet-compressors';
 import {
   createDomainGuard,
@@ -23,6 +23,16 @@ import {
   isPartitionPlaceholder,
   resolveParquetGlob,
 } from './parquetGlob.js';
+import {
+  limitConcurrency,
+  MAX_CONCURRENT_RANGES,
+  MAX_FOOTER_BYTES,
+  MAX_MERGED_RANGE,
+  MAX_RANGE_GAP,
+  openParquetFile,
+  PARQUET_BYTE_BUDGET,
+  ParquetTransportError,
+} from './parquetTransport.js';
 
 export { isLoadableParquetAsset, isParquetAsset, MAX_MAP_FEATURES, MAX_MAP_PARQUET_BYTES, MAX_ROWS };
 // Re-exported so a caller reaches the glob resolver through the loader it
@@ -379,70 +389,13 @@ export function bboxFromWkb(buffer) {
   }
 }
 
-// hyparquet requests the column chunks it reads all at once, and when the
-// caller names the columns (as the table preview does) it fetches each chunk
-// on its own instead of one range per row group. On a wide file (hundreds of
-// columns, many row groups) that is thousands of parallel requests for a few
-// hundred bytes each; a CDN answers part of such a burst with 503 before the
-// origin, without CORS headers, and the browser reports a network or
-// cross-origin error. This wrapper keeps MAX_CONCURRENT_RANGES requests in
-// flight and merges queued ranges that follow each other in the file (gaps
-// up to MAX_RANGE_GAP, merged ranges up to MAX_MERGED_RANGE) into one fetch.
-export const MAX_CONCURRENT_RANGES = 16;
-export const MAX_RANGE_GAP = 64 * 1024;
-export const MAX_MERGED_RANGE = 8 * 1024 * 1024;
-
-export function limitConcurrency(file, {
-  max = MAX_CONCURRENT_RANGES, gap = MAX_RANGE_GAP, maxMerged = MAX_MERGED_RANGE,
-} = {}) {
-  let active = 0;
-  const queue = [];
-  const next = () => {
-    if (active >= max || queue.length === 0) {return;}
-    active++;
-    // The head, then the queued ranges right after it in file order.
-    const batch = [queue.shift()];
-    let from = batch[0].start;
-    let to = batch[0].end;
-    while (queue.length > 0) {
-      const r = queue[0];
-      if (r.start < from || r.start > to + gap || Math.max(to, r.end) - from > maxMerged) {break;}
-      batch.push(queue.shift());
-      to = Math.max(to, r.end);
-    }
-    Promise.resolve()
-      .then(() => file.slice(from, to))
-      .then(buffer => {
-        for (const r of batch) {r.resolve(buffer.slice(r.start - from, r.end - from));}
-      }, err => {
-        for (const r of batch) {r.reject(err);}
-      })
-      .finally(() => {
-        active--;
-        next();
-      });
-  };
-  // Start fetching one microtask later, once hyparquet has queued every range
-  // of its read, so that the first ones can be merged too.
-  let scheduled = false;
-  const schedule = () => {
-    if (scheduled) {return;}
-    scheduled = true;
-    queueMicrotask(() => {
-      scheduled = false;
-      for (let free = max - active; free > 0 && queue.length > 0; free--) {next();}
-    });
-  };
-  return {
-    byteLength: file.byteLength,
-    slice(start, end = file.byteLength) {
-      return new Promise((resolve, reject) => {
-        queue.push({ start, end, resolve, reject });
-        schedule();
-      });
-    },
-  };
-}
+// The bounded transport (request limiter, range merging, range checking and
+// the footer budget) lives in utils/parquetTransport.js. Re-exported here so a
+// caller reaches it through the loader it already imports, as with the glob
+// resolver and the CRS layer above.
+export {
+  limitConcurrency, MAX_CONCURRENT_RANGES, MAX_FOOTER_BYTES, MAX_MERGED_RANGE, MAX_RANGE_GAP,
+};
 
 // A column's type as the query builder reads it: the names Iceberg uses, so one
 // builder serves both formats. A column the builder cannot filter gets a name
@@ -464,11 +417,9 @@ export function parquetColumnType(element) {
 }
 
 export async function loadParquetMetadata(url, { signal } = {}) {
-  // hyparquet spreads `requestInit` into both its byte-length probe and every
-  // ranged fetch, so an AbortSignal here cancels the whole download.
-  const file = limitConcurrency(
-    await asyncBufferFromUrl(signal ? { url, requestInit: { signal } } : { url })
-  );
+  // Bounded, range-checked, and refused outright when the metadata footer is
+  // over its budget — see utils/parquetTransport.js.
+  const file = await openParquetFile(url, { signal });
   const metadata = await parquetMetadataAsync(file);
   const schema = parquetSchema(metadata);
   const columnNames = schema.children.map(e => e.element.name);
@@ -580,6 +531,390 @@ function columnBytesByGroup(metadata, column) {
     .reduce((sum, chunk) => sum + Number(chunk.meta_data.total_compressed_size ?? 0), 0));
 }
 
+// The compressed bytes of several columns, summed per row group.
+function bytesByGroup(metadata, columns) {
+  return columns
+    .map(name => columnBytesByGroup(metadata, name))
+    .reduce((sums, bytes) => sums.map((sum, g) => sum + bytes[g]), metadata.row_groups.map(() => 0));
+}
+
+// The statistics of one row group's chunk of `path`, a dotted column path as a
+// GeoParquet covering names it.
+//
+// The path is split on '.', which is what the rest of the loader does with a
+// covering path (see detectGeometryInfo and ParquetTable.getNestedValue). A
+// field whose own name holds a dot is therefore not resolved here; the row
+// group is then read rather than pruned, which is the safe answer.
+function groupStatistics(group, path) {
+  if (typeof path !== 'string') {return null;}
+  const segments = path.split('.');
+  const chunk = (group.columns ?? []).find(c => {
+    const schemaPath = c.meta_data?.path_in_schema;
+    return Array.isArray(schemaPath) && schemaPath.length === segments.length
+      && schemaPath.every((segment, i) => segment === segments[i]);
+  });
+  return chunk?.meta_data?.statistics ?? null;
+}
+
+/**
+ * Whether a row group can be skipped for a bbox, judged from the statistics of
+ * its covering columns.
+ *
+ * A GeoParquet covering gives each row a bbox struct, so a row group's
+ * statistics on `bbox.xmin` and friends bound every geometry in the group. A
+ * group whose bounds miss the query box holds no matching row and need not be
+ * read at all — the row-group pruning a viewport read is built on.
+ *
+ * Returns false whenever the statistics do not settle it (no covering, a
+ * missing chunk, a statistic the writer left out, a box that crosses the
+ * antimeridian), so a file that cannot be pruned is read exactly as before.
+ *
+ * @param group One entry of `metadata.row_groups`.
+ * @param bboxMapping The covering paths, as loadParquetMetadata reports them.
+ * @param bbox The query box, `[xmin, ymin, xmax, ymax]`.
+ */
+export function rowGroupMissesBbox(group, bboxMapping, bbox) {
+  if (!group || !bboxMapping || !Array.isArray(bbox) || bbox.length !== 4) {return false;}
+  const [queryXmin, queryYmin, queryXmax, queryYmax] = bbox;
+  // A box that crosses the antimeridian is written with its west edge east of
+  // its east edge, which is two boxes rather than one. Comparing it as a single
+  // interval would prune every group, so such a box prunes nothing and the
+  // conditions do the filtering.
+  if (queryXmin > queryXmax) {return false;}
+  const bound = (path, key) => {
+    const value = Number(groupStatistics(group, path)?.[key]);
+    return Number.isFinite(value) ? value : null;
+  };
+  // The group's own bounding box: the lowest xmin and ymin of its rows, and
+  // the highest xmax and ymax.
+  const xmin = bound(bboxMapping.xmin, 'min_value');
+  const ymin = bound(bboxMapping.ymin, 'min_value');
+  const xmax = bound(bboxMapping.xmax, 'max_value');
+  const ymax = bound(bboxMapping.ymax, 'max_value');
+  if (xmin === null || ymin === null || xmax === null || ymax === null) {return false;}
+  return xmin > queryXmax || xmax < queryXmin || ymin > queryYmax || ymax < queryYmin;
+}
+
+// The rejection every read path throws when its signal is aborted.
+function abortError() {
+  const err = new Error('Aborted');
+  err.name = 'AbortError';
+  return err;
+}
+
+// The positions, in file order, of the rows of one row group that match the
+// query. Reads the tested columns of the group and nothing else. Shared by the
+// cursor and the row count so both run the same scan over the same transport.
+async function matchIndexesInGroup({ file, metadata, tested, query, groupStart, groupEnd, signal }) {
+  const testRows = await parquetReadObjects({
+    file, metadata, compressors, columns: tested, rowStart: groupStart, rowEnd: groupEnd,
+  });
+  // A row keeps its position in the file under ROW_INDEX, so the second step
+  // can read exactly the rows that matched.
+  const tagged = testRows.map((row, i) => ({ ...row, [ROW_INDEX]: groupStart + i }));
+  const matches = await collect(executeSql({ tables: { t: tagged }, query, signal }));
+  return matches.map(match => match[ROW_INDEX]).sort((x, y) => x - y);
+}
+
+// The SQL one condition set becomes. The same statement an Iceberg read uses,
+// run here over the rows of one row group at a time.
+function conditionsQuery(conditions) {
+  return `SELECT * FROM t WHERE (${conditionsToSql(conditions)})`;
+}
+
+/**
+ * A reader over the rows of one parquet file that hands back a batch at a time.
+ *
+ * This is the one place that knows how a query is run over a file, and it has
+ * the shape an incremental consumer — a table that loads more rows as the
+ * reader scrolls — needs. `readMatchingRows` is one call of it.
+ *
+ * With `conditions`, each row group is read in two steps. The first step reads
+ * only the columns the conditions test. The second step reads the other
+ * columns, and only for the rows from the first match to the last match of the
+ * batch. A group with no match costs the tested columns only, so a query that
+ * matches few rows of a large file reads a small part of its other columns.
+ * Without `conditions`, rows come back in file order, `batchSize` at a time.
+ *
+ * Both steps are charged to `maxBytes`, from the compressed chunk sizes in the
+ * footer: a read of one row fetches the whole chunk of its row group, and on a
+ * spatial filter the geometry column — most of the bytes of a vector file — is
+ * one of the tested columns. When the next read would pass the budget the batch
+ * comes back with `overBytes` set and the cursor is done.
+ *
+ * With `bbox` and `bboxMapping`, row groups whose covering statistics miss the
+ * box are skipped without being read. That is pruning and nothing more: a group
+ * the box keeps is read whole, and its rows outside the box still match. The
+ * caller must therefore state the box in `conditions` as well, or rows outside
+ * it reach the result.
+ *
+ * Rows always come back in file order. A caller that wants another order sorts
+ * the rows it has collected.
+ *
+ * @param options.file The AsyncBuffer to read through, from the transport.
+ * @param options.metadata The file footer, as hyparquet parsed it.
+ * @param options.columns The columns a row carries.
+ * @param options.conditions The query, as utils/queryBuilder.js builds it.
+ * @param options.batchSize Rows per `next()` call that is given no size.
+ * @param options.limit Most rows the cursor will ever hand out.
+ * @param options.maxBytes Byte budget over the whole read.
+ * @param options.signal Aborts the read in flight and every later one.
+ * @param options.bbox Query box for covering-based row-group pruning.
+ * @param options.bboxMapping The covering paths for that box.
+ * @returns A cursor: `next(size)`, plus `done`, `rowCount` and `bytesRead`.
+ */
+export function createParquetCursor({
+  file, metadata, columns, conditions = [], batchSize = 100, limit = Infinity,
+  maxBytes = Infinity, signal, bbox = null, bboxMapping = null,
+}) {
+  const filtered = completeConditions(conditions).length > 0;
+  const query = filtered ? conditionsQuery(conditions) : null;
+  const tested = filtered ? conditionColumns(conditions) : [];
+  const wanted = [...new Set([...columns, ...tested])];
+  const budgeted = Number.isFinite(maxBytes);
+  // The bytes each step costs, by row group. The tested columns are read for
+  // every group the pruning keeps; the other columns only where a row matched.
+  const testedBytes = budgeted && filtered ? bytesByGroup(metadata, tested) : null;
+  const spanBytes = budgeted
+    ? bytesByGroup(metadata, wanted.filter(name => !tested.includes(name)))
+    : null;
+
+  const groups = metadata.row_groups ?? [];
+  let groupIndex = 0;
+  let groupStart = 0;
+  // The rows of the current group's matches that no batch has taken yet, as
+  // `{ index, row }`. Read once per group (see nextFiltered), so a batch that
+  // stops inside a group costs the next batch nothing.
+  let pending = [];
+  let inFlight = false;
+  const state = { done: filtered ? groups.length === 0 : false, rowCount: 0, bytesRead: 0 };
+
+  const abortIfCancelled = () => {
+    if (signal?.aborted) {throw abortError();}
+  };
+
+  // Charge `bytes` to the budget. False means the read must stop: the cursor is
+  // then done and the batch reports `overBytes`.
+  const charge = (bytes) => {
+    if (bytes === null || bytes === undefined) {return true;}
+    state.bytesRead += bytes;
+    if (state.bytesRead <= maxBytes) {return true;}
+    state.done = true;
+    return false;
+  };
+
+  // The row group a file position falls in.
+  const groupIndexOf = (position) => {
+    let offset = 0;
+    for (let index = 0; index < groups.length; index++) {
+      offset += Number(groups[index].num_rows);
+      if (position < offset) {return index;}
+    }
+    return Math.max(groups.length - 1, 0);
+  };
+
+  // The next group's matches, or null once the groups run out. Advances the
+  // cursor over the groups, skipping those the bbox prunes.
+  const scanNextGroup = async () => {
+    while (groupIndex < groups.length) {
+      abortIfCancelled();
+      const index = groupIndex;
+      const group = groups[index];
+      const start = groupStart;
+      groupIndex++;
+      groupStart += Number(group.num_rows);
+      if (bbox && rowGroupMissesBbox(group, bboxMapping, bbox)) {continue;}
+      if (!charge(testedBytes ? testedBytes[index] : null)) {return { overBytes: state.bytesRead };}
+      // eslint-disable-next-line no-await-in-loop -- row groups are read in order so the read can stop early
+      const indexes = await matchIndexesInGroup({
+        file, metadata, tested, query, groupStart: start, groupEnd: start + Number(group.num_rows), signal,
+      });
+      if (indexes.length === 0) {continue;}
+      return { index, indexes };
+    }
+    return null;
+  };
+
+  /* eslint-disable require-atomic-updates -- a cursor reads one batch at a
+     time: `next` refuses a second call while one is in flight, so no two runs
+     of this function interleave over `pending` and `state`. */
+  async function nextFiltered(size) {
+    const rows = [];
+    const indexes = [];
+    while (rows.length < size && state.rowCount < limit) {
+      abortIfCancelled();
+      if (pending.length === 0) {
+        // eslint-disable-next-line no-await-in-loop -- see scanNextGroup
+        const scanned = await scanNextGroup();
+        if (!scanned) {break;}
+        if (scanned.overBytes) {return { rows, indexes, overBytes: scanned.overBytes };}
+        if (!charge(spanBytes ? spanBytes[scanned.index] : null)) {
+          return { rows, indexes, overBytes: state.bytesRead };
+        }
+        // Every match of the group is read in one span, and the rows beyond
+        // this batch are kept in memory. A read of one row fetches the whole
+        // column chunk of its row group, so reading the group's matches
+        // together costs no more than reading the first of them — and a later
+        // batch from the same group then costs nothing at all, which is what
+        // makes the byte budget independent of `batchSize`.
+        const first = scanned.indexes[0];
+        // eslint-disable-next-line no-await-in-loop -- see above
+        const spanRows = await parquetReadObjects({
+          file,
+          metadata,
+          compressors,
+          columns: wanted,
+          rowStart: first,
+          rowEnd: scanned.indexes.at(-1) + 1,
+        });
+        pending = scanned.indexes.map(position => ({
+          index: position, row: spanRows[position - first],
+        }));
+      }
+      const taken = pending.splice(0, Math.min(size - rows.length, limit - state.rowCount));
+      for (const { index, row } of taken) {
+        rows.push(row);
+        indexes.push(index);
+      }
+      state.rowCount += taken.length;
+    }
+    // The row cap is reached: look for one more match, so the caller can tell
+    // "these are every matching row" from "there are more". This is what makes
+    // `matchedAll` trustworthy and it costs the tested columns only. The rows
+    // it finds are past the cap, so only their existence is kept.
+    let beyondCap = false;
+    if (state.rowCount >= limit && pending.length === 0 && groupIndex < groups.length) {
+      const scanned = await scanNextGroup();
+      // The budget stopping the lookahead means the cursor cannot tell whether
+      // another row matches, not that the read failed. The rows it already has
+      // are complete, so they are handed back and `more` carries the doubt.
+      if (scanned?.overBytes) {
+        state.done = true;
+        return { rows, indexes, more: true };
+      }
+      beyondCap = Boolean(scanned);
+    }
+    // Nothing is left to hand out once the groups and the leftovers run out,
+    // and nothing more may be handed out once the row cap is reached. `more`
+    // reports the first of those two, which is what tells a caller whether the
+    // file may hold rows it has not seen.
+    const exhausted = pending.length === 0 && groupIndex >= groups.length && !beyondCap;
+    state.done = exhausted || state.rowCount >= limit;
+    return { rows, indexes, more: !exhausted };
+  }
+  /* eslint-enable require-atomic-updates */
+
+  async function nextSequential(size) {
+    abortIfCancelled();
+    const total = Number(metadata.num_rows);
+    const rowStart = state.rowCount;
+    const rowEnd = Math.min(total, limit, rowStart + size);
+    if (rowEnd <= rowStart) {
+      state.done = true;
+      return { rows: [], indexes: [], more: false };
+    }
+    const span = spanBytes
+      ? spanBytes.slice(groupIndexOf(rowStart), groupIndexOf(rowEnd - 1) + 1)
+        .reduce((sum, bytes) => sum + bytes, 0)
+      : null;
+    if (!charge(span)) {return { rows: [], indexes: [], overBytes: state.bytesRead };}
+    const read = await parquetReadObjects({
+      file, metadata, compressors, columns: wanted, rowStart, rowEnd,
+    });
+    const indexes = read.map((row, i) => rowStart + i);
+    state.rowCount += read.length;
+    if (read.length === 0 || state.rowCount >= Math.min(total, limit)) {state.done = true;}
+    return { rows: read, indexes, more: !state.done };
+  }
+
+  return {
+    get done() {return state.done;},
+    get rowCount() {return state.rowCount;},
+    get bytesRead() {return state.bytesRead;},
+    columns: wanted,
+    /**
+     * The next batch: `{ rows, indexes, done, more, rowCount }`. `rows` are row
+     * objects, `indexes` their positions in the file, and `rowCount` is the
+     * running total. `more` says the file may hold rows this cursor has not
+     * handed out: it is true while row groups are left to scan, which on a
+     * filtered read is not a promise that any of them matches. `overBytes`
+     * replaces `more` when the byte budget stopped the read, and carries the
+     * bytes the read had reached.
+     */
+    async next(size = batchSize) {
+      // One batch at a time: two reads at once would interleave over the
+      // cursor's position in the file. A consumer that wants to abandon a batch
+      // aborts the signal instead.
+      if (inFlight) {
+        throw new Error('A parquet cursor reads one batch at a time; await the last next() first.');
+      }
+      if (state.done) {
+        return { rows: [], indexes: [], done: true, more: false, rowCount: state.rowCount };
+      }
+      inFlight = true;
+      try {
+        const result = filtered ? await nextFiltered(size) : await nextSequential(size);
+        return { ...result, done: state.done, rowCount: state.rowCount };
+      } finally {
+        // eslint-disable-next-line require-atomic-updates -- the guard above is what makes that safe
+        inFlight = false;
+      }
+    },
+  };
+}
+
+/**
+ * Count the rows of a file that match a query.
+ *
+ * There is no count pushdown in a parquet file, so the only answer is the same
+ * scan the cursor runs: the tested columns of every row group the bbox keeps,
+ * and nothing else. A count needs no other column, so the second step never
+ * runs and the cost is the tested columns alone.
+ *
+ * Returns `{ count, exact }`. `exact` is false when the byte budget stopped the
+ * scan, and `count` is then a lower bound — the same distinction `more` and
+ * `matchedAll` draw on a read. With no conditions the row count comes straight
+ * from the footer and nothing is read.
+ *
+ * `bbox` prunes row groups and nothing else, exactly as in the cursor: a group
+ * the box keeps is counted whole, rows outside the box included. The box must
+ * therefore be stated in `conditions` as well, or the count over-reports.
+ *
+ * @param options.maxBytes Byte budget over the tested columns.
+ * @param options.signal Aborts the scan.
+ */
+export async function countMatchingRows({
+  file, metadata, conditions = [], maxBytes = Infinity, signal, bbox = null, bboxMapping = null,
+}) {
+  if (completeConditions(conditions).length === 0) {
+    return { count: Number(metadata.num_rows), exact: true };
+  }
+  const query = conditionsQuery(conditions);
+  const tested = conditionColumns(conditions);
+  const testedBytes = Number.isFinite(maxBytes) ? bytesByGroup(metadata, tested) : null;
+  const groups = metadata.row_groups ?? [];
+  let bytesRead = 0;
+  let count = 0;
+  let groupStart = 0;
+  for (let index = 0; index < groups.length; index++) {
+    if (signal?.aborted) {throw abortError();}
+    const group = groups[index];
+    const start = groupStart;
+    groupStart += Number(group.num_rows);
+    if (bbox && rowGroupMissesBbox(group, bboxMapping, bbox)) {continue;}
+    if (testedBytes) {
+      bytesRead += testedBytes[index];
+      if (bytesRead > maxBytes) {return { count, exact: false, overBytes: bytesRead };}
+    }
+    // eslint-disable-next-line no-await-in-loop -- one row group at a time keeps memory bounded
+    const indexes = await matchIndexesInGroup({
+      file, metadata, tested, query, groupStart: start, groupEnd: start + Number(group.num_rows), signal,
+    });
+    count += indexes.length;
+  }
+  return { count, exact: true };
+}
+
 /**
  * Read the rows that match a query, up to `limit` of them, one row group at a
  * time, so the read stops as soon as it has enough. Returns `{ rows, indexes,
@@ -587,72 +922,21 @@ function columnBytesByGroup(metadata, column) {
  * reads. `indexes` are the rows' positions in the file, so a caller can read the
  * geometry of a row later. `more` says that a row past `limit` matches.
  *
- * With `maxBytes`, the second step stops before its compressed chunks pass
- * that many bytes, because a read of one row can fetch the whole chunk of its
- * row group. The result is then `{ overBytes }`, the bytes the read needed.
+ * With `maxBytes`, the read stops before its compressed chunks pass that many
+ * bytes. The result is then `{ overBytes }`, the bytes the read had reached.
  *
- * Each row group is read in two steps. The first step reads only the columns
- * that the conditions test. The second step reads the other columns, and only
- * for the rows from the first match to the last match of the group. A group
- * with no match costs the tested columns only. A query that matches few rows
- * of a large file thus reads a small part of its other columns.
+ * One batch of `createParquetCursor`, which documents the read itself.
  */
-async function readMatchingRows({ file, metadata, columns, conditions, limit, signal, maxBytes = Infinity }) {
-  // The same SQL condition that an Iceberg read uses, run on the rows of one
-  // row group at a time. A row keeps its position in the file under ROW_INDEX.
-  const query = `SELECT * FROM t WHERE (${conditionsToSql(conditions)})`;
-  const tested = conditionColumns(conditions);
-  const wanted = [...new Set([...columns, ...tested])];
-  // The bytes the second step reads, by row group. The tested columns are
-  // read for every group in the first step, so they do not count.
-  const spanBytes = Number.isFinite(maxBytes)
-    ? wanted.filter(name => !tested.includes(name))
-      .map(name => columnBytesByGroup(metadata, name))
-      .reduce((sums, bytes) => sums.map((sum, g) => sum + bytes[g]), metadata.row_groups.map(() => 0))
-    : null;
-  let bytesRead = 0;
-  let groupIndex = -1;
-  const rows = [];
-  const indexes = [];
-  let nextStart = 0;
-  for (const group of metadata.row_groups) {
-    groupIndex++;
-    if (signal?.aborted) {
-      const err = new Error('Aborted');
-      err.name = 'AbortError';
-      throw err;
-    }
-    const groupStart = nextStart;
-    const groupEnd = groupStart + Number(group.num_rows);
-    nextStart = groupEnd;
-    // eslint-disable-next-line no-await-in-loop -- row groups are read in order so the read can stop early
-    const testRows = await parquetReadObjects({
-      file, metadata, compressors, columns: tested, rowStart: groupStart, rowEnd: groupEnd,
-    });
-    const tagged = testRows.map((row, i) => ({ ...row, [ROW_INDEX]: groupStart + i }));
-    // eslint-disable-next-line no-await-in-loop -- see above
-    const matches = await collect(executeSql({ tables: { t: tagged }, query, signal }));
-    if (matches.length === 0) {continue;}
-    const room = limit - rows.length;
-    const kept = matches.map(match => match[ROW_INDEX]).sort((x, y) => x - y).slice(0, room);
-    if (kept.length > 0) {
-      if (spanBytes) {
-        bytesRead += spanBytes[groupIndex];
-        if (bytesRead > maxBytes) {return { rows, indexes, more: true, overBytes: bytesRead };}
-      }
-      const first = kept[0];
-      // eslint-disable-next-line no-await-in-loop -- see above
-      const spanRows = await parquetReadObjects({
-        file, metadata, compressors, columns: wanted, rowStart: first, rowEnd: kept.at(-1) + 1,
-      });
-      for (const index of kept) {
-        rows.push(spanRows[index - first]);
-        indexes.push(index);
-      }
-    }
-    if (matches.length > room) {return { rows, indexes, more: true };}
-  }
-  return { rows, indexes, more: false };
+async function readMatchingRows({
+  file, metadata, columns, conditions, limit, signal, maxBytes = Infinity, bbox, bboxMapping,
+}) {
+  const cursor = createParquetCursor({
+    file, metadata, columns, conditions, limit, maxBytes, signal, bbox, bboxMapping,
+  });
+  const { rows, indexes, more, overBytes } = await cursor.next(limit);
+  return overBytes === undefined
+    ? { rows, indexes, more: Boolean(more) }
+    : { rows, indexes, more: true, overBytes };
 }
 
 // The rows of the last few queries the table preview ran, with their geometry,
@@ -1008,22 +1292,39 @@ export async function readMirrorRowTotal(url, { signal } = {}) {
 }
 
 /**
- * Read the rows of the table preview, at most MAX_ROWS of them. With
+ * Read the rows of the table preview, at most `limit` (MAX_ROWS) of them. With
  * `conditions`, only the rows that match, and `rowIndexes` gives the file
  * position of each, so the preview can find the geometry of a row. `matchedAll`
  * is false when more rows match than the preview holds.
  *
  * The query reads no geometry, so the table shows as soon as the rows are
  * known. `loadQueryGeometry` reads the geometry for the map after that.
+ *
+ * The query is bounded by `maxBytes`, the same byte gate the map applies
+ * (MAX_MAP_PARQUET_BYTES): a filter on a column that holds gigabytes — a
+ * spatial condition on the geometry column of a large file, say — would
+ * otherwise read the whole column to answer a preview. Over the budget the call
+ * rejects with a ParquetTransportError whose code is PARQUET_BYTE_BUDGET, so
+ * the caller can tell a budget from a failed read.
  */
-export async function loadParquetRows(file, metadata, columnNames, geometryColumn, { conditions = [], signal } = {}) {
+export async function loadParquetRows(file, metadata, columnNames, geometryColumn, {
+  conditions = [], signal, limit = MAX_ROWS, maxBytes = MAX_MAP_PARQUET_BYTES,
+} = {}) {
   const totalRows = Number(metadata.num_rows);
   const columnsToRead = columnNames.filter(n => n !== geometryColumn);
 
   if (completeConditions(conditions).length > 0) {
     const result = await readMatchingRows({
-      file, metadata, columns: columnsToRead, conditions, limit: MAX_ROWS, signal,
+      file, metadata, columns: columnsToRead, conditions, limit, signal, maxBytes,
     });
+    if (result.overBytes) {
+      throw new ParquetTransportError(
+        PARQUET_BYTE_BUDGET,
+        `The query would read ${result.overBytes} bytes, over the ${maxBytes} byte budget. `
+        + 'Query a smaller file, or filter on a narrower column.',
+        { bytes: result.overBytes, maxBytes },
+      );
+    }
     return {
       rows: result.rows.map(row => columnsToRead.map(name => row[name])),
       rowIndexes: result.indexes,
@@ -1034,7 +1335,7 @@ export async function loadParquetRows(file, metadata, columnNames, geometryColum
     };
   }
 
-  const rowEnd = Math.min(totalRows, MAX_ROWS);
+  const rowEnd = Math.min(totalRows, limit);
   const rows = await readParquet({
     file,
     metadata,
