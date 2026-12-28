@@ -445,6 +445,40 @@ describe('ParquetViewer: the copy a collection opens with', () => {
   })
 
   /**
+   * One read is one result, however many frames it takes.
+   *
+   * The generation names a result. The table resets its scroll and its selected
+   * row when it changes, and the map refits its camera and rebuilds its layers;
+   * bumped per frame, all three fired per row group, so the table sat pinned at
+   * row 1 and the reader could not pan while the read ran. The first frame is
+   * still a new result and must bump, or the map never draws it at all.
+   */
+  it('names one result across the frames of one read', async () => {
+    const wrapper = viewer()
+    await settle()
+    const before = wrapper.vm.generation
+    const stream = {
+      definition: wrapper.vm.copy.definition,
+      copy: null,
+      columns: ['id', 'name'],
+      values: [],
+      pending: [{ rows: spread(2), refs: [], geometries: [] }],
+    }
+
+    wrapper.vm.takeStreamedCopy(stream.definition, stream)
+    const first = wrapper.vm.generation
+    expect(first).toBe(before + 1)
+
+    stream.pending.push({ rows: spread(2, { start: 2 }), refs: [], geometries: [] })
+    wrapper.vm.takeStreamedCopy(stream.definition, stream)
+
+    expect(wrapper.vm.copy.rows).toHaveLength(4)
+    expect(wrapper.vm.generation).toBe(first)
+    expect(wrapper.vm.queryKey).toBe(`${wrapper.vm.fileUrl}\n${first}`)
+    wrapper.unmount()
+  })
+
+  /**
    * An Update in the middle of the opening read replaces a copy that was never
    * one. Kept, it stopped the second read from streaming, so the reader
    * watched a spinner over a fragment, and a second failure labelled that

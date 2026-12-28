@@ -1430,10 +1430,17 @@ export default {
      * row on a wide table costs more than the render.
      */
     takeCopy(copy, { streaming = false, values = null } = {}) {
+      // A frame that adds rows to a copy already streaming is the same result
+      // going on, not a new one. The generation names one result: bumped per
+      // frame, the table would scroll back to the top and drop the reader's
+      // selected row per batch, and the map would refit and tear its layers
+      // down just as often. The first frame of a read is a new result and must
+      // bump, or the map never draws it at all.
+      const appending = streaming && this.streamedPartial;
       const built = values ?? copy.rows.map(row => copy.columns.map(name => row[name]));
       this.setCopy(markRaw({ ...copy, values: built }));
       this.streamedPartial = streaming;
-      this.generation += 1;
+      if (!appending) {this.generation += 1;}
       // Only a finished copy offers the extent chip. A read still in flight
       // would offer it once per batch, and a reader who took it away would
       // watch it come back.
