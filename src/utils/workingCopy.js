@@ -881,6 +881,10 @@ function ascendingBig(left, right) {
   return left > right ? 1 : 0;
 }
 
+// A timestamp the reader typed with no zone, in either of the two forms
+// `validateConditions` accepts. The engine reads one as UTC.
+const ZONELESS_TIME = /^\d{4}-\d{2}-\d{2}[T ]\d{2}:\d{2}(:\d{2}(\.\d+)?)?$/;
+
 // A value as a moment in time, for a date column. A parquet timestamp decodes to
 // a Date or to a number of milliseconds, and a reader types a string.
 function timeOf(value) {
@@ -888,7 +892,13 @@ function timeOf(value) {
   if (value instanceof Date) {return value.getTime();}
   if (typeof value === 'bigint') {return Number(value);}
   if (typeof value === 'number') {return value;}
-  const time = Date.parse(String(value));
+  // A timestamp with no zone is UTC, which is the rule the engine's `toDate`
+  // applies and the opposite of `Date.parse`, which reads one host local. A
+  // reader outside UTC typing `2024-03-02T09:00:00` filtered on 08:00Z locally
+  // and on 09:00Z in the SQL beside the table. A stated offset or a trailing Z
+  // is honoured as it stands.
+  const text = String(value);
+  const time = Date.parse(ZONELESS_TIME.test(text) ? `${text.replace(' ', 'T')}Z` : text);
   return Number.isNaN(time) ? null : time;
 }
 

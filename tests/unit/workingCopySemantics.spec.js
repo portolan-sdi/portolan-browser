@@ -4,6 +4,12 @@ import { describe, expect, it } from 'vitest'
 import { conditionsToSql, orderByToSql } from '../../src/utils/queryBuilder.js'
 import { createCopyDefinition, createWorkingCopy, queryCopy } from '../../src/utils/workingCopy.js'
 
+// The host's zone, pinned away from UTC for the whole file. A zoneless
+// timestamp read host local and the same one read as UTC agree exactly when the
+// host is UTC, which is what CI runs in, so a case that compared the two there
+// would pass whatever the code did.
+process.env.TZ = 'Europe/Amsterdam'
+
 /**
  * The local query layer against the engine it mirrors.
  *
@@ -246,6 +252,59 @@ describe('the local layer answers as the engine answers', () => {
     })
 
     expect(engine).toEqual([1])
+    expect(local).toEqual(engine)
+  })
+  /**
+   * A typed timestamp with no zone is read as UTC.
+   *
+   * `Date.parse` reads a zoneless date-time host local, where the engine's
+   * `toDate` appends a Z. A reader east of Greenwich asking for rows at or
+   * after 09:00 therefore got the rows from 08:00Z locally and the rows from
+   * 09:00Z out of the SQL beside the table.
+   */
+  it('reads a typed timestamp with no zone as UTC', async () => {
+    const rows = [{ d: new Date('2024-03-02T08:30:00Z') }]
+    const { local, engine } = await bothWays(rows, {
+      filters: [{ id: 1, column: 'd', valueKind: 'date', op: 'gte', value: '2024-03-02T09:00:00' }],
+      fields: [{ name: 'd', type: 'timestamp' }],
+    })
+
+    expect(engine).toEqual([])
+    expect(local).toEqual(engine)
+  })
+
+  it('reads the same timestamp written with a space as UTC', async () => {
+    const rows = [{ d: new Date('2024-03-02T08:30:00Z') }]
+    const { local, engine } = await bothWays(rows, {
+      filters: [{ id: 1, column: 'd', valueKind: 'date', op: 'gte', value: '2024-03-02 09:00:00' }],
+      fields: [{ name: 'd', type: 'timestamp' }],
+    })
+
+    expect(engine).toEqual([])
+    expect(local).toEqual(engine)
+  })
+
+  // A stated offset still means what it says, whatever the host's zone is.
+  it('honours a stated offset on a typed timestamp', async () => {
+    const rows = [{ d: new Date('2024-03-02T08:30:00Z') }]
+    const { local, engine } = await bothWays(rows, {
+      filters: [{ id: 1, column: 'd', valueKind: 'date', op: 'gte', value: '2024-03-02T09:00:00+02:00' }],
+      fields: [{ name: 'd', type: 'timestamp' }],
+    })
+
+    expect(engine).toEqual([0])
+    expect(local).toEqual(engine)
+  })
+
+  // A date-only value, which both sides read as UTC midnight all along.
+  it('reads a typed date as UTC midnight', async () => {
+    const rows = [{ d: new Date('2024-03-01T23:30:00Z') }]
+    const { local, engine } = await bothWays(rows, {
+      filters: [{ id: 1, column: 'd', valueKind: 'date', op: 'gte', value: '2024-03-02' }],
+      fields: [{ name: 'd', type: 'timestamp' }],
+    })
+
+    expect(engine).toEqual([])
     expect(local).toEqual(engine)
   })
 })
