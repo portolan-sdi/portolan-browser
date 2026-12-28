@@ -26,7 +26,7 @@
 //     MAX_TRANSFER_BYTES, which is the one budget in the read path that a
 //     file's own footer cannot understate.
 //   - `rangeCheckedFetch` refuses a ranged response that is not a 206 over the
-//     range that was asked for.
+//     range that was asked for, and a body that runs past that range.
 //   - `openParquetFile` reads the Parquet trailer first and refuses a footer
 //     over MAX_FOOTER_BYTES, so an oversized footer is reported instead of
 //     downloaded.
@@ -296,6 +296,14 @@ function withRange(init, start, end) {
  * starts where the request asked and ends no later, so a host that answers with
  * a different window cannot have its bytes read as the requested ones.
  *
+ * The length of the body is checked against that window too. A correct
+ * `Content-Range` and a body of any length at all is the 200 case wearing a
+ * 206's clothes: MAX_MERGED_RANGE bounds what is asked for and nothing bounded
+ * what arrived, so sixteen such answers at once filled the heap and killed the
+ * tab. The body is read in pieces when its length is unstated, so an
+ * over-long one is cancelled part way rather than refused once it is all in
+ * memory.
+ *
  * The body is checked too, and this is the one check that is retried. Under the
  * load of a scan over many partitions, the Source Cooperative gateway answers
  * the occasional 8 MiB range with a correct 206 and an empty body. The same
@@ -368,6 +376,77 @@ export function rangeCheckedFetch(baseFetch = globalThis.fetch) {
     return response;
   }
 
+  // A body that runs past the window it answers.
+  //
+  // PARQUET_RANGE_IGNORED is the right code and not an approximation of one: it
+  // exists to stop "the host sent the whole file instead of the part that was
+  // asked for", and it caught only the HTTP 200 spelling of that. A 206 with a
+  // correct `Content-Range` and a body of any length at all is the same thing
+  // in different clothes, and the reader is told the same thing about it.
+  const overLongBody = (url, bytes, want) => new ParquetTransportError(
+    PARQUET_RANGE_IGNORED,
+    `The server answered a ${want} byte range with ${bytes} bytes, `
+    + 'which is more than the range asked for.',
+    { url: String(url), bytes, expected: want },
+  );
+
+  // How many bytes this answer may hold, or null when nothing says.
+  //
+  // A request that named an end is bound by that end, whatever the answer says
+  // about itself. An open-ended range (hyparquet's `slice(start)`) named none,
+  // so the bound is the window the 206 declares — which `checkOne` has already
+  // required of it.
+  function windowOf(response, start, end) {
+    if (end !== null) {return end - start + 1;}
+    const got = respondedRange(response);
+    return got ? got.end - got.start + 1 : null;
+  }
+
+  // The body, never more than `want` bytes of it.
+  //
+  // `arrayBuffer()` buffers whatever the host chooses to send before anyone can
+  // measure it, so a host that omits `Content-Length` and streams a gigabyte
+  // into a 1 KB window would be refused only once the heap was already spent,
+  // and MAX_MERGED_RANGE bounds what is asked for rather than what arrives. So
+  // a body of unstated length is read in chunks and the stream is cancelled at
+  // the first one that crosses the window. A host that states its length is
+  // taken at its word: fetch itself fails a body that disagrees with the
+  // `Content-Length` it declared.
+  async function readBody(url, response, want) {
+    // A missing header is not a length of zero: `Number(null)` is 0, and taking
+    // that for a stated length would read every body through `arrayBuffer()`,
+    // which is the whole thing this avoids.
+    const header = response.headers?.get?.('Content-Length') ?? null;
+    const stated = header === null || header === '' ? null : Number(header);
+    const known = stated !== null && Number.isFinite(stated);
+    if (known && want !== null && stated > want) {
+      throw overLongBody(url, stated, want);
+    }
+    const reader = want === null || known ? null : response.body?.getReader?.();
+    if (!reader) {return response.arrayBuffer();}
+    const chunks = [];
+    let total = 0;
+    for (;;) {
+      // eslint-disable-next-line no-await-in-loop -- a stream is a sequence by definition
+      const { done, value } = await reader.read();
+      if (done) {break;}
+      total += value.byteLength;
+      if (total > want) {
+        // eslint-disable-next-line no-await-in-loop -- the loop ends on this line
+        await Promise.resolve(reader.cancel?.()).catch(() => {});
+        throw overLongBody(url, total, want);
+      }
+      chunks.push(value);
+    }
+    const out = new Uint8Array(total);
+    let at = 0;
+    for (const chunk of chunks) {
+      out.set(chunk, at);
+      at += chunk.byteLength;
+    }
+    return out.buffer;
+  }
+
   // One attempt at one window: the checks above, then the bytes.
   //
   // This is also where the session's own bandwidth is measured, because it is
@@ -377,14 +456,23 @@ export function rangeCheckedFetch(baseFetch = globalThis.fetch) {
   async function readRange(url, init, start, end) {
     transferStarted();
     let buffer = null;
+    let want = null;
     try {
       const response = await checkOne(url, init);
-      buffer = await response.arrayBuffer();
+      want = windowOf(response, start, end);
+      buffer = await readBody(url, response, want);
+      // Belt and braces, for a body that arrived whole before it could be
+      // measured: a stated length the host did not keep to, or a response with
+      // no stream to read in pieces (a test's own `Response`, and hyparquet's
+      // when it hands one back).
+      if (want !== null && buffer.byteLength > want) {
+        throw overLongBody(url, buffer.byteLength, want);
+      }
     } finally {
       transferFinished(buffer?.byteLength ?? 0);
     }
-    const want = end === null ? buffer.byteLength : end - start + 1;
-    return { buffer, short: buffer.byteLength < want, want };
+    const bound = want === null ? buffer.byteLength : want;
+    return { buffer, short: buffer.byteLength < bound, want: bound };
   }
 
   async function checkedFetch(url, init) {

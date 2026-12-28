@@ -81,6 +81,83 @@ describe('rangeCheckedFetch', () => {
     expect((await got.arrayBuffer()).byteLength).toBe(8)
   })
 
+  // A host that answers every ranged GET with a correct 206 and a body of
+  // whatever length it likes is the HTTP 200 case in different clothes: the
+  // range bounds what is asked for and used to bound nothing that arrived, so
+  // sixteen concurrent answers filled the heap and took the tab with them.
+  describe('a body longer than the range it answers', () => {
+    const overLong = (start, end, bytes) => new Response(new ArrayBuffer(bytes), {
+      status: 206, headers: { 'Content-Range': `bytes ${start}-${end}/*` },
+    })
+
+    it('is refused as a host that ignored the range', async () => {
+      const checked = rangeCheckedFetch(async () => overLong(0, 1023, 5000))
+
+      await expect(checked('https://example.test/x.parquet', rangedInit('bytes=0-1023')))
+        .rejects.toMatchObject({ code: PARQUET_RANGE_IGNORED, bytes: 5000, expected: 1024 })
+    })
+
+    it('is refused on an open-ended range too, against the window the answer declares', async () => {
+      const checked = rangeCheckedFetch(async () => overLong(992, 999, 5000))
+
+      await expect(checked('https://example.test/x.parquet', rangedInit('bytes=992-')))
+        .rejects.toMatchObject({ code: PARQUET_RANGE_IGNORED, expected: 8 })
+    })
+
+    // The point of the check: the bytes must not all be buffered before anyone
+    // measures them. A host that states its length is caught on the header, and
+    // one that states none is cut off part way through the stream.
+    it('is refused on the stated length, before the body is touched', async () => {
+      const answer = new Response(new ArrayBuffer(5000), {
+        status: 206,
+        headers: { 'Content-Range': 'bytes 0-1023/*', 'Content-Length': '5000' },
+      })
+      const checked = rangeCheckedFetch(async () => answer)
+
+      await expect(checked('https://example.test/x.parquet', rangedInit('bytes=0-1023')))
+        .rejects.toMatchObject({ code: PARQUET_RANGE_IGNORED, bytes: 5000 })
+      expect(answer.bodyUsed).toBe(false)
+    })
+
+    // A host, not a `Response`: a locally built `Response` has its source
+    // stream drained into it before anyone reads the body, so what the browser
+    // does with a network stream can only be seen through the answer's own
+    // reader. `arrayBuffer` is the thing that must not be called — calling it
+    // is what buffers a gigabyte into a 1 KB window.
+    it('is cancelled part way when the length is unstated', async () => {
+      const cancel = vi.fn(async () => {})
+      const arrayBuffer = vi.fn(async () => new ArrayBuffer(64 * 1024))
+      let reads = 0
+      const checked = rangeCheckedFetch(async () => ({
+        status: 206,
+        headers: new Headers({ 'Content-Range': 'bytes 0-1023/*' }),
+        body: {
+          getReader: () => ({
+            read: async () => {
+              reads++
+              return { done: false, value: new Uint8Array(4096) }
+            },
+            cancel,
+          }),
+        },
+        arrayBuffer,
+      }))
+
+      await expect(checked('https://example.test/x.parquet', rangedInit('bytes=0-1023')))
+        .rejects.toMatchObject({ code: PARQUET_RANGE_IGNORED })
+      expect(reads).toBe(1)
+      expect(cancel).toHaveBeenCalled()
+      expect(arrayBuffer).not.toHaveBeenCalled()
+    })
+
+    it('leaves a body of exactly the window alone', async () => {
+      const checked = rangeCheckedFetch(async () => overLong(0, 1023, 1024))
+      const got = await checked('https://example.test/x.parquet', rangedInit('bytes=0-1023'))
+
+      expect((await got.arrayBuffer()).byteLength).toBe(1024)
+    })
+  })
+
   // The Source Cooperative gateway answers a few of the ranges of a
   // multi-partition scan with an empty body, under load and at random. One
   // retry of that range has always answered in full.
