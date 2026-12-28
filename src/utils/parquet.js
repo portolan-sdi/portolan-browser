@@ -616,14 +616,98 @@ function toStyleValue(value, { dateOnly = false, stringInts = false } = {}) {
   return undefined;
 }
 
+// A footer number that states a size: finite and above zero, or nothing.
+// hyparquet reads BigInt sizes through unchanged, so Number() first.
+function statedSize(value) {
+  const size = Number(value ?? 0);
+  return Number.isFinite(size) && size > 0 ? size : 0;
+}
+
+// Where a column chunk's pages begin in the file. The dictionary page comes
+// first where there is one, so the chunk starts at the lower of the two.
+function chunkStart(chunk) {
+  const meta = chunk?.meta_data;
+  if (!meta) {return 0;}
+  const starts = [meta.data_page_offset, meta.dictionary_page_offset]
+    .map(statedSize)
+    .filter(Boolean);
+  return starts.length > 0 ? Math.min(...starts) : 0;
+}
+
+// The bytes each chunk of one row group really occupies, by chunk.
+//
+// **The footer is not taken on trust.** `total_uncompressed_size` is written by
+// the file and passed through unchecked, so a footer that omits it, or sets it
+// to zero, prices the whole read at nothing — and every decoded byte budget in
+// the app compares against that number, so all of them silently stop firing.
+// A read that cannot be charged is a read nothing bounds.
+//
+// What the footer cannot misstate is where the chunks sit: the pages of one row
+// group are written back to back, so the distance from one chunk's first page
+// to the next chunk's is what that chunk cost, and the last chunk of the group
+// reaches the end the group's own `total_byte_size` marks. That distance is a
+// floor under the declared size, never a replacement for it: an over-declared
+// size still charges what it says, because over-charging a budget only ends a
+// read early, while under-charging ends no read at all. The compressed size
+// stands in where the uncompressed one is missing; see `chunkBytes`.
+//
+// Fails open where there is nothing to check against. A footer that states no
+// offsets, or no group size, leaves its chunks exactly as declared: the only
+// honest answer from a footer that says nothing is the one it says, and the row
+// ceiling is then the live bound (see the note on `maxBytes` in
+// utils/workingCopy.js).
+const chunkExtentCache = new WeakMap();
+function chunkExtents(group) {
+  const cached = chunkExtentCache.get(group);
+  if (cached) {return cached;}
+  const extents = new Map();
+  const chunks = (group?.columns ?? [])
+    .map(chunk => ({ chunk, start: chunkStart(chunk) }))
+    .filter(entry => entry.start > 0)
+    .sort((a, b) => a.start - b.start);
+  const groupBytes = statedSize(group?.total_byte_size);
+  // The end of the group, which is what the last chunk runs to. Without a
+  // stated group size there is no end to measure from, and that chunk keeps
+  // what it declares.
+  const groupEnd = chunks.length > 0 && groupBytes > 0 ? chunks[0].start + groupBytes : 0;
+  chunks.forEach(({ chunk, start }, at) => {
+    const next = at + 1 < chunks.length ? chunks[at + 1].start : groupEnd;
+    if (next > start) {extents.set(chunk, next - start);}
+  });
+  chunkExtentCache.set(group, extents);
+  return extents;
+}
+
+// What one column chunk costs for `field`: the most the footer and the chunk's
+// own place in the file agree it can be.
+//
+// A missing or zero uncompressed size falls back to the compressed size, which
+// is a sound floor — a page decodes to at least the bytes it was stored as,
+// because a writer that cannot compress a page stores it plain. A footer that
+// states neither has stated nothing, and nothing is what it is charged.
+//
+// `extent` is the floor under both, and it is the one a hostile file cannot
+// argue with: `data_page_offset` is required of every chunk, so a file that
+// understates its sizes to switch a budget off is still charged where its pages
+// sit.
+function chunkBytes(chunk, field, extent = 0) {
+  const meta = chunk.meta_data ?? {};
+  const declared = statedSize(meta[field])
+    || (field === 'total_uncompressed_size' ? statedSize(meta.total_compressed_size) : 0);
+  return Math.max(declared, extent);
+}
+
 // The bytes of `column` in each row group, from the file footer. `field` names
 // the footer statistic to total, so one walk answers for the compressed bytes a
 // read costs and the uncompressed bytes it decodes.
 // A nested column has one chunk per leaf, and all of them count.
 function columnBytesByGroup(metadata, column, field = 'total_compressed_size') {
-  return metadata.row_groups.map(group => (group.columns ?? [])
-    .filter(chunk => chunk.meta_data?.path_in_schema?.[0] === column)
-    .reduce((sum, chunk) => sum + Number(chunk.meta_data[field] ?? 0), 0));
+  return metadata.row_groups.map((group) => {
+    const extents = chunkExtents(group);
+    return (group.columns ?? [])
+      .filter(chunk => chunk.meta_data?.path_in_schema?.[0] === column)
+      .reduce((sum, chunk) => sum + chunkBytes(chunk, field, extents.get(chunk) ?? 0), 0);
+  });
 }
 
 function sumByGroup(metadata, columns, field) {
