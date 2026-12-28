@@ -2,7 +2,7 @@ import { describe, it, expect, vi } from 'vitest'
 import { mount } from '@vue/test-utils'
 import QueryChipsMixin from '../../src/components/QueryChipsMixin.js'
 import {
-  CONDITION_AREA, CONDITION_EXTENT, bboxFromRing, conditionBbox, createAreaCondition,
+  CONDITION_AREA, CONDITION_EXTENT, bboxFromRing, createAreaCondition,
   createAttributeCondition, createExtentCondition, isCompleteCondition, ringFromBbox,
 } from '../../src/utils/queryBuilder.js'
 
@@ -50,18 +50,6 @@ describe('the box of a drawn rectangle', () => {
   it('gives the box back, so re-entering the drawing mode shows the rectangle', () => {
     expect(bboxFromRing(ringFromBbox([1, 2, 3, 4]))).toEqual([1, 2, 3, 4])
     expect(bboxFromRing(null)).toBeNull()
-  })
-
-  // Pruning reads this box: a row group whose covering misses it holds no row
-  // that any of these conditions can match.
-  it('is the box a spatial condition covers, whatever kind of condition it is', () => {
-    expect(conditionBbox(extent([0, 0, 1, 1]))).toEqual([0, 0, 1, 1])
-    expect(conditionBbox({ kind: CONDITION_AREA, column: 'geom', ring: ringFromBbox([1, 2, 3, 4]) }))
-      .toEqual([1, 2, 3, 4])
-    expect(conditionBbox({ column: 'geom', valueKind: 'geometry', op: 'intersects', value: '0,0,2,2' }))
-      .toEqual([0, 0, 2, 2])
-    expect(conditionBbox(attribute())).toBeNull()
-    expect(conditionBbox({ column: 'geom', valueKind: 'geometry', op: 'notNull' })).toBeNull()
   })
 })
 

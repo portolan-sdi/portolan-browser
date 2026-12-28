@@ -12,7 +12,6 @@ import {
   isParquetAsset,
   MAX_MAP_FEATURES,
   MAX_MAP_PARQUET_BYTES,
-  MAX_ROWS,
   VECTOR_NOTICE_TOO_BIG,
   VECTOR_NOTICE_TOO_LARGE,
 } from './parquetShared.js';
@@ -26,7 +25,6 @@ import {
 } from './parquetReadCache.js';
 import { collect, executeSql } from 'squirreling';
 import { completeConditions, conditionColumns, conditionsToSql } from './queryBuilder.js';
-import { ROW_INDEX } from './rowSort.js';
 import {
   createPartitionPlaceholder,
   GLOB_UNRESOLVED,
@@ -42,7 +40,7 @@ import {
   openParquetFile,
 } from './parquetTransport.js';
 
-export { isLoadableParquetAsset, isParquetAsset, MAX_MAP_FEATURES, MAX_MAP_PARQUET_BYTES, MAX_ROWS };
+export { isLoadableParquetAsset, isParquetAsset, MAX_MAP_FEATURES, MAX_MAP_PARQUET_BYTES };
 // Re-exported so a caller reaches the glob resolver through the loader it
 // already imports, the same way it reaches the CRS layer below.
 export { createPartitionPlaceholder, GLOB_UNRESOLVED, isPartitionPlaceholder, resolveParquetGlob };
@@ -53,6 +51,10 @@ export { createDomainGuard, createLonLatTransform, reprojectGeometry };
 // cache (utils/parquetReadCache.js) and a caller that must empty it, or a test
 // that must start from nothing, reaches it through the loader.
 export { clearParquetReadCache };
+
+// The column that carries a row's position in the file through the query the
+// row-group test runs. Named so it cannot collide with a column of the file.
+const ROW_INDEX = '__portolan_row';
 
 // How long the reprojection loop may hold the main thread before yielding.
 // One frame at 60 Hz: long enough that the yields cost little, short enough
@@ -781,8 +783,8 @@ export function matchGroup({
 }
 
 // The positions, in file order, of the rows of one row group that match the
-// query. Reads the tested columns of the group and nothing else. Shared by the
-// cursor and the row count so both run the same scan over the same transport.
+// query. Reads the tested columns of the group and nothing else. `matchGroup`
+// shares the read, so a second reader of the same group pays nothing.
 export async function matchIndexesInGroup(options) {
   const { positions } = await matchGroup(options);
   return positions;
@@ -1033,72 +1035,6 @@ export function createParquetCursor({
       }
     },
   };
-}
-
-/**
- * Count the rows of a file that match a query.
- *
- * There is no count pushdown in a parquet file, so the only answer is the same
- * scan the cursor runs: the tested columns of every row group the bbox keeps,
- * and nothing else. A count needs no other column, so the second step never
- * runs and the cost is the tested columns alone.
- *
- * Returns `{ count, exact, bytes }`. `exact` is false when the byte budget
- * stopped the scan, and `count` is then a lower bound — the same distinction
- * `more` and `matchedAll` draw on a read. With no conditions the row count comes
- * straight from the footer and nothing is read.
- *
- * `bytes` is what the scan charged, on every path, whether or not it finished
- * and whether or not a budget was given. A caller that counts over several
- * partitions subtracts it from one shared budget: without it, a count over 58
- * partitions spent 58 full budgets and still claimed to be exact.
- * `overBytes` is kept beside it, set only when the budget stopped the scan,
- * because that is what a caller reads to tell a lower bound from a total.
- *
- * `bbox` prunes row groups and nothing else, exactly as in the cursor: a group
- * the box keeps is counted whole, rows outside the box included. The box must
- * therefore be stated in `conditions` as well, or the count over-reports.
- *
- * @param options.maxBytes Byte budget over the tested columns.
- * @param options.signal Aborts the scan.
- * @param options.url The file's URL, which is what lets this count join the
- *   row-group tests another reader of the same file and the same query is
- *   already running. Without it the count scans for itself, as it always did.
- */
-export async function countMatchingRows({
-  file, metadata, conditions = [], maxBytes = Infinity, signal, bbox = null, bboxMapping = null,
-  url = null,
-}) {
-  if (completeConditions(conditions).length === 0) {
-    return { count: Number(metadata.num_rows), exact: true, bytes: 0 };
-  }
-  const query = conditionsQuery(conditions);
-  const tested = conditionColumns(conditions);
-  // Charged on every scan, budget or no budget: the figure is what the caller
-  // accumulates, and it comes from the footer, so counting it costs nothing.
-  const groups = metadata.row_groups ?? [];
-  const testedBytes = groups.length > 0 ? bytesByGroup(metadata, tested) : [];
-  let bytesRead = 0;
-  let count = 0;
-  let groupStart = 0;
-  for (let index = 0; index < groups.length; index++) {
-    if (signal?.aborted) {throw abortError();}
-    const group = groups[index];
-    const start = groupStart;
-    groupStart += Number(group.num_rows);
-    if (bbox && rowGroupMissesBbox(group, bboxMapping, bbox)) {continue;}
-    bytesRead += testedBytes[index];
-    if (bytesRead > maxBytes) {
-      return { count, exact: false, bytes: bytesRead, overBytes: bytesRead };
-    }
-    // eslint-disable-next-line no-await-in-loop -- one row group at a time keeps memory bounded
-    const indexes = await matchIndexesInGroup({
-      url, file, metadata, tested, query, groupStart: start, groupEnd: start + Number(group.num_rows), signal,
-      bytes: testedBytes[index],
-    });
-    count += indexes.length;
-  }
-  return { count, exact: true, bytes: bytesRead };
 }
 
 /**

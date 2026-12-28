@@ -1,11 +1,12 @@
-// One explicit query run over one or many parquet files, answered with one
-// working set.
+// One bounded read over one or many parquet files, answered with one working
+// set.
 //
-// The reader asks for a query. The query reads row groups until it has the
-// rows it was asked for, and what it brings back is the set the table scrolls
-// and sorts over and the set the map draws. There is no fetching more as the
-// reader scrolls: the rows on screen are the rows of the query, and a reader
-// who wants more rows runs a bigger query.
+// This is the read a working copy is made of. It takes a query and reads row
+// groups until it has the rows it was asked for, and what it brings back is the
+// set the table scrolls and sorts over and the set the map draws. There is no
+// fetching more as the reader scrolls: every question after the read is
+// arithmetic over the rows in hand (see utils/workingCopy.js), and a reader who
+// wants more rows asks for a larger copy.
 //
 // Three rules shape the read:
 //
@@ -28,18 +29,16 @@
 //     utils/queryShape.js), and the row-group pruning uses the box of the
 //     reprojected shape.
 //
-// The three readers below answer one run between them, and they share one read
-// cache (utils/parquetReadCache.js) so that the file's tested columns move once.
-// `readWorkingSet` and `countWorkingSet` ask the same row groups the same
-// question, so the second of them joins the first; and the span that carries a
-// row takes the tested columns from the test that already decoded them instead
-// of reading them again.
+// The readers below share one read cache (utils/parquetReadCache.js) so that a
+// file's tested columns move once: a reader that asks a row group the question
+// another is already asking joins that read, and the span that carries a row
+// takes the tested columns from the test that already decoded them instead of
+// reading them again.
 
 import {
   bytesByGroup,
   abortError,
   conditionsQuery,
-  countMatchingRows,
   FOOTER_FETCH_BYTES,
   loadParquetMetadata,
   matchGroup,
@@ -675,8 +674,8 @@ export async function readWorkingSet({
 
       // A budget stop keeps its reason. The group it paid for can carry the
       // target past its mark, and "stopped at the target" would then hide the
-      // one thing the caller must say: the set is short of the result and
-      // "Fetch all" needs a larger allowance.
+      // one thing the caller must say: the set is short of the result, and only
+      // a larger allowance would reach the rest of it.
       if (stopped) {/* keep the reason the read already has */}
       else if (taken.length < fresh.length) {stopped = 'rows';}
       else if (rows.length >= ceiling && more) {stopped = 'rows';}
@@ -706,8 +705,8 @@ export async function readWorkingSet({
     geometryColumn,
     reason,
     ...(stopped === 'bytes' ? { overBytes: scanned.bytes } : {}),
-    // The geometry budget stopped the read. "Fetch all" cannot grow this set:
-    // the rows it would add are the ones the budget already refused.
+    // The geometry budget stopped the read. No resume can grow this set: the
+    // rows it would add are the ones the budget already refused.
     ...(stopped === 'geometry' ? { cappedByGeometry: true } : {}),
     // The decoded budget stopped it, which is the bound a working copy meets.
     // The caller states the size the copy reached, so the reader reads "the
@@ -718,72 +717,6 @@ export async function readWorkingSet({
     // drawn on the map and reads as a promise about every row inside it.
     ...(stopped === 'rows' ? { cappedByRows: true } : {}),
   };
-}
-
-/**
- * Count the rows of a file set that match a query.
- *
- * `countMatchingRows` over every partition, summed. Returns `{ count, exact }`:
- * exact only when every partition answered exactly and every partition was
- * read. A byte budget or an abort leaves `count` a lower bound, which is what a
- * reader needs to know before the number is shown as a total.
- *
- * There is no count pushdown in a parquet file, so this is the same scan a read
- * runs over the tested columns — on a large collection it is the expensive
- * answer, and a caller should ask for it only when the reader asked for it.
- */
-export async function countWorkingSet({
-  files, conditions = [], maxBytes = MAX_WORKING_SET_BYTES, signal, onProgress = null, limiter = null,
-} = {}) {
-  const list = (files ?? []).filter(entry => toUrl(entry));
-  const pool = limiter ?? createRangeLimiter();
-  let count = 0;
-  let exact = true;
-  let bytes = 0;
-  let partitions = 0;
-
-  for (const entry of list) {
-    if (signal?.aborted) {throw abortError();}
-    // eslint-disable-next-line no-await-in-loop -- one partition at a time shares the budget
-    const source = await openPartition(entry, { signal, limiter: pool });
-    const shaped = projectConditions(conditions, {
-      geometryColumn: source.geometryColumn, crs: source.crs, crsDefinition: source.crsDefinition,
-    });
-    const effective = completeConditions(shaped.conditions);
-    if (effective.length === 0) {
-      count += Number(source.metadata.num_rows);
-      partitions++;
-      onProgress?.({ count, partitionsScanned: partitions, partitionsTotal: list.length, bytes });
-      continue;
-    }
-    // eslint-disable-next-line no-await-in-loop -- see above
-    const result = await countMatchingRows({
-      // The URL is what lets the count join the row-group tests the row read is
-      // already running, so one query run scans the tested columns once.
-      url: source.url,
-      file: source.file,
-      metadata: source.metadata,
-      conditions: effective,
-      maxBytes: Number.isFinite(maxBytes) ? Math.max(0, maxBytes - bytes) : maxBytes,
-      signal,
-      bbox: shaped.bbox,
-      bboxMapping: source.bboxMapping ?? null,
-    });
-    count += result.count;
-    // What the partition charged, not only what it overspent. A count that
-    // read nothing back from each partition spent one whole budget per
-    // partition and then called the answer exact.
-    bytes += Number(result.bytes ?? result.overBytes ?? 0);
-    partitions++;
-    if (!result.exact) {
-      exact = false;
-      onProgress?.({ count, partitionsScanned: partitions, partitionsTotal: list.length, bytes });
-      break;
-    }
-    onProgress?.({ count, partitionsScanned: partitions, partitionsTotal: list.length, bytes });
-  }
-
-  return { count, exact: exact && partitions === list.length };
 }
 
 /**

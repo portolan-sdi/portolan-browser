@@ -19,7 +19,7 @@ vi.mock('hyparquet', () => {
 vi.mock('hyparquet-compressors', () => ({ compressors: {} }))
 
 import { parquetRead } from 'hyparquet'
-import { countWorkingSet, estimateWorkingSet, readRowGeometries, readWorkingSet } from '../../src/utils/parquetWorkingSet.js'
+import { estimateWorkingSet, readRowGeometries, readWorkingSet } from '../../src/utils/parquetWorkingSet.js'
 import { clearParquetReadCache, FOOTER_FETCH_BYTES } from '../../src/utils/parquet.js'
 import { clearExtentCache, readExtentCache } from '../../src/utils/partitionExtent.js'
 import {
@@ -342,33 +342,6 @@ describe('readWorkingSet over several partitions', () => {
     controller.abort()
     await expect(readWorkingSet({ files: files(), signal: controller.signal }))
       .rejects.toThrow('Aborted')
-  })
-})
-
-describe('countWorkingSet', () => {
-  it('sums the row count of unfiltered partitions from the footers', async () => {
-    const result = await countWorkingSet({ files: [source('a.parquet'), source('b.parquet')] })
-
-    expect(result).toEqual({ count: 24, exact: true })
-    expect(parquetRead).not.toHaveBeenCalled()
-  })
-
-  it('sums the matches of filtered partitions', async () => {
-    const result = await countWorkingSet({
-      files: [source('a.parquet'), source('b.parquet')], conditions: hit,
-    })
-
-    expect(result).toEqual({ count: 6, exact: true })
-  })
-
-  it('is inexact once the budget stops a partition', async () => {
-    const result = await countWorkingSet({
-      files: [source('a.parquet', { name: 100 }), source('b.parquet', { name: 100 })],
-      conditions: hit,
-      maxBytes: 100,
-    })
-
-    expect(result.exact).toBe(false)
   })
 })
 

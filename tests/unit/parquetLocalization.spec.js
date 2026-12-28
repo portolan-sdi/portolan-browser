@@ -31,7 +31,6 @@ vi.mock('../../src/utils/parquetWorkingSet', async (importOriginal) => {
   const actual = await importOriginal()
   return {
     ...actual,
-    countWorkingSet: vi.fn(async () => ({ count: 0, exact: true })),
     estimateWorkingSet: vi.fn(),
     readRowGeometries: vi.fn(async () => ({ geometries: new Map() })),
     readWorkingSet: vi.fn(),

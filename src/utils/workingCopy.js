@@ -41,8 +41,8 @@
 //     answer inside one keystroke. So the attribute predicates are compiled to
 //     JavaScript, against the same operator semantics queryBuilder.js compiles
 //     to SQL — see `attributeTest`, which mirrors `sqlCondition` case for case.
-//   - rowSort.js for the order, for the same reason: it is one ORDER BY over
-//     squirreling. `compareValues` repeats its rules — nulls first, dates as
+//   - the engine for the order, for the same reason: an ORDER BY is one more
+//     await. `compareValues` repeats the engine's rules — nulls first, dates as
 //     dates, a stable order.
 //   - its own geometry math. The exact predicates come from squirreling's own
 //     spatial layer, which is synchronous, so a drawn area answers locally with
@@ -159,18 +159,6 @@ function normalizeGeometry(geometry) {
  */
 export function createCopyDefinition({ geometry = null, filters = [] } = {}) {
   return { geometry: normalizeGeometry(geometry), filters: [...filters] };
-}
-
-/**
- * The lon/lat box a definition's geometry covers, or null when it has none.
- *
- * Normalized, so a box that crosses the antimeridian states that by putting its
- * west edge east of its east edge. Every reader of it must take it as two.
- */
-export function definitionBbox(definition) {
-  const geometry = definition?.geometry ?? null;
-  if (!geometry) {return null;}
-  return geometry.kind === GEOMETRY_AREA ? bboxFromRing(geometry.ring) : normalizeBbox(geometry.bbox);
 }
 
 /**
@@ -964,9 +952,9 @@ function isAbsent(value) {
  * The order of two values, with the rules the SQL engine applies: nulls first,
  * dates as dates, numbers as numbers and everything else as text.
  *
- * utils/rowSort.js does this through squirreling's own ORDER BY. A copy sorts
- * inside one keystroke, so it cannot await an engine, and these are the same
- * rules written out.
+ * A remote read leaves this to squirreling's own ORDER BY. A copy sorts inside
+ * one keystroke, so it cannot await an engine, and these are the same rules
+ * written out.
  *
  * `kind` is the column's own kind — 'number', 'date', 'boolean' or 'text' — as
  * `columnKind` reports it from the schema. It decides the comparison, and the
@@ -1233,44 +1221,6 @@ export function queryCopy(copy, { filters = [], extentBbox = null, areaRing = nu
   }
 
   return { rows, count: rows.length, bounds };
-}
-
-/**
- * The rows whose text matches, for a filter box the reader types into.
- *
- * @param copy A copy.
- * @param column The column to search, or null (or 'all') for every column the
- *   copy holds.
- * @param text What the reader typed.
- * @returns Indexes into the copy, in read order. Empty text matches every row,
- *   which is what an empty filter box means.
- *
- * Case-insensitive, and a substring rather than a prefix, so typing the middle
- * of a name finds it. A prefix is a substring, so this answers both.
- */
-export function matchText(copy, column = null, text = '') {
-  if (!copy) {return [];}
-  const needle = String(text ?? '').trim().toLowerCase();
-  const total = copy.rows.length;
-  if (needle === '') {return Array.from({ length: total }, (_, index) => index);}
-  const columns = !column || column === 'all'
-    ? copy.columns
-    : copy.columns.filter(name => name === column);
-  const rows = copy.rows;
-  const matches = [];
-  for (let index = 0; index < total; index++) {
-    const row = rows[index];
-    for (let at = 0; at < columns.length; at++) {
-      const value = row[columns[at]];
-      if (value === null || value === undefined) {continue;}
-      const held = typeof value === 'string' ? value : textOf(value);
-      if (held !== null && held.toLowerCase().includes(needle)) {
-        matches.push(index);
-        break;
-      }
-    }
-  }
-  return matches;
 }
 
 // ---------------------------------------------------------------------------

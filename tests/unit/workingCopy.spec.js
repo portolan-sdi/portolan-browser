@@ -38,13 +38,11 @@ import {
   createCopyDefinition,
   createProvenance,
   createWorkingCopy,
-  definitionBbox,
   definitionConditions,
   definitionIsEmpty,
   definitionRing,
   estimateCopy,
   fetchWorkingCopy,
-  matchText,
   queryCopy,
   suggestDefaultBox,
   workingCopyColumns,
@@ -201,10 +199,9 @@ beforeEach(() => {
 })
 
 describe('the definition', () => {
-  it('reads a box geometry as a box and as the rectangle that draws it', () => {
+  it('reads a box geometry as the rectangle that draws it', () => {
     const definition = createCopyDefinition({ geometry: { kind: GEOMETRY_EXTENT, bbox: [0, 0, 2, 2] } })
 
-    expect(definitionBbox(definition)).toEqual([0, 0, 2, 2])
     expect(definitionRing(definition)).toEqual([[0, 0], [2, 0], [2, 2], [0, 2], [0, 0]])
     expect(definitionIsEmpty(definition)).toBe(false)
   })
@@ -283,7 +280,9 @@ describe('fetchWorkingCopy', () => {
 
     expect(copy.rows.map(row => row.id)).toEqual([0, 1, 2, 3])
     expect(copy.provenance.scope).toBe(SCOPE_SUBSET)
-    expect(definitionBbox(copy.definition)).toEqual([0, -1, 3, 1])
+    expect(definitionRing(copy.definition)).toEqual(
+      [[0, -1], [3, -1], [3, 1], [0, 1], [0, -1]],
+    )
   })
 
   it('reports a byte-limited unbounded read as a sample', async () => {
@@ -552,28 +551,6 @@ describe('queryCopy', () => {
     expect(compareValues(null, 1)).toBe(-1)
     expect(compareValues(new Date('2020-01-01'), new Date('2021-01-01'))).toBe(-1)
     expect(compareValues(2n, 10n)).toBe(-1)
-  })
-})
-
-describe('matchText', () => {
-  const copy = copyOf([
-    { name: 'Amsterdam', id: 1, geom: null },
-    { name: 'Rotterdam', id: 22, geom: null },
-    { name: 'Utrecht', id: 3, geom: null },
-  ])
-
-  it('matches a prefix and a substring, ignoring case', () => {
-    expect(matchText(copy, 'name', 'ams')).toEqual([0])
-    expect(matchText(copy, 'name', 'DAM')).toEqual([0, 1])
-  })
-
-  it('searches every column when no column is named', () => {
-    expect(matchText(copy, null, '22')).toEqual([1])
-    expect(matchText(copy, 'all', 'trecht')).toEqual([2])
-  })
-
-  it('matches every row for empty text, which is an empty filter box', () => {
-    expect(matchText(copy, 'name', '  ')).toEqual([0, 1, 2])
   })
 })
 
@@ -921,7 +898,9 @@ describe('the local layer is fast enough to answer a keystroke', () => {
     const extentMs = performance.now() - extentStart
 
     const textStart = performance.now()
-    const text = matchText(copy, 'name', 'name-1')
+    const text = queryCopy(copy, {
+      filters: [{ id: 1, column: 'name', valueKind: 'text', op: 'contains', value: 'name-1' }],
+    })
     const textMs = performance.now() - textStart
 
     const sortStart = performance.now()
@@ -930,7 +909,7 @@ describe('the local layer is fast enough to answer a keystroke', () => {
 
     expect(attribute.count).toBe(COUNT / 2)
     expect(extent.count).toBeGreaterThan(0)
-    expect(text.length).toBeGreaterThan(0)
+    expect(text.count).toBeGreaterThan(0)
     expect(sorted.count).toBe(COUNT)
 
     // eslint-disable-next-line no-console -- the numbers are the point of this test

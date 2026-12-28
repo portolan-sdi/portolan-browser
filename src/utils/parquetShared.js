@@ -32,9 +32,10 @@ function configuredCap(value, fallback) {
 // Configurable as `queryTargetRows` (see docs/options.md).
 export const QUERY_TARGET_ROWS = configuredCap(CONFIG.queryTargetRows, 5000);
 
-// The hard ceiling on one working set, "Fetch all" included. Past this the
-// browser holds more rows than it can sort and draw, so the read stops even in
-// the middle of a row group.
+// The hard ceiling on one working set, whatever the reader asked for. Past
+// this the browser holds more rows than it can sort and draw, so the read stops
+// even in the middle of a row group. A working copy carries its own, larger
+// rail: see WORKING_COPY_MAX_ROWS.
 // Configurable as `maxQueryRows` (see docs/options.md).
 export const MAX_QUERY_ROWS = configuredCap(CONFIG.maxQueryRows, 100000);
 
@@ -121,13 +122,6 @@ export function remainingCopyBytes(heldBytes, { maxBytes = WORKING_COPY_MAX_BYTE
   if (!Number.isFinite(held) || held <= 0) {return maxBytes;}
   return Math.max(0, maxBytes - held);
 }
-
-// Row cap for the table preview in ParquetViewer and the Iceberg viewer.
-// An alias of `queryTargetRows`: one query run brings back one working set, and
-// the table shows exactly the rows that set holds. `maxTableRows` stays as the
-// older spelling and still wins when a deployment sets it.
-// Configurable as `maxTableRows` (see docs/options.md).
-export const MAX_ROWS = configuredCap(CONFIG.maxTableRows, QUERY_TARGET_ROWS);
 
 // How fast a query reads, for the estimate a warning is built on. Deliberately
 // pessimistic: a parquet read is many ranged requests over a CDN, and the

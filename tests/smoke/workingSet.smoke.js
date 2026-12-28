@@ -8,7 +8,7 @@ import { prunePartitions } from '../../src/utils/partitionPrune.js'
 import { clearExtentCache, prunePartitionsByExtent } from '../../src/utils/partitionExtent.js'
 import { createRangeLimiter } from '../../src/utils/parquetTransport.js'
 import { canQueryGeometry, projectConditions } from '../../src/utils/queryShape.js'
-import { countWorkingSet, estimateWorkingSet, readWorkingSet } from '../../src/utils/parquetWorkingSet.js'
+import { estimateWorkingSet, readWorkingSet } from '../../src/utils/parquetWorkingSet.js'
 import { ensureCrsDefinition } from '../../src/utils/crs.js'
 import { WORKING_COPY_BYTES, WORKING_COPY_MAX_BYTES } from '../../src/utils/parquetShared.js'
 import { ringFromBbox } from '../../src/utils/queryBuilder.js'
@@ -94,14 +94,6 @@ describe('dre-atlas settlements, 58 partitions', () => {
     expect(result.scanned.partitions).toBeLessThan(10)
     expect(result.complete).toBe(false)
     expect(progress.length).toBeGreaterThan(0)
-  })
-
-  it('counts over the partitions it is given', async () => {
-    const files = await expandPartitionGlob(DRE_GLOB, DRE_SCHEMES)
-    const count = await countWorkingSet({ files: files.slice(0, 2) })
-    console.log('dre count over two partitions', count)
-    expect(count.exact).toBe(true)
-    expect(count.count).toBeGreaterThan(0)
   })
 })
 

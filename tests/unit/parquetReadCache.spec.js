@@ -20,7 +20,7 @@ vi.mock('hyparquet-compressors', () => ({ compressors: {} }))
 import { asyncBufferFromUrl, parquetMetadataAsync, parquetRead, parquetSchema } from 'hyparquet'
 import { clearParquetReadCache, loadParquetMetadata } from '../../src/utils/parquet.js'
 import {
-  countWorkingSet, readRowGeometries, readWorkingSet,
+  readRowGeometries, readWorkingSet,
 } from '../../src/utils/parquetWorkingSet.js'
 import {
   FOOTER_CACHE_MAX_FILES,
@@ -173,18 +173,18 @@ describe('the footer of a file is parsed once', () => {
 })
 
 describe('the tested columns of a query move once', () => {
-  it('tests the geometry column once for the rows and the count together', async () => {
+  it('tests the geometry column once for two reads of the same query', async () => {
     const files = [source('a.parquet')]
-    const [set, count] = await Promise.all([
+    const [first, second] = await Promise.all([
       readWorkingSet({ files, conditions: onShape }),
-      countWorkingSet({ files, conditions: onShape }),
+      readWorkingSet({ files, conditions: onShape }),
     ])
 
     // Three row groups, one read of the tested column each, between the two
     // readers rather than each.
     expect(readsOf('geom')).toEqual([[0, 4], [4, 8], [8, 12]])
-    expect(count).toEqual({ count: 12, exact: true })
-    expect(set.rows).toHaveLength(12)
+    expect(first.rows).toHaveLength(12)
+    expect(second.rows).toHaveLength(12)
   })
 
   it('carries the tested columns into the rows instead of reading them again', async () => {
@@ -199,12 +199,9 @@ describe('the tested columns of a query move once', () => {
     expect(set.rows[0].name).toBe('a0')
   })
 
-  it('tests an attribute column once for the rows, the count and the map', async () => {
+  it('tests an attribute column once for the rows and the map', async () => {
     const files = [source('a.parquet')]
-    const [set] = await Promise.all([
-      readWorkingSet({ files, conditions: onName }),
-      countWorkingSet({ files, conditions: onName }),
-    ])
+    const set = await readWorkingSet({ files, conditions: onName })
     const { geometries } = await readRowGeometries({
       sources: files, indexes: set.indexes, geometryColumn: 'geom',
     })
@@ -213,10 +210,10 @@ describe('the tested columns of a query move once', () => {
     expect(geometries.size).toBe(4)
   })
 
-  it('tests once when the count runs after the rows have landed', async () => {
+  it('tests once when a second read runs after the rows have landed', async () => {
     const files = [source('a.parquet')]
     await readWorkingSet({ files, conditions: onShape })
-    await countWorkingSet({ files, conditions: onShape })
+    await readWorkingSet({ files, conditions: onShape })
 
     expect(readsOf('geom')).toEqual([[0, 4], [4, 8], [8, 12]])
   })
@@ -247,7 +244,7 @@ describe('the tested columns of a query move once', () => {
 
   it('does not answer one partition with the matches of another', async () => {
     const files = [source('a.parquet'), source('b.parquet')]
-    await countWorkingSet({ files, conditions: onName })
+    await readWorkingSet({ files, conditions: onName })
 
     expect(readsOf('name', 'a.parquet')).toEqual([[0, 4], [4, 8], [8, 12]])
     expect(readsOf('name', 'b.parquet')).toEqual([[0, 4], [4, 8], [8, 12]])

@@ -6,9 +6,7 @@ import ParquetViewer from '../../src/components/ParquetViewer.vue'
 import en from '../../src/locales/en/texts.json'
 import { createCopyDefinition } from '../../src/utils/workingCopy'
 import { loadParquetMetadata, readMirrorRowTotal, resolveParquetGlob } from '../../src/utils/parquet'
-import {
-  countWorkingSet, estimateWorkingSet, readWorkingSet,
-} from '../../src/utils/parquetWorkingSet'
+import { estimateWorkingSet, readWorkingSet } from '../../src/utils/parquetWorkingSet'
 import { isPartitionPlaceholder } from '../../src/utils/parquetGlob.js'
 
 // The placeholder factory comes from the real module: its shape is the
@@ -44,7 +42,6 @@ vi.mock('../../src/utils/parquetWorkingSet', async (importOriginal) => {
   const actual = await importOriginal()
   return {
     ...actual,
-    countWorkingSet: vi.fn(),
     estimateWorkingSet: vi.fn(),
     readRowGeometries: vi.fn(async () => ({ geometries: new Map() })),
     readWorkingSet: vi.fn(),
@@ -123,10 +120,6 @@ const copyTotal = wrapper => wrapper.vm.copy?.provenance?.totalRows ?? null
 beforeEach(() => {
   vi.spyOn(console, 'error').mockImplementation(() => {})
   estimateWorkingSet.mockReturnValue({ bytes: 2048, seconds: 1, slow: false, rows: 6311 })
-  // The count covers the partitions the run opened. An unfiltered read of one
-  // partition of many must still report the collection's total, so a resolved
-  // count here is the assertion that the count does not shadow it.
-  countWorkingSet.mockResolvedValue({ count: 7335, exact: true })
 })
 
 afterEach(() => {
@@ -315,7 +308,7 @@ describe('ParquetViewer glob resolution', () => {
     wrapper.unmount()
   })
 
-  // One file, one footer: the count of an unconditioned query over it is the
+  // One file, one footer: the total of an unconditioned copy over it is the
   // number the footer states, and nothing has to scan for it.
   it('counts the rows of a concrete asset from the file itself', async () => {
     resolveParquetGlob.mockResolvedValue(resolved({ partition: null }))
@@ -323,7 +316,6 @@ describe('ParquetViewer glob resolution', () => {
     const wrapper = viewer([{ getKey: () => 'cells', getAbsoluteUrl: () => PARTITION_HREF }])
     await flushPromises()
     expect(copyTotal(wrapper)).toBe(7335)
-    expect(countWorkingSet).not.toHaveBeenCalled()
     wrapper.unmount()
   })
 
