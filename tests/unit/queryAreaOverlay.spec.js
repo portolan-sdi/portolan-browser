@@ -249,8 +249,13 @@ describe('the area the chip captured and the area the map draws', () => {
       query: { conditions: [] },
       geometryColumnForQuery: 'geometry',
       mapApi: { getBounds: () => box },
+      validationError: null,
+      $t: (key, params) => `${key}:${params?.row}`,
     }
-    for (const name of ['captureExtent', 'setDrawnArea', 'applyConditions', 'reconcileAreas', 'clearRunNotices']) {
+    for (const name of [
+      'captureExtent', 'setDrawnArea', 'applyConditions', 'reconcileAreas', 'clearRunNotices',
+      'conditionProblem',
+    ]) {
       vm[name] = QueryChipsMixin.methods[name].bind(vm)
     }
     vm.area = () => QueryChipsMixin.computed.activeArea.call(vm)

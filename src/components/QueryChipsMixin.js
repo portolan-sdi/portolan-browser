@@ -1,7 +1,7 @@
 // What the query bar of a data preview does beyond editing conditions.
 //
 // The preview holds one working copy and filters it locally, so a chip answers
-// as it is typed. So this owns the three things that follow from that:
+// as it is typed. So this owns the four things that follow from that:
 //
 // - What the rows on screen answer. `appliedKey` is that query, and
 //   `queryDirty` compares it with the chips.
@@ -17,13 +17,17 @@
 //   the box with `request-show-on-map`. The page answers once, and never after
 //   they untick it. The copy the preview fetches on open is not such a fetch.
 //
+// - Whether a chip says something the engine can read. A chip mid-edit is
+//   left alone, but one carrying a value the compilers would drop is named,
+//   because such a chip otherwise reads as a filter that does nothing.
+//
 // The host component provides `query` (the query state), `showOnMap`,
-// `geometryColumnForQuery` and `mapApi`.
+// `geometryColumnForQuery`, `mapApi` and `validationError`.
 
 import {
   CONDITION_AREA, CONDITION_EXTENT, bboxFromRing, closedRing, completeConditions, conditionType,
   conditionsKey, createAreaCondition, createExtentCondition, isEnabledCondition, normalizeBbox,
-  ringFromBbox, splitBbox,
+  ringFromBbox, splitBbox, validateConditions,
 } from '../utils/queryBuilder';
 
 const isExtent = condition => conditionType(condition) === CONDITION_EXTENT;
@@ -98,8 +102,28 @@ export default {
      * the working copy it already holds.
      */
     applyConditions(conditions) {
-      this.query = { ...this.query, conditions: this.reconcileAreas(conditions) };
+      const reconciled = this.reconcileAreas(conditions);
+      this.query = { ...this.query, conditions: reconciled };
+      // After the host has cleared its notices, so this is not cleared with
+      // them. A chip answers as it is typed, so the check runs on every edit
+      // rather than at a run that no longer exists.
       this.clearRunNotices();
+      this.validationError = this.conditionProblem(reconciled);
+    },
+
+    /**
+     * What to tell the reader about the first condition the engine cannot
+     * read, or null when every chip is either finished and sound or still
+     * being written.
+     *
+     * The compilers drop a chip carrying a value they cannot parse, so without
+     * this the only sign would be a filter that silently does nothing. See
+     * `validateConditions`, which names the chip by its place in the bar.
+     */
+    conditionProblem(conditions) {
+      const problem = validateConditions(conditions);
+      if (!problem) {return null;}
+      return this.$t(`query.errors.${problem.reason}`, { row: problem.index + 1 });
     },
 
     /**
