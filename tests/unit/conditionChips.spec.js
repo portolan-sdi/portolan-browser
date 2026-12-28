@@ -142,14 +142,6 @@ describe('ConditionChips', () => {
       expect(wrapper.vm.editing).toBe(model[1].id)
     })
 
-    it('runs nothing by itself: the chip is a draft until Run', async () => {
-      const wrapper = chips({ modelValue: [attribute()] })
-      await openFields(wrapper)
-      await wrapper.findAll('.chip-field')[1].trigger('click')
-
-      expect(wrapper.emitted('run')).toBeUndefined()
-    })
-
     it('offers no field picker when the table has no column a filter can read', () => {
       const wrapper = chips({ columns: [] })
       expect(filterAdder(wrapper).attributes('disabled')).toBeDefined()
@@ -190,7 +182,6 @@ describe('ConditionChips', () => {
 
       expect(wrapper.emitted('use-extent')).toHaveLength(1)
       expect(wrapper.emitted('update:modelValue')).toBeUndefined()
-      expect(wrapper.emitted('run')).toBeUndefined()
       expect(wrapper.find('.chip-geometry-menu').exists()).toBe(false)
     })
 
@@ -306,7 +297,6 @@ describe('ConditionChips', () => {
       expect(wrapper.emitted('update:modelValue')).toHaveLength(4)
       expect(lastModel(wrapper)).toEqual([attribute({ value: 'Oslo' })])
       expect(labels(wrapper)).toEqual(['name is Oslo'])
-      expect(wrapper.emitted('run')).toBeUndefined()
     })
 
     it('carries a typed value through the next change of operator', async () => {
@@ -329,12 +319,11 @@ describe('ConditionChips', () => {
       await wrapper.find('.chip-done').trigger('click')
 
       expect(wrapper.find('.chip-editor').exists()).toBe(false)
-      expect(wrapper.emitted('run')).toBeUndefined()
     })
 
-    // The reader typed the value they want rows for. Asking them to then find
-    // a button is asking them twice.
-    it('finishes the chip and runs the query on Enter', async () => {
+    // The reader typed the value they want rows for, and the rows below have
+    // already changed, so Enter only puts the editor away.
+    it('finishes the chip on Enter', async () => {
       const wrapper = chips({ modelValue: [attribute({ value: '' })] })
       await wrapper.find('.chip-label').trigger('click')
       await wrapper.find('.chip-value').setValue('Oslo')
@@ -343,7 +332,6 @@ describe('ConditionChips', () => {
       await wrapper.find('.chip-value').trigger('keydown.enter')
 
       expect(lastModel(wrapper)).toEqual([attribute({ value: 'Oslo' })])
-      expect(wrapper.emitted('run')).toHaveLength(1)
       expect(wrapper.find('.chip-editor').exists()).toBe(false)
     })
 
@@ -384,12 +372,22 @@ describe('ConditionChips', () => {
   })
 
   describe('the captured extent chip', () => {
-    it('cannot be edited, and says what it holds', () => {
+    it('says what it holds', () => {
       const wrapper = chips({ modelValue: [extent()] })
 
-      const label = wrapper.find('.chip-label')
-      expect(label.attributes('disabled')).toBeDefined()
-      expect(label.attributes('title')).toBe(en.query.chips.currentExtentChip)
+      expect(wrapper.find('.chip-label').attributes('title')).toBe(en.query.chips.currentExtentChip)
+    })
+
+    /**
+     * It has no editor: its box is the map's own view, so there is nothing to
+     * type. The label is the largest part of the chip, and a reader aiming for
+     * the box hits it. Dead, it read as a dead chip, so it toggles the box.
+     */
+    it('toggles the box from its label', async () => {
+      const wrapper = chips({ modelValue: [extent()] })
+
+      await wrapper.find('.chip-label').trigger('click')
+      expect(lastModel(wrapper)).toEqual([extent({ enabled: false })])
     })
 
     // The reader took this box themselves, so they can drop it themselves.
@@ -429,115 +427,6 @@ describe('ConditionChips', () => {
       await wrapper.find('.chip-clear').trigger('click')
 
       expect(lastModel(wrapper)).toEqual([])
-      expect(wrapper.emitted('run')).toBeUndefined()
-    })
-  })
-
-  describe('the Run button', () => {
-    it('reads what it does, and asks the parent to run', async () => {
-      const wrapper = chips({ modelValue: [attribute()] })
-      const run = wrapper.find('.chip-run')
-
-      expect(run.text()).toContain(en.query.run.button)
-      expect(run.attributes('title')).toBe(en.query.run.help)
-      expect(run.attributes('disabled')).toBeUndefined()
-
-      await run.trigger('click')
-      expect(wrapper.emitted('run')).toEqual([[]])
-    })
-
-    // The rows on screen are still a real answer, to the query that ran before.
-    // So the bar says the draft has moved on rather than veiling the table.
-    it('says the chips have moved on since the last run', () => {
-      const wrapper = chips({ modelValue: [attribute()], dirty: true })
-
-      expect(wrapper.find('.chip-run').classes()).toContain('chip-run-dirty')
-      expect(wrapper.find('.chip-run-note').text()).toBe(en.query.run.edited)
-      expect(wrapper.find('.chip-run').attributes('title')).toBe(en.query.run.edited)
-    })
-
-    it('says nothing about edits while the rows answer the chips', () => {
-      const wrapper = chips({ modelValue: [attribute()] })
-
-      expect(wrapper.find('.chip-run').classes()).not.toContain('chip-run-dirty')
-      expect(wrapper.find('.chip-run-note').exists()).toBe(false)
-    })
-
-    it('spins and refuses a second click while the run it started is in flight', () => {
-      const wrapper = chips({ modelValue: [attribute()], running: true })
-
-      expect(wrapper.find('.chip-run .spinner-border').exists()).toBe(true)
-      expect(wrapper.find('.chip-run').attributes('disabled')).toBeDefined()
-    })
-
-    // A newer query is worth starting even while the older one reads: that
-    // click replaces the run rather than repeating it.
-    it('still takes a click while the chips are dirty', async () => {
-      const wrapper = chips({ modelValue: [attribute()], running: true, dirty: true })
-
-      expect(wrapper.find('.chip-run').attributes('disabled')).toBeUndefined()
-      await wrapper.find('.chip-run').trigger('click')
-      expect(wrapper.emitted('run')).toHaveLength(1)
-    })
-  })
-
-  describe('a run that reads a lot', () => {
-    const warning = 'This query reads about 57 MB and can take about 12 seconds.'
-
-    it('says what it costs and lets the reader decide', async () => {
-      const wrapper = chips({ modelValue: [attribute()], warning })
-
-      expect(wrapper.find('.chip-warning-text').text()).toBe(warning)
-
-      await wrapper.find('.chip-warning .btn-warning').trigger('click')
-      expect(wrapper.emitted('run')).toEqual([[{ force: true }]])
-    })
-
-    it('drops the run when the reader cancels', async () => {
-      const wrapper = chips({ modelValue: [attribute()], warning })
-
-      await wrapper.find('.chip-warning .btn-outline-secondary').trigger('click')
-
-      expect(wrapper.emitted('cancel-warning')).toHaveLength(1)
-      expect(wrapper.emitted('run')).toBeUndefined()
-    })
-
-    it('hands the run to the warning while the warning stands', () => {
-      // Pressing the ordinary Run button would raise the same warning again.
-      // "Run anyway" is the only way past it, and it is right there.
-      const wrapper = chips({ modelValue: [attribute()], warning })
-
-      expect(wrapper.find('.chip-run').attributes('disabled')).toBeDefined()
-    })
-
-    // The warning is about a query the reader has since edited, so it is about
-    // nothing. Run must offer the run that answers what the bar now says.
-    it('frees the run button once the draft moves past the warning', () => {
-      const wrapper = chips({ modelValue: [attribute()], warning, dirty: true })
-
-      expect(wrapper.find('.chip-run').attributes('disabled')).toBeUndefined()
-    })
-
-    it('says nothing when the parent reports no cost worth saying', () => {
-      const wrapper = chips({ modelValue: [attribute()] })
-      expect(wrapper.find('.chip-warning').exists()).toBe(false)
-    })
-  })
-
-  describe('while the rows read', () => {
-    it('reports how far the run has got', () => {
-      const text = 'Loading data… 12,400 rows · 3 of 58 partitions · 18 MB'
-      const wrapper = chips({ modelValue: [attribute()], progress: text })
-
-      const progress = wrapper.find('.chip-progress')
-      expect(progress.text()).toContain(text)
-      expect(progress.attributes('role')).toBe('status')
-      expect(progress.find('.spinner-border').exists()).toBe(true)
-    })
-
-    it('reports nothing when no run is in flight', () => {
-      const wrapper = chips({ modelValue: [attribute()] })
-      expect(wrapper.find('.chip-progress').exists()).toBe(false)
     })
   })
 

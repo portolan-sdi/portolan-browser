@@ -19,6 +19,196 @@ Portolan Browser 0.1.0 forked from upstream 5.1.0-dev.
 
 ## [Unreleased][]
 
+### Added
+
+- A GeoParquet preview holds a working copy: the rows the browser reads once over HTTP range requests, and
+  the only network action in the preview. A control above the chips says what the copy is. It states "entire
+  dataset", "this area" or "sample", by what the read covered. The line then names each attribute filter the
+  copy was fetched under, the row count and the size. A rail that stops a read short makes the count read
+  "first N rows", and a row ceiling qualifies the line exactly as a byte budget does. A collection too large
+  to hold whole opens on a box the row-group statistics name, and the map outlines that boundary for as long
+  as the copy lives. Data too scattered for any box to name a place opens on a labelled sample instead of an
+  invented box. The rows reach the table as the read decodes them, so a large collection fills the drawer
+  rather than show a spinner.
+- The read of a working copy can be paused and carried on, or stopped outright, and the rows it has already
+  decoded stay on the table either way. Where a byte budget cut a read short, "Get more" reads the next rows
+  into the copy the reader already holds, from where the read left off, rather than fetching the copy again.
+  A copy the row rail stopped is not offered more rows, because it already holds more than a filter can walk
+  inside a keystroke.
+- The budget of a working copy counts every column the copy fetches, the geometry column and the attribute
+  columns alike. A budget on geometry alone priced a table of points far too low, and the row ceiling then
+  bound such a collection first. The Czech place-name table of 438,738 rows opened as a sample of 250,000
+  rows, and no label explained the cut. The same table now opens on a real area of 113,188 rows with its
+  boundary drawn. `workingCopyBytes` and `workingCopyMaxBytes` set the two budgets in those terms, and
+  `workingCopyMaxRows` rises to 500,000 and stays a safety rail for the table and the sort.
+  See [options](docs/options.md).
+- The read of a working copy charges the decoded geometry against its own byte budget and stops before the
+  row group that would cross it, so a copy of large polygons is bounded by what the browser can hold rather
+  than by a row count. The map draws the whole copy, so it no longer draws a prefix of it and the footer no
+  longer apologizes for one. The `maxGeometryBytes` option sets that budget, and `maxMapFeatures` now applies
+  only to a file the map draws whole, with no filter of its own. See [options](docs/options.md).
+- An Iceberg preview reads a working copy too, with the same control, the same dialog and the same live chips
+  as a GeoParquet one. The preview reads the rows of one definition once and answers every filter and every
+  sort over them, so the map and the table always show the same rows. Two honest differences stand. The size
+  of an Iceberg copy is measured as the read decodes, because an Iceberg table states no decoded size. The
+  dialog estimate is an upper bound and says "at most", because a snapshot summary counts the whole table and
+  says nothing about where its rows are. A table over the budget therefore opens on a labelled sample rather
+  than on a suggested area, and a table with no geometry column still filters instantly on its attributes.
+- An **Update** beside that control opens a dialog that defines the next copy. The dialog takes an area (the
+  current area, the map extent, a drawn rectangle, or none) and the same filter chips as the bar. It
+  recomputes the size, the row count and the wait on every change, from statistics it already holds. Under
+  the budget it offers one button. Over it, it suggests a smaller area and offers both "Get the first rows"
+  and "Get everything anyway". Past the ceiling it offers the first rows alone and names the ceiling. The
+  dialog opens on the filters the standing copy was fetched under, so the reader edits what they have.
+- A notice above the table when the live extent or a drawn area reaches past the copy. It says that part of
+  the view is outside the copy, says so again in the empty state, and offers one action: update the working
+  copy to this area. A local filter never answers for ground the browser never read.
+- The map draws the working copy of a data preview. Showing it is the reader's choice: the map keeps the
+  collection's tiles until they set "Show on map", and the first copy they ask for themselves sets it for
+  them, once. The copy the preview fetches when it opens does not.
+- "Zoom to results" in the toolbar above the chips moves the map to show every row the filters matched.
+- "Add geometry" filters by an area. "Map extent" filters to the area the map shows and follows the map as
+  it moves. "Draw an area" puts the map into a drawing mode where a drag draws a rectangle and Escape leaves
+  it, and a drawn area stays where the reader drew it. Either way the area becomes a chip, and the map
+  outlines it for as long as the chip is on, so the reader sees the area they filter by. One geometry chip
+  exists at a time. With a chip on, the button reads "Edit geometry", and a new choice replaces the chip.
+- A working copy over a partitioned collection reads every partition, and the footer says how many of them it
+  read.
+- A drawn area over a partitioned collection opens the partitions the area touches and no others. The browser
+  reads each partition's extent from its footer, once, and keeps the extents in local storage, so a later read
+  over the same collection prunes without a request. A partition that states no extent is kept and read. A box
+  over Zimbabwe on the 58 partitions of `vida/dre-atlas` now opens three of them, and the read allowance no
+  longer stops the scan before it reaches the area.
+- Pointing at a row of a data preview marks its shape on the map, and pointing at a shape marks its row. A
+  filtered view still links each row to the shape it describes.
+- A GeoParquet read prunes row groups by the area the copy is defined over, so a copy of one area reads only
+  the groups that area can touch.
+- Parquet reads go through a bounded transport. The browser holds range requests to 16 at a time, joins
+  adjacent ranges into one request, and rejects a host that answers a ranged request with the whole file. It
+  refuses a metadata footer over 16 MB before it downloads it. A read charges the columns it fetches against a
+  byte budget and says so where the budget stops it. The new `queryTargetRows` and `maxQueryRows` options set
+  how many rows a read brings back and the ceiling on one copy. See [options](docs/options.md).
+
+### Changed
+
+- A data preview asks for nothing before it answers. It opens on a working copy of its first rows, with no
+  filters, and the footer counts the rows the copy holds. Conditions are chips rather than a form behind a
+  **Query** button: each chip reads "field op value", a click reopens it, and a checkbox switches it off
+  without removing it. Two buttons add one, "Add filter" for a column and "Add geometry" for an area, and
+  "Clear all" is still there beside the chips. An **SQL** section under the table shows the statement the
+  preview ran and copies it.
+- A chip over a GeoParquet working copy answers as it is edited. Adding, editing or removing one filters the
+  rows the browser holds, in the same tick, and typing in a value box filters on every keystroke. An extent
+  chip sits in the bar switched off. Switched on, it filters to the area the map shows and follows the map on
+  every move, with no request. A drawn area filters the copy the same way. A column header still orders the
+  view, and the order is instant too.
+- A click on a column header orders the rows the preview holds. A GeoParquet preview sorts the copy in the
+  browser, which costs no read. An Iceberg preview sorts in the statement it sends, because its copy can be
+  part of the table and the order of a part is not the order of the whole.
+- The footer of a GeoParquet preview counts exactly, and the copy is always the denominator: "3,214 of 17,335
+  rows match" over a copy of the whole dataset, and "3,214 of the 7,874 rows in the working copy match" over a
+  sample or an area. There is no "+", because the copy holds every row of its own definition.
+- A read the reader asks for replaces the copy whole. A read that fails, or that they cancel, leaves the copy
+  they had on the table and on the map, and says why above it.
+- One working copy costs one read of the file. The rows, the count and the map share one read cache, so the
+  columns a filter tests move once rather than three times, and the rows take those columns from the test that
+  already read them. A file's metadata footer is parsed once per address. A spatial filter over a 9 MB
+  GeoParquet partition made three ranged reads of about 9 MB each and now makes one.
+- One read of an Iceberg table brings back 5,000 rows where it brought back 1,000, and the map that draws the
+  table itself now stops at the same number as the table. The rows the footer counts and the rows the map
+  draws are the same rows.
+- The data preview scrolls instead of paging. The table loads the next rows as the reader reaches the end of
+  the ones it holds, and says so while a batch is in flight. Only a window of the loaded rows is ever in the
+  DOM, so a wide table costs no more to render than a narrow one. A **Columns** button in the footer chooses
+  the columns the table shows, with a search box and Show all, Hide all and Reset; the browser keeps the
+  choice per table. A hidden column is still a column the chips can filter on.
+
+### Removed
+
+- The **Run query** button from the data preview. A chip answers as it is typed, so there is nothing left to
+  press.
+- "Showing first N of M" from the GeoParquet footer, and the note that a byte budget cut a count short. A
+  count over a working copy is exact.
+- The pager under a data preview. First, Previous, Next and Last are gone, and the table scrolls instead.
+- The text filter above a data preview. It filtered the rows the table held while the chips filter the data,
+  and two filters that disagreed were one too many.
+- The text that called the rows of a partitioned collection "a preview of the first partition". A read covers
+  every partition now, and the footer says how many it read.
+- Filtering by a geometry column from the field list. Four numbers typed into a box are not an area, so "Add
+  geometry" takes the area from the map instead.
+
+### Fixed
+
+- The area a reader draws is clipped to the ground the data's own coordinate system covers before it is
+  reprojected. A map view clamped to the pole used to reach proj4 as it was: Web Mercator answered with NaN
+  and the area was silently dropped, so the rows answered for the whole collection, and a UTM zone answered
+  with coordinates that excluded the data, so the table went blank over rows the tiles showed. An area that
+  still cannot be reprojected is refused with a reason instead of widening the question.
+- An area that crosses the antimeridian filters by either side of it. It used to compile to two conditions
+  that both had to hold, which no row can.
+- The map draws a shape whose coordinates fall partly outside its coordinate system's declared area of use.
+  One vertex outside used to drop the whole shape, so rail lines in a state plane system and every shape of a
+  UTM table reached the map as nothing. A shape with no valid part left is still refused whole.
+- A collection's own style draws a working copy at the zoom the reader is at. The style bands its layers by
+  zoom when its tiles generalize the data, points below the cut and polygons above it, because a tile at a low
+  zoom carries no polygon worth drawing. GeoJSON carries the real polygon at every zoom, so a map of 8,000
+  settlements was blank under a full table. A band is freed when the layers that can paint the copy leave a
+  zoom with nothing drawn at all.
+- A collection's own style draws the same data as a working copy. A style authored against vector tiles tests
+  the geometry type for `Polygon` and means multipolygons too, because a vector tile has no multi geometries;
+  the same data as GeoJSON reports `MultiPolygon`, and the layer drew nothing. A `BIGINT` column reaches the
+  map as a number, so a style that sizes a circle by population paints it.
+- A condition on a partition key prunes the files again when the URL encodes the separator. A glob resolves to
+  `country_iso3%3DAGO`, where a split on a literal `=` finds nothing, so a filter on the key of a collection of
+  fifty-eight countries opened all of them.
+- An attribute condition on a hive partition key opens only the partitions whose path states a matching value.
+  A condition on the key of a collection of fifty-eight countries used to walk all of them.
+- A range the server answers with an empty body is read again before the read fails. One gateway does this
+  with about one 8 MiB range in a long multi-partition read. The range goes out twice more, the second time in
+  halves, and an abort ends the attempts where they are.
+- A read of many partitions no longer fails on a large byte range. A single range over the request cap went out
+  whole, because the cap was read only when ranges merge, and one gateway answered a 13 MB range with no body.
+  A range over the cap is read as sequential pieces, and a short read is an error on every path.
+- A superseded read stops spending. Its files leave the shared request pool and its queued ranges are never
+  fetched, instead of competing with the read the reader is waiting for.
+- The wait the dialog quotes times a partition open at one second, from the reads that were measured, and
+  rounds the wait up. A drawn area over fifty-eight partitions took 40 to 90 seconds under an estimate that
+  said 18.
+- A partition footer is read 64 KB at a time instead of 512 KB. A drawn box over a collection of thousands of
+  small partitions spent most of its time and bytes on footers it never used.
+- A GeoParquet bbox covering declared over flat columns prunes row groups again. The covering path was built
+  from its first two segments, so a flat covering became a column name no file has and every row group of such
+  a file was read.
+- The geometry of a working copy is read once, in the file's own coordinate system, and reprojected once. Both
+  halves used to reproject, which put every row of a projected file on the equator.
+- The statement under the table names every partition the read covered, as a `read_parquet` list. It named the
+  first one, so a reader who ran it got a fraction of the rows above it.
+- A sorted Iceberg table and the map show the same rows. The map read carried no `ORDER BY`, so a copy ordered
+  one way was drawn in another. A snapshot without the sorted column drops the sort and says so, and a sort
+  over a complete copy no longer blanks the map.
+- The map says nothing about missing shapes under a table that matched no row. The two notices contradicted
+  each other.
+- The count beside the column picker holds the geometry column, which the table shows as the zoom button. A
+  file of 27 columns read "Columns (25 of 26)" under a panel that said 27.
+- A version such as `1.19` shows as the publisher wrote it. `Date` read it as a month and a day and the panel
+  said "Current version Jan 19, 2001".
+- The SQL disclosure takes its height from the drawer rather than from the table, which it used to leave with
+  one or two rows.
+- The outline of a captured area is drawn inside the area, so it reads as a rectangle over the data rather
+  than as a ring around the map.
+- The table takes a share of the window rather than a fixed 236 pixels, so a tall screen shows rows instead of
+  empty map. A height the reader drags still wins, and "Reset" returns to the share.
+- The loader over a data preview says "Loading file details" while it reads the file's own footer and "Loading
+  data" once the rows are reading. The row read was labelled "Loading metadata", which on a large collection
+  left a reader watching a ten-second loader for something that was not happening.
+- A file the browser cannot read at all offers "Retry" only where another attempt could answer differently. A
+  footer over the budget, a server that ignores ranges, and a pattern no item names answer the same way every
+  time, and the notice now says why the query bar is gone.
+- The two data previews of one page no longer mark each other's rows: a shape on the map says which preview it
+  belongs to.
+- The data preview of an Iceberg table counts its live rows. It subtracts the position deletes a
+  merge-on-read writer leaves in `total-records`, so the row count matches the rows the table holds.
+
 ## [0.3.0][] - 2026-12-23
 
 Third release of the Portolan fork, and the reference implementation for
@@ -27,14 +217,6 @@ rendering to the central tile server, adds Iceberg tables and a scene-by-scene s
 imagery collection, and gives a shared link a preview card.
 
 ### Added
-
-- One query run makes one working set, and the table and the map both show the whole of it. The read
-  charges the geometry column's uncompressed size against a budget and stops before the row group that
-  would cross it, so a set of large polygons is bounded by what the browser can hold rather than by a row
-  count. The map no longer draws a prefix of the set, and the footer no longer apologizes for one.
-  "Fetch all" is not on offer once the budget stops a set. The new `maxGeometryBytes` option sets the
-  budget, and `maxMapFeatures` now applies only to a file the map draws whole, with no query.
-  See [options](docs/options.md).
 
 - The app bar shows a language button when the data of the current page is available in more than one
   language. The button names the current language, or both languages when the interface and the data
@@ -45,42 +227,7 @@ imagery collection, and gives a shared link a preview card.
   languages, the interface locale, and the fallback locale. The same list is sent as `Accept-Language`.
   A chosen language that exists only for the data keeps the interface in the fallback locale, survives a
   catalog switch, and is restored from storage on the next visit.
-- A data preview holds one working set: the rows of the last query run. The table scrolls and orders exactly
-  those rows, the footer counts exactly those rows, and the map draws exactly those rows. Nothing reads the
-  file on its own.
-- The map draws the working set of a data preview. Showing it is the reader's choice: the map keeps the
-  collection's tiles until they set "Show on map", and their first query run sets it for them, once. The map
-  then fits the set on every run, so the view matches the rows the table shows.
-- "Zoom to results" beside the box moves the map to show every row the query found.
-- "Add geometry" filters a query by an area. "Current extent" follows the map: each run takes the view at
-  that moment and moves the outline to it. "Draw an area" puts the map into a drawing mode where a drag
-  draws a rectangle and Escape leaves it. A drawn area stays where the reader drew it. Either way the area
-  becomes a chip, and the map outlines it for as long as the chip is on, so the reader sees the area they
-  query. One geometry chip exists at a time. With a chip on, the button reads "Edit geometry", and a new
-  choice replaces the chip.
-- A query over a partitioned collection reads every partition. A default run stops at the first partitions
-  that fill its row target, and says how many it read. An area or a filter scans them all, and the engine
-  skips a partition whose own box misses the area.
-- A drawn area over a partitioned collection opens the partitions the area touches and no others. The
-  browser reads each partition's extent from its footer, once, and keeps the extents in local storage, so a
-  later query over the same collection prunes without a request. A partition that states no extent is kept
-  and read. A box over Zimbabwe on the 58 partitions of `vida/dre-atlas` now opens three of them, and the
-  read allowance no longer stops the scan before it reaches the area.
-- Pointing at a row of a data preview marks its shape on the map, and pointing at a shape marks its row.
-  A GeoParquet query reads the mark from the row's position in the file, so a filtered result still links
-  each row to the shape it describes.
-- A GeoParquet read prunes row groups by the box the query filters on, so the map view of a large file
-  reads only the groups the view can touch.
 
-- Parquet reads go through a bounded transport. The browser holds range requests to 16 at a time,
-  joins adjacent ranges into one request, and rejects a host that answers a ranged request with the
-  whole file. It refuses a metadata footer over 16 MB before it downloads it. A query charges the
-  columns it tests against a byte budget, and a run that would pass the budget says so before it starts.
-  The new `queryTargetRows`, `maxQueryRows` and `maxMapFeatures` options set the size of a working set
-  and the map row cap. See [options](docs/options.md).
-- The data preview reads GeoParquet rows in batches through a cursor, and a count of the matching
-  rows says how exact it is. The cursor carries the table's infinite scroll, and the viewport reads
-  of a later release.
 - The map zooms to fit the rows of a GeoParquet or Iceberg query when it draws them. A page of the same query
   and a basemap switch do not move the map. A rerun of the query zooms again, and a failed rerun keeps the camera.
 - Groundwork for link preview cards in chat and social apps. The page keeps Open Graph and X tags current as it
@@ -123,50 +270,6 @@ imagery collection, and gives a shared link a preview card.
   metadata move to a rail on the right, and each link is one line with an icon for its relation type. A button
   on the rail collapses it, and the browser remembers the choice. Below 1100 px the page is one column: the
   links are above the child catalogs and the metadata is below them. Collection and item pages do not change.
-- The data preview asks for nothing before it answers. It opens on its first rows, filtered to the map
-  view where the page has a map and the table has a geometry column, and a row count beside the table
-  says how many rows the filter matches in all. Conditions are chips rather than a form behind a
-  **Query** button: each chip reads "field op value", a click reopens it, a checkbox switches it off
-  without removing it, and the chip for the map view cannot be removed. A change applies itself, so there
-  is no Run button to press. "Clear all" is still there, beside the chips. A click on a column header now
-  orders the query rather than the page. A GeoParquet preview orders the rows it holds, and an Iceberg
-  preview orders them in the statement it sends. An **SQL** section under the table shows the statement
-  the preview ran and copies it.
-- The data preview scrolls instead of paging. The table loads the next rows as the reader reaches the end of the ones it holds, up to the `maxTableRows`
-  cap, and says so while a batch is in flight. Only a window of the loaded rows is ever in the DOM, so a
-  wide table costs no more to render than a narrow one. The rows under an order are sorted again as each
-  batch lands, over the whole loaded set, and the footer keeps saying that the order covers the loaded
-  rows. A **Columns** button in the footer chooses the columns the table shows, with a search box and
-  Show all, Hide all and Reset; the browser keeps the choice per table. A hidden column is still a column
-  the chips can filter on.
-- The data preview asks for nothing before it answers. It opens on the first rows of the file, with no
-  conditions, and a row count beside the table says how many rows the table holds. Conditions are chips
-  rather than a form: each chip reads "field op value", a click reopens it, and a checkbox switches it off
-  without removing it. Two buttons add one: "Add filter" for a column, "Add geometry" for an area.
-  "Clear all" is still there, beside the chips.
-- A query runs when the reader presses **Run query**. An edit to a chip marks the query as edited and
-  leaves the rows on screen, so a draft never takes away an answer. Enter in a value box is Done and Run.
-  The only run the preview makes itself is the first one.
-- A run that would read a lot says so first. It names the bytes and the seconds, and offers "Run anyway"
-  beside it. A run that stops at its byte allowance says so where the footer counts the rows.
-- The footer says what the working set is: "Showing all 4,812 rows" when the run read the whole result,
-  or "Showing the first 5,000 of 50,000+ rows" when it stopped short. **Fetch all** beside it reads the
-  rest, up to the `maxQueryRows` ceiling.
-- One query run reads the file once. The rows, the count and the map share one read cache, so the columns a
-  filter tests move once rather than three times, and the rows take those columns from the test that already
-  read them. A file's metadata footer is parsed once per address. A spatial filter over a 9 MB GeoParquet
-  partition made three ranged reads of about 9 MB each and now makes one.
-- A click on a column header orders the working set. A GeoParquet preview orders the rows it holds, which
-  costs no read. An Iceberg preview orders them in the statement it sends, because its set can be part of
-  the result and the order of a part is not the order of the table. An **SQL** section under the table
-  shows the statement the preview ran and copies it.
-- One read of an Iceberg table brings back 5,000 rows where it brought back 1,000, and the map that draws
-  the table itself now stops at the same number as the table. The rows the footer counts and the rows the
-  map draws are the same rows.
-- The data preview scrolls instead of paging. Only a window of the loaded rows is ever in the DOM, so a
-  wide table costs no more to render than a narrow one. A **Columns** button in the footer chooses the
-  columns the table shows, with a search box and Show all, Hide all and Reset; the browser keeps the
-  choice per table. A hidden column is still a column the chips can filter on.
 - The browser has a new layout and theme. The type is Inter and IBM Plex Mono, and the accent is the Portolan
   blue `#4163cc`. See [styling](docs/styling.md) for the design tokens.
   - One 52 px frosted bar holds the breadcrumb, a Jump field ("/" focuses it), the favorite star, Share and a
@@ -193,111 +296,12 @@ imagery collection, and gives a shared link a preview card.
   because the fill describes the same features. A line swatch draws as a bar. An area swatch stays a box.
   A style that paints one constant colour gets one swatch. The name of the style labels it.
 
-### Removed
-
-- The pager under a data preview. First, Previous, Next and Last are gone, and the table scrolls instead.
-- The text filter above a data preview. It filtered the rows the table held while the chips filter the
-  file, and two filters that disagreed were one too many.
-- The text that called the rows of a partitioned collection "a preview of the first partition". A query
-  reads every partition now, and the footer says how many it read.
-- Filtering by a geometry column from the field list. Four numbers typed into a box are not an area, so
-  "Add geometry" takes the area from the map instead.
-
 ### Fixed
 
 - The data preview and the map of an Iceberg snapshot count only its live rows. A snapshot with position
   deletes showed `total-records` as its size, for example 1,002 rows where 501 are live, and the preview then
   offered an empty page. A snapshot with equality deletes shows a row range, because its summary cannot give
   the live count.
-- "Fetch all" is dead while a run reads. The count beside it belongs to the set that stands, and the run
-  in flight is already replacing that set, so a press aborted a scan minutes into its work and answered
-  with the rows the footer counted before it. The button is greyed out with a note that says to wait,
-  and the run keeps reading.
-- A query run that could not finish no longer takes the rows with it. The rows of the last run that
-  answered stay on the table, in the footer and on the map, and a banner says why the reader did not get
-  the ones they asked for. A run that matched nothing says "0 rows matched" rather than bend "showing all"
-  around a zero, and the count beside the table belongs to the set on screen rather than to the run still
-  reading. A set counted against the collection's own `table:row_count` is exact, so it drops the "+".
-- The area a reader draws is clipped to the ground the data's own coordinate system covers before it is
-  reprojected. A map view clamped to the pole used to reach proj4 as it was: Web Mercator answered with
-  NaN and the area was silently dropped, so the run answered over the whole collection, and a UTM zone
-  answered with coordinates that excluded the data, so the table went blank over rows the tiles showed.
-  An area that still cannot be reprojected is refused with a reason instead of widening the query.
-- An area that crosses the antimeridian filters by either side of it. It used to compile to two conditions
-  that both had to hold, which no row can.
-- The map draws a shape whose coordinates fall partly outside its coordinate system's declared area of use.
-  One vertex outside used to drop the whole shape, so rail lines in a state plane system and every shape of
-  a UTM table reached the map as nothing. A shape with no valid part left is still refused whole.
-- A collection's own style draws a working set at the zoom the reader is at. The style bands its layers
-  by zoom when its tiles generalize the data, points below the cut and polygons above it, because a tile
-  at a low zoom carries no polygon worth drawing. GeoJSON carries the real polygon at every zoom, so a
-  map of 8,000 settlements was blank under a full table. A band is freed when the layers that can paint
-  the set leave a zoom with nothing drawn at all.
-- The map draws a part of a set of very long lines. The geometry read asked for every row, the first row
-  group alone passed the byte allowance, and the read returned before it opened anything. It now stops at
-  the map's own feature cap, the budget never refuses the first group, and the footer says the map draws
-  the first 10,000 rows.
-- A condition on a partition key prunes the files again when the URL encodes the separator. A glob
-  resolves to `country_iso3%3DAGO`, where a split on a literal `=` finds nothing, so a filter on the key
-  of a collection of fifty-eight countries opened all of them.
-- A range the server answers with an empty body is read again before the scan fails. One gateway does
-  this with about one 8 MiB range in a long multi-partition scan. The range goes out twice more, the
-  second time in halves, and an abort ends the attempts where they are.
-- The warning before a long query times a partition open at one second, from the scans that were
-  measured, and rounds the wait up. A drawn area over fifty-eight partitions took 40 to 90 seconds under
-  a warning that said 18.
-- A read that the byte allowance stops with partitions still unopened says that part of the drawn area is
-  not covered, and that "Fetch all" reads the rest. The partitions are opened in the order of the listing,
-  which has nothing to do with the area, so the map drew one corner of a box with only a note about bytes.
-- The statement under the table names every partition the run read, as a `read_parquet` list. It named the
-  first one, so a reader who ran it got a fraction of the rows above it.
-- The footer says "Showing the first 2,384 rows. More may match." where it used to say "2,384 of 2,384+".
-  At the browser's ceiling it states the limit instead of naming a configuration key the reader cannot
-  reach.
-- The map says nothing about missing shapes under a table that matched no row. The two notices
-  contradicted each other.
-- The count beside the column picker holds the geometry column, which the table shows as the zoom button.
-  A file of 27 columns read "Columns (25 of 26)" under a panel that said 27.
-- A version such as `1.19` shows as the publisher wrote it. `Date` read it as a month and a day and the
-  panel said "Current version Jan 19, 2001".
-- The SQL disclosure takes its height from the drawer rather than from the table, which it used to leave
-  with one or two rows.
-- A collection's own style draws the same data as a working set. A style authored against vector tiles tests
-  the geometry type for `Polygon` and means multipolygons too, because a vector tile has no multi geometries;
-  the same data as GeoJSON reports `MultiPolygon`, and the layer drew nothing. A `BIGINT` column reaches the
-  map as a number, so a style that sizes a circle by population paints it.
-- A scan of many partitions no longer fails on a large byte range. A single range over the request cap went
-  out whole, because the cap was read only when ranges merge, and one gateway answered a 13 MB range with no
-  body. A range over the cap is read as sequential pieces, and a short read is an error on every path.
-- A superseded query stops spending. Its files leave the shared request pool and its queued ranges are never
-  fetched, instead of competing with the run the reader is waiting for.
-- An attribute condition on a hive partition key opens only the partitions whose path states a matching
-  value. A condition on the key of a collection of fifty-eight countries used to walk all of them.
-- A partition footer is read 64 KB at a time instead of 512 KB. A drawn box over a collection of thousands of
-  small partitions spent most of its time and bytes on footers it never used.
-- A GeoParquet bbox covering declared over flat columns prunes row groups again. The covering path was built
-  from its first two segments, so a flat covering became a column name no file has and every row group of
-  such a file was read.
-- The geometry of a working set is read once, in the file's own coordinate system, and reprojected once. Both
-  halves used to reproject, which put every row of a projected file on the equator.
-- A sorted Iceberg table and the map show the same rows. The map read carried no `ORDER BY`, so an incomplete
-  set ordered one way was drawn in another. A failed "Fetch all" no longer calls the set complete, a snapshot
-  without the sorted column drops the sort and says so, and a sort over a complete set no longer blanks the map.
-- The outline of a captured area is drawn inside the area, so it reads as a rectangle over the data rather
-  than as a ring around the map.
-- The table takes a share of the window rather than a fixed 236 pixels, so a tall screen shows rows instead of
-  empty map. A height the reader drags still wins, and "Reset" returns to the share.
-- The loader over a data preview says "Loading file details" while it reads the file's own footer and
-  "Loading data" once the rows are reading. The row read was labelled "Loading metadata", which on a large
-  collection left a reader watching a ten-second loader for something that was not happening.
-- A file the browser cannot read at all offers "Retry" only where another attempt could answer differently.
-  A footer over the budget, a server that ignores ranges, and a pattern no item names answer the same way
-  every time, and the notice now says why the query bar is gone.
-- The two data previews of one page no longer mark each other's rows: a shape on the map says which preview
-  it belongs to.
-- The data preview of an Iceberg table counts its live rows. It subtracts the position deletes a
-  merge-on-read writer leaves in `total-records`, so the row count and the pager match the rows the
-  table holds, and the pager no longer offers an empty next page.
 - The map finds a collection's item mirror by key as well as by role, so a served mosaic of the collection
   draws. A mirror keyed `geoparquet-items`, `items` or `quads`, or roled `stac-items`, now reaches the tile
   server's raster index. Before, only the role `collection-mirror` did, and collections that role their

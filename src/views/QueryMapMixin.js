@@ -54,6 +54,22 @@ export default {
       hoveredFormat: null,
     };
   },
+  computed: {
+    // What each column means, by name, from the entity's `table:columns`.
+    // The previews hand it to the table, which shows a description as the
+    // tooltip of its column header.
+    columnDescriptions() {
+      const columns = this.data?.getMetadata?.('table:columns') ?? this.data?.['table:columns'];
+      if (!Array.isArray(columns)) {return {};}
+      const described = {};
+      for (const column of columns) {
+        if (typeof column?.name === 'string' && typeof column.description === 'string') {
+          described[column.name] = column.description;
+        }
+      }
+      return described;
+    },
+  },
   watch: {
     // The box went off, and nothing here switches it off, so the reader did.
     // They have said what they want to see, and the page does not argue.

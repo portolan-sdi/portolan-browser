@@ -668,37 +668,6 @@ export function conditionsToSql(conditions) {
   return completeConditions(conditions).map(sqlCondition).filter(Boolean).join(' AND ');
 }
 
-/**
- * The box a spatial condition covers, as `[west, south, east, north]`, or null
- * when the condition is not spatial or carries no shape yet.
- *
- * Every spatial condition this builds asks the engine for rows whose geometry
- * meets the shape, so a row that matches lies inside the shape's box. That is
- * what makes the box usable for row-group pruning: a group whose covering
- * statistics miss it holds no matching row. `geoContains` is no exception — a
- * geometry that contains the box intersects it too.
- *
- * The box is normalized, so one that crosses the antimeridian states it as a
- * west edge east of its east edge. A reader of the box must take it as two.
- */
-export function conditionBbox(condition) {
-  switch (conditionType(condition)) {
-    case CONDITION_EXTENT:
-      return normalizeBbox(condition.bbox);
-    case CONDITION_AREA:
-      // See `ringBbox`: a reprojected shape is in the data's own units, and the
-      // lon/lat normalization would make nonsense of it. Two rings either side
-      // of the antimeridian give one box covering both.
-      return condition.projected
-        ? conditionRings(condition).map(ringBbox).reduce(mergeBoxes, null)
-        : bboxFromRing(condition.ring);
-    default:
-      return conditionValueKind(condition) === 'geometry' && needsValue(condition.op)
-        ? normalizeBbox(parseBbox(condition.value))
-        : null;
-  }
-}
-
 // The columns the conditions read.
 export function conditionColumns(conditions) {
   return [...new Set(completeConditions(conditions).map(condition => condition.column))];

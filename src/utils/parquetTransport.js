@@ -22,9 +22,11 @@
 //     follows `coalescingDataSource` in utils/cogSource.js, which does the same
 //     for COG tiles; the difference is that hyparquet queues its whole read
 //     synchronously, so the batch is collected in one microtask rather than
-//     behind a timer.
+//     behind a timer. It also charges every byte a run receives against
+//     MAX_TRANSFER_BYTES, which is the one budget in the read path that a
+//     file's own footer cannot understate.
 //   - `rangeCheckedFetch` refuses a ranged response that is not a 206 over the
-//     range that was asked for.
+//     range that was asked for, and a body that runs past that range.
 //   - `openParquetFile` reads the Parquet trailer first and refuses a footer
 //     over MAX_FOOTER_BYTES, so an oversized footer is reported instead of
 //     downloaded.
@@ -34,11 +36,13 @@
 
 import { asyncBufferFromUrl } from 'hyparquet';
 import {
+  PARQUET_BYTE_BUDGET,
   PARQUET_FOOTER_INVALID,
   PARQUET_FOOTER_TOO_LARGE,
   PARQUET_RANGE_IGNORED,
   PARQUET_RANGE_MISMATCH,
   ParquetTransportError,
+  WORKING_COPY_MAX_BYTES,
 } from './parquetShared.js';
 
 // The failure codes and the error class live in parquetShared.js, which pulls
@@ -77,6 +81,31 @@ export const MAX_MERGED_RANGE = 8 * 1024 * 1024;
  */
 export const MAX_FOOTER_BYTES = 16 * 1024 * 1024;
 
+/**
+ * Most bytes one read run may actually receive, over every file it opens.
+ *
+ * Every other byte budget in the read path is denominated in numbers the remote
+ * host wrote into the file's own footer: the compressed chunk sizes a scan
+ * totals before it fetches anything, and the uncompressed sizes a working copy
+ * charges itself for what it keeps. A footer that understates those numbers, or
+ * leaves them out, costs the host nothing to write and makes every one of those
+ * budgets read as "this read is free" — so a file with honest offsets, real
+ * multi-megabyte chunks and no stated uncompressed size is fetched row group by
+ * row group with no budget binding at all. This one counts the bytes that
+ * arrived, which no footer can talk down.
+ *
+ * It is a backstop and not the budget a reader meets. The budgets above it are
+ * the ones that shape a read: WORKING_COPY_BYTES opens a collection,
+ * WORKING_COPY_MAX_BYTES is the most a copy may hold, and
+ * WORKING_COPY_MAX_TRANSFER_BYTES is the most a scan may move to find it. Twice
+ * WORKING_COPY_MAX_BYTES clears the largest of them with room to spare —
+ * a copy at its ceiling plus the scan that found it — so a read that reaches
+ * this has been told a lie about its own size rather than asked for too much.
+ * Derived from that constant rather than written as a number, so a deployment
+ * that raises its copy ceiling does not run into this one.
+ */
+export const MAX_TRANSFER_BYTES = 2 * WORKING_COPY_MAX_BYTES;
+
 // `Range: bytes=<start>-<end>` as the request carries it, or null when the
 // request is not ranged (the byte-length probe is a plain HEAD). `end` is null
 // for an open-ended range, which hyparquet sends for `slice(start)`.
@@ -114,8 +143,120 @@ export const SHORT_BODY_RETRIES = 2;
 /** How long to wait before reading a short range again. Doubles per retry. */
 export const SHORT_BODY_BACKOFF_MS = 150;
 
+/**
+ * How long to wait before sending a ranged request again after fetch itself
+ * failed.
+ *
+ * One retry, and only for a failure below HTTP: a reset connection, a dropped
+ * socket or an answer without CORS headers reaches a caller as a bare
+ * TypeError ("Failed to fetch") with no status for the checks above to read. A
+ * scan of a large file makes hundreds of ranged requests over several minutes,
+ * and one such failure ends the whole read; the same range asked again has
+ * answered in full. An abort is not a failure of the network and is never
+ * retried.
+ */
+export const NETWORK_RETRY_DELAY_MS = 500;
+
 const abortReason = (signal) => signal?.reason
   ?? new DOMException('The read was aborted.', 'AbortError');
+
+// ---------------------------------------------------------------------------
+// What this reader's connection turned out to be
+// ---------------------------------------------------------------------------
+//
+// ESTIMATED_BYTES_PER_SECOND is one number for every reader, and it is
+// deliberately pessimistic (see parquetShared.js). A reader on a fast
+// connection is then told a four-second read will take twenty, and the opening
+// working copy is sized for the slowest plausible line. The transport is the one
+// place that knows better: every ranged GET of the session passes through it, so
+// the bytes it moved and the time it spent moving them are already in hand.
+//
+// Time is counted only while a ranged read is in flight. Wall time since the
+// page loaded would charge the rate for every second the reader spent looking at
+// the map, and a connection measured that way reads as slower the longer the
+// reader thinks.
+//
+// The rate this reports is the aggregate of up to MAX_CONCURRENT_RANGES
+// requests, which is faster than the one-row-group-at-a-time pace a scan runs
+// at. It is used to size a budget rather than to promise a duration, and
+// `fastCopyBudget` clamps what it can do either way.
+
+/** Bytes the transport must have moved before it will state a rate. */
+export const BANDWIDTH_MIN_BYTES = 256 * 1024;
+
+/** Seconds of reading the transport must have done before it states a rate. */
+export const BANDWIDTH_MIN_SECONDS = 1;
+
+const now = () => (typeof performance?.now === 'function' ? performance.now() : Date.now());
+
+let observedBytes = 0;
+let observedMs = 0;
+let readingSince = null;
+let inFlight = 0;
+
+function transferStarted() {
+  if (inFlight === 0) {readingSince = now();}
+  inFlight++;
+}
+
+function transferFinished(bytes) {
+  inFlight = Math.max(0, inFlight - 1);
+  if (inFlight === 0 && readingSince !== null) {
+    observedMs += now() - readingSince;
+    readingSince = null;
+  }
+  const moved = Number(bytes);
+  if (Number.isFinite(moved) && moved > 0) {observedBytes += moved;}
+}
+
+/**
+ * How fast this reader's connection has answered ranged reads, in bytes per
+ * second, or **null** until there is enough of a sample to say.
+ *
+ * Null is the honest answer at the start of a session and the one a caller must
+ * handle: it means "fall back to ESTIMATED_BYTES_PER_SECOND", not "no
+ * bandwidth". A sample counts once the transport has moved BANDWIDTH_MIN_BYTES
+ * over at least BANDWIDTH_MIN_SECONDS of reading, which one footer pass does not
+ * reach and one row group usually does.
+ */
+export function observedBytesPerSecond() {
+  const elapsed = observedMs + (readingSince === null ? 0 : now() - readingSince);
+  if (observedBytes < BANDWIDTH_MIN_BYTES || elapsed < BANDWIDTH_MIN_SECONDS * 1000) {return null;}
+  return observedBytes / (elapsed / 1000);
+}
+
+/**
+ * Run one ranged read and count it toward the session's measured rate.
+ *
+ * The GeoParquet stack measures itself, because every range it asks for goes
+ * through `readRange` below. The Iceberg stack does not: icebird brings its own
+ * resolver and fetches the data files itself, so its reads would be invisible
+ * here and an Iceberg session would size every budget from the pessimistic
+ * default. One connection, one measurement — so the Iceberg transport wraps its
+ * own reads in this.
+ *
+ * @param read Returns the bytes, as any ranged read does.
+ * @returns Whatever `read` returned, untouched. A read that throws still counts
+ *   its time and no bytes, which is the truth about a connection that fails.
+ */
+export async function measureTransfer(read) {
+  transferStarted();
+  let buffer = null;
+  try {
+    buffer = await read();
+    return buffer;
+  } finally {
+    transferFinished(buffer?.byteLength ?? 0);
+  }
+}
+
+/** Forget what the connection looked like. For tests, and for them alone. */
+export function resetObservedBandwidth() {
+  observedBytes = 0;
+  observedMs = 0;
+  readingSince = null;
+  inFlight = 0;
+}
 
 // A pause the read's own signal cuts short, so a superseded run does not sit in
 // a backoff with nothing left to answer.
@@ -155,6 +296,14 @@ function withRange(init, start, end) {
  * starts where the request asked and ends no later, so a host that answers with
  * a different window cannot have its bytes read as the requested ones.
  *
+ * The length of the body is checked against that window too. A correct
+ * `Content-Range` and a body of any length at all is the 200 case wearing a
+ * 206's clothes: MAX_MERGED_RANGE bounds what is asked for and nothing bounded
+ * what arrived, so sixteen such answers at once filled the heap and killed the
+ * tab. The body is read in pieces when its length is unstated, so an
+ * over-long one is cancelled part way rather than refused once it is all in
+ * memory.
+ *
  * The body is checked too, and this is the one check that is retried. Under the
  * load of a scan over many partitions, the Source Cooperative gateway answers
  * the occasional 8 MiB range with a correct 206 and an empty body. The same
@@ -169,11 +318,28 @@ function withRange(init, start, end) {
  * @returns A fetch with the same contract.
  */
 export function rangeCheckedFetch(baseFetch = globalThis.fetch) {
+  // One ranged request, sent once more when fetch rejects at the network level.
+  // See NETWORK_RETRY_DELAY_MS. An AbortError is the read's own signal and goes
+  // straight back; so does anything that carries a status, which the checks
+  // below answer for.
+  async function sendRange(url, init, signal) {
+    try {
+      return await baseFetch(url, init);
+    } catch (err) {
+      const network = err instanceof TypeError || err?.name === 'TypeError';
+      if (!network || signal?.aborted || err?.name === 'AbortError') {throw err;}
+      await delay(NETWORK_RETRY_DELAY_MS, signal);
+      return baseFetch(url, init);
+    }
+  }
+
   // The checks on one answer: a host that ignored `Range`, a status that is not
   // 206, and a window other than the one that was asked for.
   async function checkOne(url, init) {
     const asked = requestedRange(init);
-    const response = await baseFetch(url, init);
+    const response = asked
+      ? await sendRange(url, init, init?.signal)
+      : await baseFetch(url, init);
     if (!asked) {return response;}
     if (response.status === 200) {
       throw new ParquetTransportError(
@@ -210,12 +376,103 @@ export function rangeCheckedFetch(baseFetch = globalThis.fetch) {
     return response;
   }
 
+  // A body that runs past the window it answers.
+  //
+  // PARQUET_RANGE_IGNORED is the right code and not an approximation of one: it
+  // exists to stop "the host sent the whole file instead of the part that was
+  // asked for", and it caught only the HTTP 200 spelling of that. A 206 with a
+  // correct `Content-Range` and a body of any length at all is the same thing
+  // in different clothes, and the reader is told the same thing about it.
+  const overLongBody = (url, bytes, want) => new ParquetTransportError(
+    PARQUET_RANGE_IGNORED,
+    `The server answered a ${want} byte range with ${bytes} bytes, `
+    + 'which is more than the range asked for.',
+    { url: String(url), bytes, expected: want },
+  );
+
+  // How many bytes this answer may hold, or null when nothing says.
+  //
+  // A request that named an end is bound by that end, whatever the answer says
+  // about itself. An open-ended range (hyparquet's `slice(start)`) named none,
+  // so the bound is the window the 206 declares — which `checkOne` has already
+  // required of it.
+  function windowOf(response, start, end) {
+    if (end !== null) {return end - start + 1;}
+    const got = respondedRange(response);
+    return got ? got.end - got.start + 1 : null;
+  }
+
+  // The body, never more than `want` bytes of it.
+  //
+  // `arrayBuffer()` buffers whatever the host chooses to send before anyone can
+  // measure it, so a host that omits `Content-Length` and streams a gigabyte
+  // into a 1 KB window would be refused only once the heap was already spent,
+  // and MAX_MERGED_RANGE bounds what is asked for rather than what arrives. So
+  // a body of unstated length is read in chunks and the stream is cancelled at
+  // the first one that crosses the window. A host that states its length is
+  // taken at its word: fetch itself fails a body that disagrees with the
+  // `Content-Length` it declared.
+  async function readBody(url, response, want) {
+    // A missing header is not a length of zero: `Number(null)` is 0, and taking
+    // that for a stated length would read every body through `arrayBuffer()`,
+    // which is the whole thing this avoids.
+    const header = response.headers?.get?.('Content-Length') ?? null;
+    const stated = header === null || header === '' ? null : Number(header);
+    const known = stated !== null && Number.isFinite(stated);
+    if (known && want !== null && stated > want) {
+      throw overLongBody(url, stated, want);
+    }
+    const reader = want === null || known ? null : response.body?.getReader?.();
+    if (!reader) {return response.arrayBuffer();}
+    const chunks = [];
+    let total = 0;
+    for (;;) {
+      // eslint-disable-next-line no-await-in-loop -- a stream is a sequence by definition
+      const { done, value } = await reader.read();
+      if (done) {break;}
+      total += value.byteLength;
+      if (total > want) {
+        // eslint-disable-next-line no-await-in-loop -- the loop ends on this line
+        await Promise.resolve(reader.cancel?.()).catch(() => {});
+        throw overLongBody(url, total, want);
+      }
+      chunks.push(value);
+    }
+    const out = new Uint8Array(total);
+    let at = 0;
+    for (const chunk of chunks) {
+      out.set(chunk, at);
+      at += chunk.byteLength;
+    }
+    return out.buffer;
+  }
+
   // One attempt at one window: the checks above, then the bytes.
+  //
+  // This is also where the session's own bandwidth is measured, because it is
+  // the one place a ranged read both starts and finishes. A failed attempt
+  // moves no bytes it can account for and so contributes time alone, which is
+  // the truth about a connection that drops requests.
   async function readRange(url, init, start, end) {
-    const response = await checkOne(url, init);
-    const buffer = await response.arrayBuffer();
-    const want = end === null ? buffer.byteLength : end - start + 1;
-    return { buffer, short: buffer.byteLength < want, want };
+    transferStarted();
+    let buffer = null;
+    let want = null;
+    try {
+      const response = await checkOne(url, init);
+      want = windowOf(response, start, end);
+      buffer = await readBody(url, response, want);
+      // Belt and braces, for a body that arrived whole before it could be
+      // measured: a stated length the host did not keep to, or a response with
+      // no stream to read in pieces (a test's own `Response`, and hyparquet's
+      // when it hands one back).
+      if (want !== null && buffer.byteLength > want) {
+        throw overLongBody(url, buffer.byteLength, want);
+      }
+    } finally {
+      transferFinished(buffer?.byteLength ?? 0);
+    }
+    const bound = want === null ? buffer.byteLength : want;
+    return { buffer, short: buffer.byteLength < bound, want: bound };
   }
 
   async function checkedFetch(url, init) {
@@ -293,14 +550,23 @@ export function rangeCheckedFetch(baseFetch = globalThis.fetch) {
  * abort by one file never touches another: each file has its own queue, and
  * ranges are only ever merged within a file.
  *
+ * Every file the limiter wraps under one `signal` also shares one transfer
+ * budget, which is what stops a read whose own budgets were priced from a
+ * footer that lies. See MAX_TRANSFER_BYTES.
+ *
  * @param options.max Most fetches in flight over every wrapped file.
  * @param options.gap Merge ranges this far apart. Defaults to MAX_RANGE_GAP.
  * @param options.maxMerged Cap on one fetch. Defaults to MAX_MERGED_RANGE.
+ * @param options.maxTransferBytes Bytes one run may receive. Defaults to
+ *   MAX_TRANSFER_BYTES.
  * @returns `{ wrap(file, options), release(handle), size() }`. `wrap` returns
  *   an AsyncBuffer with file's contract.
  */
 export function createRangeLimiter({
-  max = MAX_CONCURRENT_RANGES, gap = MAX_RANGE_GAP, maxMerged = MAX_MERGED_RANGE,
+  max = MAX_CONCURRENT_RANGES,
+  gap = MAX_RANGE_GAP,
+  maxMerged = MAX_MERGED_RANGE,
+  maxTransferBytes = MAX_TRANSFER_BYTES,
 } = {}) {
   let active = 0;
   // One entry per wrapped file: its own queue and its own slice. A file is
@@ -320,6 +586,25 @@ export function createRangeLimiter({
   const drop = (source) => {
     const at = sources.indexOf(source);
     if (at !== -1) {sources.splice(at, 1);}
+  };
+
+  // What one read run has received so far, against MAX_TRANSFER_BYTES.
+  //
+  // A run is identified by its own `AbortSignal`, because that is what a run is
+  // here: a working set over 58 partitions opens 58 files under one signal and
+  // has to meet one ceiling, not 58 of them. A file wrapped without a signal is
+  // a run of its own, so a limiter that outlives a single read (ParquetViewer
+  // keeps one per asset) cannot add a session's worth of honest reads together
+  // into a refusal nobody earned.
+  const budgets = new WeakMap();
+  const budgetFor = (signal) => {
+    if (!signal) {return { spent: 0 };}
+    let budget = budgets.get(signal);
+    if (!budget) {
+      budget = { spent: 0 };
+      budgets.set(signal, budget);
+    }
+    return budget;
   };
 
   // Reject everything this file still has queued, without fetching any of it.
@@ -347,17 +632,41 @@ export function createRangeLimiter({
       }
       return buffer;
     };
-    if (total <= maxMerged) {return expect(await source.slice(from, to), from, to);}
+    // The run's transfer budget, charged before a request goes out so that a
+    // range which would cross the ceiling is never asked for, and settled
+    // afterwards with what actually came back. Concurrent ranges may each pass
+    // the check before any of them has arrived, so the ceiling can be crossed by
+    // at most the requests in flight — bounded, and bounded by the same `max`
+    // and `maxMerged` that bound everything else here.
+    const { budget } = source;
+    const ask = (bytes) => {
+      if (budget.spent + bytes <= maxTransferBytes) {return;}
+      throw new ParquetTransportError(
+        PARQUET_BYTE_BUDGET,
+        `This read has received ${budget.spent} bytes and asked for ${bytes} more, `
+        + `over its ${maxTransferBytes} byte budget.`,
+        { bytes: budget.spent + bytes, maxBytes: maxTransferBytes },
+      );
+    };
+    const received = (buffer) => {
+      budget.spent += buffer.byteLength;
+      return buffer;
+    };
+    if (total <= maxMerged) {
+      ask(total);
+      return received(expect(await source.slice(from, to), from, to));
+    }
     const out = new Uint8Array(total);
     for (let at = from; at < to; at += maxMerged) {
       // An abort part way through stops the rest of the pieces, rather than
       // fetching bytes for a read whose caller has already gone.
       if (source.signal?.aborted || source.released) {throw abortError(source.signal);}
       const stop = Math.min(at + maxMerged, to);
+      ask(stop - at);
       // Sequential on purpose: the pieces of one range share the slot the
       // limiter already granted, so they must not fan out past the budget.
       // eslint-disable-next-line no-await-in-loop
-      const part = expect(await source.slice(at, stop), at, stop);
+      const part = received(expect(await source.slice(at, stop), at, stop));
       out.set(new Uint8Array(part, 0, stop - at), at - from);
     }
     return out.buffer;
@@ -456,7 +765,11 @@ export function createRangeLimiter({
      */
     wrap(file, { signal = null } = {}) {
       const source = {
-        queue: [], signal, released: false, slice: (start, end) => file.slice(start, end),
+        queue: [],
+        signal,
+        released: false,
+        budget: budgetFor(signal),
+        slice: (start, end) => file.slice(start, end),
       };
       sources.push(source);
       const handle = {
@@ -500,6 +813,8 @@ export function createRangeLimiter({
  * @param options.max Most fetches in flight. Defaults to MAX_CONCURRENT_RANGES.
  * @param options.gap Merge ranges this far apart. Defaults to MAX_RANGE_GAP.
  * @param options.maxMerged Cap on one fetch. Defaults to MAX_MERGED_RANGE.
+ * @param options.maxTransferBytes Bytes this read may receive. Defaults to
+ *   MAX_TRANSFER_BYTES.
  * @param options.signal The run's signal, whose abort drops the queue.
  * @returns An AsyncBuffer with the same contract.
  */

@@ -29,8 +29,6 @@ const table = (props = {}) => mount(ParquetTable, {
   props: {
     columns: ['id', 'name'],
     rows: rows(50),
-    totalRows: 500,
-    loadedRows: 50,
     queryKey: 'one',
     ...props,
   },
@@ -54,7 +52,7 @@ describe('ParquetTable scrolling over the working set', () => {
   // Reading more of the file is a query, and a query is a button the reader
   // presses. A scroll is not one.
   it('reads no more of the file however far the reader scrolls', async () => {
-    const wrapper = table({ rows: rows(2000), loadedRows: 2000 })
+    const wrapper = table({ rows: rows(2000) })
 
     await scrollTo(wrapper, 1900 * DEFAULT_ROW_HEIGHT)
     await scrollTo(wrapper, 2000 * DEFAULT_ROW_HEIGHT)
@@ -71,7 +69,7 @@ describe('ParquetTable scrolling over the working set', () => {
   // set keeps all of them by design, so the window has to hold the shape.
   it('renders a bounded window of a 30,000-row set, wherever the scroll sits', async () => {
     const size = windowRowCap(2)
-    const wrapper = table({ rows: rows(30000), loadedRows: 30000, totalRows: 30000 })
+    const wrapper = table({ rows: rows(30000) })
 
     expect(wrapper.findAll('tbody tr.parquet-data-row')).toHaveLength(size)
     expect(firstCells(wrapper)[0]).toBe('0')
@@ -90,7 +88,7 @@ describe('ParquetTable scrolling over the working set', () => {
   it('stands every unrendered row of a 30,000-row set up as spacer height', async () => {
     const size = windowRowCap(2)
     const total = 30000
-    const wrapper = table({ rows: rows(total), loadedRows: total, totalRows: total })
+    const wrapper = table({ rows: rows(total) })
 
     const atTop = spacerHeights(wrapper)
     expect(atTop.reduce((a, b) => a + b, 0)).toBe((total - size) * DEFAULT_ROW_HEIGHT)
@@ -114,21 +112,11 @@ describe('ParquetTable scrolling over the working set', () => {
 
   // A sort reorders the set the table holds. The rows change, the count does
   // not: the footer describes the same working set either way.
-  it('counts the same rows after the parent reorders the set', async () => {
-    const wrapper = table({ rows: rows(50), loadedRows: 50, totalRows: 50 })
-    expect(wrapper.find('.parquet-row-count').text()).toBe('Showing all 50 rows')
+  it('shows the same rows in the order the parent reordered them into', async () => {
+    const wrapper = table({ rows: rows(50) })
 
     await wrapper.setProps({ rows: rows(50).reverse(), sort: { column: 'id', dir: 'desc' } })
-    expect(wrapper.find('.parquet-row-count').text()).toBe('Showing all 50 rows')
     expect(firstCells(wrapper)[0]).toBe('49')
-  })
-
-  it('counts the rows it holds against the rows the query matches', async () => {
-    const wrapper = table()
-    expect(wrapper.find('.parquet-row-count').text()).toBe('Showing the first 50 of 500 rows')
-
-    await wrapper.setProps({ rows: rows(150), loadedRows: 150 })
-    expect(wrapper.find('.parquet-row-count').text()).toBe('Showing the first 150 of 500 rows')
   })
 
   // The same query, a longer set: "Fetch all" replaces the rows without
@@ -137,7 +125,7 @@ describe('ParquetTable scrolling over the working set', () => {
     const wrapper = table()
     const pane = wrapper.find('.parquet-scroll-container')
     pane.element.scrollTop = 600
-    await wrapper.setProps({ rows: rows(100), loadedRows: 100 })
+    await wrapper.setProps({ rows: rows(100) })
     await nextTick()
 
     expect(pane.element.scrollTop).toBe(600)
@@ -152,7 +140,7 @@ describe('ParquetTable scrolling over the working set', () => {
     expect(wrapper.vm.selectedIndex).toBe(2)
     pane.element.scrollTop = 600
 
-    await wrapper.setProps({ queryKey: 'two', rows: rows(20), loadedRows: 20 })
+    await wrapper.setProps({ queryKey: 'two', rows: rows(20) })
     await nextTick()
 
     expect(pane.element.scrollTop).toBe(0)
@@ -168,7 +156,7 @@ describe('ParquetTable scrolling over the working set', () => {
 
     wrapper.vm.rowHeight = 40
     wrapper.vm.measuredRow = true
-    await wrapper.setProps({ rows: rows(500), loadedRows: 500 })
+    await wrapper.setProps({ rows: rows(500) })
     await nextTick()
 
     expect(wrapper.vm.rowHeight).toBe(40)

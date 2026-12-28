@@ -141,6 +141,18 @@ describe('partitionMissesBbox', () => {
   it('keeps every partition for a box that crosses the antimeridian', () => {
     expect(partitionMissesBbox(EXTENTS[AGO], [170, -10, -170, 10])).toBe(false)
   })
+
+  // RFC 7946 writes a box across the antimeridian with xmin above xmax, and a
+  // GeoParquet `geo` bbox is read verbatim. Read as one interval that box is
+  // empty and misses every query, so the file over Fiji was pruned away for
+  // both hemispheres and never opened. Fail open: an inverted extent prunes
+  // nothing.
+  it('keeps a partition whose extent crosses the antimeridian', () => {
+    const fiji = [170, -5, -170, 5]
+
+    expect(partitionMissesBbox(fiji, [175, -1, 179, 1])).toBe(false)
+    expect(partitionMissesBbox(fiji, [-179, -1, -175, 1])).toBe(false)
+  })
 })
 
 describe('prunePartitionsByExtent', () => {

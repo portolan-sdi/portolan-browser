@@ -2,7 +2,7 @@ import { describe, expect, it } from 'vitest'
 import { collect, executeSql } from 'squirreling'
 import {
   CONDITION_AREA, CONDITION_ATTRIBUTE, CONDITION_EXTENT, DEFAULT_LIMIT, QUERY_ERROR_AREA,
-  bboxCrossesDateline, bboxFromRing, closedRing, columnKind, conditionBbox, conditionValueKind,
+  bboxCrossesDateline, bboxFromRing, closedRing, columnKind, conditionValueKind,
   conditionsKey,
   conditionRings, mergeBoxes,
   conditionsToSql, conditionType, createAreaCondition, createAttributeCondition,
@@ -293,7 +293,6 @@ describe('a spatial condition over the antimeridian', () => {
 
     expect(isCompleteCondition(condition)).toBe(true)
     expect(validateConditions([condition])).toBeNull()
-    expect(conditionBbox(condition)).toEqual([170, -10, -170, 10])
     expect(conditionsToSql([condition])).toBe(
       '(ST_INTERSECTS("geom", ST_MAKEENVELOPE(170, -10, 180, 10))'
       + ' OR ST_INTERSECTS("geom", ST_MAKEENVELOPE(-180, -10, -170, 10)))',
@@ -799,7 +798,6 @@ describe('a reprojected condition of two rings', () => {
   })
 
   it('covers both rings with one box', () => {
-    expect(conditionBbox(projected)).toEqual([0, 0, 100, 10])
     expect(mergeBoxes(null, [1, 2, 3, 4])).toEqual([1, 2, 3, 4])
     expect(mergeBoxes([1, 2, 3, 4], null)).toEqual([1, 2, 3, 4])
   })

@@ -92,6 +92,9 @@ The override order for the configuration is:
   - [maxQueryRows](#maxqueryrows)
   - [maxTableRows](#maxtablerows)
   - [maxGeometryBytes](#maxgeometrybytes)
+  - [workingCopyBytes](#workingcopybytes)
+  - [workingCopyMaxBytes](#workingcopymaxbytes)
+  - [workingCopyMaxRows](#workingcopymaxrows)
   - [maxMapFeatures](#maxmapfeatures)
   - [crs](#crs)
   - [getMapSourceOptions](#getmapsourceoptions)
@@ -689,7 +692,7 @@ The number of matching rows one query run brings back from a Parquet or GeoParqu
 A query run produces one working set. The table scrolls and sorts over that set, and the map draws the same rows.
 This is a target and not a cap.
 The read stops once it holds this many rows, and it finishes the row group it is in, because the bytes of that group are already paid for.
-A reader who wants more rows runs a larger query.
+A reader who wants more rows asks for a larger copy in the update dialog.
 
 Must be a positive whole number. Any other value falls back to the default.
 
@@ -697,10 +700,11 @@ Must be a positive whole number. Any other value falls back to the default.
 ### maxQueryRows
 <!-- vale Portolan-Mechanics.Headings = YES -->
 
-The ceiling on one working set, "Fetch all" included (`100000` by default).
+The ceiling on one working set, whatever the reader asked for (`100000` by default).
 
 Past this the browser stores more rows than it can sort and draw.
 The read stops there even in the middle of a row group.
+A working copy the reader asked for anyway is bounded by [workingCopyMaxRows](#workingcopymaxrows) instead, which is the larger of the two.
 
 Must be a positive whole number. Any other value falls back to the default.
 
@@ -710,9 +714,10 @@ Must be a positive whole number. Any other value falls back to the default.
 
 The older spelling of [queryTargetRows](#querytargetrows), kept for deployments that set it (`null` by default).
 
-A value here overrides `queryTargetRows`. New deployments set `queryTargetRows` instead.
+> Portolan Browser accepts this option and nothing reads it. A deployment that sets it sees no change in behaviour.
 
-Must be a positive whole number. Any other value falls back to `queryTargetRows`.
+The table shows the rows of the working copy the reader holds, and no separate row cap applies to it.
+Set [queryTargetRows](#querytargetrows) for the rows a query run brings back, and [workingCopyMaxRows](#workingcopymaxrows) for the rail on a copy.
 
 <!-- vale Portolan-Mechanics.Headings = NO -->
 ### maxGeometryBytes
@@ -724,7 +729,7 @@ A row count alone bounds a working set poorly.
 100,000 points are a few megabytes, and 10,000 coastline polygons are hundreds.
 So a query run also charges the geometry column's own uncompressed size, which the Parquet footer states per row group, and it stops before the row group that would cross this budget.
 The set is then short of the result, exactly as it is at [maxQueryRows](#maxqueryrows).
-The footer says so, and "Fetch all" is not on offer, because the rows it would add are the rows the budget refused.
+The preview says so, and it offers no way to grow the set, because the rows a larger read would add are the rows the budget refused.
 The first row group always completes, whatever it costs.
 The table then shows rows for the data the reader can see.
 
@@ -738,9 +743,87 @@ Points and small polygons stay far under the budget.
 The budget stops only the reads that would freeze the tab.
 
 An Iceberg table states no per-row geometry size before a read, so there the figure is measured from the geometry the map received.
-The budget then limits growth only.
-The first run completes at any cost.
-"Fetch all" stops once the geometry on the map uses the full budget.
+The budget then limits growth only, and the first read completes at any cost.
+
+Must be a positive whole number. Any other value falls back to the default.
+
+<!-- vale Portolan-Mechanics.Headings = NO -->
+### workingCopyBytes
+<!-- vale Portolan-Mechanics.Headings = YES -->
+
+The decoded size of a default working copy, in bytes (`52428800`, which is 50 MB, by default).
+
+A working copy is the set of rows the browser keeps in memory.
+The fetch of a copy is the only network action the preview takes.
+Every filter, sort and count after that runs over those rows.
+The result appears inside a keystroke.
+
+The budget counts every column the copy fetches, the geometry column and the attribute columns alike.
+The Parquet footer states the uncompressed size of each column for each row group.
+The read prices the fetch from those figures before it decodes anything.
+A budget on the geometry column alone priced a table of points far too low, because geometry is the smallest column in such a table.
+
+A collection that fits this budget comes down whole, and the preview then calls the copy the entire dataset.
+Past the budget the copy covers one area.
+The map draws the boundary of that area, and the control states the row count.
+Where the row-group statistics state no area, the copy is the first rows of the collection.
+The label then states both figures, as in "sample of the first 350,990 rows (48 MB)".
+
+The copy a reader opens a collection with does not spend this whole budget.
+Its size comes from the transfer rate the browser has measured on this reader's connection.
+The aim is a copy that arrives in about eight seconds.
+The page is then useful at once.
+The reader presses "Get more" for the next rows, or defines a larger copy in the update dialog.
+A collection that fits the budget whole is untouched by this, because the whole of it is already the answer.
+
+The estimate in the update dialog is coarse on a file of few row groups.
+A read prunes by row group.
+The estimate counts every row of every group the area touches.
+The Czech place-name table states 438,738 rows in five row groups.
+The dialog estimated 352,256 rows for an area whose read returned 113,188.
+
+The read copies every vertex of a feature whose bounding box touches the area.
+One member of a MultiPoint feature can then draw outside the boundary the map shows.
+The row belongs in the copy because part of it falls inside the area, and the read keeps every part of a row it took.
+
+An Iceberg table bounds its copy by the same budget, with two differences.
+The read measures the size as it decodes, because an Iceberg table states no decoded size anywhere.
+The estimate is an upper bound, because a snapshot summary counts the whole table and says nothing about where its rows are.
+The update dialog says "at most" for such a figure rather than "about".
+An Iceberg table over the budget also opens on a labelled sample rather than on a suggested area, because no Iceberg statistic states a location.
+
+Must be a positive whole number. Any other value falls back to the default.
+
+<!-- vale Portolan-Mechanics.Headings = NO -->
+### workingCopyMaxBytes
+<!-- vale Portolan-Mechanics.Headings = YES -->
+
+The decoded size of a working copy when the reader asks for the whole definition anyway (`268435456`, which is 256 MB, by default).
+
+This budget counts the same columns [workingCopyBytes](#workingcopybytes) counts.
+
+The update dialog offers this choice for a definition over [workingCopyBytes](#workingcopybytes).
+Past this ceiling the dialog offers the first rows only.
+
+The dialog also watches the compressed bytes a read would move over the network.
+That figure is an honest upper bound.
+The dialog states waits in seconds, minutes or hours.
+A definition with no area cannot prune the scan by location.
+When such a scan tops 150 MB of transfer, the dialog withholds "Get everything anyway".
+It asks for an area or a narrower filter instead.
+
+Must be a positive whole number. Any other value falls back to the default.
+
+<!-- vale Portolan-Mechanics.Headings = NO -->
+### workingCopyMaxRows
+<!-- vale Portolan-Mechanics.Headings = YES -->
+
+The row ceiling on one working copy (`500000` by default).
+
+Bytes decide what a copy covers, and this number is a safety rail for the table and the sort.
+Most collections never meet it.
+A filter over 500,000 rows takes about 16 ms and a sort over them takes about 234 ms.
+At this count the preview still updates inside a keystroke.
 
 Must be a positive whole number. Any other value falls back to the default.
 
@@ -752,7 +835,7 @@ The maximum number of features the map draws from a GeoParquet file or an Iceber
 
 Above this count the map shows a notice instead of the features, because the download and the decode both happen on the main thread. The browser also refuses a file over 50 MB, whatever its row count.
 
-This option does not bound a query result. One query run makes one working set, the table and the map both show that whole set, and [maxGeometryBytes](#maxgeometrybytes) is what bounds it.
+This option does not bound a query result. One fetch makes one working copy, the table and the map both show that whole copy, and [maxGeometryBytes](#maxgeometrybytes) is what bounds it.
 
 Must be a positive whole number. Any other value falls back to the default.
 

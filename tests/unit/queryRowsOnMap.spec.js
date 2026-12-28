@@ -331,6 +331,39 @@ describe('the rows of a data preview on the map', () => {
       expect(map.fits).toHaveLength(fitted + 1)
     })
 
+    /**
+     * A live filter keeps the generation and swaps the rows: the reader is
+     * narrowing one fetch, not making a second. Keyed by the generation alone,
+     * every such publish was a no-op, so the table filtered and the map still
+     * drew all of the rows. The footer then said "3,214 of 17,335 match" over
+     * a map of 17,335 shapes.
+     */
+    it('draws the new rows of a live filter over the same generation', async () => {
+      injectParquet(layer, () => ({ exceeded: false, featureCollection: collectionOf(1), totalRows: 1 }))
+      await layer.setAssets([parquetAsset()])
+      const set = workingSet(collectionOf(6))
+      await layer.setQueryRows('parquet', set)
+
+      // The same run, filtered: one generation, fewer rows.
+      await layer.setQueryRows('parquet', { ...set, featureCollection: collectionOf(2), loadedRows: 2 })
+
+      expect(map.getSource('stac-parquet-0').data).toEqual(collectionOf(2))
+    })
+
+    // The rows of a filter are the rows of the fetch they came from, so the
+    // camera stays where the reader put it.
+    it('does not refit for a live filter over the same generation', async () => {
+      injectParquet(layer, () => ({ exceeded: false, featureCollection: collectionOf(1), totalRows: 1 }))
+      await layer.setAssets([parquetAsset()])
+      const set = workingSet(collectionOf(6))
+      await layer.setQueryRows('parquet', set)
+      const fitted = map.fits.length
+
+      await layer.setQueryRows('parquet', { ...set, featureCollection: collectionOf(2), loadedRows: 2 })
+
+      expect(map.fits).toHaveLength(fitted)
+    })
+
     it('fits the rows of every new generation', async () => {
       injectParquet(layer, () => ({ exceeded: false, featureCollection: collectionOf(1), totalRows: 1 }))
       await layer.setAssets([parquetAsset()])
@@ -590,20 +623,63 @@ describe('the rows of a data preview on the map', () => {
       expect(calls.at(-1).maxRows).toBe(rows)
     })
 
-    // An Iceberg table states no geometry size before a read, so the loader
-    // measures it and the preview reads the figure back to bound its set.
-    it('reports what the shapes of the drawn page cost', async () => {
-      injectIceberg(layer, () => ({
-        exceeded: false, featureCollection: collectionOf(2), totalRows: 2, geometryBytes: 4242,
-      }))
-      layer.setShowQueries(true)
-      await layer.setAssets([icebergAsset()])
-      await layer.setQueryRows('iceberg', {
-        url: 'https://example.com/table/metadata/v1.metadata.json',
-        where: 'x > 1', snapshotId: '', loadedRows: 2,
+    // The working copy of an Iceberg table, handed over as GeoJSON.
+    const icebergCopy = (collection, gen) => ({
+      url: 'https://example.com/table/metadata/v1.metadata.json',
+      generation: gen,
+      featureCollection: collection,
+      loadedRows: collection.features.length,
+    })
+
+    describe('a working copy the preview hands over', () => {
+      beforeEach(async () => {
+        injectIceberg(layer, () => ({
+          exceeded: false, featureCollection: collectionOf(2), totalRows: 2,
+        }))
+        layer.setShowQueries(true)
+        await layer.setAssets([icebergAsset()])
+        await layer.setQueryRows('iceberg', icebergCopy(collectionOf(6), 1))
       })
 
-      expect(layer.queryGeometryBytes()).toBe(4242)
+      /**
+       * Every publish of one copy rebuilt every source and layer of the map.
+       * A filter chip answers as it is typed, so a reader holding a key tore
+       * the map down and built it again per keystroke, and the rows flickered
+       * the whole time. One copy is one target: the rows go to the source that
+       * already draws them.
+       */
+      it('swaps the rows in place for a filter over the same copy', async () => {
+        const source = map.getSource('stac-iceberg-0')
+        const draws = source.setData.mock.calls.length
+
+        await layer.setQueryRows('iceberg', icebergCopy(collectionOf(2), 1))
+
+        expect(map.getSource('stac-iceberg-0')).toBe(source)
+        expect(source.setData.mock.calls.length).toBe(draws + 1)
+        expect(source.data).toEqual(collectionOf(2))
+      })
+
+      // A second fetch is a second copy, and its rows may come from anywhere
+      // the first never looked. That one does rebuild, and it refits.
+      it('rebuilds for a copy of a new generation', async () => {
+        const source = map.getSource('stac-iceberg-0')
+
+        await layer.setQueryRows('iceberg', icebergCopy(collectionOf(3, 20), 2))
+
+        expect(map.getSource('stac-iceberg-0')).not.toBe(source)
+        expect(map.getSource('stac-iceberg-0').data).toEqual(collectionOf(3, 20))
+      })
+
+      it('does nothing for the same copy twice', async () => {
+        const copy = icebergCopy(collectionOf(4), 1)
+        await layer.setQueryRows('iceberg', copy)
+        const source = map.getSource('stac-iceberg-0')
+        const draws = source.setData.mock.calls.length
+
+        await layer.setQueryRows('iceberg', copy)
+
+        expect(source.setData.mock.calls.length).toBe(draws)
+      })
     })
   })
 })
