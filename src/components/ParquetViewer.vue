@@ -1365,6 +1365,10 @@ export default {
       this.copyProgressRows = 0;
       this.copyProgressDecoded = 0;
       this.copyError = null;
+      // A read that supersedes a paused one is not paused. Its `finally` never
+      // runs — the id has moved on — so the flag is cleared here, or the
+      // control offers Resume for a read that is running at full speed.
+      this.copyPaused = false;
       this._readCursor = resume ?? null;
       // What the copy held before this read, so a stop part way through a
       // resume can state the size of everything kept, not of the one read the

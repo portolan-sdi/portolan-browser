@@ -1426,6 +1426,31 @@ describe('IcebergViewer', () => {
       vi.unstubAllGlobals()
     })
 
+    // The read that replaced a paused one is running at full speed. Labelled
+    // paused, the control showed no spinner, counted rows under "Paused", and
+    // offered Resume for a read there was nothing to resume.
+    it('does not call the read that replaced a paused one paused', async () => {
+      const first = deferred()
+      fetchIcebergWorkingCopy.mockImplementation(() => first.promise)
+      const wrapper = viewer()
+      await settle()
+
+      control(wrapper).vm.$emit('pause')
+      await settle()
+      expect(wrapper.vm.copyPaused).toBe(true)
+
+      const second = deferred()
+      fetchIcebergWorkingCopy.mockImplementation(() => second.promise)
+      wrapper.vm.fetchCopy(createCopyDefinition())
+      await settle()
+
+      expect(wrapper.vm.copyFetching).toBe(true)
+      expect(wrapper.vm.copyPaused).toBe(false)
+      second.resolve(copyOf())
+      first.resolve(copyOf())
+      await settle()
+    })
+
     it('offers nothing more for a copy the row rail stopped', async () => {
       fetchIcebergWorkingCopy.mockResolvedValue(copyOf({
         scope: SCOPE_SAMPLE, complete: false, rowLimited: true,

@@ -1068,6 +1068,10 @@ export default {
       this.copyProgressBytes = 0;
       this.copyProgressRows = 0;
       this.copyError = null;
+      // A read that supersedes a paused one is not paused. Its `finally` never
+      // runs — the id has moved on — so the flag is cleared here, or the
+      // control offers Resume for a read that is running at full speed.
+      this.copyPaused = false;
       this._readCursor = resume ?? null;
       if (!initial && !resume) {
         this.askShowOnMap();

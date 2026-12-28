@@ -808,6 +808,30 @@ describe('ParquetViewer: pausing a read', () => {
     await flushPromises()
     wrapper.unmount()
   })
+
+  // The read that replaced a paused one is running at full speed. Labelled
+  // paused, the control showed no spinner, counted rows under "Paused", and
+  // offered Resume for a read there was nothing to resume.
+  it('does not call the read that replaced a paused one paused', async () => {
+    const slow = deferred()
+    readWorkingSet.mockImplementation(async () => slow.promise)
+    const wrapper = viewer()
+    await flushPromises()
+    wrapper.vm.pauseCopy()
+    expect(wrapper.vm.copyPaused).toBe(true)
+
+    const second = deferred()
+    readWorkingSet.mockImplementation(async () => second.promise)
+    wrapper.vm.onDialogFetch({ mode: 'default', geometry: null, filters: [] })
+    await flushPromises()
+
+    expect(wrapper.vm.copyFetching).toBe(true)
+    expect(wrapper.vm.copyPaused).toBe(false)
+    second.resolve(readOf())
+    slow.resolve(readOf())
+    await flushPromises()
+    wrapper.unmount()
+  })
 })
 
 // ---------------------------------------------------------------------------
