@@ -1231,6 +1231,34 @@ describe('ParquetViewer: the update dialog', () => {
   })
 
   /**
+   * A draw the dialog asked for and never got.
+   *
+   * Escape ends the drawing mode without a ring, and so does a second request
+   * that cancels the first. The dialog is no longer waiting, and a flag left
+   * standing swallowed the next area the reader drew for the chip bar: no chip
+   * was made, and the dialog opened unbidden with that ring as the boundary of
+   * a copy to re-fetch.
+   */
+  it('forgets a dialog draw the reader cancelled', async () => {
+    const wrapper = await openDialog({ rows: 900, bytes: 1024 * 1024, seconds: 1 })
+    dialogOf(wrapper).vm.setChoice('drawn')
+    await nextTick()
+
+    // The map entered its drawing mode and left it again with nothing drawn.
+    await wrapper.setProps({ drawing: true })
+    await wrapper.setProps({ drawing: false })
+
+    const ring = [[20, 0], [30, 0], [30, 10], [20, 10], [20, 0]]
+    wrapper.vm.setDrawnArea(ring)
+    await flushPromises()
+
+    // The next ring is a live filter over the rows the reader holds.
+    expect(wrapper.vm.dialogOpen).toBe(false)
+    expect(wrapper.vm.liveAreaRing).toEqual(ring)
+    wrapper.unmount()
+  })
+
+  /**
    * A fetch that fails leaves the reader with the copy they had.
    *
    * The alternative is an empty table where a working answer stood, which costs

@@ -851,6 +851,14 @@ export default {
       // A map the page built after the chip went on. The chip follows this one.
       if (api && this.liveExtentBbox) {this.watchMap();}
     },
+    // The drawing mode ended. A ring that was drawn has already been handed
+    // over and claimed, so anything left here is a draw that was cancelled:
+    // Escape, or a second request that cancelled the first. The dialog is no
+    // longer waiting for a ring, and a flag left standing would swallow the
+    // next area the chip bar asks for and reopen the dialog over it.
+    drawing(now, before) {
+      if (before && !now) {this._dialogWantsRing = false;}
+    },
     // The view changed, so the map's rows did. Every filter keystroke lands
     // here, which is why the publish itself is deferred to the next frame.
     view() {

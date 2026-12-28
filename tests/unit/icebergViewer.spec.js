@@ -563,6 +563,34 @@ describe('IcebergViewer', () => {
       expect(dialog(wrapper).props('tier')).toBe('ceiling')
     })
 
+    /**
+     * A draw the dialog asked for and never got.
+     *
+     * Escape ends the drawing mode without a ring, and so does a second request
+     * that cancels the first. The dialog is no longer waiting, and a flag left
+     * standing swallowed the next area the reader drew for the chip bar: no
+     * chip was made, and the dialog opened unbidden with that ring as the
+     * boundary of a copy to re-fetch.
+     */
+    it('forgets a dialog draw the reader cancelled', async () => {
+      fetchIcebergWorkingCopy.mockResolvedValue(overBudget())
+      const wrapper = viewer({ mapApi: mapOf() })
+      await settle()
+
+      wrapper.vm.onDialogDraw({ filters: [] })
+      // The map entered its drawing mode and left it again with nothing drawn.
+      await wrapper.setProps({ drawing: true })
+      await wrapper.setProps({ drawing: false })
+
+      const ring = [[20, 0], [30, 0], [30, 10], [20, 10], [20, 0]]
+      wrapper.vm.setDrawnArea(ring)
+      await settle()
+
+      // The next ring is a live filter over the rows the reader holds.
+      expect(wrapper.vm.dialogOpen).toBe(false)
+      expect(wrapper.vm.liveAreaRing).toEqual(ring)
+    })
+
     it('leaves the map alone for the preview\'s own opening fetch', async () => {
       const wrapper = viewer()
       await settle()
