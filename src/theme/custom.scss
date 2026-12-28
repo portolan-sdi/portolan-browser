@@ -469,6 +469,72 @@ body {
     height: var(--pb-drawer-height, 236px);
     overflow: auto;
 
+    // The table's own pane scrolls, not the drawer: the rows load as the
+    // reader scrolls, and the footer under them holds the count and the column
+    // picker, which a list that keeps growing must not push off the end. So the
+    // drawer lays its children out in a column and the table pane takes
+    // whatever height is left over.
+    // `.show` only: a shut drawer is display:none and must stay that way.
+    // `overflow` stays `auto`, so a drawer dragged shorter than the chip bar
+    // and a readable table still scrolls rather than swallow the table.
+    &.show {
+      display: flex;
+      flex-direction: column;
+    }
+
+    // The Iceberg preview puts its table inside a tab, so the chain from the
+    // drawer down to the table pane runs through the tab panel.
+    .iceberg-tabs,
+    .tab-content,
+    .tab-pane.active {
+      display: flex;
+      flex-direction: column;
+      flex: 1 1 auto;
+      min-height: 0;
+    }
+
+    // The snapshots tab is ordinary content and scrolls on its own.
+    .tab-pane.active {
+      overflow: auto;
+    }
+
+    .parquet-table-wrapper {
+      flex: 1 1 auto;
+      min-height: 0;
+    }
+
+    // No floor under the pane: a drawer the reader has dragged very short
+    // leaves little room for rows, and that is the right thing to give up. A
+    // floor would push the footer — the count and the column picker — out of
+    // the drawer instead, and the controls have to stay reachable.
+    .parquet-scroll-container {
+      max-height: none;
+    }
+
+    // The SQL disclosure belongs to the drawer, not to the table. Opened, its
+    // height used to come out of the table pane, which left one or two rows
+    // under it: the reader asked how the rows were read and lost the rows. It
+    // takes its height from the drawer's own scroll area now, with a body that
+    // scrolls when the statement is long.
+    .query-sql {
+      flex: 0 0 auto;
+    }
+
+    .query-sql-body {
+      max-height: 7rem;
+      overflow: auto;
+    }
+
+    // A few rows stay under an open disclosure. The floor applies only while
+    // one is open, so a drawer dragged short with the disclosure shut keeps the
+    // behaviour above.
+    &:has(.query-sql-body) {
+      .parquet-table-area,
+      .iceberg-table-area {
+        min-height: 9rem;
+      }
+    }
+
     th {
       font-family: var(--pb-mono);
       font-size: 0.75rem;

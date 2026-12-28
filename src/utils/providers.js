@@ -108,3 +108,28 @@ export function formatDay(value, locale, withTime = false) {
   }
   return date.toLocaleDateString(locale, options);
 }
+
+/**
+ * A collection's version, as the panel shows it.
+ *
+ * A version that is a date is formatted as one, because some publishers release
+ * by the day. Anything else is the publisher's own string. `Date` reads "1.19"
+ * as the nineteenth of January and fills the year in, so a FEMA collection at
+ * version 1.19 read "Current version Jan 19, 2001".
+ *
+ * @param {string|number|null} value The declared version.
+ * @param {string} locale
+ * @returns {string} The version to show. Empty for no version.
+ */
+export function formatVersion(value, locale) {
+  if (value === null || value === undefined) {
+    return '';
+  }
+  const text = String(value).trim();
+  // An ISO 8601 date or date-time, which is the one spelling a version may be
+  // read as a day. A number with a dot in it is a version number.
+  if (!/^\d{4}-\d{2}(-\d{2})?([T ]|$)/.test(text)) {
+    return text;
+  }
+  return formatDay(text, locale) || text;
+}

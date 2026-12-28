@@ -21,13 +21,10 @@ vi.mock('hyparquet-compressors', () => ({ compressors: {} }))
 
 import { asyncBufferFromUrl, parquetMetadataAsync, parquetRead, parquetSchema } from 'hyparquet'
 import {
+  clearParquetReadCache,
   createLonLatTransform,
   loadGeoJsonFromParquet,
-  loadParquetRows,
-  loadQueryGeometry,
-  clearMatchedRows,
   reprojectGeometry,
-  loadGeometryTypesForRows,
   getBboxForRow,
   bboxFromGeoJson,
   readMirrorRowTotal,
@@ -148,6 +145,8 @@ function mockParquetFile({ numRows, rows = [], crs = null, geo = true, columns =
 describe('loadGeoJsonFromParquet', () => {
   beforeEach(() => {
     vi.clearAllMocks()
+    // A footer is parsed once per URL and kept, so each test starts from nothing.
+    clearParquetReadCache()
   })
 
   it('returns exceeded without reading data when over the cap', async () => {
@@ -201,6 +200,9 @@ describe('loadGeoJsonFromParquet', () => {
     expect(result.featureCollection.features).toHaveLength(2)
     expect(result.featureCollection.features[0]).toEqual({
       type: 'Feature',
+      // The row's position in the file, which is what links a feature to the
+      // row of the table preview it came from.
+      id: 0,
       geometry: POLYGON,
       properties: {},
     })
@@ -554,7 +556,11 @@ describe('loadGeoJsonFromParquet', () => {
   })
 })
 
-describe('a query that the table preview and the map share', () => {
+describe('loadGeoJsonFromParquet over a query', () => {
+  // The map draws the working set a preview hands it, so it reads no file for
+  // a query of its own. This path is what is left: a conditioned read the map
+  // runs itself, which the byte gate of a whole file does not apply to,
+  // because a query reads the tested columns and the matching rows only.
   const coordinates = result => result.featureCollection.features.map(f => f.geometry.coordinates)
   const POINT = i => ({ type: 'Point', coordinates: [i, i] })
   // Two row groups of 4 rows. Rows 1 and 6 are named 'hit'.
@@ -567,7 +573,8 @@ describe('a query that the table preview and the map share', () => {
 
   beforeEach(() => {
     vi.clearAllMocks()
-    clearMatchedRows()
+    // A footer is parsed once per URL and kept, so each test starts from nothing.
+    clearParquetReadCache()
     asyncBufferFromUrl.mockResolvedValue(mockBuffer(MAX_MAP_PARQUET_BYTES + 1))
     parquetMetadataAsync.mockResolvedValue(metadata)
     parquetSchema.mockReturnValue({ children: ['geometry', 'name', 'id'].map(name => ({ element: { name } })) })
@@ -578,61 +585,38 @@ describe('a query that the table preview and the map share', () => {
   })
   const reads = () => parquetRead.mock.calls.map(([o]) => ({ columns: o.columns, rowStart: o.rowStart, rowEnd: o.rowEnd }))
 
-  it('reads the tested column of each group, and the other columns only at the matches', async () => {
-    const data = await loadParquetRows({}, metadata, ['geometry', 'name', 'id'], 'geometry', { conditions: hit })
+  it('reads the matching rows of a file the size cap would otherwise refuse', async () => {
+    const result = await loadGeoJsonFromParquet(URL, { conditions: hit, fields: ['name'] })
 
-    expect(data.rowIndexes).toEqual([1, 6])
-    expect(data.rows).toEqual([['hit', 1], ['hit', 6]])
+    expect(result.exceeded).toBe(false)
+    // The ids are the matches' positions in the file, not their positions in
+    // the result: that is how a row of the table finds its shape.
+    expect(result.featureCollection.features).toEqual([
+      { type: 'Feature', id: 1, geometry: POINT(1), properties: { name: 'hit' } },
+      { type: 'Feature', id: 6, geometry: POINT(6), properties: { name: 'hit' } },
+    ])
+  })
+
+  it('reads the tested column of each group and the geometry only at the matches', async () => {
+    await loadGeoJsonFromParquet(URL, { conditions: hit })
+
     expect(reads()).toEqual([
       { columns: ['name'], rowStart: 0, rowEnd: 4 },
-      { columns: ['name', 'id'], rowStart: 1, rowEnd: 2 },
+      { columns: ['geometry', 'name'], rowStart: 1, rowEnd: 2 },
       { columns: ['name'], rowStart: 4, rowEnd: 8 },
-      { columns: ['name', 'id'], rowStart: 6, rowEnd: 7 },
+      { columns: ['geometry', 'name'], rowStart: 6, rowEnd: 7 },
     ])
   })
 
   it('reads no other column of a group with no match', async () => {
     const none = [{ id: 1, column: 'name', kind: 'text', op: 'eq', value: 'nothing' }]
-    const data = await loadParquetRows({}, metadata, ['geometry', 'name', 'id'], 'geometry', { conditions: none })
+    const result = await loadGeoJsonFromParquet(URL, { conditions: none })
 
-    expect(data.rows).toEqual([])
-    expect(reads().every(read => read.columns.length === 1)).toBe(true)
-  })
-
-  const columns = ['geometry', 'name', 'id']
-  // The table query, then the geometry for the map, as ParquetViewer runs them.
-  const query = async (conditions = hit, extra = {}) => {
-    const data = await loadParquetRows({}, metadata, columns, 'geometry', { conditions })
-    const kept = await loadQueryGeometry({}, metadata, 'geometry', data, { url: URL, conditions, ...extra })
-    return { data, kept }
-  }
-
-  it('reads no geometry for the table', async () => {
-    await loadParquetRows({}, metadata, columns, 'geometry', { conditions: hit })
-
+    expect(coordinates(result)).toEqual([])
     expect(reads().every(read => !read.columns.includes('geometry'))).toBe(true)
   })
 
-  it('reads the geometry of the matches only, and lets the map draw them on a file over the size cap', async () => {
-    const { kept } = await query()
-    expect(kept).toBe(true)
-    expect(reads().filter(read => read.columns.includes('geometry'))).toEqual([
-      { columns: ['geometry'], rowStart: 1, rowEnd: 2 },
-      { columns: ['geometry'], rowStart: 6, rowEnd: 7 },
-    ])
-    parquetRead.mockClear()
-
-    const result = await loadGeoJsonFromParquet(URL, { conditions: hit, fields: ['name'] })
-
-    expect(result.exceeded).toBe(false)
-    expect(result.featureCollection.features).toEqual([
-      { type: 'Feature', geometry: POINT(1), properties: { name: 'hit' } },
-      { type: 'Feature', geometry: POINT(6), properties: { name: 'hit' } },
-    ])
-    expect(parquetRead).not.toHaveBeenCalled()
-  })
-
-  it('keeps no rows when the geometry of the matched row groups is over the byte cap, and the map does not read them either', async () => {
+  it('stops when the geometry of the matched row groups passes the byte cap', async () => {
     const heavy = {
       ...metadata,
       row_groups: metadata.row_groups.map(group => ({
@@ -641,11 +625,6 @@ describe('a query that the table preview and the map share', () => {
       })),
     }
     parquetMetadataAsync.mockResolvedValue(heavy)
-    const data = await loadParquetRows({}, heavy, columns, 'geometry', { conditions: hit })
-
-    expect(await loadQueryGeometry({}, heavy, 'geometry', data, { url: URL, conditions: hit })).toBe(false)
-    expect(reads().every(read => !read.columns.includes('geometry'))).toBe(true)
-    parquetRead.mockClear()
 
     const result = await loadGeoJsonFromParquet(URL, { conditions: hit })
 
@@ -656,29 +635,7 @@ describe('a query that the table preview and the map share', () => {
     ])
   })
 
-  it('keeps the rows of the table when more rows match than the table holds, and the map draws them', async () => {
-    const data = await loadParquetRows({}, metadata, columns, 'geometry', { conditions: hit })
-
-    expect(await loadQueryGeometry({}, metadata, 'geometry', { ...data, matchedAll: false }, { url: URL, conditions: hit })).toBe(true)
-    parquetRead.mockClear()
-
-    const result = await loadGeoJsonFromParquet(URL, { conditions: hit })
-
-    expect(result.exceeded).toBe(false)
-    expect(coordinates(result)).toEqual([[1, 1], [6, 6]])
-    expect(parquetRead).not.toHaveBeenCalled()
-  })
-
-  it('reads the matching rows of a file over the size cap for a query the preview did not run', async () => {
-    await query()
-    const other = [{ id: 1, column: 'name', kind: 'text', op: 'eq', value: 'r2' }]
-
-    expect(coordinates(await loadGeoJsonFromParquet(URL, { conditions: other }))).toEqual([[2, 2]])
-    expect(coordinates(await loadGeoJsonFromParquet('https://example.com/other.parquet', { conditions: hit })))
-      .toEqual([[1, 1], [6, 6]])
-  })
-
-  it('keeps the size cap for a file with no query', async () => {
+  it('keeps the size cap for the same file with no query', async () => {
     expect(await loadGeoJsonFromParquet(URL)).toMatchObject({ exceeded: true, reason: 'tooBig' })
   })
 })
@@ -686,6 +643,8 @@ describe('a query that the table preview and the map share', () => {
 describe('loadGeoJsonFromParquet reprojection', () => {
   beforeEach(() => {
     vi.clearAllMocks()
+    // A footer is parsed once per URL and kept, so each test starts from nothing.
+    clearParquetReadCache()
   })
 
   const closeTo = (actual, expected) => {
@@ -1056,15 +1015,18 @@ describe('reprojection domain guard', () => {
   it('rejects Web Mercator input past the world extent instead of wrapping it', async () => {
     // proj4 wraps an easting past the extent back across the antimeridian, so
     // a line that runs off the edge would otherwise be drawn as a streak most
-    // of the way around the globe.
+    // of the way around the globe. The position is rejected; what is left of
+    // the line stops at the edge, which is the ground the file does describe.
     mockParquetFile({
       numRows: 1,
       rows: [{ geometry: { type: 'LineString', coordinates: [[19000000, 0], [20037508, 0], [20500000, 0]] } }],
       crs: { id: { authority: 'EPSG', code: 3857 } },
     })
     const result = await loadGeoJsonFromParquet('https://example.com/webmerc.parquet')
-    expect(result.featureCollection.features).toHaveLength(0)
-    expect(result.droppedFeatures).toBe(1)
+    const [feature] = result.featureCollection.features
+    expect(feature.geometry.coordinates).toHaveLength(2)
+    expect(feature.geometry.coordinates.at(-1)[0]).toBeCloseTo(180, 4)
+    expect(result.droppedFeatures).toBe(0)
   })
 
   it('still renders legitimate data close to the antimeridian', async () => {
@@ -1272,14 +1234,8 @@ describe('declared lon/lat CRSs are passed through, not reprojected', () => {
 describe('decoded-GeoJSON geometry handling (hyparquet >= 1.25)', () => {
   beforeEach(() => {
     vi.clearAllMocks()
-  })
-
-  it('loadGeometryTypesForRows reads the type from decoded geometry objects', async () => {
-    parquetRead.mockImplementation(async (opts) => {
-      opts.onComplete([[{ type: 'MultiPolygon', coordinates: [] }], [null]])
-    })
-    const types = await loadGeometryTypesForRows({}, {}, 'geometry', 2)
-    expect(types).toEqual(['MultiPolygon', 'Unknown'])
+    // A footer is parsed once per URL and kept, so each test starts from nothing.
+    clearParquetReadCache()
   })
 
   it('getBboxForRow computes the bbox from a decoded geometry object', async () => {
@@ -1333,6 +1289,8 @@ describe('bboxFromGeoJson', () => {
 describe('readMirrorRowTotal', () => {
   beforeEach(() => {
     vi.clearAllMocks()
+    // A footer is parsed once per URL and kept, so each test starts from nothing.
+    clearParquetReadCache()
   })
 
   const mirror = ({ counts, columns = ['table:row_count'], byteLength = 34424 }) => mockParquetFile({
@@ -1387,6 +1345,8 @@ describe('loadMirrorFootprints', () => {
 
   beforeEach(() => {
     vi.clearAllMocks()
+    // A footer is parsed once per URL and kept, so each test starts from nothing.
+    clearParquetReadCache()
   })
 
   const row = (id, links) => ({ geometry: POLYGON, id, links })

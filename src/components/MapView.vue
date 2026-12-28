@@ -31,6 +31,16 @@
         </template>
       </MapLegend>
       <MapHoverCard v-if="hoverCard" :map="map" :stacLayer="stacLayer" />
+      <!-- The reader is drawing an area to filter by. The map says how, and
+           the hint is also where Escape is named: nothing else on the page
+           would tell them that there is a way out of the mode. -->
+      <div v-if="drawing" class="map-draw-hint" role="status">{{ $t('query.draw.hint') }}</div>
+      <!-- The rows of a query are on their way to the map. The table has them
+           already, so without this the map looks stuck rather than busy. -->
+      <div v-if="queryDrawing" class="map-query-spinner" role="status">
+        <span class="spinner-border spinner-border-sm text-primary" aria-hidden="true" />
+        <span class="visually-hidden">{{ $t('loading') }}</span>
+      </div>
       <TextControl v-if="empty" :text="$t('mapping.nodata')" />
       <TextControl v-else-if="!hasBasemap" :text="$t('mapping.nobasemap')" />
       <TextControl v-else-if="vectorNoticeText" :text="vectorNoticeText" />
@@ -60,6 +70,9 @@ import LayerControl from './maps/LayerControl.vue';
 import TextControl from './maps/TextControl.vue';
 import StylePicker from './maps/StylePicker.vue';
 import StacMapLayer from './maps/StacMapLayer.js';
+import BboxDrawInteraction from './maps/BboxDrawInteraction.js';
+import QueryAreaOverlay from './maps/QueryAreaOverlay.js';
+import { normalizeBbox } from '../utils/queryBuilder.js';
 import { resolveStyles, loadStyleJson, extractLegend, extractStyleFields } from '../utils/portolanStyles.js';
 import {
   VECTOR_NOTICE_CRS_NONE, VECTOR_NOTICE_CRS_SRID,
@@ -78,6 +91,11 @@ import proj4 from 'proj4';
 // ever active. Past this many, say so — a collection with a thematic style per
 // attribute can quietly multiply what the GeoParquet reader downloads.
 const MAX_STYLE_FIELDS = 32;
+
+// How often the pointer over a query result may report the row under it. A
+// mousemove fires per pixel, and the answer travels through a reactive prop to
+// a table of a thousand rows.
+const FEATURE_HOVER_MS = 80;
 
 let mapId = 0;
 
@@ -139,12 +157,19 @@ export default {
     hoverCard: {
       type: Boolean,
       default: false
-    }
+    },
   },
-  emits: ['empty', 'changed', 'query-shown', 'mosaic', 'scene-hover', 'scene-click'],
+  emits: [
+    'empty', 'changed', 'query-shown', 'mosaic', 'scene-hover', 'scene-click',
+    'area-drawn', 'draw-cancel', 'feature-hover',
+  ],
   data() {
     return {
       selection: null,
+      // The reader is drawing an area to filter a data preview by.
+      drawing: false,
+      // The map is reading the rows of a query the preview already shows.
+      queryDrawing: false,
       stacLayer: null,
       empty: false,
       isExpanded: false,
@@ -183,6 +208,22 @@ export default {
       }
       if (this.vectorNotice.reason === VECTOR_NOTICE_NO_TILES) {return this.noTilesText;}
       if (this.vectorNotice.format === 'iceberg') {return this.icebergNoticeText;}
+      // The map drew fewer shapes than the table holds rows, so it says which
+      // numbers those are. A reader looking at a thin map over a full table has
+      // to be able to tell "no shape in the data" from "the map is broken".
+      if (this.vectorNotice.reason === VECTOR_NOTICE_NO_GEOMETRY_IN_ROWS) {
+        const { drawn, rows } = this.vectorNotice;
+        if (typeof rows !== 'number' || rows === 0) {
+          return this.$t('mapping.vectorFallback.noGeometryInRows');
+        }
+        const count = n => n.toLocaleString(this.$i18n.locale);
+        if (drawn > 0) {
+          return this.$t('mapping.vectorFallback.someGeometryInRows', {
+            drawn: count(drawn), rows: count(rows),
+          });
+        }
+        return this.$t('mapping.vectorFallback.noneOfRows', { rows: count(rows) });
+      }
       if (this.vectorNotice.reason === VECTOR_NOTICE_TOO_LARGE) {
         return this.$t('mapping.vectorFallback.tooLarge', {
           count: this.vectorNotice.totalRows.toLocaleString(),
@@ -339,12 +380,26 @@ export default {
   created() {
     this.stacLayer = null;
     this._showingStacLayer = false;
+    // The drawing interaction, while one is on. Not reactive: it holds a
+    // MapLibre map and DOM listeners.
+    this._draw = null;
+    this._hoveredFeature = null;
+    this._lastFeatureHover = 0;
+    // The view as it was when the camera last came to rest. See getBoundsArray.
+    this._settledBounds = null;
+    // The outlined area of each data preview, by format. Not reactive: each
+    // overlay holds MapLibre sources and layers. The rings outlive them: a new
+    // map is a new set of sources, and the chips have not changed.
+    this._areaOverlays = null;
+    this._areaRings = new Map();
     this._resetFootprintInteraction();
   },
   async mounted() {
     await this.showStacLayer();
   },
   beforeUnmount() {
+    this.stopAreaDraw();
+    this.clearQueryAreas();
     if (this.stacLayer) {
       this.stacLayer.remove();
       this.stacLayer = null;
@@ -360,6 +415,10 @@ export default {
       this._showingStacLayer = true;
 
       try {
+        // The map this draws on is about to be replaced, and a drawing mode
+        // holds listeners on its canvas. So do the outlined areas.
+        this.stopAreaDraw();
+        this.clearQueryAreas();
         this.availableStyles = [];
         this.activeStyleIndex = 0;
         this.activeLegend = [];
@@ -390,10 +449,18 @@ export default {
         // removes the map before it builds another, which takes the handler
         // with it, and beforeUnmount does the same.
         this.map.on('zoomend', this.refreshLegend);
+        // What `getBoundsArray` answers with while the camera is in flight.
+        // `moveend` and not `idle`: idle also fires when tiles finish loading,
+        // which is not the reader moving the map. Bound per map, like the
+        // legend above.
+        this.map.on('moveend', this.onMapSettled);
+        this.map.on('mousemove', this.onQueryPointerMove);
+        this.map.on('mouseout', () => this.emitFeatureHover(null));
 
         if (this.stac) {
           await this.addStacLayer();
         }
+        this.restoreQueryAreas();
       } finally {
         this._showingStacLayer = false;
       }
@@ -601,6 +668,9 @@ export default {
       if (this.stacLayer) {
         await this.stacLayer.readdAfterStyleChange();
       }
+      // The new style carries no source of the old one's, and the chip that
+      // asked for the outline has not changed.
+      this.restoreQueryAreas();
     },
 
     _setupClickInteraction() {
@@ -764,11 +834,26 @@ export default {
     },
 
     // The view as `[west, south, east, north]`, which is what a scene search
-    // takes as its area.
+    // takes as its area, and what the map-view chip of a data preview holds.
+    //
+    // MapLibre counts longitude as it is panned, so two pans east report 190
+    // and a zoomed-out view reports a span over 360. Normalized here, at the
+    // one place the view leaves the map: a box of this shape is a box every
+    // reader of it can use. A box that crosses the antimeridian comes back
+    // with its west edge east of its east edge. See normalizeBbox.
+    // A camera in flight reports the frame it is on, not where it is going. A
+    // query built from such a frame answers about a view the reader never saw,
+    // and the page opens with an animated fit, so the last view that settled is
+    // the honest answer until the next one does.
     getBoundsArray() {
+      if (this._settledBounds && this.map?.isMoving?.()) {return this._settledBounds;}
+      return this.readBounds();
+    },
+
+    readBounds() {
       const bounds = this.map?.getBounds?.();
       if (!bounds) {return null;}
-      return [bounds.getWest(), bounds.getSouth(), bounds.getEast(), bounds.getNorth()];
+      return normalizeBbox([bounds.getWest(), bounds.getSouth(), bounds.getEast(), bounds.getNorth()]);
     },
 
     removeSceneLayer(id) {
@@ -1048,15 +1133,166 @@ export default {
       this.refreshAfterQuery();
     },
 
-    // The data preview ran or cleared a GeoParquet query. The map draws it.
-    async setParquetQuery({ conditions, url } = {}) {
-      await this.stacLayer?.setParquetQuery?.(conditions, url);
+    // The rows a data preview holds changed: a new query, or a scroll that
+    // appended a batch. The layer decides whether they go on the map; see
+    // setQueryRows, which is where the "Show on map" opt-in lives.
+    async setQueryRows(format, payload) {
+      if (!this.stacLayer?.setQueryRows) {return;}
+      this.queryDrawing = true;
+      try {
+        await this.stacLayer.setQueryRows(format, payload);
+      } finally {
+        this.queryDrawing = false;
+      }
       this.refreshAfterQuery();
+    },
+
+    // The attribute names the collection's styles paint by, so a data preview
+    // can carry exactly those properties on the features it hands over.
+    queryStyleFields() {
+      return this.stacLayer?.styleFields?.() ?? [];
+    },
+
+    // What the shapes of the drawn query cost the browser, or null when
+    // nothing measured them. The Iceberg preview reads it to decide whether
+    // its working set may grow.
+    queryGeometryBytes() {
+      return this.stacLayer?.queryGeometryBytes?.() ?? null;
+    },
+
+    // "Zoom to results" in a data preview. Returns whether the map moved.
+    zoomToQueryResult() {
+      return Boolean(this.stacLayer?.zoomToQueryResult?.());
+    },
+
+    // The map has come to rest. "Current extent" captures what it shows, and
+    // a camera in flight shows the frame it is on rather than where it is
+    // going, so the last view that settled is what that capture falls back to.
+    onMapSettled() {
+      this._settledBounds = this.readBounds();
+    },
+
+    /**
+     * Outline the area a data preview filters by, for as long as its chip is
+     * in effect. `ring` is closed lon/lat positions, or null for none.
+     * `origin` is where the ring came from: 'extent' for a captured view,
+     * which draws inset, or 'area' for a hand-drawn shape, which draws
+     * exactly where it was drawn (see maps/QueryAreaOverlay). One overlay per
+     * preview, so both previews can show their own.
+     */
+    setQueryArea(format, ring, origin = 'extent') {
+      if (ring) {this._areaRings.set(format, { ring, origin });}
+      else {this._areaRings.delete(format);}
+      if (!this.map) {return;}
+      this._areaOverlays ??= new Map();
+      let overlay = this._areaOverlays.get(format);
+      if (!overlay) {
+        if (!ring) {return;}
+        overlay = new QueryAreaOverlay(this.map, { sourceId: `query-area-${format}` });
+        this._areaOverlays.set(format, overlay);
+      }
+      overlay.setRing(ring, origin);
+    },
+
+    // The map this drew on is going away with its style.
+    clearQueryAreas() {
+      for (const overlay of this._areaOverlays?.values() ?? []) {overlay.destroy();}
+      this._areaOverlays = null;
+    },
+
+    // A new map carries none of the old one's sources, and the chips that
+    // asked for these outlines are still as they were.
+    restoreQueryAreas() {
+      for (const [format, { ring, origin }] of this._areaRings) {this.setQueryArea(format, ring, origin);}
+    },
+
+    // The rows of a result are layers the map gained after the outlines, so
+    // they draw over them. The area a query filters by must stay visible over
+    // its own answer, or the reader cannot check the answer against it.
+    raiseQueryAreas() {
+      for (const overlay of this._areaOverlays?.values() ?? []) {overlay.raise();}
+    },
+
+    // --- Drawing an area to filter by -------------------------------------
+
+    /**
+     * Put the map into the drawing mode of a data preview. `bbox` shows the
+     * rectangle a chip already holds, so editing one starts from what it is
+     * rather than from nothing. The drawn rectangle comes back as `area-drawn`
+     * and Escape as `draw-cancel`; either way the mode ends here.
+     */
+    startAreaDraw(bbox = null) {
+      if (!this.map) {return;}
+      this.stopAreaDraw();
+      this.drawing = true;
+      this._draw = new BboxDrawInteraction(this.map, (extent) => {
+        this.stopAreaDraw();
+        // Normalized like the view, so a rectangle drawn across the
+        // antimeridian is the strip the reader dragged and not its complement.
+        this.$emit('area-drawn', normalizeBbox(extent));
+      }, {
+        requireShift: false,
+        onCancel: () => {
+          this.stopAreaDraw();
+          this.$emit('draw-cancel');
+        },
+      });
+      if (bbox) {this._draw.setExtent(bbox);}
+    },
+
+    stopAreaDraw() {
+      this.drawing = false;
+      if (!this._draw) {return;}
+      const draw = this._draw;
+      this._draw = null;
+      try {
+        draw.destroy();
+      } catch (e) {
+        console.warn('Failed to end the drawing mode', e);
+      }
+    },
+
+    // --- Linking the rows of a preview to the shapes on the map ------------
+
+    // Mark the shape of one row, by the feature id the loaders give a row.
+    setQueryFeatureHover(id) {
+      this.stacLayer?.setQueryFeatureHover?.(id ?? null);
+    },
+
+    // The pointer moved over the map. While a query draws, say which of its
+    // rows is under the pointer, so the table can mark it. Throttled: a
+    // mousemove fires per pixel, and each one would otherwise ripple a
+    // reactive prop down to the table.
+    onQueryPointerMove(e) {
+      const layerIds = this.stacLayer?.queryLayerIds?.() ?? [];
+      if (layerIds.length === 0) {
+        this.emitFeatureHover(null);
+        return;
+      }
+      const now = Date.now();
+      if (now - (this._lastFeatureHover ?? 0) < FEATURE_HOVER_MS) {return;}
+      this._lastFeatureHover = now;
+      const features = this.map.queryRenderedFeatures(e.point, { layers: layerIds });
+      const id = features.find(feature => feature.id !== undefined)?.id ?? null;
+      this.emitFeatureHover(id);
+    },
+
+    emitFeatureHover(id) {
+      if (id === this._hoveredFeature) {return;}
+      this._hoveredFeature = id;
+      this.setQueryFeatureHover(id);
+      // Which preview the shape belongs to. A page can hold two previews, and
+      // a bare id would mark row 4 of the Iceberg table while the pointer is
+      // over row 4 of the Parquet one.
+      this.$emit('feature-hover', id, this.stacLayer?.queryFormat?.() ?? null);
     },
 
     // A query can swap tiles for a table, so the layer list and the empty
     // state may have changed.
     refreshAfterQuery() {
+      // Before the early return: a result that drew nothing still changed the
+      // layers of the map, and the outline belongs on top either way.
+      this.raiseQueryAreas();
       if (!this.stacLayer) {return;}
       this.empty = this.stacLayer.isEmpty();
       // Whether the map draws a query result now, for the note next to the
@@ -1084,6 +1320,32 @@ export default {
 
   .map-popover {
     max-width: 400px;
+  }
+
+  .map-draw-hint {
+    position: absolute;
+    z-index: 3;
+    top: 10px;
+    left: 50%;
+    transform: translateX(-50%);
+    max-width: 80%;
+    padding: 4px 10px;
+    color: #fff;
+    font-size: 0.8125rem;
+    text-align: center;
+    background: rgba(0, 0, 0, 0.72);
+    border-radius: 999px;
+  }
+
+  .map-query-spinner {
+    position: absolute;
+    z-index: 3;
+    bottom: 10px;
+    left: 10px;
+    display: flex;
+    padding: 4px;
+    background: rgba(255, 255, 255, 0.85);
+    border-radius: 50%;
   }
 
   .popover-target {

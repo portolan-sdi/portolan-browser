@@ -31,6 +31,10 @@ export default {
     modelValue: { type: Boolean, default: false },
     // The map draws a query result now.
     showingQuery: { type: Boolean, default: false },
+    // How many rows the preview has for the map: -1 while a run reads them,
+    // and null when the preview is not sending any. Without this the note
+    // would claim tiles while the layer shows a query with nothing in it.
+    drawnRows: { type: Number, default: null },
     assets: { type: Array, required: true },
   },
   emits: ['update:modelValue'],
@@ -40,7 +44,18 @@ export default {
   },
   computed: {
     stateText() {
-      if (this.modelValue && this.showingQuery) {return this.$t('query.showingQuery');}
+      if (this.modelValue) {
+        if (this.drawnRows === -1) {return this.$t('query.loadingRows');}
+        // A result on the map with no shape in it is the map's own notice to
+        // give, and it gives it with the numbers behind it (see
+        // MapView.vectorNoticeText). Two messages about one empty map, one of
+        // them countless, is one too many.
+        if (this.showingQuery) {return this.$t('query.showingQuery');}
+        // Nothing of the read reached the map at all, which is what a failed
+        // read leaves behind. The map has no notice for that, so the box says
+        // it.
+        if (this.drawnRows === 0) {return this.$t('query.nothingToShow');}
+      }
       return this.$t(this.allPmtiles ? 'query.showingPmtiles' : 'query.showingTiles');
     },
     hasTiles() {

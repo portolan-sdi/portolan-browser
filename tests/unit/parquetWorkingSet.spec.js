@@ -1,0 +1,492 @@
+import { beforeEach, describe, expect, it, vi } from 'vitest'
+
+// Mocks hyparquet the way parquetCursor.spec.js does, so the read plan of a
+// working set can be asserted without a real file: every call records the
+// columns and the row range it asked for, and the rows come from tables in
+// memory, one per partition.
+vi.mock('hyparquet', () => {
+  const parquetRead = vi.fn()
+  return {
+    asyncBufferFromUrl: vi.fn(),
+    parquetMetadataAsync: vi.fn(),
+    parquetRead,
+    parquetReadObjects: vi.fn(options => new Promise((resolve, reject) => {
+      parquetRead({ ...options, rowFormat: 'object', onComplete: resolve }).catch(reject)
+    })),
+    parquetSchema: vi.fn(),
+  }
+})
+vi.mock('hyparquet-compressors', () => ({ compressors: {} }))
+
+import { parquetRead } from 'hyparquet'
+import { countWorkingSet, estimateWorkingSet, readRowGeometries, readWorkingSet } from '../../src/utils/parquetWorkingSet.js'
+import { clearParquetReadCache, FOOTER_FETCH_BYTES } from '../../src/utils/parquet.js'
+
+// Two partitions of twelve rows in three row groups of four. In partition A
+// rows 1, 2, 6 and 9 are named 'hit'; in partition B rows 0 and 11 are.
+const TABLES = {
+  'a.parquet': Array.from({ length: 12 }, (_, i) => ({
+    name: [1, 2, 6, 9].includes(i) ? 'hit' : `a${i}`, id: i,
+  })),
+  'b.parquet': Array.from({ length: 12 }, (_, i) => ({
+    name: [0, 11].includes(i) ? 'hit' : `b${i}`, id: 100 + i,
+  })),
+}
+
+function fileMetadata(bytes = null) {
+  return {
+    num_rows: 12n,
+    row_groups: [0, 1, 2].map(() => ({
+      num_rows: 4n,
+      columns: Object.entries(bytes ?? {}).map(([name, size]) => ({
+        meta_data: { path_in_schema: [name], total_compressed_size: BigInt(size) },
+      })),
+    })),
+  }
+}
+
+// A partition the reader already has open, which is what readWorkingSet takes
+// in place of a URL so no transport runs in the test.
+function source(url, bytes = null) {
+  return {
+    url,
+    file: { url },
+    metadata: fileMetadata(bytes),
+    columnNames: ['name', 'id'],
+    geometryColumn: null,
+    bboxMapping: null,
+    crs: null,
+    crsDefinition: null,
+  }
+}
+
+// A partition whose geometry column states its decoded size per row group,
+// which is the number the geometry budget is charged against.
+function geoSource(url, geometryBytes) {
+  return {
+    ...source(url),
+    columnNames: ['name', 'id', 'geom'],
+    geometryColumn: 'geom',
+    metadata: {
+      num_rows: 12n,
+      row_groups: [0, 1, 2].map(() => ({
+        num_rows: 4n,
+        columns: [{
+          meta_data: {
+            path_in_schema: ['geom'],
+            total_compressed_size: 0n,
+            total_uncompressed_size: BigInt(geometryBytes),
+          },
+        }],
+      })),
+    },
+  }
+}
+
+const hit = [{ id: 1, column: 'name', kind: 'text', op: 'eq', value: 'hit' }]
+
+beforeEach(() => {
+  vi.clearAllMocks()
+  // The three readers share one read cache, which outlives a test: without this
+  // the second test over the same file and query counts the reads of the first.
+  clearParquetReadCache()
+  parquetRead.mockImplementation(async (opts) => {
+    const table = TABLES[opts.file.url]
+    opts.onComplete(table.slice(opts.rowStart, opts.rowEnd)
+      .map(row => Object.fromEntries(opts.columns.map(c => [c, row[c]]))))
+  })
+})
+
+describe('readWorkingSet over one partition', () => {
+  it('reads every row of an unfiltered file and reports a complete set', async () => {
+    const result = await readWorkingSet({ files: [source('a.parquet')] })
+
+    expect(result.rows).toHaveLength(12)
+    expect(result.indexes[0]).toEqual({ file: 'a.parquet', index: 0 })
+    expect(result.complete).toBe(true)
+    expect(result.totalMatched).toEqual({ count: 12, exact: true })
+    expect(result.scanned.partitions).toBe(1)
+    expect(result.scanned.rowGroups).toBe(3)
+    expect(result.columns).toEqual(['name', 'id'])
+  })
+
+  it('keeps every match of a filtered file and names the rows by file', async () => {
+    const result = await readWorkingSet({ files: [source('a.parquet')], conditions: hit })
+
+    expect(result.rows.map(row => row.id)).toEqual([1, 2, 6, 9])
+    expect(result.indexes).toEqual([1, 2, 6, 9].map(index => ({ file: 'a.parquet', index })))
+    expect(result.complete).toBe(true)
+  })
+
+  it('finishes the row group that reaches the target instead of truncating it', async () => {
+    // The target is met inside the first group, which holds four rows. All four
+    // come back: their bytes are already spent.
+    const result = await readWorkingSet({ files: [source('a.parquet')], targetRows: 2 })
+
+    expect(result.rows).toHaveLength(4)
+    expect(result.complete).toBe(false)
+    expect(result.totalMatched.exact).toBe(false)
+    expect(result.scanned.rowGroups).toBe(1)
+  })
+
+  it('cuts a row group short at the hard ceiling', async () => {
+    const result = await readWorkingSet({ files: [source('a.parquet')], targetRows: 10, maxRows: 2 })
+
+    expect(result.rows).toHaveLength(2)
+    expect(result.complete).toBe(false)
+  })
+
+  it('reports a set that ends exactly on the target as complete', async () => {
+    // Four rows over three groups of four is the whole file, so there is
+    // nothing left to fetch and the set is the result.
+    const result = await readWorkingSet({ files: [source('a.parquet')], targetRows: 12 })
+
+    expect(result.rows).toHaveLength(12)
+    expect(result.complete).toBe(true)
+  })
+
+  it('stops on the byte budget and says how far it got', async () => {
+    const result = await readWorkingSet({
+      files: [source('a.parquet', { name: 100, id: 100 })], maxBytes: 150,
+    })
+
+    expect(result.complete).toBe(false)
+    expect(result.overBytes).toBeGreaterThan(150)
+  })
+
+  it('answers with the first row group even when it costs more than the budget', async () => {
+    // One row group of this file costs 200 bytes and the budget is 10. A
+    // budget that refuses the first group hands back an empty set, and an
+    // empty set is a dead end: the reader drew an area over data they can see
+    // and got a blank table. So the group goes through and the read stops.
+    const result = await readWorkingSet({
+      files: [source('a.parquet', { name: 100, id: 100 })], maxBytes: 10,
+    })
+
+    expect(result.rows).toHaveLength(4)
+    expect(result.complete).toBe(false)
+    expect(result.overBytes).toBeGreaterThan(10)
+  })
+
+  it('keeps the byte reason when the group it paid for passes the target', async () => {
+    // The target is one row and the group the budget bought holds four. The
+    // set is still short of the result, so the reason must stay the budget:
+    // "stopped at the target" would hide that Fetch all needs more bytes.
+    const result = await readWorkingSet({
+      files: [source('a.parquet', { name: 100, id: 100 })], maxBytes: 10, targetRows: 1,
+    })
+
+    expect(result.rows).toHaveLength(4)
+    expect(result.overBytes).toBeGreaterThan(10)
+  })
+})
+
+describe('readWorkingSet over several partitions', () => {
+  const files = () => [source('a.parquet'), source('b.parquet')]
+
+  it('scans partitions in order and keeps row identity per file', async () => {
+    const result = await readWorkingSet({ files: files(), conditions: hit })
+
+    expect(result.rows.map(row => row.id)).toEqual([1, 2, 6, 9, 100, 111])
+    expect(result.indexes.at(-1)).toEqual({ file: 'b.parquet', index: 11 })
+    expect(result.scanned.partitions).toBe(2)
+    expect(result.complete).toBe(true)
+    expect(result.unopened).toEqual([])
+  })
+
+  it('stops at the first partition that meets the target and names the rest', async () => {
+    const result = await readWorkingSet({ files: files(), targetRows: 4 })
+
+    expect(result.rows).toHaveLength(4)
+    expect(result.scanned.partitions).toBe(1)
+    expect(result.unopened).toEqual(['b.parquet'])
+    expect(result.complete).toBe(false)
+  })
+
+  it('shares one byte budget across the partitions', async () => {
+    const result = await readWorkingSet({
+      files: [source('a.parquet', { name: 100, id: 100 }), source('b.parquet', { name: 100, id: 100 })],
+      maxBytes: 900,
+    })
+
+    // Three groups of 200 bytes each is the whole first partition, which leaves
+    // one group of the second inside the budget and stops in the middle of it.
+    expect(result.scanned.partitions).toBe(2)
+    expect(result.complete).toBe(false)
+    expect(result.rows).toHaveLength(16)
+    expect(result.overBytes).toBeGreaterThan(900)
+  })
+
+  it('reports progress per row group and per partition', async () => {
+    const seen = []
+    await readWorkingSet({ files: files(), onProgress: event => seen.push(event) })
+
+    expect(seen.length).toBeGreaterThanOrEqual(6)
+    expect(seen.at(-1)).toMatchObject({ rows: 24, partitionsScanned: 2, partitionsTotal: 2 })
+    expect(seen[0]).toMatchObject({ partitionsTotal: 2 })
+  })
+
+  it('aborts wherever it has reached', async () => {
+    const controller = new AbortController()
+    controller.abort()
+    await expect(readWorkingSet({ files: files(), signal: controller.signal }))
+      .rejects.toThrow('Aborted')
+  })
+})
+
+describe('countWorkingSet', () => {
+  it('sums the row count of unfiltered partitions from the footers', async () => {
+    const result = await countWorkingSet({ files: [source('a.parquet'), source('b.parquet')] })
+
+    expect(result).toEqual({ count: 24, exact: true })
+    expect(parquetRead).not.toHaveBeenCalled()
+  })
+
+  it('sums the matches of filtered partitions', async () => {
+    const result = await countWorkingSet({
+      files: [source('a.parquet'), source('b.parquet')], conditions: hit,
+    })
+
+    expect(result).toEqual({ count: 6, exact: true })
+  })
+
+  it('is inexact once the budget stops a partition', async () => {
+    const result = await countWorkingSet({
+      files: [source('a.parquet', { name: 100 }), source('b.parquet', { name: 100 })],
+      conditions: hit,
+      maxBytes: 100,
+    })
+
+    expect(result.exact).toBe(false)
+  })
+})
+
+describe('estimateWorkingSet', () => {
+  it('totals the compressed columns of every partition and times the read', () => {
+    const bytes = { name: 5 * 1024 * 1024, id: 5 * 1024 * 1024 }
+    const estimate = estimateWorkingSet({
+      sources: [source('a.parquet', bytes), source('b.parquet', bytes)],
+    })
+
+    // Two partitions of three groups, each group 10 MB over the two columns,
+    // plus the footer the one partition the unfiltered scan opens costs.
+    // 60 MB at 5 MB/s is 12 seconds, and one partition opens before it.
+    expect(estimate.bytes).toBe(60 * 1024 * 1024 + FOOTER_FETCH_BYTES)
+    expect(estimate.footerBytes).toBe(FOOTER_FETCH_BYTES)
+    expect(estimate.seconds).toBeCloseTo(13.01, 2)
+    expect(estimate.slow).toBe(false)
+    expect(estimate.rows).toBe(24)
+  })
+
+  it('warns about a wide scan that reads almost nothing', () => {
+    // A box the first partition misses prunes every row group of the sample,
+    // so there are no bytes to charge. The browser still opens all sixty
+    // partitions to find that out, and that wait is the thing to warn about.
+    const box = [{ id: 1, kind: 'extent', enabled: true, column: 'geometry', bbox: [10, 10, 11, 11] }]
+    const estimate = estimateWorkingSet({
+      sources: [source('a.parquet', { name: 100, id: 100 })], conditions: box, partitions: 60,
+    })
+
+    // No data bytes at all: the whole figure is the sixty footers.
+    expect(estimate.footerBytes).toBe(60 * FOOTER_FETCH_BYTES)
+    expect(estimate.bytes - estimate.footerBytes).toBeLessThan(1024)
+    expect(estimate.slow).toBe(true)
+    // One second per partition, from the scans that were measured. A box drawn
+    // over the 58 partitions of vida/dre-atlas took 40 to 90 seconds.
+    expect(estimate.seconds).toBeGreaterThan(60)
+  })
+
+  it('warns once the read passes fifteen seconds', () => {
+    const estimate = estimateWorkingSet({
+      sources: [source('a.parquet', { name: 50 * 1024 * 1024, id: 0 })],
+    })
+
+    expect(estimate.slow).toBe(true)
+  })
+
+  it('charges an unfiltered read for the fraction of the rows the target asks for', () => {
+    const bytes = { name: 5 * 1024 * 1024, id: 5 * 1024 * 1024 }
+    const estimate = estimateWorkingSet({
+      sources: [source('a.parquet', bytes)], targetRows: 3, partitions: 50,
+    })
+
+    // Three of twelve rows, and no filter, so the scan never leaves the first
+    // partition however many there are.
+    expect(estimate.bytes).toBe(30 * 1024 * 1024 * 0.25 + FOOTER_FETCH_BYTES)
+  })
+
+  it('charges a filter for the tested column of every partition it scans', () => {
+    const estimate = estimateWorkingSet({
+      sources: [source('a.parquet', { name: 1024 * 1024, id: 1024 * 1024 })],
+      conditions: hit,
+      targetRows: 12,
+      partitions: 10,
+    })
+
+    // Three groups of 1 MB of `name`, over ten partitions, plus `id` for the
+    // rows that come back.
+    expect(estimate.bytes).toBe(33 * 1024 * 1024 + 10 * FOOTER_FETCH_BYTES)
+  })
+
+  it('counts only the partitions a prune leaves', () => {
+    const sources = [source('a.parquet', { name: 1024 * 1024, id: 1024 * 1024 })]
+    // The same query over the same sample: fifty-eight partitions before a
+    // spatial prune, and the two whose extent touches the drawn box after it.
+    const whole = estimateWorkingSet({ sources, conditions: hit, targetRows: 12, partitions: 58 })
+    const pruned = estimateWorkingSet({ sources, conditions: hit, targetRows: 12, partitions: 2 })
+
+    expect(whole.footerBytes).toBe(58 * FOOTER_FETCH_BYTES)
+    expect(pruned.footerBytes).toBe(2 * FOOTER_FETCH_BYTES)
+    // Three groups of 1 MB of `name` over the two partitions that survive,
+    // plus `id` for the rows that come back.
+    expect(pruned.bytes).toBe(9 * 1024 * 1024 + 2 * FOOTER_FETCH_BYTES)
+    expect(pruned.rows).toBe(24)
+    expect(pruned.seconds).toBeLessThan(whole.seconds)
+  })
+})
+
+describe('readRowGeometries', () => {
+  it('reads the geometry of rows from several files, one group at a time', async () => {
+    const geo = url => ({ ...source(url), geometryColumn: 'geom', columnNames: ['name', 'id', 'geom'] })
+    parquetRead.mockImplementation(async (opts) => {
+      opts.onComplete(Array.from({ length: opts.rowEnd - opts.rowStart }, (_, i) => ({
+        geom: { type: 'Point', coordinates: [opts.rowStart + i, 0] },
+      })))
+    })
+
+    const { geometries } = await readRowGeometries({
+      sources: [geo('a.parquet'), geo('b.parquet')],
+      indexes: [{ file: 'a.parquet', index: 1 }, { file: 'b.parquet', index: 5 }],
+      geometryColumn: 'geom',
+    })
+
+    expect(geometries.get('a.parquet\n1')).toEqual({ type: 'Point', coordinates: [1, 0] })
+    expect(geometries.get('b.parquet\n5')).toEqual({ type: 'Point', coordinates: [5, 0] })
+  })
+
+  // The caller owns the one transform from the file's CRS to lon/lat. A
+  // reprojection here would be the second one, and a working set half in
+  // metres and half in degrees draws half of itself at the equator.
+  it('returns the column values of a projected file untouched', async () => {
+    const utm = {
+      ...source('utm.parquet'),
+      geometryColumn: 'geom',
+      columnNames: ['name', 'id', 'geom'],
+      crs: 'EPSG:32610',
+      crsDefinition: null,
+    }
+    parquetRead.mockImplementation(async (opts) => {
+      opts.onComplete([{ geom: { type: 'Point', coordinates: [525000, 5040000] } }])
+    })
+
+    const { geometries } = await readRowGeometries({
+      sources: [utm],
+      indexes: [{ file: 'utm.parquet', index: 0 }],
+      geometryColumn: 'geom',
+    })
+
+    expect(geometries.get('utm.parquet\n0')).toEqual({
+      type: 'Point', coordinates: [525000, 5040000],
+    })
+  })
+
+  // A collection of long lines can hold one row group bigger than the whole
+  // geometry allowance. Drawing nothing tells the reader less than a part of
+  // the set does, so the first group is always read.
+  it('reads the first group even when it alone passes the budget', async () => {
+    const big = {
+      ...source('big.parquet', { geom: 500 }),
+      geometryColumn: 'geom',
+      columnNames: ['name', 'id', 'geom'],
+    }
+    parquetRead.mockImplementation(async (opts) => {
+      opts.onComplete(Array.from({ length: opts.rowEnd - opts.rowStart }, (_, i) => ({
+        geom: { type: 'Point', coordinates: [opts.rowStart + i, 0] },
+      })))
+    })
+
+    const { geometries, bytes, overBytes } = await readRowGeometries({
+      sources: [big],
+      indexes: [0, 4, 8].map(index => ({ file: 'big.parquet', index })),
+      geometryColumn: 'geom',
+      maxBytes: 10,
+    })
+
+    // One group read, and the two that follow refused with the size it would
+    // have taken to read the next.
+    expect(geometries.size).toBe(1)
+    expect(geometries.get('big.parquet\n0')).toEqual({ type: 'Point', coordinates: [0, 0] })
+    expect(bytes).toBe(500)
+    expect(overBytes).toBe(1000)
+  })
+})
+
+// A row count says little about what the map must hold: 100,000 points are a
+// few megabytes and 10,000 coastlines are hundreds. So the read charges the
+// geometry column's decoded size and stops on a row-group boundary.
+describe('the geometry budget of a working set', () => {
+  it('stops before the row group that would cross the budget', async () => {
+    const result = await readWorkingSet({
+      files: [geoSource('a.parquet', 100)], maxGeometryBytes: 150,
+    })
+
+    // One group of four rows fits. The second would make 200 of a budget of 150.
+    expect(result.rows).toHaveLength(4)
+    expect(result.scanned.rowGroups).toBe(1)
+    expect(result.scanned.geometryBytes).toBe(100)
+    expect(result.complete).toBe(false)
+    expect(result.cappedByGeometry).toBe(true)
+  })
+
+  it('always completes the first row group, whatever it costs', async () => {
+    const result = await readWorkingSet({
+      files: [geoSource('a.parquet', 100)], maxGeometryBytes: 10,
+    })
+
+    expect(result.rows).toHaveLength(4)
+    expect(result.cappedByGeometry).toBe(true)
+  })
+
+  it('reads the whole file when the budget leaves room', async () => {
+    const result = await readWorkingSet({
+      files: [geoSource('a.parquet', 100)], maxGeometryBytes: 10000,
+    })
+
+    expect(result.rows).toHaveLength(12)
+    expect(result.complete).toBe(true)
+    expect(result.cappedByGeometry).toBeUndefined()
+  })
+
+  it('charges a filter only for the share of the geometry it keeps', async () => {
+    // Unfiltered, this budget stops the read after one group. The filter keeps
+    // four rows of twelve, so the set holds a quarter of the column and every
+    // group is read.
+    const result = await readWorkingSet({
+      files: [geoSource('a.parquet', 100)], conditions: hit, maxGeometryBytes: 120,
+    })
+
+    expect(result.rows.map(row => row.id)).toEqual([1, 2, 6, 9])
+    expect(result.complete).toBe(true)
+  })
+
+  it('estimates the read the budget allows, not the one the target asks for', async () => {
+    const sources = [{
+      ...geoSource('a.parquet', 100),
+      metadata: {
+        num_rows: 12n,
+        row_groups: [0, 1, 2].map(() => ({
+          num_rows: 4n,
+          columns: [
+            { meta_data: { path_in_schema: ['geom'], total_compressed_size: 400n, total_uncompressed_size: 100n } },
+            { meta_data: { path_in_schema: ['id'], total_compressed_size: 400n, total_uncompressed_size: 400n } },
+          ],
+        })),
+      },
+    }]
+
+    const roomy = estimateWorkingSet({ sources, targetRows: 12, maxGeometryBytes: 10000 })
+    const tight = estimateWorkingSet({ sources, targetRows: 12, maxGeometryBytes: 150 })
+
+    expect(tight.bytes).toBeLessThan(roomy.bytes)
+  })
+})

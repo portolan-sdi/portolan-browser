@@ -1,5 +1,6 @@
 import { describe, expect, it } from 'vitest';
 import { limitConcurrency, MAX_CONCURRENT_RANGES } from '../../src/utils/parquet';
+import { createRangeLimiter } from '../../src/utils/parquetTransport';
 
 // A fake AsyncBuffer over bytes 0..n-1 (byte i holds i % 256) whose slices
 // resolve only when released, recording each fetch and how many are in
@@ -97,5 +98,59 @@ describe('limitConcurrency', () => {
 
   it('defaults to MAX_CONCURRENT_RANGES', () => {
     expect(MAX_CONCURRENT_RANGES).toBe(16);
+  });
+});
+
+// The same as `drain` over two files, which a shared limiter serves in turn.
+async function drainBoth(first, second) {
+  for (let step = 0; step < 100 && (first.length > 0 || second.length > 0); step++) {
+    // eslint-disable-next-line no-await-in-loop
+    await tick();
+    first.shift()?.();
+    second.shift()?.();
+  }
+  await tick();
+}
+
+describe('createRangeLimiter over several files', () => {
+  it('holds one budget for every file it wraps', async () => {
+    // A working set over many partitions must not turn one budget of 16 into
+    // 16 per open file.
+    const a = fakeFile();
+    const b = fakeFile();
+    const limiter = createRangeLimiter({ max: 3, gap: 0 });
+    const first = limiter.wrap(a.file);
+    const second = limiter.wrap(b.file);
+
+    const reads = [
+      ...Array.from({ length: 5 }, (_, i) => first.slice(i * 1000, i * 1000 + 10)),
+      ...Array.from({ length: 5 }, (_, i) => second.slice(i * 1000, i * 1000 + 10)),
+    ];
+    await tick();
+
+    expect(a.state.active + b.state.active).toBe(3);
+    // And both files get served: one busy partition cannot starve the other.
+    expect(a.state.active).toBeGreaterThan(0);
+    expect(b.state.active).toBeGreaterThan(0);
+
+    await drainBoth(a.pending, b.pending);
+    await Promise.all(reads);
+    expect(a.state.peak + b.state.peak).toBeLessThanOrEqual(6);
+  });
+
+  it('merges ranges within a file and never across two', async () => {
+    const a = fakeFile();
+    const b = fakeFile();
+    const limiter = createRangeLimiter({ max: 4, gap: 100 });
+    const first = limiter.wrap(a.file);
+    const second = limiter.wrap(b.file);
+
+    const reads = [first.slice(0, 10), first.slice(10, 20), second.slice(0, 10), second.slice(10, 20)];
+    await tick();
+
+    expect(a.fetches).toEqual([[0, 20]]);
+    expect(b.fetches).toEqual([[0, 20]]);
+    await drainBoth(a.pending, b.pending);
+    await Promise.all(reads);
   });
 });

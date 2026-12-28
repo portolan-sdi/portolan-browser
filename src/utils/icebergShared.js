@@ -8,19 +8,26 @@
 // the `iceberg:` prefix:
 // https://github.com/portolan-sdi/stac-iceberg-extension
 
-import { hasGlobPattern } from './parquetShared.js';
+import { hasGlobPattern, MAX_QUERY_ROWS, QUERY_TARGET_ROWS } from './parquetShared.js';
 import { fetchableAssetHref } from './fetchableHref.js';
 
 export const ICEBERG_MEDIA_TYPE = 'application/vnd.apache.iceberg+json';
 
-// Row cap for the table preview in IcebergViewer.
-export const MAX_ICEBERG_PREVIEW_ROWS = 1000;
+// Rows one run of the Iceberg preview asks for: the working-set target, the
+// same one the GeoParquet preview starts from. An Iceberg table can hold far
+// more rows than the browser can draw, so the loader stops here and reports a
+// truncated result. It does not refuse the table.
+export const MAX_ICEBERG_PREVIEW_ROWS = QUERY_TARGET_ROWS;
 
-// Row cap for one map load. The map draws the geometries of the same first rows
-// that the preview table shows, so the two views always agree. An Iceberg table
-// can hold far more rows than the browser can draw, so the loader stops here
-// and reports a truncated result. It does not refuse the table.
-export const MAX_ICEBERG_MAP_ROWS = MAX_ICEBERG_PREVIEW_ROWS;
+// The most rows the map will draw for one Iceberg working set.
+//
+// The whole set, and nothing less. "Fetch all" grows the set to MAX_QUERY_ROWS,
+// and a map held below that would draw a fraction of the rows the table lists
+// while claiming to draw the set. The rows the map draws are the rows the table
+// shows, because both come from one read with the same filter, order and
+// offset. What bounds the set is the geometry the map must hold, which the
+// preview applies (see MAX_GEOMETRY_BYTES), not a feature count of the map's.
+export const MAX_ICEBERG_MAP_ROWS = MAX_QUERY_ROWS;
 
 // Read an `iceberg:` field from the asset first, then from its parent
 // Collection or Item. The extension allows the field at both levels.

@@ -54,6 +54,19 @@ export function isUnreferencedCrs(crs) {
 // the domain has to be enforced on the way *in*.
 const WEB_MERCATOR_EXTENT = 20037508.342789244;
 
+/**
+ * The highest latitude Web Mercator can express: the square extent's north
+ * edge. proj4 returns a non-finite northing for anything past it, so a lon/lat
+ * shape on its way *into* the projection has to be clipped to it. A map view
+ * capture is clamped to ±90 before it ever reaches here, and ±90 is exactly the
+ * input Web Mercator has no answer for.
+ */
+export const WEB_MERCATOR_MAX_LATITUDE = 85.051129;
+
+// Longitudes run to ±180, which is the east and west edge of every projection's
+// input domain.
+const MAX_LONGITUDE = 180;
+
 // The codes proj4 resolves to Web Mercator (see its own special-casing in
 // parseCode.js). Only reachable via the authority code, since
 // detectGeometryInfo leaves `crsDefinition` null for Web Mercator.
@@ -209,6 +222,48 @@ function withinAreaOfUse(area, lon, lat) {
   return lon >= area.west - m && lon <= area.east + m;
 }
 
+function clamp(value, low, high) {
+  return Math.min(high, Math.max(low, value));
+}
+
+/**
+ * A lon/lat position clipped into the input domain a guard describes, as
+ * `[lon, lat]`.
+ *
+ * `withinAreaOfUse` reads the area of use in the *output* direction, as a test
+ * of where a reprojected position landed. This reads the same box in the
+ * *input* direction: a lon/lat shape on its way into the CRS, which is what
+ * `projectRing` builds for a spatial filter. A map view reaches ±90 and ±180,
+ * and for most projections that is outside the input the definition has an
+ * answer for — proj4 then returns NaN, or finite nonsense.
+ *
+ * The same AREA_OF_USE_MARGIN_DEG slack applies, so a reader who drew a little
+ * past the edge of the zone keeps the whole of what they drew. A guard without
+ * an area of use clips nothing but the Web Mercator latitude bound, and a null
+ * guard clips nothing at all.
+ *
+ * A wrapping area of use (west > east, a region over the antimeridian) has no
+ * single interval to clip a longitude into, so for one only the latitude is
+ * clipped. Those are a handful of UTM zones and a few Pacific grids.
+ */
+export function clampToAreaOfUse(guard, lon, lat) {
+  let x = lon;
+  let y = lat;
+  // maxInputAbs is set for the Web Mercator family and nothing else, so it is
+  // also what says that the Web Mercator latitude bound applies.
+  if (guard?.maxInputAbs !== null && guard?.maxInputAbs !== undefined) {
+    x = clamp(x, -MAX_LONGITUDE, MAX_LONGITUDE);
+    y = clamp(y, -WEB_MERCATOR_MAX_LATITUDE, WEB_MERCATOR_MAX_LATITUDE);
+  }
+  const area = guard?.areaOfUse;
+  if (area) {
+    const m = AREA_OF_USE_MARGIN_DEG;
+    y = clamp(y, area.south - m, area.north + m);
+    if (!area.wraps) {x = clamp(x, area.west - m, area.east + m);}
+  }
+  return [x, y];
+}
+
 // A reprojected position is only usable if it lands inside the lon/lat domain.
 // The range test catches more than a finite test does: proj4 returns NaN or
 // Infinity for some out-of-domain input, and MapLibre draws NaN coordinates as
@@ -224,29 +279,89 @@ function isLonLat(x, y) {
     && x >= -180 && x <= 180 && y >= -90 && y <= 90;
 }
 
-// Walk a GeoJSON coordinates value — a bare position, or arbitrarily nested
-// arrays of them — applying `transform` to each position. Returns null if any
-// position fails to reproject, which drops the whole geometry: a partly
-// transformed shape would render as a spike across the map.
+// Reproject one position, or return null when it falls outside the usable
+// domain. Positions outside the projection's own *input* domain must be
+// rejected before transforming: proj4 maps them onto valid-looking output
+// rather than failing (Web Mercator wraps past the antimeridian and saturates
+// at the poles), so afterwards there is nothing left to detect.
+function mapPosition(node, transform, guard) {
+  if (!Array.isArray(node) || typeof node[0] !== 'number') {return null;}
+  const [sx, sy] = node;
+  if (guard?.maxInputAbs !== null && guard?.maxInputAbs !== undefined
+    && (!(Math.abs(sx) <= guard.maxInputAbs) || !(Math.abs(sy) <= guard.maxInputAbs))) {
+    return null;
+  }
+  const [x, y] = transform.forward([sx, sy]);
+  if (!isLonLat(x, y)) {return null;}
+  if (guard?.areaOfUse && !withinAreaOfUse(guard.areaOfUse, x, y)) {return null;}
+  // Preserve any third (and further) ordinates untouched; proj4 would pass
+  // z through unchanged for these 2D-to-2D transforms anyway.
+  return node.length > 2 ? [x, y, ...node.slice(2)] : [x, y];
+}
+
+// The smallest number of positions a part can keep and still be the thing it
+// claims to be: a line needs two ends, and a closed ring needs three corners
+// and the repeat that closes it.
+const MIN_PART_POSITIONS = { point: 1, line: 2, ring: 4 };
+
+/**
+ * One list of positions — a line, a ring, or the members of a multi-point —
+ * with the positions that failed the guard left out. Null when too few
+ * survive for `part` to still be that kind of part.
+ *
+ * A list that lost nothing passes through whatever its length, so a degenerate
+ * part a file already held (a one-position LineString, say) is reprojected
+ * rather than invented away. The minimum only decides whether what is left of a
+ * part that *did* lose positions is still worth drawing.
+ */
+function mapPositionList(node, transform, guard, part) {
+  if (!Array.isArray(node)) {return null;}
+  const kept = [];
+  for (const position of node) {
+    const mapped = mapPosition(position, transform, guard);
+    if (mapped !== null) {kept.push(mapped);}
+  }
+  if (kept.length === node.length) {return kept;}
+  // Dropping the first or the last position of a ring leaves it open, and WKT
+  // and GeoJSON both want the first corner stated again at the end.
+  if (part === 'ring' && kept.length > 0) {
+    const first = kept[0];
+    const last = kept.at(-1);
+    if (first[0] !== last[0] || first[1] !== last[1]) {kept.push(first);}
+  }
+  return kept.length >= MIN_PART_POSITIONS[part] ? kept : null;
+}
+
+// The members of a multi-part geometry that survive, or null when none does.
+function mapParts(node, transform, guard, map) {
+  if (!Array.isArray(node)) {return null;}
+  const kept = [];
+  for (const member of node) {
+    const mapped = map(member, transform, guard);
+    if (mapped !== null) {kept.push(mapped);}
+  }
+  return kept.length > 0 ? kept : null;
+}
+
+// A polygon's rings. The exterior ring is the polygon: without it there is no
+// part left to keep, however many holes survived.
+function mapPolygon(node, transform, guard) {
+  if (!Array.isArray(node) || node.length === 0) {return null;}
+  const exterior = mapPositionList(node[0], transform, guard, 'ring');
+  if (exterior === null) {return null;}
+  const holes = node.slice(1)
+    .map(hole => mapPositionList(hole, transform, guard, 'ring'))
+    .filter(ring => ring !== null);
+  return [exterior, ...holes];
+}
+
+// Walk a GeoJSON coordinates value of an unrecognized geometry type — a bare
+// position, or arbitrarily nested arrays of them. With no type to say what the
+// nesting means, there is no telling which positions a part may lose, so this
+// keeps the old all-or-nothing rule.
 function mapPositions(node, transform, guard) {
   if (!Array.isArray(node)) {return null;}
-  if (typeof node[0] === 'number') {
-    const [sx, sy] = node;
-    // Positions outside the projection's own input domain must be rejected
-    // before transforming: proj4 maps them onto valid-looking output rather
-    // than failing (Web Mercator wraps past the antimeridian and saturates at
-    // the poles), so afterwards there is nothing left to detect.
-    if (guard?.maxInputAbs !== null && guard?.maxInputAbs !== undefined
-      && (!(Math.abs(sx) <= guard.maxInputAbs) || !(Math.abs(sy) <= guard.maxInputAbs))) {
-      return null;
-    }
-    const [x, y] = transform.forward([sx, sy]);
-    if (!isLonLat(x, y)) {return null;}
-    if (guard?.areaOfUse && !withinAreaOfUse(guard.areaOfUse, x, y)) {return null;}
-    // Preserve any third (and further) ordinates untouched; proj4 would pass
-    // z through unchanged for these 2D-to-2D transforms anyway.
-    return node.length > 2 ? [x, y, ...node.slice(2)] : [x, y];
-  }
+  if (typeof node[0] === 'number') {return mapPosition(node, transform, guard);}
   const out = [];
   for (const child of node) {
     const mapped = mapPositions(child, transform, guard);
@@ -256,10 +371,40 @@ function mapPositions(node, transform, guard) {
   return out;
 }
 
+// The coordinates of one geometry, reprojected, with the failing positions
+// left out part by part. Null when no part of the geometry is left.
+function mapCoordinates(type, coordinates, transform, guard) {
+  switch (type) {
+    case 'Point':
+      return mapPosition(coordinates, transform, guard);
+    case 'MultiPoint':
+      return mapPositionList(coordinates, transform, guard, 'point');
+    case 'LineString':
+      return mapPositionList(coordinates, transform, guard, 'line');
+    case 'MultiLineString':
+      return mapParts(coordinates, transform, guard,
+        (member, t, g) => mapPositionList(member, t, g, 'line'));
+    case 'Polygon':
+      return mapPolygon(coordinates, transform, guard);
+    case 'MultiPolygon':
+      return mapParts(coordinates, transform, guard, mapPolygon);
+    default:
+      return mapPositions(coordinates, transform, guard);
+  }
+}
+
 /**
- * Reproject a GeoJSON geometry into lon/lat, or return null if any of its
- * positions falls outside the transform's usable domain. `guard` is optional;
- * without it only the lon/lat range of the output is checked.
+ * Reproject a GeoJSON geometry into lon/lat, or return null when no part of it
+ * survives. `guard` is optional; without it only the lon/lat range of the
+ * output is checked.
+ *
+ * A position outside the transform's usable domain is dropped on its own, and
+ * the part it belonged to is kept as long as enough of it is left to draw: one
+ * bad vertex in a rail line is a bad vertex, not a reason to lose the line.
+ * Nulling the whole geometry is reserved for one with no valid part at all —
+ * a point in the wrong place, or a shape whose every position lands outside
+ * the CRS's declared area of use, which is the misprojection the guard exists
+ * to catch.
  */
 export function reprojectGeometry(geometry, transform, guard = null) {
   if (!geometry) {return null;}
@@ -275,7 +420,7 @@ export function reprojectGeometry(geometry, transform, guard = null) {
   if (!geometry.coordinates) {return null;}
   let coordinates;
   try {
-    coordinates = mapPositions(geometry.coordinates, transform, guard);
+    coordinates = mapCoordinates(geometry.type, geometry.coordinates, transform, guard);
   } catch {
     return null;
   }

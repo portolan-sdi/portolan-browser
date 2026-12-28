@@ -38,6 +38,7 @@ import StacMapLayer, { isGlobalBbox, featureCollectionBbox, footprintTierZoom } 
 import MapView from '../../src/components/MapView.vue'
 import { tilejsonUrl, resetLookupCache, isTileServerUnusable } from '../../src/utils/tileServer.js'
 import { VECTOR_NOTICE_TILE_SERVER } from '../../src/utils/parquetShared.js'
+import { MAX_ICEBERG_MAP_ROWS } from '../../src/utils/icebergShared.js'
 
 // Minimal fake of a MapLibre GL map that faithfully reproduces the behavior
 // that surfaced the bug: addSource/addLayer throw when the id already exists,
@@ -1387,15 +1388,23 @@ describe('StacMapLayer', () => {
       expect(notices).toEqual([null, { format: 'geoparquet', reason: 'tooBig', byteLength: declared, maxBytes: 50 * 1024 * 1024 }])
     })
 
-    it('asks the loader for a query even when the declared file size is over the byte guard', async () => {
+    // The guard refuses a read of the whole file. A working set is not that
+    // read: the preview has the rows in hand, so the map draws them and asks
+    // the loader for nothing.
+    it('draws the working set of a file the byte guard keeps off the map', async () => {
       const calls = injectParquetDeps(layer, () => ({ exceeded: false, featureCollection: FEATURE_COLLECTION, totalRows: 1 }))
       await layer.setAssets([parquetAsset({ 'file:size': 200 * 1024 * 1024 })])
       expect(calls).toHaveLength(0)
 
-      await layer.setParquetQuery([{ column: 'id', kind: 'number', op: 'gt', value: '1' }])
+      await layer.setQueryRows('parquet', {
+        url: 'https://example.com/data.parquet',
+        generation: 1,
+        featureCollection: FEATURE_COLLECTION,
+        conditions: [{ column: 'id', kind: 'number', op: 'gt', value: '1' }],
+      })
 
-      expect(calls).toHaveLength(1)
-      expect(map.sources.has('stac-parquet-0')).toBe(true)
+      expect(calls).toHaveLength(0)
+      expect(map.sources.get('stac-parquet-0')).toEqual({ type: 'geojson', data: FEATURE_COLLECTION })
     })
 
     it('notifies when the parquet footer row count exceeds the cap', async () => {
@@ -2235,6 +2244,20 @@ describe('StacMapLayer', () => {
       exceeded: false, featureCollection: FEATURE_COLLECTION, totalRows: 1, ...extra,
     })
 
+    // The working set a GeoParquet preview hands over, as `rows-change` carries
+    // it. The generation names one explicit run, so each call is a new run.
+    let runs = 0
+    const parquetRows = ({ url = null, collection = FEATURE_COLLECTION, conditions = [] } = {}) => ({
+      url,
+      generation: ++runs,
+      featureCollection: collection,
+      conditions,
+      loadedRows: collection.features.length,
+    })
+    // The preview has no working set to show, so the query ends.
+    const noParquetRows = () => ({ url: null, generation: null, featureCollection: null })
+    const runParquet = (options = {}) => layer.setQueryRows('parquet', parquetRows(options))
+
     let notices
     const lastNotice = () => notices[notices.length - 1]
 
@@ -2242,6 +2265,7 @@ describe('StacMapLayer', () => {
       pmtilesTestHooks.header = null
       pmtilesTestHooks.metadata = async () => ({ vector_layers: [{ id: 'fields' }] })
       notices = []
+      runs = 0
       layer = new StacMapLayer(map, { onVectorNotice: n => notices.push(n) })
     })
 
@@ -2291,7 +2315,8 @@ describe('StacMapLayer', () => {
         injectIcebergDeps(layer, () => ok({ totalRows: 205915 }))
         await layer.setAssets([icebergAsset()])
 
-        expect(lastNotice()).toEqual({ format: 'iceberg', reason: 'noTiles', count: 1000, offset: 0, imagery: false })
+        expect(lastNotice())
+          .toEqual({ format: 'iceberg', reason: 'noTiles', count: MAX_ICEBERG_MAP_ROWS, offset: 0, imagery: false })
       })
 
       it('counts a small table by its rows', async () => {
@@ -2315,7 +2340,8 @@ describe('StacMapLayer', () => {
 
         await layer.setIcebergView({ offset: 1000 })
 
-        expect(lastNotice()).toEqual({ format: 'iceberg', reason: 'noTiles', count: 1000, offset: 1000, imagery: false })
+        expect(lastNotice())
+          .toEqual({ format: 'iceberg', reason: 'noTiles', count: MAX_ICEBERG_MAP_ROWS, offset: 1000, imagery: false })
       })
 
       it('does not warn when tiles draw', async () => {
@@ -2427,17 +2453,22 @@ describe('StacMapLayer', () => {
         expect(layer.getAssetOverlays().map(o => o.title)).toEqual(['Second'])
       })
 
-      it('queries the GeoParquet file that the preview read', async () => {
+      // The preview says which file its rows came from, and the map names that
+      // file. The map reads nothing, so the pin is only a label here, but the
+      // end of the query must release it (see the test that follows).
+      it('names the GeoParquet file that the preview read', async () => {
         const seen = []
         layer._loadParquetDeps = async () => ({
           loadGeoJsonFromParquet: async (url) => { seen.push(url); return ok() },
         })
-        const other = { href: 'https://example.com/other.parquet', type: 'application/vnd.apache.parquet', roles: ['data'] }
+        const other = { href: 'https://example.com/other.parquet', type: 'application/vnd.apache.parquet', roles: ['data'], title: 'Other' }
         await layer.setAssets([parquetAsset(), other, tiles])
 
-        await layer.setParquetQuery([{ column: 'id', kind: 'number', op: 'gt', value: '1' }], other.href)
+        await runParquet({ url: other.href, conditions: [{ column: 'id', kind: 'number', op: 'gt', value: '1' }] })
 
-        expect(seen).toEqual([other.href])
+        expect(seen).toEqual([])
+        expect(layer._parquetTarget).toBe(other.href)
+        expect(layer.getAssetOverlays().map(o => o.title)).toEqual(['Other'])
       })
 
       it('releases the file when the query ends, so the map does not stay on the file the preview left', async () => {
@@ -2454,18 +2485,21 @@ describe('StacMapLayer', () => {
         const withoutQuery = layer.getAssetOverlays().map(o => o.title)
 
         // The reader queried the second file, so the map drew that one alone.
-        await layer.setParquetQuery([{ column: 'id', kind: 'number', op: 'gt', value: '1' }], other.href)
+        await runParquet({ url: other.href, conditions: [{ column: 'id', kind: 'number', op: 'gt', value: '1' }] })
         expect(layer.getAssetOverlays().map(o => o.title)).toEqual(['Other'])
 
         // The reader selected another asset. The preview ends the query of the
         // file it read, which is still the second one.
-        await layer.setParquetQuery([], other.href)
+        await layer.setQueryRows('parquet', noParquetRows())
 
         expect(layer._parquetTarget).toBeNull()
         expect(layer.getAssetOverlays().map(o => o.title)).toEqual(withoutQuery)
       })
 
-      it('queries a partition file that no asset names', async () => {
+      // One partition of a `partition:glob` names no asset. The rows still
+      // draw, because the preview handed them over, and the overlay falls back
+      // to the format for its name.
+      it('draws the rows of a partition file that no asset names', async () => {
         const seen = []
         layer._loadParquetDeps = async () => ({
           loadGeoJsonFromParquet: async (url) => { seen.push(url); return ok() },
@@ -2473,9 +2507,11 @@ describe('StacMapLayer', () => {
         await layer.setAssets([parquetAsset(), tiles])
         const partition = 'https://example.com/zone=01/part.parquet'
 
-        await layer.setParquetQuery([{ column: 'id', kind: 'number', op: 'gt', value: '1' }], partition)
+        await runParquet({ url: partition, conditions: [{ column: 'id', kind: 'number', op: 'gt', value: '1' }] })
 
-        expect(seen).toEqual([partition])
+        expect(seen).toEqual([])
+        expect(map.sources.has('stac-parquet-0')).toBe(true)
+        expect(layer.getAssetOverlays().map(o => o.title)).toEqual(['GeoParquet 1'])
       })
     })
 
@@ -2588,15 +2624,17 @@ describe('StacMapLayer', () => {
         expect(layer.getAssetOverlays().map(o => o.title)).toEqual(['Fields'])
       })
 
-      it('keeps the tiles when a GeoParquet query has no GeoParquet asset to draw', async () => {
+      // The collection holds no GeoParquet, so nothing names the rows the
+      // preview reports, and the tiles stay.
+      it('keeps the tiles when a GeoParquet working set has no GeoParquet asset to draw', async () => {
         await layer.setAssets([icebergAsset(), tiles])
 
-        await layer.setParquetQuery([{ column: 'id', kind: 'number', op: 'gt', value: '1' }])
+        await runParquet({ conditions: [{ column: 'id', kind: 'number', op: 'gt', value: '1' }] })
 
         expect(layer.getAssetOverlays().map(o => o.title)).toEqual(['Fields'])
       })
 
-      it('draws the GeoParquet file with the conditions in place of the tiles', async () => {
+      it('draws the working set in place of the tiles, and the tiles again when the query ends', async () => {
         const seen = []
         layer._loadParquetDeps = async () => ({
           loadGeoJsonFromParquet: async (url, options) => {
@@ -2608,15 +2646,17 @@ describe('StacMapLayer', () => {
         expect(seen).toHaveLength(0)
         const conditions = [{ column: 'id', kind: 'number', op: 'gt', value: '1' }]
 
-        await layer.setParquetQuery(conditions)
+        await runParquet({ url: 'https://example.com/data.parquet', conditions })
 
-        expect(seen).toEqual([conditions])
+        expect(seen).toEqual([])
+        expect(layer._parquetConditions).toEqual(conditions)
         expect(map.sources.has('stac-parquet-0')).toBe(true)
         expect(map.sources.has('stac-tile-0')).toBe(false)
 
-        await layer.setParquetQuery([])
+        await layer.setQueryRows('parquet', noParquetRows())
 
         expect(map.sources.has('stac-parquet-0')).toBe(false)
+        expect(map.sources.has('stac-tile-0')).toBe(true)
       })
     })
 
@@ -2693,12 +2733,12 @@ describe('StacMapLayer', () => {
         layer._loadParquetDeps = async () => ({ loadGeoJsonFromParquet: async () => ok() })
         await layer.setAssets([icebergAsset(), parquetAsset(), tiles])
         const conditions = [{ column: 'id', kind: 'number', op: 'gt', value: '1' }]
-        await layer.setParquetQuery(conditions)
+        await runParquet({ url: 'https://example.com/data.parquet', conditions })
         await layer.setIcebergView({ where: '"id" > 1' })
         expect(map.sources.has('stac-iceberg-0')).toBe(true)
 
         layer.clearForQuery()
-        await layer.setParquetQuery(conditions)
+        await runParquet({ url: 'https://example.com/data.parquet', conditions })
 
         expect(map.sources.has('stac-parquet-0')).toBe(true)
         expect(map.sources.has('stac-iceberg-0')).toBe(false)
@@ -2719,7 +2759,7 @@ describe('StacMapLayer', () => {
         layer._loadParquetDeps = async () => ({ loadGeoJsonFromParquet: async () => ok() })
         await layer.setAssets([icebergAsset(), parquetAsset(), tiles])
 
-        await layer.setParquetQuery([{ column: 'id', kind: 'number', op: 'gt', value: '1' }])
+        await runParquet({ url: 'https://example.com/data.parquet', conditions: [{ column: 'id', kind: 'number', op: 'gt', value: '1' }] })
         expect(map.sources.has('stac-parquet-0')).toBe(true)
 
         await layer.setIcebergView({ where: '"id" > 1' })
@@ -2731,11 +2771,14 @@ describe('StacMapLayer', () => {
     describe('the zoom to a query result', () => {
       const tiles = { href: 'https://example.com/fields.pmtiles', type: 'application/vnd.pmtiles', title: 'Fields' }
       const conditions = [{ column: 'id', kind: 'number', op: 'gt', value: '1' }]
-      const rows = (coords) => ok({
-        featureCollection: {
-          type: 'FeatureCollection',
-          features: coords.map(c => ({ type: 'Feature', geometry: { type: 'Point', coordinates: c }, properties: {} })),
-        },
+      const points = (coords) => ({
+        type: 'FeatureCollection',
+        features: coords.map(c => ({ type: 'Feature', geometry: { type: 'Point', coordinates: c }, properties: {} })),
+      })
+      const rows = (coords) => ok({ featureCollection: points(coords) })
+      // One run of a GeoParquet query, whose working set is these points.
+      const runRows = (coords) => runParquet({
+        url: 'https://example.com/data.parquet', collection: points(coords), conditions,
       })
       const fittedBounds = () => map.fitBounds.mock.calls.map(call => call[0])
 
@@ -2743,12 +2786,12 @@ describe('StacMapLayer', () => {
         map.fitBounds = vi.fn()
       })
 
-      it('zooms to the rows of a GeoParquet query', async () => {
+      it('zooms to the rows of a GeoParquet working set', async () => {
         layer._loadParquetDeps = async () => ({ loadGeoJsonFromParquet: async () => rows([[1, 2], [3, -4]]) })
         await layer.setAssets([parquetAsset(), tiles])
         expect(map.fitBounds).not.toHaveBeenCalled()
 
-        await layer.setParquetQuery(conditions)
+        await runRows([[1, 2], [3, -4]])
 
         expect(fittedBounds()).toEqual([[[1, -4], [3, 2]]])
       })
@@ -2778,13 +2821,15 @@ describe('StacMapLayer', () => {
         expect(map.fitBounds).toHaveBeenCalledTimes(1)
       })
 
-      it('zooms again when the reader reruns the query', async () => {
+      // A second Run of the same conditions is a second result. The generation
+       // names the run, so the map draws it again and zooms to it again.
+      it('zooms again when the reader runs the same query again', async () => {
         layer._loadParquetDeps = async () => ({ loadGeoJsonFromParquet: async () => rows([[1, 2]]) })
         await layer.setAssets([parquetAsset(), tiles])
-        await layer.setParquetQuery(conditions)
+        await runRows([[1, 2]])
 
         layer.clearForQuery()
-        await layer.setParquetQuery(conditions)
+        await runRows([[1, 2]])
 
         expect(map.fitBounds).toHaveBeenCalledTimes(2)
       })
@@ -2825,7 +2870,7 @@ describe('StacMapLayer', () => {
         layer._loadParquetDeps = async () => ({ loadGeoJsonFromParquet: async () => rows([[-160, 0], [160, 10]]) })
         await layer.setAssets([parquetAsset(), tiles])
 
-        await layer.setParquetQuery(conditions)
+        await runRows([[-160, 0], [160, 10]])
 
         expect(fittedBounds()).toEqual([[[-160, 0], [160, 10]]])
         expect(map.jumpTo).not.toHaveBeenCalled()
@@ -2834,7 +2879,7 @@ describe('StacMapLayer', () => {
       it('keeps the camera when a rerun fails and the map draws the old result again', async () => {
         layer._loadParquetDeps = async () => ({ loadGeoJsonFromParquet: async () => rows([[1, 2]]) })
         await layer.setAssets([parquetAsset(), tiles])
-        await layer.setParquetQuery(conditions)
+        await runRows([[1, 2]])
         expect(map.fitBounds).toHaveBeenCalledTimes(1)
 
         layer.clearForQuery()
@@ -2893,7 +2938,7 @@ describe('StacMapLayer', () => {
       it('does not zoom to the old result that a basemap switch draws while a rerun reads', async () => {
         layer._loadParquetDeps = async () => ({ loadGeoJsonFromParquet: async () => rows([[1, 2]]) })
         await layer.setAssets([parquetAsset(), tiles])
-        await layer.setParquetQuery(conditions)
+        await runRows([[1, 2]])
         expect(map.fitBounds).toHaveBeenCalledTimes(1)
 
         layer.clearForQuery()
@@ -2908,11 +2953,11 @@ describe('StacMapLayer', () => {
       it('zooms to the result of a rerun that ends after a basemap switch', async () => {
         layer._loadParquetDeps = async () => ({ loadGeoJsonFromParquet: async () => rows([[1, 2]]) })
         await layer.setAssets([parquetAsset(), tiles])
-        await layer.setParquetQuery(conditions)
+        await runRows([[1, 2]])
 
         layer.clearForQuery()
         await layer.readdAfterStyleChange()
-        await layer.setParquetQuery(conditions)
+        await runRows([[1, 2]])
 
         expect(map.fitBounds).toHaveBeenCalledTimes(2)
       })
@@ -3136,7 +3181,7 @@ describe('StacMapLayer', () => {
         expect(calls.opts.map(o => o.offset)).toEqual([0, 1000])
         expect(setData).toHaveBeenCalledTimes(1)
         expect(setData).toHaveBeenCalledWith(pageOf(1000))
-        expect(layer._icebergDrawnView).toBe('1000||')
+        expect(layer._icebergDrawnView).toBe(`1000|${layer._icebergMaxRows}|||`)
       })
 
       it('starts a later draw on the page the reader chose', async () => {
@@ -4556,12 +4601,18 @@ describe('MapView footprint navigation', () => {
       styleApplied: false, vectorNotice: null,
       _showingStacLayer: false,
       refreshLegend: () => {},
+      stopAreaDraw: () => {},
       _addExpandControl: () => {},
       createMap(_el) {
         const map = { on: () => {}, remove: () => {} };
         maps.push(map)
         this.map = map
       },
+    }
+    vm._areaRings = new Map()
+    vm._areaOverlays = null
+    for (const name of ['setQueryArea', 'clearQueryAreas', 'restoreQueryAreas']) {
+      vm[name] = MapView.methods[name].bind(vm)
     }
     vm._resetFootprintInteraction = MapView.methods._resetFootprintInteraction.bind(vm)
     vm.createMap = vm.createMap.bind(vm)
@@ -4570,12 +4621,20 @@ describe('MapView footprint navigation', () => {
     await MapView.methods.showStacLayer.call(vm)
     vm._footprintCursorLayers.add('stac-mosaic-footprints-0-fill')
     vm._footprintClickBound = true
+    // The chip that asked for this outline is still as it was, and the new map
+    // carries no source of the old one's.
+    const ring = [[0, 0], [1, 0], [1, 1], [0, 1], [0, 0]]
+    vm.setQueryArea('parquet', ring)
+    const firstOverlay = vm._areaOverlays.get('parquet')
     await MapView.methods.showStacLayer.call(vm)
 
     expect(maps).toHaveLength(2)
     expect(vm._footprintClickBound).toBe(false)
     expect(vm._sceneInteractionBound).toBe(false)
     expect(vm._footprintCursorLayers.size).toBe(0)
+    expect(vm._areaRings.get('parquet')).toEqual({ ring, origin: 'extent' })
+    expect(vm._areaOverlays.get('parquet')).not.toBe(firstOverlay)
+    expect(vm._areaOverlays.get('parquet').map).toBe(maps[1])
     // Each map starts out knowing of no mosaic: whether one draws is a fact
     // about the collection it is about to show.
     expect(mosaic).toEqual([false, false])

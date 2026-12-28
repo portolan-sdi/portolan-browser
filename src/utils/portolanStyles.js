@@ -308,6 +308,162 @@ export function extractStyleFields(glStyle) {
   return [...fields].sort();
 }
 
+// The Multi* partner of each simple geometry type. A vector tile reports
+// `Polygon` for a multipolygon, because MVT has no multi geometries: a
+// multipart feature is one feature with several rings. GeoJSON reports
+// `MultiPolygon`. So a style layer authored against the collection's tiles,
+// and filtered on the geometry type, matches nothing at all once the same data
+// arrives as a working set of GeoJSON features.
+const MULTI_GEOMETRY_TYPE = {
+  Point: 'MultiPoint',
+  LineString: 'MultiLineString',
+  Polygon: 'MultiPolygon',
+};
+
+// The partner of a Multi* type, so a filter written either way accepts both.
+const SIMPLE_GEOMETRY_TYPE = Object.fromEntries(
+  Object.entries(MULTI_GEOMETRY_TYPE).map(([simple, multi]) => [multi, simple]),
+);
+
+const GEOMETRY_TYPE_PARTNER = { ...MULTI_GEOMETRY_TYPE, ...SIMPLE_GEOMETRY_TYPE };
+
+// Whether an expression reads the geometry type: `["geometry-type"]`, or the
+// legacy `$type` operand a filter may still use.
+function readsGeometryType(node) {
+  if (Array.isArray(node)) {return node.length === 1 && node[0] === 'geometry-type';}
+  return node === '$type';
+}
+
+/**
+ * A style filter rewritten so every geometry-type test accepts the Multi*
+ * partner of the type it names, and the simple partner of a Multi* type.
+ *
+ * Applied when a style authored against a collection's vector tiles is bound to
+ * the same data as GeoJSON — see StacMapLayer.applyGlStyle. Both equality forms
+ * are rewritten, `["==", ["geometry-type"], "Polygon"]` and the legacy
+ * `["==", "$type", "Polygon"]`, and so is `["in", ...]` over a list of types.
+ * `!=` is rewritten to exclude both members of the pair, because a filter that
+ * keeps everything but polygons must keep everything but multipolygons too.
+ * Anything else passes through untouched: a filter this cannot read is a filter
+ * it must not change.
+ *
+ * Returns a new filter; the input is never mutated.
+ */
+export function acceptMultiGeometries(filter) {
+  if (!Array.isArray(filter) || filter.length === 0) {return filter;}
+  const [op, ...rest] = filter;
+
+  if ((op === '==' || op === '!=') && rest.length === 2 && readsGeometryType(rest[0])) {
+    const partner = GEOMETRY_TYPE_PARTNER[rest[1]];
+    if (!partner) {return filter;}
+    const match = type => [op, rest[0], type];
+    // `==` becomes "either of the pair"; `!=` becomes "neither of the pair".
+    return [op === '==' ? 'any' : 'all', match(rest[1]), match(partner)];
+  }
+
+  if (op === 'in' && rest.length >= 2 && readsGeometryType(rest[0])) {
+    const types = new Set(rest.slice(1));
+    for (const type of rest.slice(1)) {
+      const partner = GEOMETRY_TYPE_PARTNER[type];
+      if (partner) {types.add(partner);}
+    }
+    return ['in', rest[0], ...types];
+  }
+
+  // A combinator ('any', 'all', '!') carries filters of its own. Every other
+  // array is an expression whose members are values, and walking into those
+  // would rewrite an operand that only looks like a filter.
+  if (op === 'any' || op === 'all' || op === '!') {
+    return [op, ...rest.map(acceptMultiGeometries)];
+  }
+  return filter;
+}
+
+/**
+ * The geometry types a filter can accept, or null when it tests none.
+ *
+ * Reads only the forms `acceptMultiGeometries` writes and the ones it reads.
+ * A filter it cannot follow returns null, which the caller reads as "this
+ * layer may draw anything".
+ */
+export function geometryTypesOf(filter) {
+  if (!Array.isArray(filter) || filter.length === 0) {return null;}
+  const [op, ...rest] = filter;
+
+  if (op === '==' && rest.length === 2 && readsGeometryType(rest[0])) {
+    return new Set([rest[1]]);
+  }
+  if (op === 'in' && rest.length >= 2 && readsGeometryType(rest[0])) {
+    return new Set(rest.slice(1));
+  }
+  if (op === 'any' || op === 'all') {
+    const parts = rest.map(geometryTypesOf);
+    // Under `any` a layer draws a type if some branch accepts it. Under `all`
+    // every branch must, and a branch that tests no type constrains nothing.
+    const tested = parts.filter(Boolean);
+    if (tested.length === 0) {return null;}
+    if (op === 'any') {
+      // A branch that tests no type lets anything through, so the union is
+      // unbounded.
+      if (tested.length < parts.length) {return null;}
+      return new Set(tested.flatMap(set => [...set]));
+    }
+    return tested.reduce((kept, set) => new Set([...kept].filter(t => set.has(t))));
+  }
+  return null;
+}
+
+// The zoom range MapLibre itself allows a layer.
+const MIN_STYLE_ZOOM = 0;
+const MAX_STYLE_ZOOM = 24;
+
+/**
+ * The zoom band to give a layer bound to GeoJSON in place of vector tiles.
+ *
+ * A collection's style bands its layers by zoom when its tiles generalize the
+ * data: points below the cut, polygons above it, because a tile at a low zoom
+ * carries no polygon worth drawing. GeoJSON carries the real geometry at every
+ * zoom, so the band is the pyramid's and not the data's.
+ *
+ * The band is freed only when the layers that can paint the set leave a zoom
+ * with nothing drawn at all. A style whose bands already cover every zoom is a
+ * real choice between things the data has, and it is left alone.
+ *
+ * Returns the layer itself when nothing changes.
+ *
+ * @param {object} layer a style layer, already mapped to the GeoJSON source
+ * @param {object[]} siblings every layer of that same source, this one included
+ * @param {Set<string>} present the geometry types the set actually holds
+ */
+export function unbandGeojsonLayer(layer, siblings, present) {
+  const banded = layer.minzoom !== undefined || layer.maxzoom !== undefined;
+  if (!banded || !(present?.size > 0)) {return layer;}
+
+  // A layer that tests no geometry type can draw anything, so it counts as
+  // painting the set.
+  const paintsTheSet = (one) => {
+    const types = geometryTypesOf(one.filter);
+    return types === null || [...types].some(type => present.has(type));
+  };
+  if (!paintsTheSet(layer)) {return layer;}
+
+  // The zooms that at least one of those layers covers.
+  const bands = siblings.filter(paintsTheSet)
+    .map(one => [one.minzoom ?? MIN_STYLE_ZOOM, one.maxzoom ?? MAX_STYLE_ZOOM])
+    .sort((a, b) => a[0] - b[0]);
+  let reached = MIN_STYLE_ZOOM;
+  for (const [from, to] of bands) {
+    if (from > reached) {break;}
+    reached = Math.max(reached, to);
+  }
+  if (reached >= MAX_STYLE_ZOOM) {return layer;}
+
+  const freed = { ...layer };
+  delete freed.minzoom;
+  delete freed.maxzoom;
+  return freed;
+}
+
 // The paint property each layer type colours its features with. A symbol layer
 // is left out: its colour paints a label, not a class of features.
 const LEGEND_COLOR_PROPERTIES = {

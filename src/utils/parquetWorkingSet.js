@@ -1,0 +1,639 @@
+// One explicit query run over one or many parquet files, answered with one
+// working set.
+//
+// The reader asks for a query. The query reads row groups until it has the
+// rows it was asked for, and what it brings back is the set the table scrolls
+// and sorts over and the set the map draws. There is no fetching more as the
+// reader scrolls: the rows on screen are the rows of the query, and a reader
+// who wants more rows runs a bigger query.
+//
+// Three rules shape the read:
+//
+//   - A row group is the unit. The read stops once it holds `targetRows`
+//     matched rows, but it finishes the group it is in and keeps every row that
+//     group delivered: the bytes are already paid for, so throwing the rows
+//     away would buy nothing. `maxRows` is the one place a group is cut short.
+//   - The geometry of the set is bounded in bytes as well as in rows. A row
+//     count says little about what the map must hold, so the read stops before
+//     the row group whose geometry would carry the set past
+//     `maxGeometryBytes`. The first row group always completes, because an
+//     empty set is a dead end.
+//   - Partitions share one budget. `files` is every partition the query covers,
+//     scanned in order, charging one byte budget and watching one signal, and
+//     the scan stops at the first partition that satisfies the target. The
+//     partitions it never opened are reported, so the caller can say that the
+//     answer covers part of the collection.
+//   - A shape is reprojected, not refused. A column in a projected CRS gets the
+//     reader's lon/lat shape densified and transformed into its own units (see
+//     utils/queryShape.js), and the row-group pruning uses the box of the
+//     reprojected shape.
+//
+// The three readers below answer one run between them, and they share one read
+// cache (utils/parquetReadCache.js) so that the file's tested columns move once.
+// `readWorkingSet` and `countWorkingSet` ask the same row groups the same
+// question, so the second of them joins the first; and the span that carries a
+// row takes the tested columns from the test that already decoded them instead
+// of reading them again.
+
+import {
+  bytesByGroup,
+  abortError,
+  conditionsQuery,
+  countMatchingRows,
+  FOOTER_FETCH_BYTES,
+  loadParquetMetadata,
+  matchGroup,
+  readColumnSpan,
+  rowGroupMissesBbox,
+  uncompressedBytesByGroup,
+} from './parquet.js';
+import { completeConditions, conditionColumns } from './queryBuilder.js';
+import { canQueryGeometry, projectConditions } from './queryShape.js';
+import {
+  estimateRead,
+  MAX_GEOMETRY_BYTES,
+  MAX_MAP_PARQUET_BYTES,
+  MAX_QUERY_ROWS,
+  QUERY_TARGET_ROWS,
+} from './parquetShared.js';
+import { createRangeLimiter } from './parquetTransport.js';
+
+export { canQueryGeometry };
+
+// The byte budget one working set may spend over every partition it reads.
+// The same number the map applies to one file: a query that would read more
+// than this is a query the browser cannot answer, however it is spread.
+export const MAX_WORKING_SET_BYTES = MAX_MAP_PARQUET_BYTES;
+
+// Open files a scan holds at once. The scan itself is sequential; the second
+// handle is the footer of the next partition, read while the current one is
+// still being scanned, so a collection of many small partitions does not pay a
+// full round trip between each.
+const OPEN_FILE_LOOKAHEAD = 1;
+
+// The identity of a row in a working set that spans files. A bare position is
+// not enough once the rows come from several partitions, and "row 4" of the
+// wrong file is another row entirely.
+export function rowRef(file, index) {
+  return { file, index };
+}
+
+/** The key a map of rows by identity uses. See `readRowGeometries`. */
+export function rowRefKey(ref) {
+  return `${ref.file}\n${ref.index}`;
+}
+
+function toUrl(entry) {
+  return typeof entry === 'string' ? entry : entry?.url ?? null;
+}
+
+/**
+ * Open one partition: its handle, its footer and what it says about geometry.
+ *
+ * An entry that already carries `file` and `metadata` is taken as it is, which
+ * is how a caller hands over the file a preview already has open.
+ */
+async function openPartition(entry, { signal, limiter }) {
+  const url = toUrl(entry);
+  if (typeof entry === 'object' && entry?.file && entry?.metadata) {
+    return { ...entry, url };
+  }
+  const loaded = await loadParquetMetadata(url, { signal, limiter });
+  return { ...loaded, url };
+}
+
+// The columns a row of the working set carries: what the caller asked for, or
+// every column of the partition but the geometry.
+function tableColumns({ columns, columnNames, geometryColumn }) {
+  const base = columns ?? columnNames.filter(name => name !== geometryColumn);
+  return base.filter(name => columnNames.includes(name));
+}
+
+// The columns one read of a partition asks hyparquet for: the row's own
+// columns plus whatever the conditions test, because a condition on the
+// geometry column must have that column to test.
+function wantedColumns({ columns, columnNames, geometryColumn, tested }) {
+  return [...new Set([...tableColumns({ columns, columnNames, geometryColumn }), ...tested])];
+}
+
+/**
+ * Read one explicit query as one working set.
+ *
+ * @param options.files The partitions to read: URLs, or `{ url, file,
+ *   metadata, ... }` as `loadParquetMetadata` returns, in the order they are to
+ *   be scanned.
+ * @param options.conditions The query, as utils/queryBuilder.js builds it, with
+ *   its shapes in lon/lat. They are reprojected per partition.
+ * @param options.columns The columns a row carries. Without it, every column of
+ *   the partition but the geometry.
+ * @param options.targetRows Matched rows the read aims for. It finishes the row
+ *   group that reaches the target and keeps every row of it.
+ * @param options.maxRows Hard ceiling. The one place a row group is cut short.
+ * @param options.maxBytes Byte budget over every partition together.
+ * @param options.maxGeometryBytes Decoded geometry the set may hold. The read
+ *   stops before the row group that would carry it past this, and the first
+ *   row group is exempt.
+ * @param options.signal Aborts the scan, wherever it has reached.
+ * @param options.onProgress Called per row group and per partition with
+ *   `{ rows, partitionsScanned, partitionsTotal, rowGroups, bytes }`.
+ * @param options.limiter A shared `createRangeLimiter`. Without one the read
+ *   makes its own, so every partition it opens shares one request budget.
+ * @returns `{ rows, indexes, columns, totalMatched, scanned, complete,
+ *   sources, unopened, reprojected, geometryColumn, reason, overBytes,
+ *   cappedByGeometry }`.
+ *   `rows` are row objects and `indexes` their `{ file, index }` identities,
+ *   in the order they were read. `totalMatched` is `{ count, exact }`, exact
+ *   only when the whole file set was scanned. `complete` says the working set
+ *   is the whole result: every partition scanned, no budget and no ceiling hit.
+ */
+export async function readWorkingSet({
+  files,
+  conditions = [],
+  columns = null,
+  targetRows = QUERY_TARGET_ROWS,
+  maxRows = MAX_QUERY_ROWS,
+  maxBytes = MAX_WORKING_SET_BYTES,
+  maxGeometryBytes = MAX_GEOMETRY_BYTES,
+  signal,
+  onProgress = null,
+  limiter = null,
+} = {}) {
+  const list = (files ?? []).filter(entry => toUrl(entry));
+  const pool = limiter ?? createRangeLimiter();
+  const ceiling = Math.max(1, Math.min(maxRows, MAX_QUERY_ROWS));
+  const target = Math.max(1, Math.min(targetRows, ceiling));
+
+  const rows = [];
+  const indexes = [];
+  const sources = [];
+  const scanned = { rowGroups: 0, partitions: 0, bytes: 0, geometryBytes: 0 };
+  let matched = 0;
+  // Rows the test looked at, for the share of a group's geometry the set
+  // actually keeps. A filter that matches one row in a hundred holds one
+  // hundredth of the column, and charging it the whole thing would stop a
+  // selective query a hundred times too early.
+  let examined = 0;
+  let stopped = null; // 'target' | 'bytes' | 'rows' | 'geometry'
+  let readColumns = columns ?? [];
+  let reprojected = null;
+  let geometryColumn = null;
+  let reason = null;
+
+  const abortIfCancelled = () => {
+    if (signal?.aborted) {throw abortError();}
+  };
+  // Fired when a partition opens, before each row group is read, and once it
+  // is. The before-the-read event is what keeps a loader moving through a
+  // single large row group, which on a partitioned collection can be tens of
+  // seconds and one event otherwise.
+  const progress = (reading = false) => {
+    onProgress?.({
+      rows: rows.length,
+      partitionsScanned: scanned.partitions,
+      partitionsTotal: list.length,
+      rowGroups: scanned.rowGroups,
+      bytes: scanned.bytes,
+      reading,
+    });
+  };
+
+  // The footer of the partition after the one being scanned, read ahead so the
+  // scan does not stall on a round trip between partitions.
+  let lookahead = null;
+  const openAt = (position) => {
+    if (position >= list.length) {return null;}
+    return openPartition(list[position], { signal, limiter: pool });
+  };
+
+  for (let position = 0; position < list.length && !stopped; position++) {
+    abortIfCancelled();
+    const pending = lookahead ?? openAt(position);
+    lookahead = null;
+    // eslint-disable-next-line no-await-in-loop -- partitions are scanned in order so the read can stop early
+    const source = await pending;
+    sources.push(source);
+    scanned.partitions++;
+    progress(true);
+    if (OPEN_FILE_LOOKAHEAD > 0 && position + 1 < list.length) {
+      // Started, not awaited: a rejection here must not become an unhandled
+      // one if the scan stops before it reaches this partition.
+      lookahead = openAt(position + 1);
+      lookahead.catch(() => {});
+    }
+
+    const { file, metadata, columnNames } = source;
+    const geoInfo = {
+      geometryColumn: source.geometryColumn,
+      crs: source.crs,
+      crsDefinition: source.crsDefinition,
+    };
+    geometryColumn = geoInfo.geometryColumn ?? geometryColumn;
+    const shaped = projectConditions(conditions, geoInfo);
+    if (shaped.reprojected) {reprojected = shaped.reprojected;}
+    if (!shaped.ok) {reason = shaped.reason;}
+    const effective = completeConditions(shaped.conditions);
+    const filtered = effective.length > 0;
+    const tested = filtered ? conditionColumns(effective) : [];
+    const query = filtered ? conditionsQuery(effective) : null;
+    const wanted = wantedColumns({ columns, columnNames, geometryColumn: geoInfo.geometryColumn, tested });
+    readColumns = tableColumns({ columns, columnNames, geometryColumn: geoInfo.geometryColumn });
+    const testedBytes = filtered ? bytesByGroup(metadata, tested) : null;
+    // The columns the span read still has to fetch once the test has handed
+    // over the ones it decoded, and what each of the two costs. A test that
+    // comes from the cache hands over nothing, so the span then pays for the
+    // tested columns as well — which is the read this charges for.
+    const restColumns = wanted.filter(name => !tested.includes(name));
+    const spanBytes = bytesByGroup(metadata, restColumns);
+    const fullSpanBytes = filtered ? bytesByGroup(metadata, wanted) : spanBytes;
+    const groups = metadata.row_groups ?? [];
+    const bboxMapping = source.bboxMapping ?? null;
+    // What the map must hold for this partition's rows, per row group. The
+    // decoded size, not the compressed one: the budget bounds the memory the
+    // set costs, and a coastline column compresses tenfold.
+    const geometryBytes = geoInfo.geometryColumn
+      ? uncompressedBytesByGroup(metadata, [geoInfo.geometryColumn])
+      : null;
+
+    /**
+     * Charge bytes to the one budget, and say whether to read on.
+     *
+     * The budget never refuses the read that answers. A row group is the
+     * smallest thing this engine can read, so its bytes are what any answer
+     * costs. A budget that stops before the first group hands back an empty
+     * set, and an empty set is a dead end: the reader drew an area over data
+     * they can see and got a blank table. So the first group goes through
+     * whatever it costs. `stopped` is set either way, so the read ends after
+     * that group and `overBytes` tells the caller the set is short.
+     */
+    const afford = (bytes) => {
+      if (!Number.isFinite(maxBytes)) {return true;}
+      scanned.bytes += Number(bytes ?? 0);
+      if (scanned.bytes <= maxBytes) {return true;}
+      stopped = 'bytes';
+      return rows.length === 0;
+    };
+
+    let groupStart = 0;
+    for (let index = 0; index < groups.length && !stopped; index++) {
+      abortIfCancelled();
+      const group = groups[index];
+      const start = groupStart;
+      const end = start + Number(group.num_rows);
+      groupStart = end;
+      if (shaped.bbox && rowGroupMissesBbox(group, bboxMapping, shaped.bbox)) {continue;}
+      // The geometry this group would add, at the rate the filter has matched
+      // so far. Over the budget the read stops before the group, so the set
+      // ends on a group boundary and holds every row of the groups it took.
+      // The first group is exempt: a set the budget emptied draws nothing and
+      // tells the reader less than a part of the answer does.
+      const groupGeometry = geometryBytes ? geometryBytes[index] : 0;
+      const share = examined > 0 ? Math.min(1, matched / examined) : 1;
+      if (rows.length > 0 && Number.isFinite(maxGeometryBytes)
+        && scanned.geometryBytes + groupGeometry * share > maxGeometryBytes) {
+        stopped = 'geometry';
+        break;
+      }
+      if (!afford(testedBytes ? testedBytes[index] : null)) {break;}
+      examined += Number(group.num_rows);
+      progress(true);
+
+      let positions;
+      // The tested columns of the matching rows, when the test decoded them
+      // here rather than answering from the cache. See matchGroup.
+      let carried = null;
+      if (filtered) {
+        // eslint-disable-next-line no-await-in-loop -- one row group at a time keeps memory bounded and the stop early
+        const match = await matchGroup({
+          url: source.url, file, metadata, tested, query, groupStart: start, groupEnd: end, signal,
+          bytes: testedBytes ? testedBytes[index] : 0,
+        });
+        positions = match.positions;
+        carried = match.values;
+      } else {
+        positions = null;
+      }
+      scanned.rowGroups++;
+      if (positions && positions.length === 0) {
+        progress();
+        continue;
+      }
+
+      // The tested columns are not fetched twice: the test read them to find
+      // the matches, so the span asks only for what is left. On a spatial
+      // filter that is the whole geometry column, which is most of the bytes of
+      // a vector file.
+      const spanColumns = carried ? restColumns : wanted;
+      if (!afford(carried ? spanBytes[index] : fullSpanBytes[index])) {break;}
+      const first = positions ? positions[0] : start;
+      const last = positions ? positions.at(-1) + 1 : end;
+      // Skipped only when the test already holds every column a row carries.
+      // An unfiltered read always takes this path, whatever it selects.
+      let span = null;
+      if (spanColumns.length > 0 || !carried) {
+        // eslint-disable-next-line no-await-in-loop -- see above
+        span = await readColumnSpan({
+          url: source.url, file, metadata, columns: spanColumns, rowStart: first, rowEnd: last, signal,
+        });
+      }
+      const rowAt = (at) => {
+        const read = span ? span[at - first] : null;
+        const held = carried?.get(at) ?? null;
+        if (read && held) {return { ...read, ...held };}
+        return read ?? held ?? {};
+      };
+      const groupRows = positions
+        ? positions.map(p => ({ index: p, row: rowAt(p) }))
+        : (span ?? []).map((_, i) => ({ index: start + i, row: rowAt(start + i) }));
+      matched += groupRows.length;
+      // The ceiling is the one place a group is cut short. The target is not:
+      // the group's bytes are spent either way, so every row it delivered is
+      // kept and the stop happens after it.
+      const room = ceiling - rows.length;
+      const taken = groupRows.length > room ? groupRows.slice(0, room) : groupRows;
+      for (const { index: at, row } of taken) {
+        rows.push(row);
+        indexes.push(rowRef(source.url, at));
+      }
+      // The share of the group's geometry the kept rows are. The whole group
+      // for an unfiltered read, and a fraction of it for a filter.
+      const inGroup = Number(group.num_rows) || 1;
+      scanned.geometryBytes += groupGeometry * (taken.length / inGroup);
+      // Whether anything is left to read at all. A set that reaches the target
+      // on the last row group of the last partition has not stopped early: it
+      // is the whole result, and saying otherwise would make the caller offer
+      // to fetch rows that do not exist.
+      const more = index + 1 < groups.length || position + 1 < list.length;
+       
+      // A budget stop keeps its reason. The group it paid for can carry the
+      // target past its mark, and "stopped at the target" would then hide the
+      // one thing the caller must say: the set is short of the result and
+      // "Fetch all" needs a larger allowance.
+      if (stopped) {/* keep the reason the read already has */}
+      else if (taken.length < groupRows.length) {stopped = 'rows';}
+      else if (rows.length >= ceiling && more) {stopped = 'rows';}
+      else if (rows.length >= target && more) {stopped = 'target';}
+       
+      progress();
+    }
+    if (!stopped) {progress();}
+  }
+
+  const unopened = list.slice(scanned.partitions).map(toUrl);
+  const complete = !stopped && unopened.length === 0;
+  return {
+    rows,
+    indexes,
+    columns: readColumns,
+    totalMatched: { count: matched, exact: complete },
+    scanned,
+    complete,
+    sources,
+    unopened,
+    reprojected,
+    geometryColumn,
+    reason,
+    ...(stopped === 'bytes' ? { overBytes: scanned.bytes } : {}),
+    // The geometry budget stopped the read. "Fetch all" cannot grow this set:
+    // the rows it would add are the ones the budget already refused.
+    ...(stopped === 'geometry' ? { cappedByGeometry: true } : {}),
+  };
+}
+
+/**
+ * Count the rows of a file set that match a query.
+ *
+ * `countMatchingRows` over every partition, summed. Returns `{ count, exact }`:
+ * exact only when every partition answered exactly and every partition was
+ * read. A byte budget or an abort leaves `count` a lower bound, which is what a
+ * reader needs to know before the number is shown as a total.
+ *
+ * There is no count pushdown in a parquet file, so this is the same scan a read
+ * runs over the tested columns — on a large collection it is the expensive
+ * answer, and a caller should ask for it only when the reader asked for it.
+ */
+export async function countWorkingSet({
+  files, conditions = [], maxBytes = MAX_WORKING_SET_BYTES, signal, onProgress = null, limiter = null,
+} = {}) {
+  const list = (files ?? []).filter(entry => toUrl(entry));
+  const pool = limiter ?? createRangeLimiter();
+  let count = 0;
+  let exact = true;
+  let bytes = 0;
+  let partitions = 0;
+
+  for (const entry of list) {
+    if (signal?.aborted) {throw abortError();}
+    // eslint-disable-next-line no-await-in-loop -- one partition at a time shares the budget
+    const source = await openPartition(entry, { signal, limiter: pool });
+    const shaped = projectConditions(conditions, {
+      geometryColumn: source.geometryColumn, crs: source.crs, crsDefinition: source.crsDefinition,
+    });
+    const effective = completeConditions(shaped.conditions);
+    if (effective.length === 0) {
+      count += Number(source.metadata.num_rows);
+      partitions++;
+      onProgress?.({ count, partitionsScanned: partitions, partitionsTotal: list.length, bytes });
+      continue;
+    }
+    // eslint-disable-next-line no-await-in-loop -- see above
+    const result = await countMatchingRows({
+      // The URL is what lets the count join the row-group tests the row read is
+      // already running, so one query run scans the tested columns once.
+      url: source.url,
+      file: source.file,
+      metadata: source.metadata,
+      conditions: effective,
+      maxBytes: Number.isFinite(maxBytes) ? Math.max(0, maxBytes - bytes) : maxBytes,
+      signal,
+      bbox: shaped.bbox,
+      bboxMapping: source.bboxMapping ?? null,
+    });
+    count += result.count;
+    // What the partition charged, not only what it overspent. A count that
+    // read nothing back from each partition spent one whole budget per
+    // partition and then called the answer exact.
+    bytes += Number(result.bytes ?? result.overBytes ?? 0);
+    partitions++;
+    if (!result.exact) {
+      exact = false;
+      onProgress?.({ count, partitionsScanned: partitions, partitionsTotal: list.length, bytes });
+      break;
+    }
+    onProgress?.({ count, partitionsScanned: partitions, partitionsTotal: list.length, bytes });
+  }
+
+  return { count, exact: exact && partitions === list.length };
+}
+
+/**
+ * What a query over a file set is likely to cost: `{ bytes, seconds, slow,
+ * rows }`.
+ *
+ * The estimate models the read that `readWorkingSet` actually runs, from the
+ * footers alone, so a caller can warn before a long wait rather than after it:
+ *
+ * - Row groups the query's box cannot match are left out. The covering
+ *   statistics that prune them are in the footer, so this costs nothing and it
+ *   is the difference between "about 2 GB" and the truth on a drawn area over
+ *   a large collection.
+ * - The columns a filter tests are read over every group that survives the
+ *   pruning, because that is how the matches are found, and over every
+ *   partition the scan covers: `partitions` says how many partitions are like
+ *   the ones given. An unfiltered read tests nothing, so it pays none of this.
+ * - The columns a row carries are read for the matches alone. With
+ *   `targetRows`, the read stops once it holds that many, so they are charged
+ *   for the fraction of the rows the target asks for. Without it the whole set
+ *   is charged, which is the "fetch all" number.
+ *
+ * `sources` are opened partitions (`{ metadata, columnNames, geometryColumn,
+ * bboxMapping }`), which the caller already has after a read or a footer pass.
+ */
+export function estimateWorkingSet({
+  sources = [], conditions = [], columns = null, targetRows = null, partitions = null,
+  maxGeometryBytes = MAX_GEOMETRY_BYTES,
+} = {}) {
+  let testedBytes = 0;
+  let selectedBytes = 0;
+  let rows = 0;
+  let filtered = false;
+  // The rows the geometry budget leaves room for, which can be fewer than the
+  // target asks for. See the `fraction` below.
+  let geometryBytes = 0;
+  let geometryRows = 0;
+  let geometryCapped = false;
+  for (const source of sources) {
+    const { metadata, columnNames = [], geometryColumn = null } = source ?? {};
+    if (!metadata) {continue;}
+    const shaped = projectConditions(conditions, {
+      geometryColumn, crs: source.crs, crsDefinition: source.crsDefinition,
+    });
+    const effective = completeConditions(shaped.conditions);
+    const tested = effective.length > 0 ? conditionColumns(effective) : [];
+    if (tested.length > 0) {filtered = true;}
+    const wanted = wantedColumns({ columns, columnNames, geometryColumn, tested });
+    const byTested = tested.length > 0 ? bytesByGroup(metadata, tested) : null;
+    const bySelected = bytesByGroup(metadata, wanted.filter(name => !tested.includes(name)));
+    const byGeometry = geometryColumn ? uncompressedBytesByGroup(metadata, [geometryColumn]) : null;
+    const bboxMapping = source.bboxMapping ?? null;
+    const groups = metadata.row_groups ?? [];
+    for (let index = 0; index < groups.length; index++) {
+      if (shaped.bbox && rowGroupMissesBbox(groups[index], bboxMapping, shaped.bbox)) {continue;}
+      if (byTested) {testedBytes += byTested[index];}
+      selectedBytes += bySelected[index];
+      const groupRows = Number(groups[index].num_rows ?? 0);
+      rows += groupRows;
+      if (geometryCapped) {continue;}
+      const add = byGeometry ? byGeometry[index] : 0;
+      if (geometryRows > 0 && geometryBytes + add > maxGeometryBytes) {
+        geometryCapped = true;
+        continue;
+      }
+      geometryBytes += add;
+      geometryRows += groupRows;
+    }
+  }
+  // A filter has to scan the tested columns of every partition to know what
+  // matches. An unfiltered read stops at the first partition that fills the
+  // target, so it pays for one partition's worth whatever the count.
+  const lanes = filtered ? Math.max(1, Number(partitions) || sources.length || 1) : 1;
+  // The read stops at whichever bound comes first. A geometry budget that
+  // stops it before the target is the honest figure, and an estimate built on
+  // the target alone would then describe a read that never happens.
+  const bounds = [targetRows, geometryCapped ? geometryRows : null]
+    .map(Number).filter(value => value > 0);
+  const stopRows = bounds.length > 0 ? Math.min(...bounds) : null;
+  const fraction = stopRows && rows > 0 ? Math.min(1, stopRows / rows) : 1;
+  // Opening a partition costs a footer read, whatever the pruning then leaves.
+  // On a collection of thousands of small partitions that is the whole cost of
+  // a drawn box, and an estimate that leaves it out reports "about 0 B" for a
+  // read of hundreds of megabytes.
+  const footers = lanes * FOOTER_FETCH_BYTES;
+  const bytes = footers + testedBytes * lanes + selectedBytes * fraction;
+  // The sample is one partition, and pruning can empty it. A box over Asia
+  // takes every row group of the first partition of an atlas keyed by country
+  // out of the estimate, which says nothing about the partitions that hold the
+  // answer. So a filtered scan is charged for opening every partition even
+  // when it is charged for no bytes at all.
+  // `footerBytes` is reported apart from the total so a caller can tell a read
+  // of data from a walk over footers. The two want different words: "reads
+  // about 2 GB" and "opens 2,510 partitions" describe very different waits.
+  return { ...estimateRead({ bytes, partitions: lanes }), rows: rows * lanes, footerBytes: footers };
+}
+
+/**
+ * The geometry of the rows of a working set, by row identity.
+ *
+ * Reads the geometry column of every partition the rows came from, one row
+ * group at a time and one span per group, which is the same read the matching
+ * rows cost: a read of one row fetches the whole column chunk of its group.
+ * Returns `{ geometries, bytes, overBytes }`, where `geometries` is a Map keyed
+ * by `rowRefKey`. Over the budget the map holds what was read before it ran
+ * out, and `overBytes` says so.
+ *
+ * The geometry comes back in the file's own CRS, exactly as the column holds
+ * it. The caller reprojects, because a spatial filter already hands a row's
+ * shape along with the row and that shape is raw: two sources of geometry that
+ * disagree about their units would send half a working set to the wrong place.
+ * One transform, owned by the one consumer, is the whole rule here.
+ */
+export async function readRowGeometries({
+  sources, indexes, geometryColumn = null, maxBytes = MAX_WORKING_SET_BYTES, signal,
+} = {}) {
+  const geometries = new Map();
+  const byUrl = new Map((sources ?? []).map(source => [source.url, source]));
+  const wanted = new Map();
+  for (const ref of indexes ?? []) {
+    if (!wanted.has(ref.file)) {wanted.set(ref.file, []);}
+    wanted.get(ref.file).push(ref.index);
+  }
+
+  let bytes = 0;
+  for (const [url, positions] of wanted) {
+    const source = byUrl.get(url);
+    const column = geometryColumn ?? source?.geometryColumn;
+    if (!source || !column) {continue;}
+    const { file, metadata } = source;
+    const groupBytes = bytesByGroup(metadata, [column]);
+
+    // The positions of the wanted rows, by row group, in file order.
+    const groups = new Map();
+    const ordered = [...positions].sort((a, b) => a - b);
+    let groupStart = 0;
+    let group = 0;
+    for (const index of ordered) {
+      while (group < metadata.row_groups.length - 1
+        && index >= groupStart + Number(metadata.row_groups[group].num_rows)) {
+        groupStart += Number(metadata.row_groups[group].num_rows);
+        group++;
+      }
+      if (!groups.has(group)) {groups.set(group, []);}
+      groups.get(group).push(index);
+    }
+
+    for (const [at, inGroup] of groups) {
+      if (signal?.aborted) {throw abortError();}
+      // The budget never refuses the first group. A collection of long lines
+      // can hold one group bigger than the whole allowance, and stopping
+      // before the first read draws nothing at all, which tells the reader
+      // less than a part of the set does.
+      const drawnSomething = geometries.size > 0;
+      if (drawnSomething && Number.isFinite(maxBytes) && bytes + groupBytes[at] > maxBytes) {
+        return { geometries, bytes, overBytes: bytes + groupBytes[at] };
+      }
+      bytes += groupBytes[at];
+      const first = inGroup[0];
+      // Shared while it is in flight, so a redraw that asks for the shapes of a
+      // set the first draw is still reading joins that read instead of
+      // fetching the column again.
+      // eslint-disable-next-line no-await-in-loop -- one row group at a time keeps memory bounded
+      const span = await readColumnSpan({
+        url, file, metadata, columns: [column], rowStart: first, rowEnd: inGroup.at(-1) + 1, signal,
+      });
+      for (const index of inGroup) {
+        const geometry = span[index - first]?.[column] ?? null;
+        if (geometry) {geometries.set(rowRefKey(rowRef(url, index)), geometry);}
+      }
+    }
+  }
+  return { geometries, bytes };
+}
