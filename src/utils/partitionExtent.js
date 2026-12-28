@@ -194,6 +194,15 @@ export function extentOfSource(source) {
  * at the top of this file. A box that crosses the antimeridian prunes nothing
  * either, exactly as it prunes no row group — it is two boxes, and an extent is
  * one interval.
+ *
+ * That holds for the extent as well as for the query. A `geo` bbox follows RFC
+ * 7946, which writes a box across the antimeridian with xmin above xmax, so a
+ * file over Fiji states `[170, -5, -170, 5]`. Read as one interval it is empty
+ * and misses every box in both hemispheres, which pruned the file away for
+ * every query that could reach it. The inversion is answered here, where the
+ * comparison is, rather than by normalising in `extentOfSource`: the two halves
+ * are two boxes, one cached extent holds one, and a split that reached only
+ * this test would be a second way to express the same declining.
  */
 export function partitionMissesBbox(extent, bbox) {
   if (!Array.isArray(extent) || extent.length !== 4) {return false;}
@@ -202,6 +211,7 @@ export function partitionMissesBbox(extent, bbox) {
   if (queryXmin > queryXmax) {return false;}
   const [xmin, ymin, xmax, ymax] = extent;
   if (![xmin, ymin, xmax, ymax].every(value => Number.isFinite(value))) {return false;}
+  if (xmin > xmax) {return false;}
   return xmin > queryXmax || xmax < queryXmin || ymin > queryYmax || ymax < queryYmin;
 }
 
