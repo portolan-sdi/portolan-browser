@@ -209,7 +209,7 @@ import {
 } from '../utils/parquet';
 import {
   FAST_COPY_TARGET_SECONDS, fastCopyBudget, PARQUET_FOOTER_TOO_LARGE, PARQUET_RANGE_IGNORED,
-  QUERY_TARGET_ROWS,
+  QUERY_TARGET_ROWS, remainingCopyBytes,
 } from '../utils/parquetShared';
 import { createRangeLimiter, observedBytesPerSecond } from '../utils/parquetTransport';
 import { formatBytes } from '../utils/format';
@@ -710,7 +710,10 @@ export default {
         && !this.copyFetching
         && Boolean(this.copy?.cursor)
         && provenance?.complete === false
-        && provenance?.rowLimited !== true;
+        && provenance?.rowLimited !== true
+        // A copy at the byte ceiling can grow no further, so the control does
+        // not offer a read that would return nothing.
+        && remainingCopyBytes(provenance?.totalBytes) > 0;
     },
     // How many rows the map draws for this preview now, so the "Show on map"
     // note does not claim tiles while the layer shows nothing. -1 means the
@@ -1589,9 +1592,15 @@ export default {
       } catch (err) {
         console.warn('ParquetViewer: failed to estimate the rest of the copy', err);
       }
+      // Each resume measures its own budget from zero, so without this the
+      // copy could grow past the ceiling one press at a time. The rail is
+      // what the browser can still filter inside a keystroke, which is the
+      // promise the whole working copy rests on.
+      const remaining = remainingCopyBytes(this.copy?.provenance?.totalBytes);
+      if (remaining <= 0) {return;}
       return this.fetchCopy(this.copy.definition, {
         resume: cursor,
-        budget: this.copyOpeningBudget(estimate),
+        budget: Math.min(this.copyOpeningBudget(estimate), remaining),
       });
     },
 
