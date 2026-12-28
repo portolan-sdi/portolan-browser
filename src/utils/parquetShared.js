@@ -93,6 +93,35 @@ export const WORKING_COPY_BYTES = configuredCap(CONFIG.workingCopyBytes, 50 * 10
 export const WORKING_COPY_MAX_BYTES = configuredCap(CONFIG.workingCopyMaxBytes, 256 * 1024 * 1024);
 export const WORKING_COPY_MAX_ROWS = configuredCap(CONFIG.workingCopyMaxRows, 500000);
 
+/**
+ * What is left of WORKING_COPY_MAX_BYTES once a copy holds `heldBytes`.
+ *
+ * The ceiling is on **the copy**, not on one read of it. A read that resumes
+ * ("Get more") starts every counter it has at zero, so each resume measures its
+ * own budget against nothing and the copy grows by another budget's worth on
+ * every click. Ten clicks then leave the browser holding several times the most
+ * it can filter inside a keystroke, which is the one promise the whole model
+ * rests on, and the ceiling that says so is never consulted.
+ *
+ * So a caller that extends a copy asks here what the copy may still take, and
+ * budgets the next read with that rather than with the budget of a copy that
+ * starts empty. Zero means the copy is at its ceiling: there is no read left to
+ * make, and the reader is told the copy is as large as it gets.
+ *
+ * `heldBytes` is the decoded size of every column the copy holds, which is what
+ * a copy's provenance reports as `totalBytes` and what the budget counts.
+ *
+ * @param heldBytes Decoded bytes the copy already holds. Anything that is not a
+ *   finite number counts as nothing held, because a caller that cannot say is
+ *   better served by the whole budget than by none of it.
+ * @param options.maxBytes The ceiling. Defaults to WORKING_COPY_MAX_BYTES.
+ */
+export function remainingCopyBytes(heldBytes, { maxBytes = WORKING_COPY_MAX_BYTES } = {}) {
+  const held = Number(heldBytes);
+  if (!Number.isFinite(held) || held <= 0) {return maxBytes;}
+  return Math.max(0, maxBytes - held);
+}
+
 // Row cap for the table preview in ParquetViewer and the Iceberg viewer.
 // An alias of `queryTargetRows`: one query run brings back one working set, and
 // the table shows exactly the rows that set holds. `maxTableRows` stays as the
