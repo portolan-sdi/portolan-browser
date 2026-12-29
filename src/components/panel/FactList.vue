@@ -10,7 +10,10 @@
             <a :href="link.href" target="_blank" rel="noopener noreferrer">{{ link.text }}</a>
           </template>
         </template>
-        <template v-else>{{ fact.value }}</template>
+        <ol v-else-if="fact.list" class="fact-list">
+          <li v-for="(item, i) in fact.list" :key="i">{{ item }}</li>
+        </ol>
+        <span v-else>{{ fact.value }}</span>
       </dd>
     </div>
   </dl>
@@ -26,7 +29,7 @@ import { safeHref } from '../../utils/safeHref';
 export default {
   name: 'FactList',
   props: {
-    // [{ key, label, value?, href?, links?: [{ href, text }] }]
+    // [{ key, label, value?, href?, links?: [{ href, text }], list?: [string] }]
     facts: { type: Array, default: () => [] }
   },
   methods: {

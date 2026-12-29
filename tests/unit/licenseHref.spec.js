@@ -64,6 +64,26 @@ describe('a license fact', () => {
     expect(links.map(a => a.text())).toEqual(['Terms', 'Attribution'])
   })
 
+  it('renders several temporal intervals as a list, not as markup', () => {
+    const wrapper = mountFacts([{
+      key: 'temporal',
+      label: 'Temporal extent',
+      value: 'a, b',
+      list: ['a', 'b'],
+    }])
+    expect(wrapper.findAll('.fact-temporal ol li').map(li => li.text())).toEqual(['a', 'b'])
+  })
+
+  it('renders no markup from a list item', () => {
+    const wrapper = mountFacts([{
+      key: 'temporal',
+      label: 'Temporal extent',
+      list: ['<em>2020</em>'],
+    }])
+    expect(wrapper.find('.fact-temporal em').exists()).toBe(false)
+    expect(wrapper.find('.fact-temporal li').text()).toBe('<em>2020</em>')
+  })
+
   it('renders no markup from a license value', () => {
     const wrapper = mountFacts([{
       key: 'license',

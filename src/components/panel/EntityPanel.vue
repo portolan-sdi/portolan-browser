@@ -270,9 +270,22 @@ export default {
         if (extents.length > 1) {
           extents = extents.slice(1);
         }
-        const html = this.formatTemporalExtents(extents);
-        if (html) {
-          facts.push({ key: 'temporal', label: this.$t('catalog.temporalExtent'), html });
+        // Each interval is formatted on its own, so the list is text the
+        // template lays out rather than the markup the formatter returns for
+        // more than one. The wording of a single interval is unchanged.
+        const intervals = extents
+          .map(interval => this.formatTemporalExtents([interval]))
+          .filter(Boolean);
+        if (intervals.length === 1) {
+          facts.push({ key: 'temporal', label: this.$t('catalog.temporalExtent'), value: intervals[0] });
+        }
+        else if (intervals.length > 1) {
+          facts.push({
+            key: 'temporal',
+            label: this.$t('catalog.temporalExtent'),
+            value: intervals.join(', '),
+            list: intervals,
+          });
         }
       }
       const version = this.meta('version');
