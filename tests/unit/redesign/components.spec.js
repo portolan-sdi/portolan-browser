@@ -75,13 +75,18 @@ describe('ColumnList', () => {
 })
 
 describe('FactList', () => {
-  it('renders a link, markup and plain values', () => {
+  it('renders a link, linked values and plain values', () => {
     const wrapper = mount(FactList, {
       props: {
         facts: [
           { key: 'features', label: 'Features', value: '608,310' },
           { key: 'source', label: 'Source', value: 'opendataphilly.org', href: 'https://opendataphilly.org/' },
-          { key: 'license', label: 'License', html: '<a href="x">CC-BY-4.0</a>' }
+          {
+            key: 'license',
+            label: 'License',
+            value: 'CC-BY-4.0',
+            links: [{ href: 'https://spdx.org/licenses/CC-BY-4.0.html', text: 'CC-BY-4.0' }]
+          }
         ]
       }
     })

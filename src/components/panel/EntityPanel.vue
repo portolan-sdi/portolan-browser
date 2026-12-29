@@ -66,7 +66,7 @@
 <script>
 import { defineAsyncComponent } from 'vue';
 import { mapGetters, mapState } from 'vuex';
-import { formatLicense, formatTemporalExtents, formatTimestamp } from '@radiantearth/stac-fields/formatters';
+import { formatTemporalExtents, formatTimestamp } from '@radiantearth/stac-fields/formatters';
 import { isObject } from 'stac-js/src/utils.js';
 import Description from '../Description.vue';
 import DeprecationMixin from '../DeprecationMixin.js';
@@ -84,6 +84,7 @@ import { byLineParts, byLineText, formatDay, formatVersion, providerRoles } from
 import { getIgnoredFields } from '../../ignored-metadata.js';
 import { getDisplayTitle } from '../../models/stac';
 import { formatCount } from '../../utils/format';
+import { licenseFact } from '../../utils/license';
 import { featureCount } from '../../utils/stacInfo';
 
 // The text panel of a collection or an item: the title, a by-line and the
@@ -109,7 +110,7 @@ export default {
   },
   mixins: [
     DeprecationMixin,
-    StacFieldsMixin({ formatLicense, formatTemporalExtents, formatTimestamp })
+    StacFieldsMixin({ formatTemporalExtents, formatTimestamp })
   ],
   props: {
     data: { type: Object, required: true },
@@ -284,7 +285,10 @@ export default {
       }
       const license = this.meta('license');
       if (license) {
-        facts.push({ key: 'license', label: this.$t('catalog.license'), html: this.formatLicense(license, null, null, this.data) });
+        const fact = licenseFact(license, this.data?.links);
+        if (fact) {
+          facts.push({ key: 'license', label: this.$t('catalog.license'), ...fact });
+        }
       }
       const via = sourceLink(this.data.links);
       if (via) {
