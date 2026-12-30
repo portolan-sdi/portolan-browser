@@ -154,6 +154,26 @@ describe('the map’s shape-editing mode', () => {
     expect(emitted).toEqual([])
   })
 
+  // `map.setStyle` drops every source and layer the new style does not carry,
+  // which is all of the editor's, and the editor does not watch for it. A
+  // reader who changes the base map mid-gesture would be left in a mode with
+  // nothing on the map to show for it.
+  it('builds the handles again after a style change, on the shape as it stands', async () => {
+    const { vm } = view()
+    vm.stacLayer = null
+    vm.restoreQueryAreas = () => {}
+    vm._rebuildAreaTools = MapView.methods._rebuildAreaTools.bind(vm)
+    vm.onBasemapChanged = MapView.methods.onBasemapChanged.bind(vm)
+    await vm.startAreaEdit(SHAPE, 'parquet')
+    tool.fire('change', { area: { geometry: EDITED } })
+
+    await vm.onBasemapChanged()
+
+    expect(createEditTool).toHaveBeenCalledTimes(2)
+    expect(createEditTool.mock.calls[1][1].geometry).toBe(EDITED)
+    expect(vm.editing).toBe(true)
+  })
+
   it('builds nothing when the reader has left before the editor loaded', async () => {
     const { vm } = view()
     const started = vm.startAreaEdit(SHAPE, 'parquet')

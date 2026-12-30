@@ -304,6 +304,7 @@ describe('the map view holds the outlines of the previews', () => {
     const vm = { map, stacLayer: null, _areaRings: new Map(), _areaOverlays: null }
     for (const name of [
       'setQueryArea', 'clearQueryAreas', 'restoreQueryAreas', 'onBasemapChanged',
+      '_rebuildAreaTools',
       'raiseQueryAreas', 'refreshAfterQuery',
     ]) {
       vm[name] = MapView.methods[name].bind(vm)

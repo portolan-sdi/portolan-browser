@@ -425,6 +425,7 @@ export default {
     // yet. Not reactive, for the same reason the drawing interaction is not.
     this._edit = null;
     this._editFormat = null;
+    this._editShape = null;
     this._editTimer = null;
     this._pendingEdit = null;
     // The drawing interaction, while one is on. Not reactive: it holds a
@@ -726,6 +727,34 @@ export default {
       // The new style carries no source of the old one's, and the chip that
       // asked for the outline has not changed.
       this.restoreQueryAreas();
+      await this._rebuildAreaTools();
+    },
+
+    /**
+     * Build the drawing or editing mode again after a style change.
+     *
+     * `map.setStyle` drops every source and layer that was not in the new
+     * style, which is all of theirs, and neither borrowed tool watches for it.
+     * Without this a reader who changes the base map mid-gesture is left in a
+     * mode with nothing on the map to show for it.
+     *
+     * A shape being reshaped comes back as it stands. A half-drawn ring does
+     * not: the tool is re-armed empty, because resuming from half a ring whose
+     * drawn edges have gone is worse than starting the shape again.
+     */
+    async _rebuildAreaTools() {
+      if (this.editing) {
+        const shape = this._editShape;
+        const format = this._editFormat;
+        this.stopAreaEdit({ emitEnded: false });
+        await this.startAreaEdit(shape, format);
+        return;
+      }
+      if (this.drawing) {
+        const tool = this.drawingTool;
+        this.stopAreaDraw();
+        this.startAreaDraw(null, tool);
+      }
     },
 
     _setupClickInteraction() {
@@ -1408,6 +1437,8 @@ export default {
       this.stopAreaEdit({ emitEnded: false });
       this.editing = true;
       this._editFormat = format;
+      // Kept so a style change can build the handles again on the same shape.
+      this._editShape = shape;
       // The chip's own outline comes off for as long as the editor's is on.
       if (format !== null) {this._hideQueryArea(format);}
       const generation = this.map;
@@ -1428,7 +1459,11 @@ export default {
         { id: 'query-area-edit' },
       ));
       this._edit = tool;
-      tool.on('change', ({ area }) => this._onEdited(areaShape(area)));
+      tool.on('change', ({ area }) => {
+        const edited = areaShape(area);
+        if (edited) {this._editShape = edited;}
+        this._onEdited(edited);
+      });
     },
 
     /**
@@ -1471,6 +1506,7 @@ export default {
       }
       const format = this._editFormat;
       this._editFormat = null;
+      this._editShape = null;
       // The chip's outline goes back on, from the ring the chip now holds.
       if (format !== null) {this.setQueryArea(format, ...this._queryAreaArgs(format));}
       if (wasEditing && emitEnded) {this.$emit('edit-ended');}
