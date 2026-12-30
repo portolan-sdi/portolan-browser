@@ -682,6 +682,12 @@
       "starts": "empieza por",
       "within": "está dentro del cuadro"
     },
+    "search": {
+      "failed": "La búsqueda de lugares falló: {message}",
+      "filterToArea": "Filtrar la tabla por esta área",
+      "placeholder": "Buscar un lugar…",
+      "unavailable": "La búsqueda de lugares no está disponible."
+    },
     "showOnMap": "Mostrar en el mapa",
     "showingPmtiles": "(Mostrando actualmente PMTiles)",
     "showingQuery": "(Mostrando consulta)",

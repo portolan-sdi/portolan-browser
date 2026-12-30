@@ -50,6 +50,7 @@ export default {
   workingCopyBytes: 52428800,
   workingCopyMaxBytes: 268435456,
   workingCopyMaxRows: 500000,
+  areaSearchIndexUrl: "https://data.source.coop/portolan-mirrors/cn-gazetteer-overture/names/index.json",
   buildTileUrlTemplate: null,
   tileServerUrl: "https://tiles.portolan-sdi.org",
   tileServerFallbackToPmtiles: true,

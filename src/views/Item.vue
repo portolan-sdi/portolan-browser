@@ -28,10 +28,11 @@
       <template #stage>
         <MapView
           ref="mapView" :stac="data" :showQueries="showQueryOnMap" @query-shown="mapShowsQuery = $event"
-          :assets="selectedAssets" externalStyleControl hoverCard
+          :assets="selectedAssets" externalStyleControl hoverCard placeSearch
           @changed="dataChanged"
           @area-drawn="onAreaDrawn" @draw-cancel="cancelDraw"
           @area-edited="onAreaEdited" @edit-ended="onEditEnded"
+          @filter-area="filterToArea" @edit-area="editSearchArea"
           @feature-hover="onFeatureHover"
         />
       </template>

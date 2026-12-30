@@ -56,11 +56,13 @@
           v-bind="mapData"
           @changed="dataChanged"
           popover hideFootprint externalStyleControl hoverCard
+          placeSearch
           @mosaic="hasMosaic = $event"
           @scene-hover="sceneHover = $event"
           @scene-click="onSceneFootprintClick"
           @area-drawn="onAreaDrawn" @draw-cancel="cancelDraw"
           @area-edited="onAreaEdited" @edit-ended="onEditEnded"
+          @filter-area="filterToArea" @edit-area="editSearchArea"
           @feature-hover="onFeatureHover"
         />
       </template>

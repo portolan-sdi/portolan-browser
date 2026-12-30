@@ -262,6 +262,12 @@ export default {
         : normalizeBbox(rings.map(ringBbox).reduce(mergeBoxes, null));
     },
 
+    // The id of the area chip the bar holds, or null. One geometry chip at a
+    // time, so there is at most one — see `reconcileAreas`.
+    areaChipId() {
+      return (this.query?.conditions ?? []).find(isArea)?.id ?? null;
+    },
+
     /**
      * The area one chip holds, as the shape the editing tool takes: a GeoJSON
      * Polygon or MultiPolygon in lon/lat, or null when the chip holds none.

@@ -205,6 +205,48 @@ export default {
       this.drawingTool = null;
     },
 
+    // --- An area the reader searched for ------------------------------------
+
+    /**
+     * Which preview a searched area belongs to: the first on the page that can
+     * be filtered by area at all. A page holds at most one table a reader is
+     * working on, and an area is one question about one table.
+     */
+    previewFormatForArea() {
+      for (const format of ['parquet', 'iceberg']) {
+        if (this.previewFor(format)?.geometryColumnForQuery) {return format;}
+      }
+      return null;
+    },
+
+    /**
+     * "Filter table to this area": the boundary the reader picked becomes the
+     * one area chip, exactly as a drawn shape does.
+     *
+     * The rows it answers for are the rows that *meet* the area, not the rows
+     * wholly inside it: a river that reaches into a region is a row of that
+     * region. The chip bar's own wording says so.
+     */
+    filterToArea(shape) {
+      const format = this.previewFormatForArea();
+      if (!format || !shape) {return false;}
+      this.stopEdit();
+      this.cancelDraw();
+      return Boolean(this.previewFor(format)?.setDrawnArea?.(shape, null));
+    },
+
+    /**
+     * "Edit shape": the boundary becomes the chip first, and the handles open
+     * on it. A reader adjusting a boundary before filtering by it is adjusting
+     * a filter they can see the effect of, which is the point.
+     */
+    editSearchArea(shape) {
+      const format = this.previewFormatForArea();
+      if (!this.filterToArea(shape)) {return;}
+      const id = this.previewFor(format)?.areaChipId?.() ?? null;
+      if (id !== null) {this.toggleEdit(format, id);}
+    },
+
     // --- Reshaping an area --------------------------------------------------
 
     /**

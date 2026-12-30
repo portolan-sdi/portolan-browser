@@ -31,6 +31,15 @@
         </template>
       </MapLegend>
       <MapHoverCard v-if="hoverCard" :map="map" :stacLayer="stacLayer" />
+      <!-- Search for a place by name. Only on a page that holds a data
+           preview: the two things it offers are things to do to a table. -->
+      <PlaceSearch
+        v-if="placeSearch && map && placeSearchIndexUrl"
+        :map="map"
+        :indexUrl="placeSearchIndexUrl"
+        @filter-area="shape => $emit('filter-area', shape)"
+        @edit-area="shape => $emit('edit-area', shape)"
+      />
       <!-- The reader is drawing an area to filter by. The map says how, and
            the hint is also where Escape is named: nothing else on the page
            would tell them that there is a way out of the mode. -->
@@ -75,6 +84,8 @@ import StylePicker from './maps/StylePicker.vue';
 import StacMapLayer from './maps/StacMapLayer.js';
 import BboxDrawInteraction from './maps/BboxDrawInteraction.js';
 import QueryAreaOverlay from './maps/QueryAreaOverlay.js';
+import PlaceSearch from './maps/PlaceSearch.vue';
+import CONFIG from '../merged-config.js';
 import { normalizeBbox } from '../utils/queryBuilder.js';
 import { areaShape, loadAreaTools } from '../utils/areaTools.js';
 
@@ -120,6 +131,7 @@ export default {
     LayerControl,
     MapHoverCard: defineAsyncComponent(() => import('./maps/MapHoverCard.vue')),
     MapLegend: defineAsyncComponent(() => import('./maps/MapLegend.vue')),
+    PlaceSearch,
     TextControl,
     StylePicker,
   },
@@ -164,6 +176,12 @@ export default {
       type: Boolean,
       default: false
     },
+    // Offer the place search on this map. True on a page that holds a data
+    // preview, because what the search offers is to filter a table.
+    placeSearch: {
+      type: Boolean,
+      default: false
+    },
     // Show a small card with the attributes of the feature under the pointer.
     hoverCard: {
       type: Boolean,
@@ -173,6 +191,7 @@ export default {
   emits: [
     'empty', 'changed', 'query-shown', 'mosaic', 'scene-hover', 'scene-click',
     'area-drawn', 'draw-cancel', 'area-edited', 'edit-ended', 'feature-hover',
+    'filter-area', 'edit-area',
   ],
   data() {
     return {
@@ -204,6 +223,12 @@ export default {
     };
   },
   computed: {
+    // The gazetteer the place search reads, as the deployment configured it.
+    // Null or empty takes the search box away and changes nothing else.
+    placeSearchIndexUrl() {
+      const url = CONFIG.areaSearchIndexUrl;
+      return typeof url === 'string' && url.trim() !== '' ? url : null;
+    },
     activeStyleTitle() {
       return this.availableStyles[this.activeStyleIndex]?.title || '';
     },

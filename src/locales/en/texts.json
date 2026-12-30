@@ -682,6 +682,12 @@
       "starts": "starts with",
       "within": "is within the box"
     },
+    "search": {
+      "failed": "The place search failed: {message}",
+      "filterToArea": "Filter table to this area",
+      "placeholder": "Search for a place…",
+      "unavailable": "The place search is unavailable."
+    },
     "showOnMap": "Show on map",
     "showingPmtiles": "(Currently showing PMTiles)",
     "showingQuery": "(Showing query)",
