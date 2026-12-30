@@ -147,9 +147,15 @@ describe('projectConditions', () => {
     expect(result.conditions[0].rings).toHaveLength(2)
     expect(result.bbox).toBeNull()
 
+    // One shape of two parts, which is what a MultiPolygon is. The engine
+    // decomposes it and a row that meets either part matches, where two
+    // conditions would AND and no row would lie in both.
     const sql = conditionsToSql(result.conditions)
-    expect(sql).toContain(' OR ')
-    expect(sql.match(/ST_GEOMFROMTEXT/g)).toHaveLength(2)
+    expect(sql).not.toContain(' AND ')
+    expect(sql.match(/ST_GEOMFROMTEXT/g)).toHaveLength(1)
+    expect(sql).toContain('MULTIPOLYGON')
+    expect(result.conditions[0].geometry.type).toBe('MultiPolygon')
+    expect(result.conditions[0].geometry.coordinates).toHaveLength(2)
     // And each half of the shape covers its own side: a row east of the
     // antimeridian and one west of it each land inside one of the two rings.
     const boxes = result.conditions[0].rings.map(ringBbox)

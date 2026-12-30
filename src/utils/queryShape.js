@@ -15,10 +15,13 @@
 
 import { clampToAreaOfUse, createDomainGuard, createLonLatTransform, MAP_RENDERABLE_CRS } from './crs.js';
 import {
+  areaGeometry,
   bboxCrossesDateline,
   bboxFromRing,
   closedRing,
+  conditionGeometry,
   conditionRings,
+  geometryPolygons,
   CONDITION_AREA,
   CONDITION_EXTENT,
   completeConditions,
@@ -137,26 +140,30 @@ export function projectRing(ring, transform, samples = SHAPE_SAMPLES_PER_EDGE, g
   return closed && hasArea(closed) ? closed : null;
 }
 
-// The ring a spatial condition covers, in lon/lat, as one ring or as the two a
-// box that crosses the antimeridian is. An empty list for a condition that
-// carries no shape.
-function lonLatRings(condition) {
-  const rings = (box) => {
-    const parts = splitBbox(box);
-    return parts.map(([west, south, east, north]) => closedRing([
+/**
+ * The polygons a spatial condition covers, in lon/lat, each as
+ * `[exterior, …holes]`. A box that crosses the antimeridian is the two
+ * rectangles it is. An empty list for a condition that carries no shape.
+ *
+ * Grouped per polygon and not flattened to a list of rings, because a hole is
+ * ground the shape excludes: reprojected as a polygon of its own it would be
+ * ORed back in, and the shape would gain the ground it was drawn to leave out.
+ */
+function lonLatPolygons(condition) {
+  const boxes = (box) => splitBbox(box)
+    .map(([west, south, east, north]) => closedRing([
       [west, south], [east, south], [east, north], [west, north],
-    ])).filter(Boolean);
-  };
+    ]))
+    .filter(Boolean)
+    .map(ring => [ring]);
   switch (conditionType(condition)) {
     case CONDITION_EXTENT:
-      return rings(condition.bbox);
-    case CONDITION_AREA: {
-      const ring = closedRing(condition.ring);
-      return ring ? [ring] : [];
-    }
+      return boxes(condition.bbox);
+    case CONDITION_AREA:
+      return geometryPolygons(conditionGeometry(condition));
     default:
       if (conditionValueKind(condition) !== 'geometry' || !needsValue(condition.op)) {return [];}
-      return rings(parseBbox(condition.value));
+      return boxes(parseBbox(condition.value));
   }
 }
 
@@ -167,7 +174,9 @@ function crossesDateline(condition) {
     case CONDITION_EXTENT:
       return bboxCrossesDateline(condition.bbox);
     case CONDITION_AREA: {
-      const box = ringBbox(condition.ring);
+      // The box around every ring of the shape, which for a shape of several
+      // parts is the box around all of them.
+      const box = conditionRings(condition).map(ringBbox).reduce(mergeBoxes, null);
       return Boolean(box) && bboxCrossesDateline(normalizeBbox(box));
     }
     default:
@@ -200,7 +209,15 @@ export function firstPruneBbox(conditions) {
     const type = conditionType(condition);
     let box = null;
     if (type === CONDITION_EXTENT) {box = normalizeBbox(condition.bbox);}
-    else if (type === CONDITION_AREA) {box = bboxFromRing(condition.ring);}
+    else if (type === CONDITION_AREA) {
+      // Every ring of the shape, because a box covering only its first part
+      // would prune away the groups that hold the others — and pruning may
+      // only ever keep more than the query needs, never less.
+      const rings = conditionRings(condition);
+      box = rings.length === 1
+        ? bboxFromRing(rings[0])
+        : normalizeBbox(rings.map(ringBbox).reduce(mergeBoxes, null));
+    }
     else if (conditionValueKind(condition) === 'geometry' && needsValue(condition.op)) {
       box = normalizeBbox(parseBbox(condition.value));
     }
@@ -218,8 +235,10 @@ export function firstPruneBbox(conditions) {
  * - `conditions` are the conditions to compile. For a lon/lat column they are
  *   the ones that came in, untouched. For a projected column each spatial
  *   condition becomes one `area` condition marked `projected`, holding the
- *   densified reprojected ring in `ring` and the list of them in `rings` — a
- *   box that crosses the antimeridian reprojects into two, and they OR.
+ *   densified reprojected shape in `geometry` — a box that crosses the
+ *   antimeridian reprojects into two parts, and a MultiPolygon is one shape
+ *   that either part satisfies. `ring` and `rings` carry the exterior rings
+ *   alongside it, for callers that read one ring or a list of them.
  * - `bbox` is the box for row-group pruning, in the data's own units, or null
  *   when the shapes cannot be pruned by. A shape that crosses the antimeridian
  *   reprojects into two rings whose joint box can cover most of the CRS, so
@@ -246,7 +265,7 @@ export function projectConditions(conditions, geoInfo) {
   const list = completeConditions(conditions);
   const gate = canQueryGeometry(geoInfo);
   const crs = geoInfo?.crs ?? null;
-  const spatial = condition => lonLatRings(condition).length > 0
+  const spatial = condition => lonLatPolygons(condition).length > 0
     && condition.column === geoInfo?.geometryColumn;
 
   // No shape to move, or a column already in lon/lat: the conditions compile as
@@ -269,10 +288,20 @@ export function projectConditions(conditions, geoInfo) {
       out.push(condition);
       continue;
     }
-    const rings = lonLatRings(condition);
+    const polygons = lonLatPolygons(condition);
     if (crossesDateline(condition)) {prunable = false;}
-    const projected = rings
-      .map(ring => projectRing(ring, transform, SHAPE_SAMPLES_PER_EDGE, guard))
+    // Per polygon, and the exterior ring decides: a part whose exterior does
+    // not go into this CRS is not in the answer at all, so its holes are not
+    // either. A hole that alone fails to project is dropped and the part keeps
+    // its ground, which is the generous reading — a filter must never lose rows
+    // the reader's shape covers.
+    const project = ring => projectRing(ring, transform, SHAPE_SAMPLES_PER_EDGE, guard);
+    const projected = polygons
+      .map((rings) => {
+        const exterior = project(rings[0]);
+        if (!exterior) {return null;}
+        return [exterior, ...rings.slice(1).map(project).filter(Boolean)];
+      })
       .filter(Boolean);
     if (projected.length === 0) {
       // Nothing of the shape is inside the ground this CRS covers. Dropping the
@@ -287,19 +316,25 @@ export function projectConditions(conditions, geoInfo) {
         reason: GEOMETRY_SHAPE_UNPROJECTABLE,
       };
     }
+    const geometry = areaGeometry(projected.length === 1
+      ? { type: 'Polygon', coordinates: projected[0] }
+      : { type: 'MultiPolygon', coordinates: projected });
     out.push({
       id: condition.id,
       kind: CONDITION_AREA,
       enabled: true,
       column: condition.column,
-      // `ring` is the first of them, for a reader of one ring; `rings` is the
-      // shape. The two sides of a crossing box OR, so they are one condition:
-      // as two they would AND, and no row lies in both.
-      ring: projected[0],
-      rings: projected,
+      // `geometry` is the shape, holes and all. `ring` is the exterior ring of
+      // its first part, for a reader of one ring, and `rings` lists every
+      // exterior ring, which is what callers written before holes existed read.
+      // The parts are one condition: as several they would AND, and no row lies
+      // in all of them.
+      ring: projected[0][0],
+      rings: projected.map(rings => rings[0]),
+      geometry,
       projected: true,
     });
-    for (const ring of projected) {
+    for (const ring of projected.flat()) {
       bbox = mergeBoxes(bbox, ringBbox(ring));
     }
   }

@@ -74,10 +74,12 @@ import {
   closedRing,
   columnKind,
   completeConditions,
+  conditionGeometry,
   conditionType,
   conditionValueKind,
   CONDITION_AREA,
   CONDITION_EXTENT,
+  geometryPolygons,
   mergeBoxes,
   needsValue,
   normalizeBbox,
@@ -831,8 +833,8 @@ function extentTest(copy, bbox) {
 }
 
 /**
- * The rings a drawn area is: the ring itself, or the two halves of a rectangle
- * that wraps the antimeridian.
+ * The polygons an area is, each as `[exterior, …holes]`: the shape itself, or
+ * the two halves of a single-ring rectangle that wraps the antimeridian.
  *
  * `map.unproject` does not fold its longitudes, so a rectangle drawn after
  * panning east arrives as `[170, -5, 190, 5]`. `sqlCondition` splits such a box
@@ -840,25 +842,48 @@ function extentTest(copy, bbox) {
  * the copy with rows on both sides of the line. Reading the raw ring on a plane
  * here then hid every one of them past 180.
  *
- * The ring is in lon/lat. A shape reprojected into the data's own CRS carries no
- * longitudes and never reaches the local layer, exactly as `sqlCondition` leaves
- * it out of this rule.
+ * `shape` is a ring or a GeoJSON Polygon/MultiPolygon in lon/lat. The splitting
+ * rule reaches a single ring only, exactly as `sqlCondition` applies it to one:
+ * a shape of several parts comes from the place search, whose parts already lie
+ * each side of the line. A shape reprojected into the data's own CRS carries no
+ * longitudes and never reaches the local layer.
  */
-function areaRings(ring) {
-  const box = bboxFromRing(ring);
-  if (box && bboxCrossesDateline(box)) {
-    return splitBbox(box).map(part => ringFromBbox(part)).filter(Boolean);
+function areaPolygons(shape) {
+  const polygons = geometryPolygons(shape);
+  if (polygons.length === 1 && polygons[0].length === 1) {
+    const box = bboxFromRing(polygons[0][0]);
+    if (box && bboxCrossesDateline(box)) {
+      return splitBbox(box).map(part => ringFromBbox(part)).filter(Boolean).map(ring => [ring]);
+    }
   }
-  const closed = closedRing(ring);
-  return closed ? [closed] : [];
+  return polygons;
 }
 
-// The test for a drawn area: the ring, exactly, as the rings it is.
-function areaTest(copy, ring) {
-  const rings = areaRings(ring);
-  const polygons = rings.map(part => ringPolygon(part));
-  if (polygons.length === 0 || polygons.some(polygon => !polygon)) {return null;}
-  return shapeTest(copy, rings.map(part => ringBbox(part)), polygons);
+/**
+ * The rings an area is, flat. `coversRing` asks the copy one question per part,
+ * so it reads the parts and not their holes: a hole shrinks the ground a shape
+ * asks about, and a question about less ground is never the one a copy fails to
+ * answer where it could answer the whole part.
+ */
+function areaRings(shape) {
+  return areaPolygons(shape).map(rings => rings[0]);
+}
+
+/**
+ * The test for an area: the shape, exactly, as the polygons it is.
+ *
+ * Mirror of `sqlCondition`'s area case. A row matches a MultiPolygon exactly
+ * when it matches one of its parts, which is both what `shapeTest` does here
+ * and what the engine's own `decompose` does to the MULTIPOLYGON in the SQL
+ * beside it. A polygon with holes is one part, tested whole, so the hole
+ * excludes its ground on both sides.
+ */
+function areaTest(copy, shape) {
+  const polygons = areaPolygons(shape);
+  const geometries = polygons.map(rings => ({ type: 'Polygon', coordinates: rings }));
+  if (geometries.length === 0) {return null;}
+  // The box of a part is the box of its exterior ring: a hole lies inside it.
+  return shapeTest(copy, polygons.map(rings => ringBbox(rings[0])), geometries);
 }
 
 // A value as a number, taking the bigint a parquet int64 column decodes to and
@@ -1135,7 +1160,7 @@ function conditionTest(copy, condition) {
     case CONDITION_EXTENT:
       return extentTest(copy, condition.bbox);
     case CONDITION_AREA:
-      return areaTest(copy, condition.ring);
+      return areaTest(copy, conditionGeometry(condition));
     default:
       if (conditionValueKind(condition) === 'geometry' && needsValue(condition.op)) {
         return geometryValueTest(copy, condition);

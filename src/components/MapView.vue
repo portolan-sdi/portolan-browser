@@ -1194,9 +1194,13 @@ export default {
      * which draws inset, or 'area' for a hand-drawn shape, which draws
      * exactly where it was drawn (see maps/QueryAreaOverlay). One overlay per
      * preview, so both previews can show their own.
+     *
+     * `geometry` is the whole shape when the area is more than one ring — the
+     * boundary of a place, with its islands and its holes — and null when the
+     * ring is the shape.
      */
-    setQueryArea(format, ring, origin = 'extent') {
-      if (ring) {this._areaRings.set(format, { ring, origin });}
+    setQueryArea(format, ring, origin = 'extent', geometry = null) {
+      if (ring) {this._areaRings.set(format, { ring, origin, geometry });}
       else {this._areaRings.delete(format);}
       if (!this.map) {return;}
       this._areaOverlays ??= new Map();
@@ -1206,7 +1210,7 @@ export default {
         overlay = new QueryAreaOverlay(this.map, { sourceId: `query-area-${format}` });
         this._areaOverlays.set(format, overlay);
       }
-      overlay.setRing(ring, origin);
+      overlay.setRing(ring, origin, geometry);
     },
 
     // The map this drew on is going away with its style.
@@ -1218,7 +1222,9 @@ export default {
     // A new map carries none of the old one's sources, and the chips that
     // asked for these outlines are still as they were.
     restoreQueryAreas() {
-      for (const [format, { ring, origin }] of this._areaRings) {this.setQueryArea(format, ring, origin);}
+      for (const [format, { ring, origin, geometry }] of this._areaRings) {
+        this.setQueryArea(format, ring, origin, geometry ?? null);
+      }
     },
 
     // The rows of a result are layers the map gained after the outlines, so

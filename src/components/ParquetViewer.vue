@@ -219,7 +219,8 @@ import { prunePartitionsByExtent } from '../utils/partitionExtent';
 import { isLoadableIcebergAsset } from '../utils/icebergShared';
 import {
   attributeColumns, completeConditions, conditionType, createExtentCondition, createQueryState,
-  isEnabledCondition, normalizeBbox, closedRing, queryToSql, CONDITION_AREA, CONDITION_EXTENT,
+  isEnabledCondition, normalizeBbox, closedRing, conditionGeometry, queryToSql,
+  CONDITION_AREA, CONDITION_EXTENT,
 } from '../utils/queryBuilder';
 import {
   canQueryGeometry, GEOMETRY_CRS_UNKNOWN, projectConditions,
@@ -639,10 +640,19 @@ export default {
       const chip = this.query.conditions.find(c => isExtentChip(c) && isEnabledCondition(c));
       return chip ? normalizeBbox(chip.bbox) : null;
     },
-    // The ring of an enabled drawn-area chip.
+    // The ring of an enabled drawn-area chip: the exterior ring of its largest
+    // part, which is the rectangle the drawing tool re-opens.
     liveAreaRing() {
       const chip = this.query.conditions.find(c => isAreaChip(c) && isEnabledCondition(c));
       return chip ? closedRing(chip.ring) : null;
+    },
+    // The whole shape of that chip, holes, islands and all. The coverage
+    // question is asked of this and not of the ring: a boundary's far island is
+    // ground the copy may never have held, and the exterior ring of its largest
+    // part does not ask about it.
+    liveAreaShape() {
+      const chip = this.query.conditions.find(c => isAreaChip(c) && isEnabledCondition(c));
+      return chip ? conditionGeometry(chip) : null;
     },
     /**
      * Whether the copy can answer the question the reader is asking of it:
@@ -653,7 +663,7 @@ export default {
      */
     copyCoverage() {
       if (!this.copy) {return COVERS_INSIDE;}
-      if (this.liveAreaRing) {return coversRing(this.copy, this.liveAreaRing);}
+      if (this.liveAreaShape) {return coversRing(this.copy, this.liveAreaShape);}
       if (this.liveExtentBbox) {return coversBbox(this.copy, this.liveExtentBbox);}
       return COVERS_INSIDE;
     },

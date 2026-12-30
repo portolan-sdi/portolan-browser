@@ -13,7 +13,12 @@
 //   the value.
 // - `extent`: the map view, as `{ column, bbox: [west, south, east, north] }`.
 //   It compiles through the same envelope path a typed box does.
-// - `area`: a polygon the reader drew, as `{ column, ring: [[x, y], …] }`.
+// - `area`: a shape the reader drew or picked, as `{ column, ring: [[x, y], …],
+//   geometry }`. `ring` is the exterior ring of the shape's largest part, which
+//   is what the outline and the drawing tool read; `geometry` is the whole
+//   shape as a GeoJSON Polygon or MultiPolygon, and is what the compilers read.
+//   A rectangle or a hand-drawn ring has no `geometry` of its own, because a
+//   single ring *is* the polygon. See `areaShapeFields`.
 //
 // A condition with `enabled: false` is one the reader switched off without
 // removing: it stays in the chip bar, dimmed, and no compiler reads it.
@@ -350,20 +355,137 @@ export function ringBbox(ring) {
   return [Math.min(...xs), Math.min(...ys), Math.max(...xs), Math.max(...ys)];
 }
 
+// ---------------------------------------------------------------------------
+// Polygons
+//
+// A drawn rectangle is one ring. A polygon the reader drew is one ring. A
+// boundary the place search returned is a Polygon with holes or a MultiPolygon
+// of dozens of parts — a country with islands, an enclave inside a region. The
+// model below carries all of them as one normalized GeoJSON geometry, so one
+// code path compiles every area a reader can ask for.
+// ---------------------------------------------------------------------------
+
+// Whether a value reads as a ring: a list whose first entry is a position,
+// which is a list of numbers rather than of lists.
+function isRing(value) {
+  return Array.isArray(value) && Array.isArray(value[0]) && !Array.isArray(value[0][0]);
+}
+
 /**
- * The rings a spatial condition covers, as a list.
+ * A list of rings as the closed rings of one polygon, the exterior first. Null
+ * when the exterior ring is not a ring: a polygon *is* its exterior ring, so
+ * there is nothing left to describe. A hole that is not a ring is dropped,
+ * because the shape without it is the shape the reader can see.
+ */
+function closedRings(rings) {
+  if (!Array.isArray(rings) || rings.length === 0) {return null;}
+  const exterior = closedRing(rings[0]);
+  if (!exterior) {return null;}
+  return [exterior, ...rings.slice(1).map(closedRing).filter(Boolean)];
+}
+
+/**
+ * A shape as a normalized GeoJSON Polygon or MultiPolygon with every ring
+ * closed, or null when it describes no area.
  *
- * A shape reprojected into the data's own CRS is one condition carrying
- * `rings`, because a lon/lat box that crosses the antimeridian reprojects into
- * two rings — one each side — and a row matches the condition when it meets
- * *either*. Two conditions would be ANDed, which no row can satisfy. A
- * condition that carries a single `ring` reads as a list of one, which is what
- * every condition written before `rings` existed is.
+ * Takes a closed or open ring, a GeoJSON Polygon or MultiPolygon, anything
+ * wrapping one in `geometry` — a GeoJSON Feature, or the `Area` the drawing
+ * tools and the place search hand back — and a plain list of rings, which is
+ * what a reprojected condition carries. A MultiPolygon of one part comes back
+ * as the Polygon it is, so two shapes that cover the same ground compile to the
+ * same text and key the same.
+ */
+export function areaGeometry(shape) {
+  if (!shape) {return null;}
+  if (isRing(shape)) {
+    const rings = closedRings([shape]);
+    return rings ? { type: 'Polygon', coordinates: rings } : null;
+  }
+  // A Feature or an Area wraps the geometry. `filterGeometry` is the Area's own
+  // name for the shape meant for filtering; a caller that has one passes it.
+  if (!Array.isArray(shape) && shape.geometry) {return areaGeometry(shape.geometry);}
+  const multi = (list) => {
+    const polygons = (Array.isArray(list) ? list : []).map(closedRings).filter(Boolean);
+    if (polygons.length === 0) {return null;}
+    return polygons.length === 1
+      ? { type: 'Polygon', coordinates: polygons[0] }
+      : { type: 'MultiPolygon', coordinates: polygons };
+  };
+  if (shape.type === 'Polygon') {
+    const rings = closedRings(shape.coordinates);
+    return rings ? { type: 'Polygon', coordinates: rings } : null;
+  }
+  if (shape.type === 'MultiPolygon') {return multi(shape.coordinates);}
+  // A list of rings: each is a polygon of its own, which is what the two halves
+  // of a reprojected crossing box are.
+  if (Array.isArray(shape) && shape.every(isRing)) {return multi(shape.map(ring => [ring]));}
+  return null;
+}
+
+/**
+ * The shape an area condition covers, as a normalized GeoJSON Polygon or
+ * MultiPolygon in the condition's own coordinates, or null for a condition
+ * carrying no shape yet.
+ *
+ * `geometry` is the whole shape and wins. `rings` is what a reprojected
+ * condition carries, each ring a polygon of its own: a lon/lat box that crosses
+ * the antimeridian reprojects into two, and a row matches when it meets
+ * *either*, which is what a MultiPolygon says. `ring` alone is every condition
+ * written before this existed, and the rectangle the drawing tool still makes.
+ */
+export function conditionGeometry(condition) {
+  if (condition?.geometry) {return areaGeometry(condition.geometry);}
+  const rings = condition?.rings;
+  if (Array.isArray(rings) && rings.length > 0) {return areaGeometry(rings);}
+  return areaGeometry(condition?.ring ?? null);
+}
+
+/**
+ * The polygons of a shape, each as `[exterior, …holes]`. A Polygon is a list of
+ * one. The local tests read this, because a row matches a MultiPolygon exactly
+ * when it matches one of its parts (see `decompose` in squirreling).
+ */
+export function geometryPolygons(shape) {
+  const geometry = areaGeometry(shape);
+  if (!geometry) {return [];}
+  return geometry.type === 'Polygon' ? [geometry.coordinates] : geometry.coordinates;
+}
+
+/**
+ * The rings a spatial condition covers, as a flat list: every exterior ring and
+ * every hole. `firstPruneBbox` folds their boxes together, and the box around a
+ * shape is the box around all of its rings.
+ *
+ * A condition that carries a single `ring` reads as a list of one, uncleaned,
+ * which is what every caller written before polygons existed expects.
  */
 export function conditionRings(condition) {
+  if (condition?.geometry) {return geometryPolygons(condition.geometry).flat();}
   const rings = condition?.rings;
   if (Array.isArray(rings) && rings.length > 0) {return rings;}
   return condition?.ring ? [condition.ring] : [];
+}
+
+/**
+ * The `ring` and `geometry` an area condition holds for a shape.
+ *
+ * One writer for both fields, so the two can never disagree: a caller that set
+ * `ring` and left a `geometry` from an earlier shape standing would filter on
+ * the shape the reader replaced. Every maker and editor of an area condition
+ * goes through this.
+ *
+ * `geometry` is null for a shape that is one ring, because such a shape is
+ * fully described by `ring` and the compilers read it there. `ring` is the
+ * exterior ring of the first polygon, which is what the outline on the map and
+ * the drawing tool read — see `createEditTool`, which edits one ring too.
+ */
+export function areaShapeFields(shape) {
+  if (isRing(shape)) {return { ring: shape, geometry: null };}
+  const geometry = areaGeometry(shape);
+  if (!geometry) {return { ring: null, geometry: null };}
+  const polygons = geometryPolygons(geometry);
+  const single = geometry.type === 'Polygon' && polygons[0].length === 1;
+  return { ring: polygons[0][0], geometry: single ? null : geometry };
 }
 
 /**
@@ -374,6 +496,16 @@ export function mergeBoxes(a, b) {
   if (!a) {return b ?? null;}
   if (!b) {return a;}
   return [Math.min(a[0], b[0]), Math.min(a[1], b[1]), Math.max(a[2], b[2]), Math.max(a[3], b[3])];
+}
+
+// One ring as the bracketed coordinate list WKT puts inside a polygon.
+function ringWkt(ring) {
+  return `(${ring.map(([x, y]) => `${x} ${y}`).join(', ')})`;
+}
+
+// The rings of one polygon, exterior first, as WKT reads them.
+function polygonBody(rings) {
+  return `(${rings.map(ringWkt).join(', ')})`;
 }
 
 /**
@@ -387,7 +519,23 @@ export function mergeBoxes(a, b) {
 export function polygonWkt(ring) {
   const points = closedRing(ring);
   if (!points) {return null;}
-  return `POLYGON ((${points.map(([x, y]) => `${x} ${y}`).join(', ')}))`;
+  return `POLYGON (${ringWkt(points)})`;
+}
+
+/**
+ * A shape as WKT: `POLYGON ((…), (…))` for a polygon with holes, and
+ * `MULTIPOLYGON (((…)), ((…)))` for a shape of several parts. The engine reads
+ * both through ST_GEOMFROMTEXT and decomposes a MultiPolygon into its parts, so
+ * a row matches the shape exactly when it matches one of them — which is what
+ * the local tests do part by part. Null when the value describes no area.
+ *
+ * There is nothing to escape here either: see `polygonWkt`.
+ */
+export function geometryWkt(shape) {
+  const geometry = areaGeometry(shape);
+  if (!geometry) {return null;}
+  if (geometry.type === 'Polygon') {return `POLYGON ${polygonBody(geometry.coordinates)}`;}
+  return `MULTIPOLYGON (${geometry.coordinates.map(polygonBody).join(', ')})`;
 }
 
 // The three kinds of condition. `attribute` filters a column, `extent` the map
@@ -458,8 +606,19 @@ export function createExtentCondition(column, bbox) {
   return { id: newConditionId(), kind: CONDITION_EXTENT, enabled: true, column, bbox: bbox ?? null };
 }
 
-export function createAreaCondition(column, ring) {
-  return { id: newConditionId(), kind: CONDITION_AREA, enabled: true, column, ring: ring ?? null };
+/**
+ * A condition filtering a column by an area. `shape` is anything
+ * `areaShapeFields` reads: the ring of a drawn rectangle or polygon, or the
+ * GeoJSON Polygon/MultiPolygon of a boundary the reader picked.
+ */
+export function createAreaCondition(column, shape) {
+  return {
+    id: newConditionId(),
+    kind: CONDITION_AREA,
+    enabled: true,
+    column,
+    ...areaShapeFields(shape ?? null),
+  };
 }
 
 // A condition the reader has finished. An incomplete chip is a chip in
@@ -474,7 +633,7 @@ export function isCompleteCondition(condition) {
     case CONDITION_EXTENT:
       return Boolean(condition.column) && normalizeBbox(condition.bbox) !== null;
     case CONDITION_AREA:
-      return Boolean(condition.column) && closedRing(condition.ring) !== null;
+      return Boolean(condition.column) && conditionGeometry(condition) !== null;
     default:
       if (!condition?.column || !condition.op) {return false;}
       if (!needsValue(condition.op)) {return true;}
@@ -529,8 +688,9 @@ export function validateConditions(conditions) {
       continue;
     }
     if (type === CONDITION_AREA) {
-      const drawn = condition.ring !== null && condition.ring !== undefined;
-      if (drawn && closedRing(condition.ring) === null) {return { index, reason: QUERY_ERROR_AREA };}
+      const shape = condition.geometry ?? condition.ring;
+      const drawn = shape !== null && shape !== undefined;
+      if (drawn && conditionGeometry(condition) === null) {return { index, reason: QUERY_ERROR_AREA };}
       continue;
     }
     const { op, value } = condition;
@@ -606,10 +766,14 @@ function spatialSql(fn, column, value) {
   return anyOf(splitBbox(value).map(box => `${fn}(${column}, ${envelope(box)})`));
 }
 
+// A shape as the test for the rows it covers, from its WKT.
+function shapeSql(column, wkt) {
+  return wkt ? `ST_INTERSECTS(${column}, ST_GEOMFROMTEXT(${quoteText(wkt)}))` : null;
+}
+
 // A ring as the test for the rows it covers. Null when the ring is not a ring.
 function polygonSql(column, ring) {
-  const wkt = polygonWkt(ring);
-  return wkt ? `ST_INTERSECTS(${column}, ST_GEOMFROMTEXT(${quoteText(wkt)}))` : null;
+  return shapeSql(column, polygonWkt(ring));
 }
 
 const SQL_COMPARE = { eq: '=', ne: '<>', gt: '>', gte: '>=', lt: '<', lte: '<=' };
@@ -622,20 +786,31 @@ function sqlCondition(condition) {
     case CONDITION_EXTENT:
       return spatialSql('ST_INTERSECTS', column, condition.bbox);
     case CONDITION_AREA: {
-      // A ring already reprojected into the data's own CRS carries no
-      // longitudes, so none of the antimeridian rules below apply to it. A
-      // crossing shape reprojects into the two rings it is, and they OR: a row
-      // either side of the antimeridian matches the shape the reader drew.
-      if (condition.projected) {
-        return anyOf(conditionRings(condition).map(ring => polygonSql(column, ring)));
+      const geometry = conditionGeometry(condition);
+      if (!geometry) {return null;}
+      // A shape already reprojected into the data's own CRS carries no
+      // longitudes, so none of the antimeridian rules below apply to it — a
+      // UTM easting folded into [-180, 180] describes nowhere. A crossing shape
+      // reprojects into the two parts it is, and a MultiPolygon is how one
+      // shape says that a row either side of the line matches it. As two
+      // conditions they would AND, and no row lies in both.
+      if (condition.projected) {return shapeSql(column, geometryWkt(geometry));}
+      // A shape of several parts, or a polygon with holes, compiles as the one
+      // shape it is. The antimeridian rule below does not reach it: splitting a
+      // general polygon at the line is clipping, which nothing here does. The
+      // two shapes that get here are a boundary from the place search, whose
+      // parts are already each side of the line, and an edited one of those.
+      if (geometry.type === 'MultiPolygon' || geometry.coordinates.length > 1) {
+        return shapeSql(column, geometryWkt(geometry));
       }
       // A rectangle the reader drew over the antimeridian is two rectangles.
       // Every other ring compiles as the polygon it is.
-      const box = bboxFromRing(condition.ring);
+      const ring = geometry.coordinates[0];
+      const box = bboxFromRing(ring);
       if (box && bboxCrossesDateline(box)) {
         return anyOf(splitBbox(box).map(part => polygonSql(column, ringFromBbox(part))));
       }
-      return polygonSql(column, condition.ring);
+      return polygonSql(column, ring);
     }
     default:
       break;
@@ -684,6 +859,10 @@ export function conditionsKey(conditions) {
     condition.value ?? '',
     condition.bbox ?? null,
     condition.ring ?? null,
+    // The whole shape, for an area that is more than its exterior ring. Two
+    // boundaries can share an exterior ring and differ in their holes, and a
+    // key that could not tell them apart would serve one's rows for the other.
+    condition.geometry ?? null,
   ]));
 }
 

@@ -125,7 +125,9 @@ export default {
     // as the chip is in effect. The origin rides along because only a captured
     // extent draws inset: a hand-drawn area sits where it was drawn.
     onAreaOverlay(format, area) {
-      this.$refs.mapView?.setQueryArea?.(format, area?.ring ?? null, area?.origin);
+      this.$refs.mapView?.setQueryArea?.(
+        format, area?.ring ?? null, area?.origin, area?.geometry ?? null,
+      );
     },
     // A preview is gone from the page, and its outline goes with it.
     forgetArea(format) {

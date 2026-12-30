@@ -339,7 +339,7 @@ describe('the map view holds the outlines of the previews', () => {
     vm.clearQueryAreas()
 
     expect(vm._areaOverlays).toBeNull()
-    expect(vm._areaRings.get('parquet')).toEqual({ ring: RING, origin: 'area' })
+    expect(vm._areaRings.get('parquet')).toEqual({ ring: RING, origin: 'area', geometry: null })
   })
 
   it('draws the outlines again after a basemap change', async () => {

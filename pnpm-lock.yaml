@@ -24,6 +24,9 @@ importers:
       '@cngeo/extract-core':
         specifier: 0.5.0
         version: 0.5.0
+      '@cngeo/geocoder-core':
+        specifier: 0.5.0
+        version: 0.5.0
       '@cngeo/maplibre':
         specifier: 0.5.0
         version: 0.5.0(maplibre-gl@5.24.2)
@@ -234,7 +237,7 @@ importers:
         version: 12.0.1
       remark-gfm:
         specifier: 4.0.1
-        version: 4.0.1
+        version: 4.0.1(supports-color@9.4.0)
       remark-lint-no-literal-urls:
         specifier: 4.0.1
         version: 4.0.1
@@ -249,7 +252,7 @@ importers:
         version: 7.0.1
       remark-validate-links:
         specifier: 13.1.0
-        version: 13.1.0
+        version: 13.1.0(supports-color@9.4.0)
       rollup-plugin-visualizer:
         specifier: 6.0.11
         version: 6.0.11(rollup@4.71.1)
@@ -320,6 +323,9 @@ packages:
 
   '@cngeo/extract-core@0.5.0':
     resolution: {integrity: sha512-xPUvjArnu414zLVhA6TPw7x/OylF/XP7pNI/6lNqQxjXaqYAFAf6GsTabw3RYWe1kjqodkW/aSGW666ST0kLKA==}
+
+  '@cngeo/geocoder-core@0.5.0':
+    resolution: {integrity: sha512-uMsiKnriQs3WFAkuyn3bj4n7dtqWv7CedSoeAKbrOfx2CaEg8qNgAwebopu/NiVndO6QKCFtBeOMwrKdlWAHUA==}
 
   '@cngeo/maplibre@0.5.0':
     resolution: {integrity: sha512-a4f/Q0+W/JUr83MMQTth6UyVWkqZK8wMpPxBOzbSo1anoGHgNsggiMYqE+i/g1+m4QG5ky+iPKZOCDtvjTqXvA==}
@@ -4335,6 +4341,10 @@ snapshots:
     dependencies:
       '@cngeo/spec': 0.5.0
 
+  '@cngeo/geocoder-core@0.5.0':
+    dependencies:
+      '@cngeo/spec': 0.5.0
+
   '@cngeo/maplibre@0.5.0(maplibre-gl@5.24.2)':
     dependencies:
       '@cngeo/spec': 0.5.0
@@ -7182,7 +7192,7 @@ snapshots:
       '@types/unist': 3.0.3
       ccount: 2.0.1
       devlop: 1.1.0
-      mdast-util-from-markdown: 2.1.0
+      mdast-util-from-markdown: 2.1.0(supports-color@9.4.0)
       mdast-util-to-markdown: 2.2.6
       micromark-util-character: 2.1.1
       parse-entities: 4.0.2
@@ -7197,14 +7207,14 @@ snapshots:
       unist-util-is: 6.0.1
       unist-util-visit-parents: 6.1.0
 
-  mdast-util-from-markdown@2.1.0:
+  mdast-util-from-markdown@2.1.0(supports-color@9.4.0):
     dependencies:
       '@types/mdast': 4.0.4
       '@types/unist': 3.0.3
       decode-named-character-reference: 1.3.0
       devlop: 1.1.0
       mdast-util-to-string: 4.0.0
-      micromark: 4.0.3
+      micromark: 4.0.3(supports-color@9.4.0)
       micromark-util-decode-numeric-character-reference: 2.0.2
       micromark-util-decode-string: 2.0.1
       micromark-util-normalize-identifier: 2.0.1
@@ -7226,7 +7236,7 @@ snapshots:
     dependencies:
       '@types/mdast': 4.0.4
       devlop: 1.1.0
-      mdast-util-from-markdown: 2.1.0
+      mdast-util-from-markdown: 2.1.0(supports-color@9.4.0)
       mdast-util-to-markdown: 2.2.6
       micromark-util-normalize-identifier: 2.0.1
     transitivePeerDependencies:
@@ -7235,7 +7245,7 @@ snapshots:
   mdast-util-gfm-strikethrough@2.0.1:
     dependencies:
       '@types/mdast': 4.0.4
-      mdast-util-from-markdown: 2.1.0
+      mdast-util-from-markdown: 2.1.0(supports-color@9.4.0)
       mdast-util-to-markdown: 2.2.6
     transitivePeerDependencies:
       - supports-color
@@ -7245,7 +7255,7 @@ snapshots:
       '@types/mdast': 4.0.4
       devlop: 1.1.0
       markdown-table: 3.1.0
-      mdast-util-from-markdown: 2.1.0
+      mdast-util-from-markdown: 2.1.0(supports-color@9.4.0)
       mdast-util-to-markdown: 2.2.6
       mdast-util-to-string: 4.0.0
       unist-util-visit: 5.2.0
@@ -7256,14 +7266,14 @@ snapshots:
     dependencies:
       '@types/mdast': 4.0.4
       devlop: 1.1.0
-      mdast-util-from-markdown: 2.1.0
+      mdast-util-from-markdown: 2.1.0(supports-color@9.4.0)
       mdast-util-to-markdown: 2.2.6
     transitivePeerDependencies:
       - supports-color
 
-  mdast-util-gfm@3.1.0:
+  mdast-util-gfm@3.1.0(supports-color@9.4.0):
     dependencies:
-      mdast-util-from-markdown: 2.1.0
+      mdast-util-from-markdown: 2.1.0(supports-color@9.4.0)
       mdast-util-gfm-autolink-literal: 2.1.2
       mdast-util-gfm-footnote: 2.1.0
       mdast-util-gfm-strikethrough: 2.0.1
@@ -7283,7 +7293,7 @@ snapshots:
       '@types/hast': 3.0.5
       '@types/mdast': 4.0.4
       devlop: 1.1.0
-      mdast-util-from-markdown: 2.1.0
+      mdast-util-from-markdown: 2.1.0(supports-color@9.4.0)
       mdast-util-to-markdown: 2.2.6
     transitivePeerDependencies:
       - supports-color
@@ -7503,7 +7513,7 @@ snapshots:
 
   micromark-util-types@2.0.3: {}
 
-  micromark@4.0.3:
+  micromark@4.0.3(supports-color@9.4.0):
     dependencies:
       '@types/debug': 4.1.13
       debug: 4.4.3(supports-color@9.4.0)
@@ -7998,10 +8008,10 @@ snapshots:
       - bluebird
       - supports-color
 
-  remark-gfm@4.0.1:
+  remark-gfm@4.0.1(supports-color@9.4.0):
     dependencies:
       '@types/mdast': 4.0.4
-      mdast-util-gfm: 3.1.0
+      mdast-util-gfm: 3.1.0(supports-color@9.4.0)
       micromark-extension-gfm: 3.0.0
       remark-parse: 11.0.0
       remark-stringify: 11.0.0
@@ -8252,7 +8262,7 @@ snapshots:
   remark-parse@11.0.0:
     dependencies:
       '@types/mdast': 4.0.4
-      mdast-util-from-markdown: 2.1.0
+      mdast-util-from-markdown: 2.1.0(supports-color@9.4.0)
       micromark-util-types: 2.0.3
       unified: 11.0.5
     transitivePeerDependencies:
@@ -8304,7 +8314,7 @@ snapshots:
       mdast-util-to-markdown: 2.2.6
       unified: 11.0.5
 
-  remark-validate-links@13.1.0:
+  remark-validate-links@13.1.0(supports-color@9.4.0):
     dependencies:
       '@types/hosted-git-info': 3.0.5
       '@types/mdast': 4.0.4
@@ -8314,7 +8324,7 @@ snapshots:
       mdast-util-to-string: 4.0.0
       propose: 0.0.5
       trough: 2.2.0
-      unified-engine: 11.3.0
+      unified-engine: 11.3.0(supports-color@9.4.0)
       unist-util-visit: 5.2.0
       vfile: 6.0.3
     transitivePeerDependencies:
@@ -8712,12 +8722,12 @@ snapshots:
       json5: 2.2.3
       minimist: 1.2.8
       text-table: 0.2.0
-      unified-engine: 11.3.0
+      unified-engine: 11.3.0(supports-color@9.4.0)
     transitivePeerDependencies:
       - bluebird
       - supports-color
 
-  unified-engine@11.3.0:
+  unified-engine@11.3.0(supports-color@9.4.0):
     dependencies:
       '@types/debug': 4.1.13
       '@types/is-empty': 1.2.3

@@ -790,10 +790,15 @@ describe('a reprojected condition of two rings', () => {
     expect(conditionRings({})).toEqual([])
   })
 
-  it('ORs the rings rather than ANDing them', () => {
+  it('compiles the rings as one shape of two parts, not two conditions', () => {
     const sql = conditionsToSql([projected])
-    expect(sql.match(/ST_GEOMFROMTEXT/g)).toHaveLength(2)
-    expect(sql).toContain(' OR ')
+    expect(sql.match(/ST_GEOMFROMTEXT/g)).toHaveLength(1)
+    expect(sql).toContain('MULTIPOLYGON')
+    // Both parts are in the one shape, and nothing ANDs them: a row that meets
+    // either matches, which is what the engine's own decompose does to a
+    // MultiPolygon. As two conditions no row would lie in both.
+    expect(sql).toContain('0 0, 10 0')
+    expect(sql).toContain('90 0, 100 0')
     expect(sql).not.toContain(' AND ')
   })
 

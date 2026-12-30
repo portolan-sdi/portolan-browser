@@ -61,6 +61,7 @@ export default class QueryAreaOverlay {
     this._fillLayerId = `${sourceId}-fill`;
     this._lineLayerId = `${sourceId}-line`;
     this._ring = null;
+    this._geometry = null;
     this._origin = 'extent';
   }
 
@@ -97,23 +98,36 @@ export default class QueryAreaOverlay {
    * shape, which is drawn exactly where the reader drew it. The ring is kept
    * as it came either way, so a later `restore()` insets a captured ring once
    * rather than the drawing again.
+   *
+   * `geometry` is the whole shape the ring stands for — a GeoJSON Polygon or
+   * MultiPolygon — when the area is more than one ring. The outline then draws
+   * the shape itself: a boundary from the place search has holes and islands,
+   * and outlining its exterior ring alone would claim the enclave it excludes
+   * and lose the islands it covers. Without one the ring is the shape, which is
+   * every rectangle and every hand-drawn polygon.
    */
-  setRing(ring, origin = 'extent') {
+  setRing(ring, origin = 'extent', geometry = null) {
     this._ring = ring ?? null;
+    this._geometry = geometry ?? null;
     this._origin = origin;
     if (!this._ensureLayers()) {return;}
     const source = this.map.getSource(this._sourceId);
     if (!source) {return;}
-    source.setData(this._ring
-      ? {
-        type: 'Feature', properties: {},
-        geometry: {
-          type: 'Polygon',
-          coordinates: [origin === 'extent' ? insetRing(this._ring) : this._ring],
-        },
-      }
+    source.setData(this._ring || this._geometry
+      ? { type: 'Feature', properties: {}, geometry: this._shape(origin) }
       : { type: 'FeatureCollection', features: [] });
     this.raise();
+  }
+
+  // The GeoJSON geometry to draw. A captured extent is a single inset ring; a
+  // shape of several rings is drawn as it stands, because an inset belongs to a
+  // box that stands for the camera and to nothing else (see `AREA_INSET`).
+  _shape(origin) {
+    if (this._geometry) {return this._geometry;}
+    return {
+      type: 'Polygon',
+      coordinates: [origin === 'extent' ? insetRing(this._ring) : this._ring],
+    };
   }
 
   /**
@@ -144,8 +158,8 @@ export default class QueryAreaOverlay {
 
   /** Draw the ring again after a style change took the source with it. */
   restore() {
-    if (!this._ring) {return;}
-    this.setRing(this._ring, this._origin);
+    if (!this._ring && !this._geometry) {return;}
+    this.setRing(this._ring, this._origin, this._geometry);
   }
 
   destroy() {
@@ -157,5 +171,6 @@ export default class QueryAreaOverlay {
       // The map is going away with its style. Nothing to take off it.
     }
     this._ring = null;
+    this._geometry = null;
   }
 }
