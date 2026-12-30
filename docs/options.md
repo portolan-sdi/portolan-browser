@@ -100,6 +100,12 @@ The override order for the configuration is:
   - [crs](#crs)
   - [getMapSourceOptions](#getmapsourceoptions)
   - [getStacLayerOptions](#getstaclayeroptions)
+- [Downloads](#downloads)
+  - [downloadFormats](#downloadformats)
+  - [downloadSmallBytes](#downloadsmallbytes)
+  - [downloadSmallPolygonBytes](#downloadsmallpolygonbytes)
+  - [downloadMaxOutputBytes](#downloadmaxoutputbytes)
+  - [downloadBlobMaxBytes](#downloadblobmaxbytes)
 - [User Interface](#user-interface)
   - [enforcedColorMode](#enforcedcolormode)
   - [cardViewMode](#cardviewmode)
@@ -967,6 +973,79 @@ getStacLayerOptions: (type, options, reference) => {
   return options;
 }
 ```
+
+## Downloads
+
+The browser can write a collection's vector data to other formats in the page itself.
+No server converts anything.
+The reader's own browser range-reads the published GeoParquet and writes GeoJSON, GeoPackage, FlatGeobuf, Shapefile, CSV or Esri JSON from it.
+
+These options bound that work.
+Their defaults are placeholders.
+The numbers that belong here are a measurement nobody has taken yet.
+Geometry bytes a row, and not the row count, is what decides whether a conversion finishes in a browser tab.
+A collection of 343 country outlines at 2.2 MB a row costs far more than 7 million points.
+
+### downloadFormats
+
+Whether to offer the other formats at all (`true` by default).
+
+Set it to `false` to leave only the plain download of the published file.
+The reader then gets the bytes as the catalog publishes them and nothing else.
+
+<!-- vale Portolan-Mechanics.Headings = NO -->
+### downloadSmallBytes
+<!-- vale Portolan-Mechanics.Headings = YES -->
+
+The `file:size` at or under which a parquet file counts as small (`52428800`, 50 MB, by default).
+
+A small file gets the formats as a prominent offer beside its Download button.
+A larger one gets a single "Other formats" link, which explains that GeoParquet is the whole dataset and that a conversion is for a part of it.
+
+A file that declares no `file:size` counts as large.
+Most published collections carry `file:size` but not `geoparquet:geometry_type`, so this is the threshold that decides almost every case.
+
+Must be a positive whole number. Any other value falls back to the default.
+
+<!-- vale Portolan-Mechanics.Headings = NO -->
+### downloadSmallPolygonBytes
+<!-- vale Portolan-Mechanics.Headings = YES -->
+
+The same threshold for a file whose declared geometry is polygons (`20971520`, 20 MB, by default).
+
+A polygon file of a given size holds far more vertices to decode and rewrite than a point file of that size.
+The threshold is therefore lower.
+
+It applies only when the collection or the asset declares `geoparquet:geometry_type` and that value names a polygon type.
+Without that field [downloadSmallBytes](#downloadsmallbytes) applies.
+
+Must be a positive whole number. Any other value falls back to the default.
+
+<!-- vale Portolan-Mechanics.Headings = NO -->
+### downloadMaxOutputBytes
+<!-- vale Portolan-Mechanics.Headings = YES -->
+
+The largest file a download may write (`4294967296`, 4 GiB, by default).
+
+Past this size the dialog stops and asks before it goes on.
+A reader who means it can still say "Download anyway".
+
+The reader's browser applies a tighter limit of its own for a buffering format, from the memory that format holds per byte it writes.
+This option is the deployment's own ceiling over that.
+
+Must be a positive whole number. Any other value falls back to the default.
+
+<!-- vale Portolan-Mechanics.Headings = NO -->
+### downloadBlobMaxBytes
+<!-- vale Portolan-Mechanics.Headings = YES -->
+
+The cap on a download in a browser that cannot write straight to disk (`268435456`, 256 MiB, by default).
+
+Chrome and Edge open a save dialog and the file is written into it as it is read.
+Firefox and Safari have no such dialog, so the whole file is held in memory until it is finished.
+This is the cap on that, and the dialog says it before the reader starts rather than refusing part way through.
+
+Must be a positive whole number. Any other value falls back to the default.
 
 ## User Interface
 

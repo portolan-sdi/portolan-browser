@@ -1,0 +1,729 @@
+<template>
+  <b-modal
+    :title="$t('download.dialogTitle')"
+    :model-value="modelValue"
+    class="download-dialog"
+    :no-close-on-backdrop="running"
+    @update:model-value="close($event)"
+  >
+    <!-- What the reader is about to get, in words, before any format or
+         number. A download that cannot say what is in it is a download
+         nobody can check. -->
+    <p class="download-scope" role="status">{{ scopeSentence }}</p>
+    <ul v-if="filterLabels.length > 0" class="download-filters">
+      <li v-for="(label, at) in filterLabels" :key="at">{{ label }}</li>
+    </ul>
+    <!-- ST_Intersects is true for a shared boundary, so a download of one
+         country's municipalities returns its neighbours' border units too,
+         and the library has no clip mode to offer instead. Saying it here is
+         cheaper than a reader discovering it in QGIS. -->
+    <p v-if="spatialNote" class="download-note">{{ $t('download.scope.intersects') }}</p>
+
+    <!-- The honesty gate. A copy that stopped short, or that never held the
+         ground the filters now ask about, cannot be shipped as "what you see":
+         the reader is sent back to the one action that fixes it. -->
+    <div v-if="blocked" class="alert alert-warning py-2" role="alert">
+      <p class="mb-1">{{ $t(`download.update.${blocked}`) }}</p>
+      <button type="button" class="btn btn-sm btn-warning" @click="$emit('update-copy')">
+        {{ $t('download.update.action') }}
+      </button>
+    </div>
+
+    <!-- A filter this app can state but the reader cannot send. Never dropped
+         quietly: the download would then answer a different question from the
+         table. -->
+    <p v-for="(item, at) in unexpressedText" :key="`u${at}`" class="download-note download-unexpressed">
+      {{ item }}
+    </p>
+
+    <!-- Explain mode: a dataset too large to convert whole. GeoParquet is
+         offered as the dataset itself rather than as one format among seven,
+         and the converted formats are pointed at a selection the reader has
+         not made yet. -->
+    <template v-if="explain">
+      <p class="download-explain">{{ $t('download.explain.body') }}</p>
+      <button type="button" class="btn btn-primary btn-sm" @click="$emit('focus-table')">
+        {{ $t('download.explain.action') }}
+      </button>
+    </template>
+
+    <template v-else>
+      <fieldset v-if="state === 'idle'" class="download-formats">
+        <legend class="download-legend">{{ $t('download.format.legend') }}</legend>
+        <p v-if="loadingEngine" class="download-note">{{ $t('download.format.preparing') }}</p>
+        <p v-else-if="engineError" class="alert alert-warning py-2 mb-0" role="alert">
+          {{ engineError }}
+        </p>
+        <div v-for="entry in formatChoices" :key="entry.id" class="form-check">
+          <input
+            :id="`download-format-${entry.id}`"
+            class="form-check-input"
+            type="radio"
+            name="download-format"
+            :value="entry.id"
+            :checked="chosen === entry.id"
+            :disabled="Boolean(entry.refusal)"
+            @change="chosen = entry.id"
+          >
+          <label class="form-check-label" :for="`download-format-${entry.id}`">
+            {{ entry.label }}
+            <!-- The weight is said BEFORE the plugin is fetched, which is the
+                 whole point of the lazy registry: a reader who wants
+                 GeoParquet never downloads a GeoPackage writer. -->
+            <span v-if="entry.weight" class="download-weight">
+              {{ $t('download.format.weight', { size: entry.weight }) }}
+            </span>
+            <span v-if="entry.outputSize" class="download-weight">· {{ entry.outputSize }}</span>
+            <span v-if="entry.refusal" class="download-help">
+              {{ $t(`download.format.${entry.refusal}`) }}
+            </span>
+            <span v-else-if="entry.loadState === 'failed'" class="download-help download-failed">
+              {{ $t('download.format.loadFailed') }}
+            </span>
+          </label>
+        </div>
+      </fieldset>
+
+      <!-- This browser has no save picker, so the whole file is held in
+           memory until it is written. The cap is real and is said before the
+           reader starts, not after a refusal. -->
+      <p v-if="state === 'idle' && !canStream" class="download-note">
+        {{ $t('download.blobCap', { size: blobCapText }) }}
+      </p>
+
+      <!-- The run. Rows and bytes, not only a bar: with no bbox covering the
+           bar sits still for a long time while the numbers move. -->
+      <div v-if="running || state === 'blocked'" class="download-progress" role="status" aria-live="polite">
+        <span class="spinner-border spinner-border-sm text-primary" aria-hidden="true" />
+        <span class="download-phase">{{ phaseText }}</span>
+        <span v-if="progressText" class="download-counters">{{ progressText }}</span>
+      </div>
+
+      <!-- The ceiling is a pause, not a failure: the engine has planned the
+           read and is waiting to be told to go on. -->
+      <div v-if="state === 'blocked'" class="alert alert-warning py-2 mt-2" role="alert">
+        <p class="mb-1">{{ ceilingText }}</p>
+      </div>
+
+      <div v-if="state === 'done'" class="alert alert-success py-2" role="status">
+        <p class="mb-0">{{ successText }}</p>
+        <!-- What the writer had to change to fit its own format: a dBase
+             field name truncated to ten characters, a mixed geometry column
+             split. Beside the file they are about, not in a log. -->
+        <ul v-if="formatWarnings.length > 0" class="download-warnings mb-0">
+          <li v-for="(warning, at) in formatWarnings" :key="`w${at}`">
+            {{ warning.message || warning.code }}
+          </li>
+        </ul>
+      </div>
+      <div v-if="state === 'cancelled'" class="alert alert-secondary py-2" role="status">
+        {{ $t('download.cancelled') }}
+      </div>
+      <div v-if="state === 'failed'" class="alert alert-warning py-2" role="alert">
+        {{ errorText }}
+      </div>
+
+      <!-- The request as code, on the same terms as the statement under the
+           table: shown when asked for, never in the way. -->
+      <template v-if="hasCode">
+        <button type="button" class="btn btn-link btn-sm px-0" @click="showCode = !showCode">
+          {{ showCode ? $t('download.code.hide') : $t('download.code.show') }}
+        </button>
+        <template v-if="showCode">
+          <template v-if="sql">
+            <h6 class="download-code-title">{{ $t('download.code.sql') }}</h6>
+            <pre class="download-code"><code>{{ sql }}</code></pre>
+            <CopyButton :copyText="sql" size="sm" variant="outline-secondary">
+              {{ $t('query.sql.copy') }}
+            </CopyButton>
+          </template>
+          <template v-if="requestJson">
+            <h6 class="download-code-title">{{ $t('download.code.request') }}</h6>
+            <pre class="download-code"><code>{{ requestJson }}</code></pre>
+            <CopyButton :copyText="requestJson" size="sm" variant="outline-secondary">
+              {{ $t('query.sql.copy') }}
+            </CopyButton>
+          </template>
+        </template>
+      </template>
+    </template>
+
+    <template #footer>
+      <template v-if="explain">
+        <b-button variant="secondary" @click="close(false)">{{ $t('close') }}</b-button>
+      </template>
+      <template v-else-if="state === 'idle'">
+        <b-button variant="primary" :disabled="!canStart" @click="start">
+          {{ $t('download.start') }}
+        </b-button>
+        <b-button variant="secondary" @click="close(false)">{{ $t('cancel') }}</b-button>
+      </template>
+      <template v-else-if="state === 'blocked'">
+        <b-button variant="outline-warning" @click="acceptCeiling">
+          {{ $t('download.ceiling.accept') }}
+        </b-button>
+        <b-button variant="secondary" @click="stop">{{ $t('cancel') }}</b-button>
+      </template>
+      <template v-else-if="running">
+        <b-button v-if="paused" variant="outline-primary" @click="resume">
+          {{ $t('download.resume') }}
+        </b-button>
+        <b-button v-else variant="outline-primary" @click="pause">
+          {{ $t('download.pause') }}
+        </b-button>
+        <b-button variant="secondary" @click="stop">{{ $t('download.stop') }}</b-button>
+      </template>
+      <template v-else>
+        <b-button variant="primary" @click="reset">{{ $t('download.again') }}</b-button>
+        <b-button variant="secondary" @click="close(false)">{{ $t('close') }}</b-button>
+      </template>
+    </template>
+  </b-modal>
+</template>
+
+<script>
+import { defineAsyncComponent, markRaw } from 'vue';
+import { BButton, BModal } from 'bootstrap-vue-next';
+import CONFIG from '../merged-config.js';
+import { formatBytes } from '../utils/format';
+import { describeError, formatCount } from '../utils/download/present.js';
+import {
+  canStreamToDisk, createSink, downloadCeiling, ensureParquetWriter,
+  loadDownloadEngine, PARQUET_OUTPUT_FORMATS, saveBlob,
+} from '../utils/download/engine.js';
+import { downloadFilename, PART_SUBSET, PART_WHOLE } from '../utils/download/filename.js';
+import { formatRefusal, SCOPE_COPY, SCOPE_STREAM, SCOPE_WHOLE } from '../utils/download/scope.js';
+
+/**
+ * One download, from the choice of format to the file on disk.
+ *
+ * The three things a reader can download — a whole published file, the rows
+ * the table already holds, and a filtered slice of something far too large to
+ * hold — differ only in the dataset descriptor and the filter the host hands
+ * over. Everything after that is the same machine: a format, a sink, a
+ * progress line, and three end states. So there is one dialog, and `scope`
+ * decides what it says rather than which code runs.
+ *
+ * What this component deliberately does NOT do:
+ *
+ *   - It never runs `estimate()` of its own. Every number it shows before the
+ *     run comes from the row count the host already knows and each format
+ *     plugin's own synchronous `estimateBytes` — no request, no waiting, no
+ *     button to press. The real estimate happens inside `download()`, where
+ *     it is part of the run.
+ *   - It never builds a dataset. `plan.dataset` arrives built and `markRaw`'d,
+ *     because a memory dataset holds the host's live row arrays by reference
+ *     and Vue must not walk them.
+ */
+export default {
+  name: 'DownloadDialog',
+  components: {
+    BButton,
+    BModal,
+    CopyButton: defineAsyncComponent(() => import('./CopyButton.vue')),
+  },
+  props: {
+    modelValue: { type: Boolean, default: false },
+    /** SCOPE_WHOLE, SCOPE_COPY or SCOPE_STREAM. */
+    scope: { type: String, default: SCOPE_WHOLE },
+    /**
+     * Explain mode: a dataset too large to convert whole. No format picker,
+     * no run — the dialog says what GeoParquet is for and points at the table.
+     */
+    explain: { type: Boolean, default: false },
+    /** The collection's or asset's title, for the filename. */
+    title: { type: String, default: '' },
+    /**
+     * What `download()` is to be called with: `{ dataset, area, filter }`.
+     * Already `markRaw`'d by the host. Null in explain mode.
+     */
+    plan: { type: Object, default: null },
+    /** Rows the download will write, when the host knows exactly. */
+    rowCount: { type: Number, default: null },
+    /** Rows the working copy holds, for "N of M". */
+    totalRows: { type: Number, default: null },
+    /** The columns, as `[{ name, type }]`, for each format's own size model. */
+    schema: { type: Array, default: () => [] },
+    /** The filters applied, worded as the chip bar words them. */
+    filterLabels: { type: Array, default: () => [] },
+    /** 'incomplete', 'outside' or 'partial' — the honesty gate. Null when clear. */
+    blocked: { type: String, default: null },
+    /** `{ kind, reason }` entries the FilterSpec could not carry. */
+    unexpressed: { type: Array, default: () => [] },
+    /** The serializable DownloadRequest for the code echo, or null. */
+    request: { type: Object, default: null },
+    /** The equivalent DuckDB SQL for the code echo, or null. */
+    sql: { type: String, default: null },
+    /**
+     * The format to start on.
+     *
+     * The Files panel offers GeoJSON and GeoPackage as buttons of their own,
+     * so a reader who pressed one has already chosen and should not have to
+     * choose again inside the dialog.
+     */
+    preferFormat: { type: String, default: null },
+  },
+  emits: ['update:modelValue', 'update-copy', 'focus-table'],
+  data() {
+    return {
+      loadingEngine: false,
+      engineError: null,
+      // Bumped by the registry's own `onFormatState` push subscription. The
+      // format registry is module-scoped plain JavaScript and invisible to
+      // Vue, so without this a lazy load that finished would not re-render
+      // the picker that triggered it.
+      formatsVersion: 0,
+      api: null,
+      chosen: null,
+      state: 'idle',
+      paused: false,
+      handle: null,
+      progress: null,
+      result: null,
+      error: null,
+      ceiling: null,
+      showCode: false,
+      unsubscribe: null,
+      // Measured here and not read off `DownloadResult.elapsedMs`, which is
+      // the *estimate's* elapsed time — on a one-minute read that is the one
+      // number a reader would never mean.
+      elapsedMs: 0,
+    };
+  },
+  computed: {
+    running() {
+      return this.state === 'running';
+    },
+    canStream() {
+      return canStreamToDisk();
+    },
+    blobCapText() {
+      return formatBytes(CONFIG.downloadBlobMaxBytes, this.$i18n.locale);
+    },
+    spatialNote() {
+      return this.scope === SCOPE_STREAM || (this.scope === SCOPE_COPY && this.filterLabels.length > 0);
+    },
+    part() {
+      return this.scope === SCOPE_WHOLE ? PART_WHOLE : PART_SUBSET;
+    },
+    /** What this download is, in one sentence, from what the host knows. */
+    scopeSentence() {
+      const count = this.rowCount === null ? null : formatCount(this.rowCount);
+      if (this.scope === SCOPE_WHOLE) {
+        return count
+          ? this.$t('download.scope.whole', { rows: count }, this.rowCount)
+          : this.$t('download.scope.wholePlain');
+      }
+      if (this.scope === SCOPE_STREAM) {
+        return this.$t('download.scope.stream');
+      }
+      if (count === null) {
+        return this.$t('download.scope.copyPlain');
+      }
+      if (this.totalRows && this.totalRows !== this.rowCount) {
+        return this.$t('download.scope.copyFiltered', {
+          rows: count, total: formatCount(this.totalRows),
+        }, this.rowCount);
+      }
+      return this.$t('download.scope.copy', { rows: count }, this.rowCount);
+    },
+    /**
+     * The formats on offer, each with what it costs to load and roughly what
+     * it would write.
+     *
+     * `formatsVersion` is read so Vue re-runs this when a lazy load changes
+     * state; the registry itself is not reactive.
+     */
+    formatChoices() {
+      void this.formatsVersion;
+      if (!this.api) {return [];}
+      const buffering = new Set(this.api.formats.bufferingFormats?.() ?? []);
+      return this.api.formats.listFormats()
+        // The raw passthrough is a verbatim copy of the published file, which
+        // the Files panel's own Download button already is. Offering it here
+        // would be the same bytes under a second name.
+        .filter(entry => entry.id !== this.api.core.RAW_FORMAT_ID)
+        .map((entry) => {
+          const weight = this.api.formats.pluginWeight(entry);
+          const refusal = buffering.has(entry.id) ? formatRefusal(this.scope, entry.id) : null;
+          return {
+            ...entry,
+            refusal,
+            weight: weight ? formatBytes(weight, this.$i18n.locale) : null,
+            outputSize: this.outputSizeOf(entry),
+          };
+        });
+    },
+    canStart() {
+      return Boolean(this.chosen) && !this.blocked && !this.loadingEngine && Boolean(this.plan);
+    },
+    phaseText() {
+      const phase = this.progress?.phase;
+      if (this.paused) {return this.$t('download.phase.paused');}
+      if (phase === 'loading-format') {
+        const label = this.formatChoices.find(e => e.id === this.chosen)?.label ?? this.chosen;
+        return this.$t('download.phase.loadingFormat', { format: label });
+      }
+      const key = `download.phase.${String(phase || 'planning').replace(/-/g, '')}`;
+      return this.$te(key) ? this.$t(key) : this.$t('download.phase.planning');
+    },
+    progressText() {
+      const p = this.progress;
+      if (!p) {return null;}
+      const parts = [];
+      const rows = p.rowsMatched ?? p.rowsWritten;
+      if (rows > 0) {
+        parts.push(this.$t('download.progress.rows', { count: formatCount(rows) }, rows));
+      }
+      if (p.bytesRead > 0) {
+        parts.push(this.$t('download.progress.read', { size: formatBytes(p.bytesRead, this.$i18n.locale) }));
+      }
+      return parts.length > 0 ? parts.join(' · ') : null;
+    },
+    successText() {
+      const r = this.result;
+      if (!r) {return '';}
+      const size = formatBytes(r.bytes, this.$i18n.locale);
+      const seconds = Math.max(1, Math.round((this.elapsedMs ?? 0) / 1000));
+      if (typeof r.rows === 'number') {
+        return this.$t('download.success.saved', {
+          filename: r.filename, rows: formatCount(r.rows), size, seconds,
+        });
+      }
+      return this.$t('download.success.savedPlain', { filename: r.filename, size, seconds });
+    },
+    ceilingText() {
+      const est = this.ceiling;
+      if (!est) {return this.$t('download.ceiling.plain');}
+      return this.$t('download.ceiling.note', {
+        size: formatBytes(est.outputBytes?.estimate ?? 0, this.$i18n.locale),
+        limit: formatBytes(est.ceiling?.limits?.outputBytes ?? CONFIG.downloadMaxOutputBytes, this.$i18n.locale),
+      });
+    },
+    errorText() {
+      if (!this.error) {return '';}
+      const described = describeError(this.error);
+      if (described.key && this.$te(described.key)) {
+        return this.$t(described.key);
+      }
+      return described.code ? `${described.code}: ${described.message}` : described.message;
+    },
+    /** Shapefile's field-name truncation and the like, as the writer reports it. */
+    formatWarnings() {
+      return (this.result?.formatWarnings ?? []).slice(0, 4);
+    },
+    /**
+     * Each filter the FilterSpec could not carry, said in words.
+     *
+     * A reason with no sentence of its own falls back to the generic one
+     * rather than printing a code: a new refusal code arriving from the
+     * library must still read as a sentence, and it must still be shown —
+     * dropping it is the one outcome that would make the download quietly
+     * answer a different question from the table.
+     */
+    unexpressedText() {
+      return (this.unexpressed ?? []).map((item) => {
+        const key = `download.unexpressed.${item.reason}`;
+        const args = { column: item.column ?? item.kind, kind: item.kind, op: item.op ?? '' };
+        return this.$te(key) ? this.$t(key, args) : this.$t('download.unexpressed.unsupported', args);
+      });
+    },
+    hasCode() {
+      return Boolean(this.sql || this.request);
+    },
+    requestJson() {
+      return this.request ? `${JSON.stringify(this.request, null, 2)}\n` : null;
+    },
+  },
+  watch: {
+    modelValue: {
+      immediate: true,
+      handler(open) {
+        if (open) {
+          this.prepare();
+          if (this.api) {this.chooseDefault();}
+        }
+      },
+    },
+    scope() {
+      this.chosen = null;
+      if (this.api) {this.chooseDefault();}
+    },
+    preferFormat() {
+      if (this.api && this.state === 'idle') {this.chooseDefault();}
+    },
+  },
+  beforeUnmount() {
+    this.unsubscribe?.();
+    this.unsubscribe = null;
+    // A run outlives its dialog otherwise: the handle would go on reading and
+    // writing into a sink nothing is watching.
+    this.handle?.cancel?.('dialog closed');
+    this.handle = null;
+  },
+  methods: {
+    async prepare() {
+      if (this.api || this.explain || this.loadingEngine) {return;}
+      this.loadingEngine = true;
+      this.engineError = null;
+      try {
+        const api = await loadDownloadEngine();
+        this.api = markRaw(api);
+        this.unsubscribe = api.core.onFormatState(() => {
+          this.formatsVersion += 1;
+        });
+        this.formatsVersion += 1;
+        this.chooseDefault();
+      } catch (err) {
+        this.engineError = this.$t('download.engineFailed');
+        console.error(err);
+      } finally {
+        this.loadingEngine = false;
+      }
+    },
+    // The format the picker starts on: the one the reader already pressed a
+    // button for, or the first that this scope can actually offer.
+    chooseDefault() {
+      const choices = this.formatChoices;
+      const preferred = choices.find(entry => entry.id === this.preferFormat && !entry.refusal);
+      this.chosen = (preferred ?? choices.find(entry => !entry.refusal))?.id ?? null;
+    },
+    /**
+     * Roughly what this format would write, from its own model — never from a
+     * request.
+     *
+     * The models are driven by column count and a sampled geometry size, so
+     * they are soft for boundary polygons with thousands of vertices (the
+     * prior branch measured CSV modelled at 134 kB writing 618 kB). That is
+     * why this is a quiet caption beside a button and not a promise.
+     */
+    outputSizeOf(entry) {
+      if (typeof entry.estimateBytes !== 'function' || this.rowCount === null) {
+        return null;
+      }
+      try {
+        const bounded = entry.estimateBytes(this.schema, this.api.core.boundedExact(this.rowCount));
+        const bytes = bounded?.estimate;
+        return Number.isFinite(bytes) ? this.$t('download.format.about', {
+          size: formatBytes(bytes, this.$i18n.locale),
+        }) : null;
+      } catch {
+        return null;
+      }
+    },
+    async start() {
+      if (!this.canStart) {return;}
+      const entry = this.formatChoices.find(e => e.id === this.chosen);
+      const filename = downloadFilename({
+        title: this.title, extension: entry?.extension, part: this.part,
+      });
+      this.state = 'running';
+      this.progress = null;
+      this.error = null;
+      this.result = null;
+      this.ceiling = null;
+      this.paused = false;
+      let sink;
+      try {
+        // Inside the click, before any other await: a save picker refuses
+        // outside the user's own gesture, and one `await` is enough to lose it.
+        sink = await createSink({
+          suggestedName: filename,
+          blobMaxBytes: CONFIG.downloadBlobMaxBytes,
+        });
+        if (PARQUET_OUTPUT_FORMATS.includes(this.chosen)) {
+          await ensureParquetWriter();
+        }
+      } catch (err) {
+        this.fail(err);
+        return;
+      }
+      this.run(sink, filename);
+    },
+    run(sink, filename) {
+      const { core } = this.api;
+      const started = Date.now();
+      let handle;
+      try {
+        handle = core.download(
+          this.plan.dataset,
+          this.plan.area ?? null,
+          this.plan.filter,
+          { format: this.chosen, filename },
+          {
+            sink,
+            ceiling: downloadCeiling({
+              maxOutputBytes: CONFIG.downloadMaxOutputBytes,
+              blobMaxBytes: CONFIG.downloadBlobMaxBytes,
+            }),
+          },
+        );
+      } catch (err) {
+        this.fail(err);
+        return;
+      }
+      this.handle = markRaw(handle);
+      handle.on('progress', (p) => {
+        // Phases interleave on the memory engine — `writing` can precede the
+        // first `reading` — so nothing here may assume an order.
+        this.progress = markRaw(p);
+      });
+      handle.on('state', ({ state }) => {
+        this.paused = state === 'paused';
+      });
+      handle.on('ceiling', ({ estimate }) => {
+        this.ceiling = markRaw(estimate);
+        this.state = 'blocked';
+      });
+      this.settle(handle.result, sink, filename, started);
+    },
+    /**
+     * Wait for the run, through a ceiling breach.
+     *
+     * `handle.result` is a getter, not a fixed promise: a breach rejects the
+     * promise the run owned and `acceptCeiling()` installs a fresh one. So a
+     * rejection while the handle is still `blocked` is not the end of the run
+     * and must not be reported as one.
+     */
+    async settle(promise, sink, filename, started) {
+      try {
+        const result = await promise;
+        this.elapsedMs = Date.now() - started;
+        this.result = markRaw(result);
+        // A blob sink held every byte in memory and nothing has saved it yet.
+        if (result.sink?.kind === 'blob') {
+          saveBlob(result.sink.blob, result.filename || filename);
+        }
+        this.state = 'done';
+        this.handle = null;
+      } catch (err) {
+        if (err?.code === 'CEILING_EXCEEDED' && this.handle?.state === 'blocked') {
+          // Stay blocked; `acceptCeiling` or `stop` decides what happens next.
+          return;
+        }
+        if (err?.code === 'CANCELLED' || this.state === 'cancelled') {
+          this.state = 'cancelled';
+          this.handle = null;
+          return;
+        }
+        this.fail(err);
+      }
+    },
+    acceptCeiling() {
+      const handle = this.handle;
+      if (!handle) {return;}
+      this.state = 'running';
+      this.ceiling = null;
+      const started = Date.now();
+      // `acceptCeiling()` returns the continued run's own promise.
+      this.settle(handle.acceptCeiling(), null, this.result?.filename, started);
+    },
+    pause() {
+      this.handle?.pause?.();
+    },
+    resume() {
+      this.handle?.resume?.();
+    },
+    async stop() {
+      this.state = 'cancelled';
+      await this.handle?.cancel?.();
+      this.handle = null;
+    },
+    fail(err) {
+      this.error = markRaw(err ?? new Error('unknown'));
+      this.state = 'failed';
+      this.handle = null;
+    },
+    reset() {
+      this.state = 'idle';
+      this.progress = null;
+      this.result = null;
+      this.error = null;
+      this.ceiling = null;
+    },
+    close(open) {
+      if (open) {return;}
+      if (this.running || this.state === 'blocked') {
+        this.stop();
+      }
+      this.$emit('update:modelValue', false);
+    },
+  },
+};
+</script>
+
+<style lang="scss" scoped>
+.download-scope {
+  font-size: 0.9375rem;
+  margin-bottom: 0.5rem;
+}
+
+.download-filters {
+  font-size: 0.8125rem;
+  color: var(--pb-ink-2);
+  margin-bottom: 0.5rem;
+  padding-left: 1.25rem;
+}
+
+.download-note {
+  font-size: 0.8125rem;
+  color: var(--pb-ink-2);
+}
+
+.download-unexpressed {
+  color: var(--bs-warning-text-emphasis, inherit);
+}
+
+.download-legend {
+  font-size: 0.8125rem;
+  font-weight: 600;
+  color: var(--pb-ink-2);
+}
+
+.download-weight,
+.download-help {
+  font-size: 0.78rem;
+  color: var(--pb-ink-3);
+}
+
+.download-help {
+  display: block;
+}
+
+.download-failed {
+  color: var(--bs-danger, inherit);
+}
+
+.download-progress {
+  display: flex;
+  align-items: center;
+  gap: 0.5rem;
+  font-size: 0.875rem;
+}
+
+.download-counters {
+  color: var(--pb-ink-2);
+  font-variant-numeric: tabular-nums;
+}
+
+.download-warnings {
+  margin-top: 0.375rem;
+  padding-left: 1.25rem;
+  font-size: 0.78rem;
+}
+
+.download-code-title {
+  margin-top: 0.5rem;
+  font-size: 0.8125rem;
+  color: var(--pb-ink-2);
+}
+
+.download-code {
+  margin: 0;
+  padding: 0.5rem;
+  overflow-x: auto;
+  font-size: 0.75rem;
+  background: var(--pb-fill);
+  border-radius: 6px;
+}
+</style>
