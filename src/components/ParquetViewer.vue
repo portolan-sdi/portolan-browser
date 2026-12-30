@@ -86,6 +86,19 @@
           @resume="resumeCopy"
           @get-more="fetchMoreCopy"
         />
+        <!-- The rows the reader is looking at, written to a file. Beside the
+             line that says what those rows are, because that line is the only
+             honest label a subset download has: "Download 1,240 rows" means
+             the 1,240 the table holds and nothing else. -->
+        <button
+          v-if="canDownloadCopy"
+          type="button"
+          class="btn btn-sm btn-link working-copy-download p-0"
+          :title="$t('download.subsetHelp')"
+          @click="openDownload"
+        >
+          {{ $t('download.subsetButton', { count: downloadRowCountText }, downloadRowCount) }}
+        </button>
       </div>
       <div v-if="queryColumns.length > 0 || geoInfo.geometryColumn" class="parquet-chips">
         <ConditionChips
@@ -190,6 +203,23 @@
       @draw="onDialogDraw"
       @fetch="onDialogFetch"
     />
+    <!-- Mounted only once the reader has asked for a download: it brings the
+         extract engine and seven format writers behind it. -->
+    <DownloadDialog
+      v-if="downloadMounted"
+      v-model="downloadOpen"
+      :scope="SCOPE_COPY"
+      :title="previewTitle"
+      :plan="downloadPlan"
+      :rowCount="downloadRowCount"
+      :totalRows="copy?.rows?.length ?? null"
+      :schema="columnFields"
+      :filterLabels="downloadFilterLabels"
+      :blocked="downloadBlocked"
+      :unexpressed="downloadUnexpressed"
+      :sql="sql"
+      @update-copy="openDialog()"
+    />
   </section>
 </template>
 
@@ -221,8 +251,8 @@ import { prunePartitionsByExtent } from '../utils/partitionExtent';
 import { isLoadableIcebergAsset } from '../utils/icebergShared';
 import {
   attributeColumns, completeConditions, conditionType, createExtentCondition, createQueryState,
-  isEnabledCondition, normalizeBbox, closedRing, conditionGeometry, queryToSql,
-  CONDITION_AREA, CONDITION_EXTENT,
+  isEnabledCondition, needsValue, normalizeBbox, closedRing, conditionGeometry, queryToSql,
+  CONDITION_AREA, CONDITION_ATTRIBUTE, CONDITION_EXTENT,
 } from '../utils/queryBuilder';
 import {
   canQueryGeometry, GEOMETRY_CRS_UNKNOWN, projectConditions,
@@ -235,6 +265,9 @@ import {
   SCOPE_ENTIRE, SCOPE_SAMPLE, SCOPE_SUBSET,
   WORKING_COPY_BYTES, WORKING_COPY_MAX_BYTES, WORKING_COPY_MAX_ROWS,
 } from '../utils/workingCopy';
+// The honesty gate and the scope names only: ./memory.js and ./filter.js pull
+// the extract library in, so they are imported on demand inside `openDownload`.
+import { copyDownloadScope, SCOPE_COPY } from '../utils/download/scope.js';
 import { canSceneSearch } from '../utils/sceneSearch.js';
 import { hasTileAsset } from '../utils/mapAssets';
 import QueryChipsMixin from './QueryChipsMixin';
@@ -328,6 +361,8 @@ export default {
     WorkingCopyControl,
     // The dialog brings a modal with it, and most readers never open it.
     WorkingCopyDialog: defineAsyncComponent(() => import('./WorkingCopyDialog.vue')),
+    // And this one brings the extract engine and seven format writers.
+    DownloadDialog: defineAsyncComponent(() => import('./DownloadDialog.vue')),
     ParquetTable: defineAsyncComponent(() => import('./ParquetTable.vue')),
   },
   mixins: [QueryChipsMixin],
@@ -496,6 +531,14 @@ export default {
       // first open and stays mounted after that.
       dialogMounted: false,
       dialogOpen: false,
+      SCOPE_COPY,
+      // The download dialog, mounted only once asked for. `downloadPlan` holds
+      // a memory dataset over the copy's own live arrays, so it is markRaw'd:
+      // a reactive proxy over it would install getters on every row.
+      downloadMounted: false,
+      downloadOpen: false,
+      downloadPlan: null,
+      downloadUnexpressed: [],
       dialogFilters: [],
       dialogChoice: null,
       dialogDrawnShape: null,
@@ -738,6 +781,51 @@ export default {
         // A copy at the byte ceiling can grow no further, so the control does
         // not offer a read that would return nothing.
         && remainingCopyBytes(provenance?.totalBytes) > 0;
+    },
+
+    // --- Downloading what the table holds -----------------------------------
+
+    /**
+     * The rows a download from here would write: the ones the table shows.
+     *
+     * Never the copy's own count when a chip narrows it, and never the remote
+     * dataset's. The button says this number, the dialog's first sentence says
+     * it, and the file holds exactly it — which is the whole promise of
+     * downloading a working copy rather than re-reading the source.
+     */
+    downloadRowCount() {
+      return this.copy ? this.view.count : 0;
+    },
+    downloadRowCountText() {
+      return Number(this.downloadRowCount).toLocaleString(this.$i18n.locale);
+    },
+    /**
+     * Why this download would not be honest, or null when it would be.
+     *
+     * The same two questions the notice above the table asks — is the copy
+     * whole, and does it cover what the chips ask about — asked through the
+     * one function that owns the rule.
+     */
+    downloadBlocked() {
+      const answer = copyDownloadScope(this.copy, {
+        liveAreaShape: this.liveAreaShape,
+        liveExtentBbox: this.liveExtentBbox,
+      });
+      return answer.ok ? null : answer.reason;
+    },
+    canDownloadCopy() {
+      return Boolean(this.copy) && !this.copyFetching && this.downloadRowCount > 0;
+    },
+    // What the download is filtered by, worded as the chip bar words it: the
+    // copy's own definition filters first, then the live chips over them.
+    downloadFilterLabels() {
+      return completeConditions(this.appliedConditions)
+        .filter(condition => conditionType(condition) === CONDITION_ATTRIBUTE)
+        .map((condition) => {
+          const op = this.$t(`query.operators.${condition.op}`);
+          if (!needsValue(condition.op)) {return `${condition.column} ${op}`;}
+          return `${condition.column} ${op} ${condition.value ?? ''}`.trim();
+        });
     },
     // How many rows the map draws for this preview now, so the "Show on map"
     // note does not claim tiles while the layer shows nothing. -1 means the
@@ -1917,6 +2005,47 @@ export default {
       this.dialogEstimate = null;
       this.dialogMounted = true;
       this.dialogOpen = true;
+    },
+
+    /**
+     * Download the rows the table shows.
+     *
+     * The dataset is built from the copy's own arrays and the indexes
+     * `queryCopy` just returned, so the file holds exactly the rows on screen,
+     * in exactly the order they are sorted in — no filter is sent to the
+     * engine at all, because a second evaluation of the same chips is a second
+     * chance for the two to disagree. That is the whole reason this path
+     * exists rather than re-reading the source file.
+     *
+     * The library is imported here and not at the top of this component: it
+     * carries the extract planner and seven format writers, and a reader who
+     * only looks at a table must not fetch them.
+     */
+    async openDownload() {
+      if (!this.canDownloadCopy) {return;}
+      this.downloadMounted = true;
+      const [{ datasetFromCopy, datasetFromCopyView }, { filterFromConditions }] = await Promise.all([
+        import('../utils/download/memory.js'),
+        import('../utils/download/filter.js'),
+      ]);
+      const narrowed = this.view.count !== this.copy.rows.length
+        || Boolean(this.query.sort?.column);
+      const options = { id: this.fileUrl ?? undefined, title: this.previewTitle };
+      const dataset = narrowed
+        ? datasetFromCopyView(this.copy, this.view.rows, options)
+        : datasetFromCopy(this.copy, options);
+      // Nothing to express: the rows are already the answer. The conditions are
+      // still run through the filter builder so the dialog can say which of
+      // them a reader could NOT have sent to a remote reader — the code echo
+      // beside it is a remote request, and that request would differ.
+      const { unexpressed } = filterFromConditions(this.appliedConditions);
+      this.downloadUnexpressed = unexpressed;
+      this.downloadPlan = markRaw({
+        dataset,
+        area: null,
+        filter: { spec: 'cng-filter/1.0' },
+      });
+      this.downloadOpen = true;
     },
 
     // The live extent or drawn area has left the copy, and the reader wants a

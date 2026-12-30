@@ -295,7 +295,10 @@ export default {
 .working-copy-cancel,
 .working-copy-pause,
 .working-copy-more,
-.working-copy-update {
+.working-copy-update,
+// Rendered by the host beside this control, not by it: the rows the control
+// describes are the rows the download writes, so the two read as one line.
+.working-copy-download {
   font-size: 0.8125rem;
   vertical-align: baseline;
 }
