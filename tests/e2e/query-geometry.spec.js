@@ -42,7 +42,33 @@ function mapView(page) {
   });
 }
 
-async function armPolygon(page) {
+// One click, where a reader would make it. The polygon tool reads a click as
+// the next vertex, so a corner is a press and a release in one place.
+async function clickAt(page, x, y) {
+  await page.mouse.move(x, y);
+  await page.mouse.down();
+  await page.mouse.up();
+}
+
+/**
+ * Wait until the tool itself is on the map, not merely asked for.
+ *
+ * The tool is fetched on demand, so the mode (and its hint) is on before the
+ * tool is. A key pressed in between reaches nothing.
+ */
+function polygonToolReady(page) {
+  return page.evaluate(() => {
+    let el = document.querySelector('.map-container .map');
+    while (el) {
+      const proxy = el.__vueParentComponent?.proxy;
+      if (proxy && typeof proxy.startAreaDraw === 'function') {return Boolean(proxy._draw);}
+      el = el.parentElement;
+    }
+    return false;
+  });
+}
+
+function armPolygon(page) {
   return page.evaluate(() => {
     let el = document.querySelector('.map-container .map');
     while (el) {
@@ -68,6 +94,7 @@ test.describe('Drawing a polygon on the map', () => {
 
     expect(await mapView(page)).not.toBeNull();
     expect(await armPolygon(page)).toBe(true);
+    await expect.poll(() => polygonToolReady(page), { timeout: 15000 }).toBe(true);
 
     // The mode announces itself, and names the way out of it. Nothing else on
     // the page would tell a reader that Escape ends it.
@@ -81,16 +108,15 @@ test.describe('Drawing a polygon on the map', () => {
       [box.x + box.width * 0.6, box.y + box.height * 0.32],
       [box.x + box.width * 0.55, box.y + box.height * 0.6],
     ];
-    for (const [x, y] of corners) {
-      await page.mouse.move(x, y);
-      await page.mouse.down();
-      await page.mouse.up();
-    }
+    // One click per corner, in order: the tool reads each as the next vertex,
+    // so they cannot be sent at once.
+    // eslint-disable-next-line no-await-in-loop
+    for (const [x, y] of corners) {await clickAt(page, x, y);}
     await page.keyboard.press('Enter');
 
     // The tool's own ring is on the map: a GeoJSON source whose polygon holds
     // the three corners plus the closing point.
-    await expect.poll(async () => page.evaluate(() => {
+    await expect.poll(() => page.evaluate(() => {
       const el = document.querySelector('.map-container .map');
       let node = el;
       let map = null;
@@ -106,7 +132,12 @@ test.describe('Drawing a polygon on the map', () => {
       const sources = Object.keys(map.getStyle()?.sources ?? {});
       for (const id of sources) {
         const data = map.getSource(id)?._data?.geojson ?? map.getSource(id)?._data;
-        const features = data?.type === 'FeatureCollection' ? data.features : data ? [data] : [];
+        let features = [];
+        if (data?.type === 'FeatureCollection') {
+          features = data.features ?? [];
+        } else if (data) {
+          features = [data];
+        }
         for (const feature of features) {
           const geometry = feature?.geometry ?? feature;
           if (geometry?.type === 'Polygon' && geometry.coordinates?.[0]?.length >= 4) {
@@ -126,14 +157,13 @@ test.describe('Drawing a polygon on the map', () => {
     await waitForBrowserReady(page);
     const mapContainer = await waitForMapReady(page);
     await armPolygon(page);
+    await expect.poll(() => polygonToolReady(page), { timeout: 15000 }).toBe(true);
     await expect(page.locator('.map-draw-hint')).toBeVisible();
 
     // Escape reaches the tool through the canvas, so the canvas is where the
     // reader's last click was: the map is clicked here for the same reason.
     const box = await mapContainer.boundingBox();
-    await page.mouse.move(box.x + box.width * 0.5, box.y + box.height * 0.5);
-    await page.mouse.down();
-    await page.mouse.up();
+    await clickAt(page, box.x + box.width * 0.5, box.y + box.height * 0.5);
     await page.keyboard.press('Escape');
 
     await expect(page.locator('.map-draw-hint')).toBeHidden();
