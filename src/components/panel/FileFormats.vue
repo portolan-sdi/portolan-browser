@@ -1,0 +1,187 @@
+<template>
+  <div v-if="offer" class="file-formats">
+    <!-- A small file: the formats are the offer. Two buttons for the two
+         formats most people come here for, and the rest behind one more
+         press — seven buttons would be most of the panel. -->
+    <template v-if="small">
+      <button type="button" class="btn btn-sm btn-primary" @click="open('geojson')">GeoJSON</button>
+      <button type="button" class="btn btn-sm btn-primary" @click="open('gpkg')">GeoPackage</button>
+      <button type="button" class="btn btn-sm btn-link px-1" @click="open(null)">
+        {{ $t('download.moreFormats') }}
+      </button>
+    </template>
+    <!-- A large file: the published GeoParquet beside it already IS the whole
+         dataset, and converting gigabytes in a browser tab is not something to
+         offer as though it were free. So the formats move behind a sentence
+         that says what they are for. -->
+    <button v-else type="button" class="btn btn-sm btn-link px-1" @click="open(null)">
+      {{ $t('download.otherFormats') }}
+    </button>
+    <p v-if="error" class="file-formats-error" role="alert">{{ error }}</p>
+
+    <DownloadDialog
+      v-if="mounted"
+      v-model="dialogOpen"
+      :scope="SCOPE_WHOLE"
+      :explain="!small"
+      :title="downloadTitle"
+      :plan="plan"
+      :rowCount="rowCount"
+      :schema="schema"
+      :preferFormat="preferFormat"
+      @focus-table="focusTable"
+    />
+  </div>
+</template>
+
+<script>
+import { defineAsyncComponent, markRaw } from 'vue';
+import { mapState } from 'vuex';
+import CONFIG from '../../merged-config.js';
+import { isParquetAsset } from '../../utils/parquetShared.js';
+import { downloadSizeClass } from '../../utils/download/support.js';
+import { SCOPE_WHOLE } from '../../utils/download/scope.js';
+
+/**
+ * The formats a published file can be had in, in the Files panel.
+ *
+ * The plain Download button beside this one hands over the published bytes
+ * and is always right. This is the other question — "I need a GeoPackage" —
+ * and the answer depends entirely on size: a quarter-megabyte of bus stops
+ * converts in a blink, and a gigabyte of building footprints does not convert
+ * in a browser at all. So the component asks `downloadSizeClass` first and
+ * says one of two different things.
+ *
+ * The thresholds behind that gate are config keys with placeholder values
+ * (`downloadSmallBytes`, `downloadSmallPolygonBytes`) because the right
+ * numbers are a measurement that has not been taken yet. Until it has, an
+ * asset that declares no `file:size` counts as large: offering a conversion
+ * that may never finish is worse than making a reader press one more button.
+ */
+export default {
+  name: 'FileFormats',
+  components: {
+    DownloadDialog: defineAsyncComponent(() => import('../DownloadDialog.vue')),
+  },
+  props: {
+    asset: { type: Object, required: true },
+  },
+  data() {
+    return {
+      SCOPE_WHOLE,
+      mounted: false,
+      dialogOpen: false,
+      preferFormat: null,
+      plan: null,
+      error: null,
+    };
+  },
+  computed: {
+    ...mapState(['data']),
+    sizeClass() {
+      return downloadSizeClass(this.asset, {
+        smallBytes: CONFIG.downloadSmallBytes,
+        smallPolygonBytes: CONFIG.downloadSmallPolygonBytes,
+      });
+    },
+    small() {
+      return this.sizeClass === 'small';
+    },
+    /**
+     * Whether to offer anything at all.
+     *
+     * Only a parquet asset with a `data` role, because that is the only thing
+     * the reader behind this can read. An asset with no roles declared counts
+     * — plenty of catalogs omit them, and refusing those would hide the
+     * feature on a good share of real collections.
+     */
+    offer() {
+      if (CONFIG.downloadFormats === false) {return false;}
+      if (!isParquetAsset(this.asset)) {return false;}
+      const roles = Array.isArray(this.asset.roles) ? this.asset.roles : [];
+      return roles.length === 0 || roles.includes('data');
+    },
+    downloadTitle() {
+      return this.asset.title || this.data?.title || this.data?.id || this.asset.getKey?.() || '';
+    },
+    // The declared row count, for the scope sentence and each format's own
+    // size model. Never counted here: counting would mean reading the file.
+    rowCount() {
+      const own = this.asset['table:row_count'] ?? this.asset.getMetadata?.('table:row_count');
+      const value = Number(own ?? this.data?.['table:row_count']);
+      return Number.isFinite(value) && value > 0 ? value : null;
+    },
+    schema() {
+      const columns = this.asset['table:columns']
+        ?? this.asset.getMetadata?.('table:columns')
+        ?? this.data?.['table:columns']
+        ?? [];
+      return columns.map(column => ({ name: column.name, type: column.type }));
+    },
+  },
+  methods: {
+    async open(format) {
+      this.preferFormat = format;
+      this.mounted = true;
+      this.error = null;
+      if (!this.plan) {
+        try {
+          await this.buildPlan();
+        } catch (err) {
+          this.error = this.$t('download.errors.datasetUnsupported');
+          console.error(err);
+          return;
+        }
+      }
+      this.dialogOpen = true;
+    },
+    /**
+     * What `download()` reads from.
+     *
+     * The authoritative derivation lives in `@cngeo/extract-core` and is
+     * reached through a dynamic import, so the panel pays nothing for it until
+     * a reader presses one of these buttons. It can disagree with the cheap
+     * gate above — a collection whose only `data` asset turns out to be a COG
+     * refuses here — and then the dialog says so rather than failing later.
+     */
+    async buildPlan() {
+      const { describeDataset } = await import('../../utils/download/descriptor.js');
+      const support = describeDataset(this.data, { assetKey: this.asset.getKey?.() });
+      if (!support.supported) {
+        throw Object.assign(new Error(support.message || 'unsupported'), { code: support.code });
+      }
+      // The descriptor holds nothing Vue should walk, and a memory descriptor
+      // elsewhere in this feature holds live row arrays, so the whole feature
+      // keeps one rule: a dataset never enters reactivity.
+      this.plan = markRaw({
+        dataset: support.descriptor,
+        area: null,
+        filter: { spec: 'cng-filter/1.0' },
+      });
+    },
+    // Explain mode points at the table, which lives in another part of the
+    // layout. Scrolling to it is the whole affordance: the reader's next move
+    // is to draw an area or write a filter there.
+    focusTable() {
+      this.dialogOpen = false;
+      document.querySelector('.parquet-viewer')?.scrollIntoView({ behavior: 'smooth', block: 'start' });
+    },
+  },
+};
+</script>
+
+<style lang="scss" scoped>
+.file-formats {
+  display: flex;
+  flex-wrap: wrap;
+  gap: 6px;
+  align-items: center;
+}
+
+.file-formats-error {
+  width: 100%;
+  margin: 0;
+  font-size: 0.78rem;
+  color: var(--bs-danger, inherit);
+}
+</style>

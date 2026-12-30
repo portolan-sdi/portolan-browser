@@ -22,6 +22,11 @@
         :options="alternativeOptions"
       />
       <AssetAlternative :asset="currentAsset" :shown="shown" @show="$emit('show', ...arguments)" />
+      <!-- Beside the plain Download the actions above already offer: the same
+           rows, written in another format by this browser. Absent unless the
+           asset is vector parquet, which is the only thing that reader can
+           read. -->
+      <FileFormats v-if="!definition" :asset="currentAsset" />
     </div>
   </div>
 </template>
@@ -46,6 +51,7 @@ export default {
   components: {
     AssetAlternative: defineAsyncComponent(() => import('../AssetAlternative.vue')),
     BIconChevronDown,
+    FileFormats: defineAsyncComponent(() => import('./FileFormats.vue')),
     SegmentedControl
   },
   mixins: [
