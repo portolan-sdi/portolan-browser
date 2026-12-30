@@ -7,6 +7,7 @@ settings:
 overrides:
   '@cngeo/spec': file:/Users/cholmes/repos/cng-map-widgets/.claude-worktrees/memory-dataset/packages/spec
   '@cngeo/extract-core': file:/Users/cholmes/repos/cng-map-widgets/.claude-worktrees/memory-dataset/packages/extract-core
+  hyparquet-writer>hyparquet: ^1.34.3
   rollup: 4.71.1
   '@deck.gl/geo-layers': 9.4.3
   '@deck.gl/mesh-layers': 9.4.3
@@ -26,12 +27,27 @@ importers:
       '@cngeo/extract-core':
         specifier: file:/Users/cholmes/repos/cng-map-widgets/.claude-worktrees/memory-dataset/packages/extract-core
         version: file:../../../../cng-map-widgets/.claude-worktrees/memory-dataset/packages/extract-core
+      '@cngeo/format-extras':
+        specifier: 0.5.0
+        version: 0.5.0
+      '@cngeo/format-flatgeobuf':
+        specifier: 0.5.0
+        version: 0.5.0
+      '@cngeo/format-gpkg':
+        specifier: 0.5.0
+        version: 0.5.0
+      '@cngeo/format-shapefile':
+        specifier: 0.5.0
+        version: 0.5.0
       '@cngeo/geocoder-core':
         specifier: 0.5.0
         version: 0.5.0
       '@cngeo/maplibre':
         specifier: 0.5.0
         version: 0.5.0(maplibre-gl@5.24.2)
+      '@cngeo/spec':
+        specifier: file:/Users/cholmes/repos/cng-map-widgets/.claude-worktrees/memory-dataset/packages/spec
+        version: file:../../../../cng-map-widgets/.claude-worktrees/memory-dataset/packages/spec
       '@cngeo/stac':
         specifier: 0.5.0
         version: 0.5.0
@@ -119,6 +135,9 @@ importers:
       hyparquet-compressors:
         specifier: ^1.1.4
         version: 1.1.5
+      hyparquet-writer:
+        specifier: ^0.18.13
+        version: 0.18.13
       icebird:
         specifier: ^0.10.4
         version: 0.10.9
@@ -325,6 +344,18 @@ packages:
 
   '@cngeo/extract-core@file:../../../../cng-map-widgets/.claude-worktrees/memory-dataset/packages/extract-core':
     resolution: {directory: ../../../../cng-map-widgets/.claude-worktrees/memory-dataset/packages/extract-core, type: directory}
+
+  '@cngeo/format-extras@0.5.0':
+    resolution: {integrity: sha512-lJyq3K21kve5mcIqRkYYNHrjyZPbTJDUwsOyfzRifsew8YbnJzYko1MjnGCsAlnnbBMUnO9bizAnQwNeQnRegg==}
+
+  '@cngeo/format-flatgeobuf@0.5.0':
+    resolution: {integrity: sha512-sgPzHHkEL2ZOOiEt8O9b5oQO4KfoESZ3AM5P8XL8Vb0iGeZrbU4ucWMO84yJpvYvK2q2UTKoqu96nb2hg3t7Tg==}
+
+  '@cngeo/format-gpkg@0.5.0':
+    resolution: {integrity: sha512-VE4Q4wylqgUOUfgIImPP4wGfPAOJHpRHdi4lzroIoZdmXq5OUoK27a2s5rjR+I5LTokSCP74l5WsuQnZw848BQ==}
+
+  '@cngeo/format-shapefile@0.5.0':
+    resolution: {integrity: sha512-lKwiCYuG8iw5m+ZxKUhkEMo7oIvmMB9wzZMXIz9fmUt1SswCKU6h9f8tS4YyJnWLjsxAsQnTWcg+k8OiYNH2mw==}
 
   '@cngeo/geocoder-core@0.5.0':
     resolution: {integrity: sha512-uMsiKnriQs3WFAkuyn3bj4n7dtqWv7CedSoeAKbrOfx2CaEg8qNgAwebopu/NiVndO6QKCFtBeOMwrKdlWAHUA==}
@@ -2528,6 +2559,9 @@ packages:
   hyparquet-writer@0.18.12:
     resolution: {integrity: sha512-KHEqhDnaxRSuUKFTIBnR8CbR8DsUnw4+1ri+AHqB6adAeyxd6xVAVnlfdrXuZSY1banvN67u0oX8OCZjKVlJtA==}
 
+  hyparquet-writer@0.18.13:
+    resolution: {integrity: sha512-brKCsqQuqCtbgkamO3q4foNWzQ12yLbtm8XRePBxoLRtVYXMKeSD88Qbhbv1NE9WGBsdLioseoFe5Ykwp0TatQ==}
+
   hyparquet@1.35.3:
     resolution: {integrity: sha512-iBBq9l7g5oVRDO7y9x0/Sst8/hcH3NSNuJ2lsIiDDasi3eRFsKK89pjv6gDjZSShWsHjdH7MW0HjtqvXZyRWRQ==}
 
@@ -4340,6 +4374,22 @@ snapshots:
   '@chunkd/source@11.4.2': {}
 
   '@cngeo/extract-core@file:../../../../cng-map-widgets/.claude-worktrees/memory-dataset/packages/extract-core':
+    dependencies:
+      '@cngeo/spec': file:../../../../cng-map-widgets/.claude-worktrees/memory-dataset/packages/spec
+
+  '@cngeo/format-extras@0.5.0':
+    dependencies:
+      '@cngeo/spec': file:../../../../cng-map-widgets/.claude-worktrees/memory-dataset/packages/spec
+
+  '@cngeo/format-flatgeobuf@0.5.0':
+    dependencies:
+      '@cngeo/spec': file:../../../../cng-map-widgets/.claude-worktrees/memory-dataset/packages/spec
+
+  '@cngeo/format-gpkg@0.5.0':
+    dependencies:
+      '@cngeo/spec': file:../../../../cng-map-widgets/.claude-worktrees/memory-dataset/packages/spec
+
+  '@cngeo/format-shapefile@0.5.0':
     dependencies:
       '@cngeo/spec': file:../../../../cng-map-widgets/.claude-worktrees/memory-dataset/packages/spec
 
@@ -6880,6 +6930,10 @@ snapshots:
       hysnappy: 1.1.1
 
   hyparquet-writer@0.18.12:
+    dependencies:
+      hyparquet: 1.35.3
+
+  hyparquet-writer@0.18.13:
     dependencies:
       hyparquet: 1.35.3
 
