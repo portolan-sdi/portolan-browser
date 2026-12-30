@@ -573,6 +573,8 @@
       "done": "Listo",
       "drawArea": "Dibujar un área",
       "drawAreaHelp": "Arrastre un rectángulo en el mapa",
+      "drawPolygon": "Dibujar un polígono",
+      "drawPolygonHelp": "Haga clic en cada vértice en el mapa",
       "drawnArea": "Área dibujada",
       "drawnAreaHelp": "Vuelve a dibujar esta área en el mapa.",
       "edit": "Editar el filtro {label}",
@@ -643,7 +645,8 @@
     },
     "datePlaceholder": "2024-01-31",
     "draw": {
-      "hint": "Arrastra un rectángulo en el mapa. Pulsa Escape para parar."
+      "hint": "Arrastra un rectángulo en el mapa. Pulsa Escape para parar.",
+      "polygonHint": "Haga clic en cada vértice en el mapa. Haga doble clic o pulse Intro para cerrar la forma. Pulse Escape para parar."
     },
     "errors": {
       "invalidArea": "La condición {row} necesita un área de al menos tres puntos.",

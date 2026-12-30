@@ -7,8 +7,8 @@ import QueryMapMixin from '../../src/views/QueryMapMixin.js'
 // half of the linkage, so the previews record rather than read.
 const fakePreview = () => ({
   areaBbox: () => [1, 2, 3, 4],
-  setDrawnArea(ring, id) {
-    this.drawn = { ring, id }
+  setDrawnArea(shape, id) {
+    this.drawn = { ring: shape, shape, id }
     return true
   },
 })
@@ -21,8 +21,10 @@ const mapStub = record => ({
   methods: {
     getBoundsArray() {return record.bounds;},
     setQueryRows(format, payload) {record.rows.push([format, payload]);},
-    setQueryArea(format, ring, origin) {record.areas.push([format, ring, origin ?? null]);},
-    startAreaDraw(bbox) {record.draws.push(['start', bbox]);},
+    setQueryArea(format, ring, origin, geometry) {
+      record.areas.push([format, ring, origin ?? null, geometry ?? null]);
+    },
+    startAreaDraw(bbox, tool) {record.draws.push(['start', bbox, tool ?? null]);},
     stopAreaDraw() {record.draws.push(['stop']);},
     zoomToQueryResult() {record.zooms += 1;},
     setQueryFeatureHover(id) {record.hovers.push(id);},
@@ -108,9 +110,21 @@ describe('the page keeps the map and the previews describing one thing', () => {
       vm.onAreaOverlay('iceberg', { ring, origin: 'area' })
 
       expect(mapView.areas).toEqual([
-        ['parquet', ring, 'extent'],
-        ['iceberg', ring, 'area'],
+        ['parquet', ring, 'extent', null],
+        ['iceberg', ring, 'area', null],
       ])
+    })
+
+    // A boundary from the place search is more than one ring, and the whole
+    // shape rides along so the outline draws its islands and its holes.
+    it('hands the whole shape over when the area is more than one ring', () => {
+      const { vm, mapView } = page()
+      const ring = [[0, 0], [1, 0], [1, 1], [0, 1], [0, 0]]
+      const geometry = { type: 'MultiPolygon', coordinates: [[ring], [ring]] }
+
+      vm.onAreaOverlay('parquet', { ring, geometry, origin: 'area' })
+
+      expect(mapView.areas).toEqual([['parquet', ring, 'area', geometry]])
     })
 
     it('takes the outline off when the chip goes', () => {
@@ -118,7 +132,7 @@ describe('the page keeps the map and the previews describing one thing', () => {
 
       vm.onAreaOverlay('parquet', null)
 
-      expect(mapView.areas).toEqual([['parquet', null, null]])
+      expect(mapView.areas).toEqual([['parquet', null, null, null]])
     })
 
     it('takes the outline off with the preview that asked for it', () => {
@@ -126,14 +140,14 @@ describe('the page keeps the map and the previews describing one thing', () => {
 
       vm.forgetArea('iceberg')
 
-      expect(mapView.areas).toEqual([['iceberg', null, null]])
+      expect(mapView.areas).toEqual([['iceberg', null, null, null]])
     })
   })
 
   describe('drawing an area', () => {
     it('hands the rectangle the reader drew to the preview that asked', () => {
       const { vm, previews } = page()
-      vm.startDraw('parquet', null)
+      vm.startDraw('parquet', { id: null, tool: 'rectangle' })
 
       vm.onAreaDrawn([1, 2, 3, 4])
 
@@ -144,19 +158,60 @@ describe('the page keeps the map and the previews describing one thing', () => {
     it('shows the rectangle a chip already holds', () => {
       const { vm, mapView } = page()
 
-      vm.startDraw('parquet', 7)
+      vm.startDraw('parquet', { id: 7, tool: 'rectangle' })
 
-      expect(mapView.draws).toContainEqual(['start', [1, 2, 3, 4]])
+      expect(mapView.draws).toContainEqual(['start', [1, 2, 3, 4], 'rectangle'])
     })
 
     it('a second ask leaves the mode', () => {
       const { vm, mapView } = page()
-      vm.startDraw('parquet', null)
+      vm.startDraw('parquet', { id: null, tool: 'rectangle' })
 
-      vm.startDraw('parquet', null)
+      vm.startDraw('parquet', { id: null, tool: 'rectangle' })
 
       expect(vm.drawing).toBe(false)
       expect(mapView.draws.at(-1)).toEqual(['stop'])
+    })
+
+    // The polygon tool arms the map itself; nothing here reopens a shape from
+    // a chip, because a map cannot put the reader back mid-ring.
+    it('arms the polygon tool from nothing, even for a held chip', () => {
+      const { vm, mapView } = page()
+
+      vm.startDraw('parquet', { id: 7, tool: 'polygon' })
+
+      expect(mapView.draws).toContainEqual(['start', null, 'polygon'])
+      expect(vm.drawingTool).toBe('polygon')
+    })
+
+    // Asking for the other tool while one is armed switches to it. Asking for
+    // the armed one again is the reader cancelling, which is how the chip bar
+    // words that entry.
+    it('switches tools, and leaves the mode on the armed one', () => {
+      const { vm, mapView } = page()
+      vm.startDraw('parquet', { id: null, tool: 'rectangle' })
+
+      vm.startDraw('parquet', { id: null, tool: 'polygon' })
+      expect(vm.drawing).toBe(true)
+      expect(vm.drawingTool).toBe('polygon')
+
+      vm.startDraw('parquet', { id: null, tool: 'polygon' })
+      expect(vm.drawing).toBe(false)
+      expect(mapView.draws.at(-1)).toEqual(['stop'])
+    })
+
+    it('hands a drawn polygon over as the shape it is', () => {
+      const { vm, previews } = page()
+      const polygon = {
+        type: 'Polygon',
+        coordinates: [[[0, 0], [2, 0], [2, 2], [0, 0]]],
+      }
+      vm.startDraw('parquet', { id: null, tool: 'polygon' })
+
+      vm.onAreaDrawn(polygon)
+
+      expect(previews.parquet.drawn.shape).toEqual(polygon)
+      expect(vm.drawing).toBe(false)
     })
   })
 

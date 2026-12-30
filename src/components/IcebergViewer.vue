@@ -86,6 +86,7 @@
               :showGeometry="Boolean(geometryColumn)"
               :canAddGeometry="canDrawArea"
               :drawing="drawing"
+              :drawingTool="drawingTool"
               :error="validationError"
               @use-extent="captureLiveExtent"
               @draw-area="$emit('draw-area', $event)"
@@ -374,6 +375,12 @@ export default {
     drawing: {
       type: Boolean,
       default: false
+    },
+    // Which tool the map is armed with, so the geometry menu offers to cancel
+    // the entry the reader picked and not every entry at once.
+    drawingTool: {
+      type: String,
+      default: null
     },
     // The shape the pointer is over on the map, by the feature id the viewer
     // gave the row — its index in the working copy. Null for none.
@@ -1743,7 +1750,7 @@ export default {
       this.dialogFilters = (filters ?? []).map(condition => ({ ...condition }));
       this.dialogOpen = false;
       this._dialogWantsRing = true;
-      this.$emit('draw-area', null);
+      this.$emit('draw-area', { id: null, tool: 'rectangle' });
     },
 
     /**

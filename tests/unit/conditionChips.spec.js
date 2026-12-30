@@ -191,7 +191,7 @@ describe('ConditionChips', () => {
 
       await wrapper.find('.chip-draw-area').trigger('click')
 
-      expect(wrapper.emitted('draw-area')).toEqual([[null]])
+      expect(wrapper.emitted('draw-area')).toEqual([[{ id: null, tool: 'rectangle' }]])
       expect(wrapper.emitted('update:modelValue')).toBeUndefined()
       expect(wrapper.find('.chip-geometry-menu').exists()).toBe(false)
     })
@@ -203,6 +203,52 @@ describe('ConditionChips', () => {
       await openGeometry(wrapper)
 
       expect(wrapper.find('.chip-draw-area').text()).toBe('Stop drawing')
+    })
+
+    // A rectangle is one drag and a polygon is a click per corner, so the two
+    // are separate entries rather than a mode switch inside one.
+    it('offers a polygon beside the rectangle and names the tool it asks for', async () => {
+      const wrapper = chips({ showGeometry: true, canAddGeometry: true, canDrawArea: true })
+      await openGeometry(wrapper)
+
+      expect(wrapper.find('.chip-draw-polygon').text()).toContain('Draw a polygon')
+
+      await wrapper.find('.chip-draw-polygon').trigger('click')
+
+      expect(wrapper.emitted('draw-area')).toEqual([[{ id: null, tool: 'polygon' }]])
+    })
+
+    // Only the entry the reader picked offers to cancel. Both offering it at
+    // once would read as two drawings being on, which no map can be.
+    it('offers to leave only the mode the map is actually in', async () => {
+      const wrapper = chips({
+        showGeometry: true,
+        canAddGeometry: true,
+        canDrawArea: true,
+        drawing: true,
+        drawingTool: 'polygon',
+      })
+      await openGeometry(wrapper)
+
+      expect(wrapper.find('.chip-draw-polygon').text()).toBe('Stop drawing')
+      expect(wrapper.find('.chip-draw-area').text()).toContain('Draw an area')
+    })
+
+    // Asking for the armed tool again is the reader cancelling, and the payload
+    // says so with a null tool rather than by the host guessing.
+    it('asks for no tool at all when it offers to cancel', async () => {
+      const wrapper = chips({
+        showGeometry: true,
+        canAddGeometry: true,
+        canDrawArea: true,
+        drawing: true,
+        drawingTool: 'polygon',
+      })
+      await openGeometry(wrapper)
+
+      await wrapper.find('.chip-draw-polygon').trigger('click')
+
+      expect(wrapper.emitted('draw-area')).toEqual([[{ id: null, tool: null }]])
     })
 
     // One geometry chip at most. While one stands, the adder offers to edit it,
@@ -239,7 +285,7 @@ describe('ConditionChips', () => {
 
       await wrapper.find('.chip-draw-area').trigger('click')
 
-      expect(wrapper.emitted('draw-area')).toEqual([[area().id]])
+      expect(wrapper.emitted('draw-area')).toEqual([[{ id: area().id, tool: 'rectangle' }]])
     })
 
     it('names no chip when the held geometry is a captured extent', async () => {
@@ -250,7 +296,7 @@ describe('ConditionChips', () => {
 
       await wrapper.find('.chip-draw-area').trigger('click')
 
-      expect(wrapper.emitted('draw-area')).toEqual([[null]])
+      expect(wrapper.emitted('draw-area')).toEqual([[{ id: null, tool: 'rectangle' }]])
     })
 
     // A CRS the browser cannot build a transform for. The adder says why rather
@@ -406,7 +452,7 @@ describe('ConditionChips', () => {
 
       await wrapper.find('.chip-label').trigger('click')
 
-      expect(wrapper.emitted('draw-area')).toEqual([[area().id]])
+      expect(wrapper.emitted('draw-area')).toEqual([[{ id: area().id, tool: 'rectangle' }]])
       expect(wrapper.find('.chip-editor').exists()).toBe(false)
     })
   })

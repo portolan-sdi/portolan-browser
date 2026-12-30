@@ -573,6 +573,8 @@
       "done": "Done",
       "drawArea": "Draw an area",
       "drawAreaHelp": "Drag a rectangle on the map",
+      "drawPolygon": "Draw a polygon",
+      "drawPolygonHelp": "Click each corner on the map",
       "drawnArea": "Drawn area",
       "drawnAreaHelp": "Draw this area again on the map.",
       "edit": "Edit the filter {label}",
@@ -643,7 +645,8 @@
     },
     "datePlaceholder": "2024-01-31",
     "draw": {
-      "hint": "Drag a rectangle on the map. Press Escape to stop."
+      "hint": "Drag a rectangle on the map. Press Escape to stop.",
+      "polygonHint": "Click each corner on the map. Double-click or press Enter to close the shape. Press Escape to stop."
     },
     "errors": {
       "invalidArea": "Condition {row} needs an area of at least three points.",

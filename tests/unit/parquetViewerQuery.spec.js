@@ -1280,7 +1280,7 @@ describe('ParquetViewer: the update dialog', () => {
     dialogOf(wrapper).vm.setChoice('drawn')
     await nextTick()
     expect(wrapper.vm.dialogOpen).toBe(false)
-    expect(wrapper.emitted('draw-area').at(-1)[0]).toBeNull()
+    expect(wrapper.emitted('draw-area').at(-1)[0]).toEqual({ id: null, tool: 'rectangle' })
 
     const ring = [[20, 0], [30, 0], [30, 10], [20, 10], [20, 0]]
     wrapper.vm.setDrawnArea(ring)

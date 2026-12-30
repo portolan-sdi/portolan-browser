@@ -131,9 +131,17 @@
               {{ $t(live ? 'query.chips.mapExtentHelp' : 'query.chips.currentExtentHelp') }}
             </span>
           </button>
-          <button type="button" class="chip-field chip-draw-area" @click="drawArea">
-            <span>{{ drawing ? $t('query.chips.cancelDraw') : $t('query.chips.drawArea') }}</span>
-            <span v-if="!drawing" class="chip-field-type">{{ $t('query.chips.drawAreaHelp') }}</span>
+          <button type="button" class="chip-field chip-draw-area" @click="drawArea('rectangle')">
+            <span>{{ drawingWith('rectangle') ? $t('query.chips.cancelDraw') : $t('query.chips.drawArea') }}</span>
+            <span v-if="!drawingWith('rectangle')" class="chip-field-type">
+              {{ $t('query.chips.drawAreaHelp') }}
+            </span>
+          </button>
+          <button type="button" class="chip-field chip-draw-polygon" @click="drawArea('polygon')">
+            <span>{{ drawingWith('polygon') ? $t('query.chips.cancelDraw') : $t('query.chips.drawPolygon') }}</span>
+            <span v-if="!drawingWith('polygon')" class="chip-field-type">
+              {{ $t('query.chips.drawPolygonHelp') }}
+            </span>
           </button>
         </div>
       </li>
@@ -193,11 +201,17 @@ export default {
       type: String,
       default: null
     },
-    // The map is in its drawing mode now, waiting for the reader to drag out a
-    // rectangle. The menu then offers to leave the mode instead.
+    // The map is in its drawing mode now, waiting for the reader to draw. The
+    // menu then offers to leave the mode instead.
     drawing: {
       type: Boolean,
       default: false
+    },
+    // Which tool the map is armed with, so the menu offers to cancel the entry
+    // the reader actually picked rather than every entry at once.
+    drawingTool: {
+      type: String,
+      default: null
     },
     error: {
       type: String,
@@ -381,7 +395,7 @@ export default {
       if (this.isArea(condition)) {
         this.adding = null;
         this.closeEditor();
-        this.$emit('draw-area', condition.id);
+        this.$emit('draw-area', { id: condition.id, tool: 'rectangle' });
         return;
       }
       this.openEditor(condition.id);
@@ -392,14 +406,26 @@ export default {
       this.adding = null;
       this.$emit('use-extent');
     },
-    // The reader asked to draw an area, or to stop drawing one. The map owns
-    // the drawing; this says that they asked, and for which chip. A held drawn
-    // area is redrawn in place, so the map can start from the rectangle it is;
-    // a null id means a new area, which replaces a held extent all the same.
-    drawArea() {
+    // Whether the map is armed with one particular tool. Before `drawingTool`
+    // existed there was one tool, so a bar told only that drawing was on still
+    // means its one entry.
+    drawingWith(tool) {
+      return this.drawing && (this.drawingTool === null || this.drawingTool === tool);
+    },
+    /**
+     * The reader asked to draw an area, or to stop drawing one. The map owns
+     * the drawing; this says that they asked, with which tool, and for which
+     * chip. A held drawn area is redrawn in place, so the map can start from
+     * the rectangle it is; a null id means a new area, which replaces a held
+     * extent all the same.
+     */
+    drawArea(tool = 'rectangle') {
       this.adding = null;
       const held = this.heldGeometry;
-      this.$emit('draw-area', held && this.isArea(held) ? held.id : null);
+      this.$emit('draw-area', {
+        id: held && this.isArea(held) ? held.id : null,
+        tool: this.drawingWith(tool) ? null : tool,
+      });
     },
     setOperator(condition, op) {
       const operators = this.operatorsFor(condition);

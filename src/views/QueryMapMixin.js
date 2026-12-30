@@ -25,6 +25,12 @@
 
 import { ringFromBbox } from '../utils/queryBuilder';
 
+// Whether a drawn shape is the four numbers of a box, which is what the
+// rectangle tool hands over. A polygon arrives as GeoJSON.
+function isBbox(shape) {
+  return Array.isArray(shape) && shape.length === 4 && shape.every(Number.isFinite);
+}
+
 export default {
   created() {
     // The working set of a preview that reported before the map was ready.
@@ -43,10 +49,12 @@ export default {
       autoShownOnMap: false,
       showOnMapRefused: false,
       // The map is in its drawing mode for one of the previews: which preview
-      // asked, and which of its chips is being drawn (null for a new one).
+      // asked, which of its chips is being drawn (null for a new one), and
+      // which tool is armed.
       drawing: false,
       drawingSource: null,
       drawingFor: null,
+      drawingTool: null,
       // The row of a result the pointer is over on the map, by feature id.
       hoveredFeature: null,
       // The preview the hovered shape belongs to, so the other one does not
@@ -136,34 +144,53 @@ export default {
 
     // --- Drawing an area ----------------------------------------------------
 
-    // The reader asked to draw an area, or to stop drawing one. `id` is the
-    // chip they want to redraw, or null for a new area.
-    startDraw(format, id = null) {
-      if (this.drawing) {
+    /**
+     * The reader asked to draw an area, or to stop drawing one.
+     *
+     * `request` is `{ id, tool }`: `id` is the chip they want to redraw, or
+     * null for a new area, and `tool` is 'rectangle' or 'polygon'. A null tool
+     * is the reader asking to leave the mode, which is also what asking for the
+     * tool that is already armed means — the chip bar words that entry as
+     * "Cancel drawing".
+     */
+    startDraw(format, request = {}) {
+      const { id = null, tool = 'rectangle' } = request ?? {};
+      if (this.drawing && (tool === null || tool === this.drawingTool)) {
         this.cancelDraw();
         return;
       }
       this.drawingSource = format;
       this.drawingFor = id ?? null;
-      const bbox = id === null ? null : (this.previewFor(format)?.areaBbox?.(id) ?? null);
+      this.drawingTool = tool ?? 'rectangle';
+      // A rectangle resumes from the box the chip holds; a polygon starts
+      // clean, because the map cannot put the reader back mid-ring.
+      const bbox = id === null || this.drawingTool !== 'rectangle'
+        ? null
+        : (this.previewFor(format)?.areaBbox?.(id) ?? null);
       this.drawing = true;
-      this.$refs.mapView?.startAreaDraw?.(bbox);
+      this.$refs.mapView?.startAreaDraw?.(bbox, this.drawingTool);
     },
     cancelDraw() {
       this.endDraw();
       this.$refs.mapView?.stopAreaDraw?.();
     },
-    onAreaDrawn(bbox) {
+    /**
+     * The reader finished a shape. The rectangle tool hands over a lon/lat box
+     * and the polygon tool a GeoJSON Polygon; both become the one area chip the
+     * bar holds.
+     */
+    onAreaDrawn(shape) {
       const preview = this.previewFor(this.drawingSource);
       const id = this.drawingFor;
       this.endDraw();
-      const ring = ringFromBbox(bbox);
-      if (ring) {preview?.setDrawnArea?.(ring, id);}
+      const drawn = isBbox(shape) ? ringFromBbox(shape) : shape;
+      if (drawn) {preview?.setDrawnArea?.(drawn, id);}
     },
     endDraw() {
       this.drawing = false;
       this.drawingSource = null;
       this.drawingFor = null;
+      this.drawingTool = null;
     },
 
     // --- Rows and shapes ----------------------------------------------------

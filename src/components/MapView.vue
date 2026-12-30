@@ -34,7 +34,9 @@
       <!-- The reader is drawing an area to filter by. The map says how, and
            the hint is also where Escape is named: nothing else on the page
            would tell them that there is a way out of the mode. -->
-      <div v-if="drawing" class="map-draw-hint" role="status">{{ $t('query.draw.hint') }}</div>
+      <div v-if="drawing" class="map-draw-hint" role="status">
+        {{ $t(drawingTool === 'polygon' ? 'query.draw.polygonHint' : 'query.draw.hint') }}
+      </div>
       <!-- The rows of a query are on their way to the map. The table has them
            already, so without this the map looks stuck rather than busy. -->
       <div v-if="queryDrawing" class="map-query-spinner" role="status">
@@ -73,6 +75,7 @@ import StacMapLayer from './maps/StacMapLayer.js';
 import BboxDrawInteraction from './maps/BboxDrawInteraction.js';
 import QueryAreaOverlay from './maps/QueryAreaOverlay.js';
 import { normalizeBbox } from '../utils/queryBuilder.js';
+import { areaShape, loadAreaTools } from '../utils/areaTools.js';
 import { resolveStyles, loadStyleJson, extractLegend, extractStyleFields } from '../utils/portolanStyles.js';
 import {
   VECTOR_NOTICE_CRS_NONE, VECTOR_NOTICE_CRS_SRID,
@@ -168,6 +171,9 @@ export default {
       selection: null,
       // The reader is drawing an area to filter a data preview by.
       drawing: false,
+      // Which tool they are drawing with: 'rectangle' or 'polygon'. The hint
+      // over the map says how to finish, and the two are finished differently.
+      drawingTool: null,
       // The map is reading the rows of a query the preview already shows.
       queryDrawing: false,
       stacLayer: null,
@@ -1237,15 +1243,27 @@ export default {
     // --- Drawing an area to filter by -------------------------------------
 
     /**
-     * Put the map into the drawing mode of a data preview. `bbox` shows the
-     * rectangle a chip already holds, so editing one starts from what it is
-     * rather than from nothing. The drawn rectangle comes back as `area-drawn`
-     * and Escape as `draw-cancel`; either way the mode ends here.
+     * Put the map into the drawing mode of a data preview.
+     *
+     * `tool` is `'rectangle'` for a drag, which is a box the reader pulls out
+     * with one gesture, or `'polygon'` for a shape they click corner by corner.
+     * `bbox` shows the rectangle a chip already holds, so editing one starts
+     * from what it is rather than from nothing; a polygon starts empty, because
+     * a half-drawn ring is a worse place to resume from than a clean one.
+     *
+     * The shape comes back as `area-drawn` — a lon/lat box for the rectangle,
+     * and a GeoJSON Polygon for the polygon — and Escape as `draw-cancel`.
+     * Either way the mode ends here.
      */
-    startAreaDraw(bbox = null) {
+    startAreaDraw(bbox = null, tool = 'rectangle') {
       if (!this.map) {return;}
       this.stopAreaDraw();
       this.drawing = true;
+      this.drawingTool = tool;
+      if (tool === 'polygon') {
+        this._startPolygonDraw();
+        return;
+      }
       this._draw = new BboxDrawInteraction(this.map, (extent) => {
         this.stopAreaDraw();
         // Normalized like the view, so a rectangle drawn across the
@@ -1261,8 +1279,62 @@ export default {
       if (bbox) {this._draw.setExtent(bbox);}
     },
 
+    /**
+     * The polygon tool, from cng-map-widgets: a click per corner, a
+     * double-click or Enter to close, Escape to give up.
+     *
+     * Loaded on demand (see utils/areaTools.js), so the arming is a tick or two
+     * behind the click that asked for it. A reader who changes their mind in
+     * that window has already left the mode, and `drawing` says so: the tool is
+     * taken straight down again rather than arming a map nobody is drawing on.
+     *
+     * The tool is kept out of Vue's reactivity. It holds MapLibre sources,
+     * layers and canvas listeners, and a proxy around those is both pointless
+     * and a way to have the renderer walk a live map on every change.
+     */
+    async _startPolygonDraw() {
+      const generation = this.map;
+      let tools;
+      try {
+        tools = await loadAreaTools();
+      } catch (e) {
+        console.warn('Failed to load the polygon drawing tool', e);
+        this.stopAreaDraw();
+        this.$emit('draw-cancel');
+        return;
+      }
+      if (!this.drawing || this.map !== generation) {return;}
+      const draw = markRaw(tools.createDrawTool(this.map, {
+        tools: ['polygon'],
+        id: 'query-area-draw',
+        names: { drawn: this.$t('query.chips.drawnArea') },
+      }));
+      this._draw = {
+        destroy: () => {
+          draw.disarm();
+          draw.remove();
+        },
+      };
+      draw.on('area', ({ area }) => {
+        this.stopAreaDraw();
+        this.$emit('area-drawn', areaShape(area));
+      });
+      // The tool disarms itself when the reader presses Escape, and says so
+      // either way. Both end the mode, so the chip bar stops offering to cancel
+      // a drawing that is over.
+      const cancel = () => {
+        if (!this.drawing) {return;}
+        this.stopAreaDraw();
+        this.$emit('draw-cancel');
+      };
+      draw.on('cancel', cancel);
+      draw.on('disarmed', cancel);
+      draw.arm('polygon');
+    },
+
     stopAreaDraw() {
       this.drawing = false;
+      this.drawingTool = null;
       if (!this._draw) {return;}
       const draw = this._draw;
       this._draw = null;
