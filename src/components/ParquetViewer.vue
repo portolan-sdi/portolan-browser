@@ -97,6 +97,7 @@
           :geometryNote="geometryNote"
           :drawing="drawing"
           :drawingTool="drawingTool"
+          :editingShape="editing"
           :error="validationError"
           @draw-area="$emit('draw-area', $event)"
           @use-extent="captureLiveExtent"
@@ -386,6 +387,12 @@ export default {
     drawingTool: {
       type: String,
       default: null
+    },
+    // The map is in its editing mode for this preview, so the geometry menu
+    // offers to finish rather than to start.
+    editing: {
+      type: Boolean,
+      default: false
     },
     // The shape the pointer is over on the map, by the feature id the viewer
     // gave the row — its index in the working copy. Null for none.

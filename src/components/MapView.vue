@@ -37,6 +37,7 @@
       <div v-if="drawing" class="map-draw-hint" role="status">
         {{ $t(drawingTool === 'polygon' ? 'query.draw.polygonHint' : 'query.draw.hint') }}
       </div>
+      <div v-else-if="editing" class="map-draw-hint" role="status">{{ $t('query.draw.editHint') }}</div>
       <!-- The rows of a query are on their way to the map. The table has them
            already, so without this the map looks stuck rather than busy. -->
       <div v-if="queryDrawing" class="map-query-spinner" role="status">
@@ -76,6 +77,13 @@ import BboxDrawInteraction from './maps/BboxDrawInteraction.js';
 import QueryAreaOverlay from './maps/QueryAreaOverlay.js';
 import { normalizeBbox } from '../utils/queryBuilder.js';
 import { areaShape, loadAreaTools } from '../utils/areaTools.js';
+
+// How long the map waits before passing a reshaped area on. A reader dragging
+// one vertex after another produces an edit per release, and each one
+// re-filters the working copy and redraws the table under them; a quarter of a
+// second coalesces a flurry of them and is still short enough that the table
+// answers while the reader is still looking at the shape they just moved.
+const EDIT_DEBOUNCE_MS = 250;
 import { resolveStyles, loadStyleJson, extractLegend, extractStyleFields } from '../utils/portolanStyles.js';
 import {
   VECTOR_NOTICE_CRS_NONE, VECTOR_NOTICE_CRS_SRID,
@@ -164,7 +172,7 @@ export default {
   },
   emits: [
     'empty', 'changed', 'query-shown', 'mosaic', 'scene-hover', 'scene-click',
-    'area-drawn', 'draw-cancel', 'feature-hover',
+    'area-drawn', 'draw-cancel', 'area-edited', 'edit-ended', 'feature-hover',
   ],
   data() {
     return {
@@ -174,6 +182,8 @@ export default {
       // Which tool they are drawing with: 'rectangle' or 'polygon'. The hint
       // over the map says how to finish, and the two are finished differently.
       drawingTool: null,
+      // The reader is reshaping the area a chip holds, vertex by vertex.
+      editing: false,
       // The map is reading the rows of a query the preview already shows.
       queryDrawing: false,
       stacLayer: null,
@@ -386,6 +396,12 @@ export default {
   created() {
     this.stacLayer = null;
     this._showingStacLayer = false;
+    // The shape editor, while one is on, and the edit it has not passed on
+    // yet. Not reactive, for the same reason the drawing interaction is not.
+    this._edit = null;
+    this._editFormat = null;
+    this._editTimer = null;
+    this._pendingEdit = null;
     // The drawing interaction, while one is on. Not reactive: it holds a
     // MapLibre map and DOM listeners.
     this._draw = null;
@@ -411,6 +427,7 @@ export default {
   },
   beforeUnmount() {
     this.stopAreaDraw();
+    this.stopAreaEdit({ emitEnded: false });
     this.clearQueryAreas();
     if (this.stacLayer) {
       this.stacLayer.remove();
@@ -430,6 +447,7 @@ export default {
         // The map this draws on is about to be replaced, and a drawing mode
         // holds listeners on its canvas. So do the outlined areas.
         this.stopAreaDraw();
+        this.stopAreaEdit();
         this.clearQueryAreas();
         this.availableStyles = [];
         this.activeStyleIndex = 0;
@@ -1209,6 +1227,11 @@ export default {
       if (ring) {this._areaRings.set(format, { ring, origin, geometry });}
       else {this._areaRings.delete(format);}
       if (!this.map) {return;}
+      // The editor draws this very area, with handles. Drawing it again
+      // underneath would put two outlines over one shape, and every edit would
+      // do it again. The chip keeps its area; `stopAreaEdit` puts the outline
+      // back from it.
+      if (this._editFormat === format) {return;}
       this._areaOverlays ??= new Map();
       let overlay = this._areaOverlays.get(format);
       if (!overlay) {
@@ -1330,6 +1353,114 @@ export default {
       draw.on('cancel', cancel);
       draw.on('disarmed', cancel);
       draw.arm('polygon');
+    },
+
+    // --- Reshaping the area a chip already holds ---------------------------
+
+    /**
+     * Put the map into the editing mode: the area's outline gains a handle at
+     * every corner and a smaller one at every midpoint, so the reader drags a
+     * vertex, inserts one by dragging a midpoint, and deletes one by
+     * double-clicking it.
+     *
+     * `shape` is the GeoJSON Polygon or MultiPolygon the chip holds, and
+     * `format` names the preview that owns it, so its static outline comes off
+     * while the editor draws its own — two outlines over one area read as two
+     * areas.
+     *
+     * Every edit comes back as `area-edited` with the reshaped geometry, and
+     * `edit-ended` says the mode is over.
+     *
+     * The editor reshapes the exterior ring of the shape's largest part alone.
+     * Holes and every other part are carried through untouched rather than
+     * dropped, which is the honest half of that limitation; the menu entry says
+     * so in words, because a reader dragging the coast of the mainland should
+     * not have to discover that the islands did not follow.
+     */
+    async startAreaEdit(shape, format = null) {
+      if (!this.map || !shape) {return;}
+      this.stopAreaDraw();
+      this.stopAreaEdit({ emitEnded: false });
+      this.editing = true;
+      this._editFormat = format;
+      // The chip's own outline comes off for as long as the editor's is on.
+      if (format !== null) {this._hideQueryArea(format);}
+      const generation = this.map;
+      let tools;
+      try {
+        tools = await loadAreaTools();
+      } catch (e) {
+        console.warn('Failed to load the shape editor', e);
+        this.stopAreaEdit();
+        return;
+      }
+      if (!this.editing || this.map !== generation) {return;}
+      // A name and a geometry are all the editor reads of an area; it builds
+      // the edited one itself, lineage and all.
+      const tool = markRaw(tools.createEditTool(
+        this.map,
+        { name: this.$t('query.chips.drawnArea'), geometry: shape },
+        { id: 'query-area-edit' },
+      ));
+      this._edit = tool;
+      tool.on('change', ({ area }) => this._onEdited(areaShape(area)));
+    },
+
+    /**
+     * One edit landed. Coalesced, because a reader reshaping a boundary drags
+     * one vertex after another and each edit re-filters the working copy and
+     * redraws the table under them. The last edit is never dropped: leaving the
+     * mode flushes whatever is still waiting.
+     */
+    _onEdited(shape) {
+      if (!shape) {return;}
+      this._pendingEdit = shape;
+      clearTimeout(this._editTimer);
+      this._editTimer = setTimeout(() => this._flushEdit(), EDIT_DEBOUNCE_MS);
+    },
+
+    _flushEdit() {
+      clearTimeout(this._editTimer);
+      this._editTimer = null;
+      const shape = this._pendingEdit;
+      this._pendingEdit = null;
+      if (shape) {this.$emit('area-edited', shape);}
+    },
+
+    /**
+     * Leave the editing mode. `emitEnded` is false where the caller is already
+     * tearing the map down and nothing is left to tell.
+     */
+    stopAreaEdit({ emitEnded = true } = {}) {
+      const wasEditing = this.editing;
+      this.editing = false;
+      this._flushEdit();
+      const tool = this._edit;
+      this._edit = null;
+      if (tool) {
+        try {
+          tool.remove();
+        } catch (e) {
+          console.warn('Failed to end the editing mode', e);
+        }
+      }
+      const format = this._editFormat;
+      this._editFormat = null;
+      // The chip's outline goes back on, from the ring the chip now holds.
+      if (format !== null) {this.setQueryArea(format, ...this._queryAreaArgs(format));}
+      if (wasEditing && emitEnded) {this.$emit('edit-ended');}
+    },
+
+    // The outline of one preview, taken off the map but not forgotten: the
+    // chip still holds the area, and `stopAreaEdit` puts it back.
+    _hideQueryArea(format) {
+      this._areaOverlays?.get(format)?.setRing(null);
+    },
+
+    // What `setQueryArea` would be called with for the area a preview holds now.
+    _queryAreaArgs(format) {
+      const held = this._areaRings.get(format);
+      return [held?.ring ?? null, held?.origin ?? 'extent', held?.geometry ?? null];
     },
 
     stopAreaDraw() {

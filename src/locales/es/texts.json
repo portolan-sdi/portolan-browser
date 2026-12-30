@@ -576,9 +576,12 @@
       "drawPolygon": "Dibujar un polígono",
       "drawPolygonHelp": "Haga clic en cada vértice en el mapa",
       "drawnArea": "Área dibujada",
-      "drawnAreaHelp": "Vuelve a dibujar esta área en el mapa.",
+      "drawnAreaHelp": "Edite los vértices de esta área en el mapa.",
       "edit": "Editar el filtro {label}",
       "editGeometry": "Editar geometría",
+      "editShape": "Editar la forma",
+      "editShapeDone": "Terminar de editar",
+      "editShapeHelp": "Arrastre los vértices en el mapa. Solo se mueve el contorno de la parte mayor.",
       "enable": "Usar el filtro {label}",
       "geometryCrsUnknown": "La geometría está en {crs}. No se puede filtrar por área.",
       "geometryOutsideCrs": "El área que dibujó está fuera del territorio que cubre {crs}, por lo que no puede filtrar estos datos.",
@@ -645,6 +648,7 @@
     },
     "datePlaceholder": "2024-01-31",
     "draw": {
+      "editHint": "Arrastre un vértice para moverlo, arrastre un punto medio para añadir uno, haga doble clic en un vértice para quitarlo.",
       "hint": "Arrastra un rectángulo en el mapa. Pulsa Escape para parar.",
       "polygonHint": "Haga clic en cada vértice en el mapa. Haga doble clic o pulse Intro para cerrar la forma. Pulse Escape para parar."
     },

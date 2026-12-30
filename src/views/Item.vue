@@ -31,6 +31,7 @@
           :assets="selectedAssets" externalStyleControl hoverCard
           @changed="dataChanged"
           @area-drawn="onAreaDrawn" @draw-cancel="cancelDraw"
+          @area-edited="onAreaEdited" @edit-ended="onEditEnded"
           @feature-hover="onFeatureHover"
         />
       </template>
@@ -42,6 +43,7 @@
             :mapApi="previewMapApi" :columnDescriptions="columnDescriptions"
             :drawing="drawing && drawingSource === 'parquet'"
             :drawingTool="drawingSource === 'parquet' ? drawingTool : null"
+            :editing="editing && editingSource === 'parquet'"
             :hoveredFeature="hoveredFeatureFor('parquet')"
             @zoom-to-bbox="zoomToBbox"
             @highlight-bbox="highlightBbox"
@@ -62,6 +64,7 @@
             :mapApi="previewMapApi" :columnDescriptions="columnDescriptions"
             :drawing="drawing && drawingSource === 'iceberg'"
             :drawingTool="drawingSource === 'iceberg' ? drawingTool : null"
+            :editing="editing && editingSource === 'iceberg'"
             :hoveredFeature="hoveredFeatureFor('iceberg')"
             @zoom-to-bbox="zoomToBbox"
             @highlight-bbox="highlightBbox" @query-start="clearMapForQuery" @query-failed="restoreMapAfterQuery"

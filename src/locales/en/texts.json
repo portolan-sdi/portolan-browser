@@ -576,9 +576,12 @@
       "drawPolygon": "Draw a polygon",
       "drawPolygonHelp": "Click each corner on the map",
       "drawnArea": "Drawn area",
-      "drawnAreaHelp": "Draw this area again on the map.",
+      "drawnAreaHelp": "Edit the corners of this area on the map.",
       "edit": "Edit the filter {label}",
       "editGeometry": "Edit geometry",
+      "editShape": "Edit shape",
+      "editShapeDone": "Finish editing",
+      "editShapeHelp": "Drag the corners on the map. Only the outline of the largest part moves.",
       "enable": "Use the filter {label}",
       "geometryCrsUnknown": "The geometry is in {crs}. Filter by area is unavailable.",
       "geometryOutsideCrs": "The area you drew is outside the ground {crs} covers, so it cannot filter this data.",
@@ -645,6 +648,7 @@
     },
     "datePlaceholder": "2024-01-31",
     "draw": {
+      "editHint": "Drag a corner to move it, drag a midpoint to add one, double-click a corner to remove it.",
       "hint": "Drag a rectangle on the map. Press Escape to stop.",
       "polygonHint": "Click each corner on the map. Double-click or press Enter to close the shape. Press Escape to stop."
     },

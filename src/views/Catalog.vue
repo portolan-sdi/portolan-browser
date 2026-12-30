@@ -60,6 +60,7 @@
           @scene-hover="sceneHover = $event"
           @scene-click="onSceneFootprintClick"
           @area-drawn="onAreaDrawn" @draw-cancel="cancelDraw"
+          @area-edited="onAreaEdited" @edit-ended="onEditEnded"
           @feature-hover="onFeatureHover"
         />
       </template>
@@ -73,6 +74,7 @@
             :sceneClick="sceneClick" :sceneHover="sceneHover"
             :drawing="drawing && drawingSource === 'parquet'"
             :drawingTool="drawingSource === 'parquet' ? drawingTool : null"
+            :editing="editing && editingSource === 'parquet'"
             :hoveredFeature="hoveredFeatureFor('parquet')"
             @zoom-to-bbox="zoomToBbox"
             @highlight-bbox="highlightBbox"
@@ -93,6 +95,7 @@
             :mapApi="sceneMapApi" :columnDescriptions="columnDescriptions"
             :drawing="drawing && drawingSource === 'iceberg'"
             :drawingTool="drawingSource === 'iceberg' ? drawingTool : null"
+            :editing="editing && editingSource === 'iceberg'"
             :hoveredFeature="hoveredFeatureFor('iceberg')"
             @zoom-to-bbox="zoomToBbox"
             @highlight-bbox="highlightBbox" @query-start="clearMapForQuery" @query-failed="restoreMapAfterQuery"

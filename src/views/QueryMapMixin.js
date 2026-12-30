@@ -55,6 +55,11 @@ export default {
       drawingSource: null,
       drawingFor: null,
       drawingTool: null,
+      // The map is in its editing mode for one of the previews: which preview
+      // asked, and which of its chips is being reshaped.
+      editing: false,
+      editingSource: null,
+      editingFor: null,
       // The row of a result the pointer is over on the map, by feature id.
       hoveredFeature: null,
       // The preview the hovered shape belongs to, so the other one does not
@@ -155,10 +160,17 @@ export default {
      */
     startDraw(format, request = {}) {
       const { id = null, tool = 'rectangle' } = request ?? {};
+      if (tool === 'edit') {
+        this.toggleEdit(format, id);
+        return;
+      }
       if (this.drawing && (tool === null || tool === this.drawingTool)) {
         this.cancelDraw();
         return;
       }
+      // Drawing a new shape replaces the one being reshaped, so the editor
+      // comes off rather than leaving its handles over an area that is going.
+      this.stopEdit();
       this.drawingSource = format;
       this.drawingFor = id ?? null;
       this.drawingTool = tool ?? 'rectangle';
@@ -191,6 +203,48 @@ export default {
       this.drawingSource = null;
       this.drawingFor = null;
       this.drawingTool = null;
+    },
+
+    // --- Reshaping an area --------------------------------------------------
+
+    /**
+     * The reader asked to reshape the area a chip holds, or to stop. `id` names
+     * the chip; without a shape there is nothing to reshape and nothing
+     * happens, which is what a captured extent is.
+     */
+    toggleEdit(format, id = null) {
+      if (this.editing) {
+        this.stopEdit();
+        return;
+      }
+      const shape = this.previewFor(format)?.areaGeometryFor?.(id) ?? null;
+      if (!shape) {return;}
+      this.editing = true;
+      this.editingSource = format;
+      this.editingFor = id;
+      this.$refs.mapView?.startAreaEdit?.(shape, format);
+    },
+
+    /**
+     * The reader moved a vertex. The reshaped geometry replaces the shape the
+     * chip holds, and the table answers for it at once — the map coalesces a
+     * flurry of edits before this is called at all.
+     */
+    onAreaEdited(shape) {
+      if (!this.editing) {return;}
+      this.previewFor(this.editingSource)?.setDrawnArea?.(shape, this.editingFor);
+    },
+
+    // The map says the editing mode is over, or the page ends it.
+    onEditEnded() {
+      this.editing = false;
+      this.editingSource = null;
+      this.editingFor = null;
+    },
+    stopEdit() {
+      if (!this.editing) {return;}
+      this.onEditEnded();
+      this.$refs.mapView?.stopAreaEdit?.();
     },
 
     // --- Rows and shapes ----------------------------------------------------
