@@ -84,7 +84,20 @@ export default {
   computed: {
     ...mapState(['data']),
     sizeClass() {
-      return downloadSizeClass(this.asset, {
+      // The GeoParquet extension lets a collection declare its geometry type
+      // once, for every asset under it, and plenty do that rather than repeat
+      // it per asset. Reading only the asset would drop the one signal that
+      // lowers the ceiling for polygons. The size is always the asset's own.
+      const asset = this.asset;
+      const entity = this.data;
+      const geometryType = asset['geoparquet:geometry_type']
+        ?? asset.getMetadata?.('geoparquet:geometry_type')
+        ?? entity?.['geoparquet:geometry_type']
+        ?? entity?.properties?.['geoparquet:geometry_type'];
+      return downloadSizeClass({
+        'file:size': asset['file:size'] ?? asset.getMetadata?.('file:size'),
+        'geoparquet:geometry_type': geometryType,
+      }, {
         smallBytes: CONFIG.downloadSmallBytes,
         smallPolygonBytes: CONFIG.downloadSmallPolygonBytes,
       });
