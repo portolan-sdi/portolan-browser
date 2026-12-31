@@ -992,6 +992,7 @@ Whether to offer the other formats at all (`true` by default).
 
 Set it to `false` to leave only the plain download of the published file.
 The reader then gets the bytes as the catalog publishes them and nothing else.
+This covers both entry points: the format buttons in the Files panel, and the table's own download of the rows it holds.
 
 <!-- vale Portolan-Mechanics.Headings = NO -->
 ### downloadSmallBytes
