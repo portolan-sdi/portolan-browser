@@ -54,9 +54,35 @@ export function insetRing(ring, inset = AREA_INSET) {
   ]);
 }
 
+/**
+ * How the outline of a committed area is drawn: the dashed blue of the
+ * rectangle a drag draws, which is this browser's one shape language for an
+ * area a query answers for.
+ */
+export const AREA_PAINT = {
+  fillColor: '#4163cc', fillOpacity: 0.08,
+  lineColor: '#4163cc', lineWidth: 2, lineDasharray: [2, 2],
+};
+
+/**
+ * How the outline of a place the reader has only *looked at* is drawn: the
+ * same dashes, thinner and grey, with barely any fill.
+ *
+ * It has to be the same shape language — it is the same kind of thing, the
+ * boundary of an area — and it must not read as a filter that is already in
+ * effect, because nothing has been filtered yet. Grey against blue says
+ * "this is what you would get", and the two can be on the map together while a
+ * reader searches for a second area to replace the first.
+ */
+export const PREVIEW_PAINT = {
+  fillColor: '#6c757d', fillOpacity: 0.05,
+  lineColor: '#6c757d', lineWidth: 1.5, lineDasharray: [2, 2],
+};
+
 export default class QueryAreaOverlay {
-  constructor(map, { sourceId = 'query-area-source' } = {}) {
+  constructor(map, { sourceId = 'query-area-source', paint = AREA_PAINT } = {}) {
     this.map = map;
+    this._paint = paint;
     this._sourceId = sourceId;
     this._fillLayerId = `${sourceId}-fill`;
     this._lineLayerId = `${sourceId}-line`;
@@ -75,17 +101,22 @@ export default class QueryAreaOverlay {
       type: 'geojson',
       data: { type: 'FeatureCollection', features: [] },
     });
+    const paint = this._paint ?? AREA_PAINT;
     this.map.addLayer({
       id: this._fillLayerId,
       type: 'fill',
       source: this._sourceId,
-      paint: { 'fill-color': '#4163cc', 'fill-opacity': 0.08 },
+      paint: { 'fill-color': paint.fillColor, 'fill-opacity': paint.fillOpacity },
     });
     this.map.addLayer({
       id: this._lineLayerId,
       type: 'line',
       source: this._sourceId,
-      paint: { 'line-color': '#4163cc', 'line-width': 2, 'line-dasharray': [2, 2] },
+      paint: {
+        'line-color': paint.lineColor,
+        'line-width': paint.lineWidth,
+        'line-dasharray': paint.lineDasharray,
+      },
     });
     return true;
   }

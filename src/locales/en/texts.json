@@ -648,6 +648,8 @@
     },
     "datePlaceholder": "2024-01-31",
     "draw": {
+      "editDone": "Done",
+      "editDoneHint": "Finish editing the shape. Pressing Escape does the same.",
       "editHint": "Drag a corner to move it, drag a midpoint to add one, double-click a corner to remove it.",
       "hint": "Drag a rectangle on the map. Press Escape to stop.",
       "polygonHint": "Click each corner on the map. Double-click or press Enter to close the shape. Press Escape to stop."

@@ -8,6 +8,9 @@
     <div ref="host" class="place-search-host" />
     <div v-if="area" class="place-search-card">
       <p class="place-search-name">{{ area.name }}</p>
+      <!-- Prague, Oklahoma is not Prague, Czechia, and the gazetteer knows
+           which one the reader picked. -->
+      <p v-if="area.context" class="place-search-context">{{ area.context }}</p>
       <div class="place-search-actions">
         <button type="button" class="btn btn-sm btn-primary" @click="filter">
           {{ $t('query.search.filterToArea') }}
@@ -33,6 +36,28 @@
 <script>
 import { markRaw } from 'vue';
 import { areaShape, loadAreaTools } from '../../utils/areaTools.js';
+import QueryAreaOverlay, { PREVIEW_PAINT } from './QueryAreaOverlay.js';
+
+/**
+ * Where the place the reader picked is, in the gazetteer's own words: its
+ * parent division and its country, as the index carries them.
+ *
+ * Nothing is derived and nothing is translated — `parentName` and
+ * `countryName` are columns of the index, present on Overture and
+ * geoBoundaries respectively and absent on an index without them, and
+ * `country` is the ISO code every index has. A part that repeats the name is
+ * dropped: a country result is "Czechia", not "Czechia, Czechia".
+ *
+ * Empty where the index carries no context, and the card then shows the name
+ * alone, which is what it showed before.
+ */
+export function placeContext(result) {
+  if (!result) {return '';}
+  const name = typeof result.name === 'string' ? result.name : '';
+  const parts = [result.parentName, result.countryName ?? result.country]
+    .filter(part => typeof part === 'string' && part && part !== name);
+  return [...new Set(parts)].join(', ');
+}
 
 /**
  * Search for a place by name, and offer what the browser can do with it.
@@ -57,12 +82,20 @@ import { areaShape, loadAreaTools } from '../../utils/areaTools.js';
  * two place-search specs in tests/e2e/query-geometry.spec.js — which type
  * straight into `.place-search input` — still passing.
  *
- * Choosing a place moves the camera to it and offers two things: filter the
- * table to the boundary, or take hold of its corners and adjust it first.
- * Neither happens on its own. A reader looking up "Lisbon" to see where it is
- * has not asked for the table to change under them, and a boundary is a
- * boundary — a reader who wants the rows two streets outside it should be able
- * to say so before anything is filtered.
+ * Choosing a place moves the camera to it, draws its boundary, and offers two
+ * things: filter the table to that boundary, or take hold of its corners and
+ * adjust it first. Neither happens on its own. A reader looking up "Lisbon" to
+ * see where it is has not asked for the table to change under them, and a
+ * boundary is a boundary — a reader who wants the rows two streets outside it
+ * should be able to say so before anything is filtered.
+ *
+ * The boundary is drawn because the choice is theirs to make: a card offering
+ * to filter to "Prague" over a map showing Oklahoma is a choice made blind, and
+ * the gazetteer holds a dozen places of most names. The outline is grey and
+ * thin where a committed area is blue (see PREVIEW_PAINT), because nothing has
+ * been filtered yet, and it lives exactly as long as the card does — the two
+ * are one answer to one question. The moment the reader acts on it the chip
+ * owns the shape and draws its own outline, so this one comes off.
  *
  * The search box, the area layer and the editing handles all draw on the same
  * map, so the control is built in `mounted` and taken down in `beforeUnmount`,
@@ -88,7 +121,7 @@ export default {
   emits: ['filter-area', 'edit-area'],
   data() {
     return {
-      // The place the reader chose, as `{ name, shape }`, or null.
+      // The place the reader chose, as `{ name, context, shape }`, or null.
       area: null,
       error: null,
     };
@@ -102,9 +135,19 @@ export default {
     },
   },
   mounted() {
+    // Escape is the way out of a card, wherever the reader's focus happens to
+    // be: they have just typed in the combobox, and the control hands Escape
+    // back once its own list is closed.
+    this._onKeyDown = (e) => {
+      if (e.key !== 'Escape' || !this.area) {return;}
+      this.clear();
+    };
+    document.addEventListener('keydown', this._onKeyDown);
     this.mount();
   },
   beforeUnmount() {
+    document.removeEventListener('keydown', this._onKeyDown);
+    this._onKeyDown = null;
     this.teardown();
   },
   methods: {
@@ -150,7 +193,10 @@ export default {
       this._control = control;
       this._map = map;
       this.$refs.host.appendChild(control.onAdd(map));
-      control.on('select', ({ area }) => this.onSelect(area));
+      // The result beside the area is the gazetteer row the reader picked, and
+      // it carries the admin context the Area does not. The upgrade event has
+      // no result of its own, which costs nothing: it is the same place.
+      control.on('select', ({ area, result }) => this.onSelect(area, { result }));
       // The full boundary arrived after the outline. It is the same place, so
       // the card stays as it is and only the shape behind it changes.
       control.on('upgrade', ({ area }) => this.onSelect(area, { upgrade: true }));
@@ -174,14 +220,22 @@ export default {
      * this area" or "Edit shape", and a card put back then would offer a choice
      * they have already made.
      */
-    onSelect(area, { upgrade = false } = {}) {
+    onSelect(area, { upgrade = false, result = null } = {}) {
       if (upgrade && this._committed) {return;}
       const shape = areaShape(area);
       if (!shape) {return;}
       // A fresh choice is open again, whatever became of the last one.
       if (!upgrade) {this._committed = false;}
       this.error = null;
-      this.area = { name: area?.name ?? '', shape };
+      this.area = {
+        name: area?.name ?? '',
+        // An upgrade is the same place: the context it was given stands.
+        context: upgrade ? this.area?.context ?? '' : placeContext(result),
+        shape,
+      };
+      // The outline the two buttons would act on, drawn where the reader can
+      // check it against the map before they press either.
+      this._showPreview(shape);
       if (upgrade || !this._map) {return;}
       // The Area carries its boxes antimeridian-safe, which `fitAreaBounds`
       // reads: a country either side of the line fits to the half the reader is
@@ -212,9 +266,73 @@ export default {
     clear() {
       this.area = null;
       this._committed = true;
+      this._hidePreview();
+    },
+
+    /**
+     * Draw the boundary of the place the card stands for.
+     *
+     * One overlay, reused: a second choice replaces the shape in it rather than
+     * putting a second outline on the map. The shape is passed as a geometry
+     * and not as a ring, because a boundary has islands and holes — see
+     * `setRing` in QueryAreaOverlay.
+     */
+    _showPreview(shape) {
+      if (!this._map) {return;}
+      try {
+        this._preview ??= markRaw(new QueryAreaOverlay(this._map, {
+          sourceId: 'place-search-preview',
+          paint: PREVIEW_PAINT,
+        }));
+        this._preview.setRing(null, 'area', shape);
+      } catch (e) {
+        console.warn('Failed to draw the boundary of the place', e);
+      }
+    },
+
+    // The card is finished with, by either button or by the reader dismissing
+    // it. Whatever happens next owns the shape: the chip draws its own outline,
+    // and the editor its own handles. Two outlines over one area read as two.
+    _hidePreview() {
+      try {
+        this._preview?.setRing(null);
+      } catch (e) {
+        console.warn('Failed to take the boundary off the map', e);
+      }
+    },
+
+    /**
+     * Draw the outline again after a style change took its source with it.
+     *
+     * `map.setStyle` keeps the map and drops every source and layer the new
+     * style does not carry. The card is still open over a map with nothing on
+     * it to show for it, so MapView calls this where it restores the outlines
+     * of the chips (see `onBasemapChanged`).
+     */
+    // The rows of a query are layers the map gains after the outline, so they
+    // draw over it. A reader checking a boundary against the marks inside it
+    // needs to be able to see the boundary.
+    raisePreview() {
+      this._preview?.raise();
+    },
+
+    restorePreview() {
+      if (!this.area) {return;}
+      try {
+        this._preview?.restore();
+      } catch (e) {
+        console.warn('Failed to draw the boundary of the place again', e);
+      }
     },
 
     teardown() {
+      // The map this drew on is going away, and so is its source.
+      try {
+        this._preview?.destroy();
+      } catch (e) {
+        console.warn('Failed to take the boundary off the map', e);
+      }
+      this._preview = null;
       const control = this._control;
       this._control = null;
       this._geocoder = null;
@@ -265,6 +383,15 @@ export default {
   margin: 0 0 0.375rem;
   overflow: hidden;
   font-weight: 500;
+  text-overflow: ellipsis;
+  white-space: nowrap;
+}
+
+.place-search-context {
+  margin: -0.25rem 0 0.375rem;
+  overflow: hidden;
+  color: $secondary;
+  font-size: 0.75rem;
   text-overflow: ellipsis;
   white-space: nowrap;
 }

@@ -648,6 +648,8 @@
     },
     "datePlaceholder": "2024-01-31",
     "draw": {
+      "editDone": "Listo",
+      "editDoneHint": "Termina de editar la forma. Pulsar Escape hace lo mismo.",
       "editHint": "Arrastre un vértice para moverlo, arrastre un punto medio para añadir uno, haga doble clic en un vértice para quitarlo.",
       "hint": "Arrastra un rectángulo en el mapa. Pulsa Escape para parar.",
       "polygonHint": "Haga clic en cada vértice en el mapa. Haga doble clic o pulse Intro para cerrar la forma. Pulse Escape para parar."

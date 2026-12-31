@@ -4673,7 +4673,7 @@ describe('MapView footprint navigation', () => {
     vm._areaOverlays = null
     for (const name of [
       'setQueryArea', 'clearQueryAreas', 'restoreQueryAreas', 'stopAreaEdit', '_flushEdit',
-      '_hideQueryArea', '_queryAreaArgs',
+      '_hideQueryArea', '_queryAreaArgs', '_disarmEditEscape',
     ]) {
       vm[name] = MapView.methods[name].bind(vm)
     }

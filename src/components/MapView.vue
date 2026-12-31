@@ -35,6 +35,7 @@
            preview: the two things it offers are things to do to a table. -->
       <PlaceSearch
         v-if="placeSearch && map && placeSearchIndexUrl"
+        ref="placeSearch"
         :map="map"
         :indexUrl="placeSearchIndexUrl"
         @filter-area="shape => $emit('filter-area', shape)"
@@ -46,7 +47,20 @@
       <div v-if="drawing" class="map-draw-hint" role="status">
         {{ $t(drawingTool === 'polygon' ? 'query.draw.polygonHint' : 'query.draw.hint') }}
       </div>
-      <div v-else-if="editing" class="map-draw-hint" role="status">{{ $t('query.draw.editHint') }}</div>
+      <!-- The editing mode has to say how to leave it. Live editing has
+           already put every drag into the chip, so "Done" takes the handles
+           off and changes nothing else; without it a reader who opened the
+           handles from the place search had no way out at all. -->
+      <div v-else-if="editing" class="map-draw-hint map-draw-hint-actions">
+        <span role="status">{{ $t('query.draw.editHint') }}</span>
+        <button
+          type="button" class="map-draw-done"
+          :title="$t('query.draw.editDoneHint')"
+          @click="stopAreaEdit()"
+        >
+          {{ $t('query.draw.editDone') }}
+        </button>
+      </div>
       <!-- The rows of a query are on their way to the map. The table has them
            already, so without this the map looks stuck rather than busy. -->
       <div v-if="queryDrawing" class="map-query-spinner" role="status">
@@ -428,6 +442,9 @@ export default {
     this._editShape = null;
     this._editTimer = null;
     this._pendingEdit = null;
+    // The document listener that lets Escape end the editing mode, while one
+    // is on. Not reactive: it is a plain function on the document.
+    this._editKeyHandler = null;
     // The drawing interaction, while one is on. Not reactive: it holds a
     // MapLibre map and DOM listeners.
     this._draw = null;
@@ -735,8 +752,10 @@ export default {
         await this.stacLayer.readdAfterStyleChange();
       }
       // The new style carries no source of the old one's, and the chip that
-      // asked for the outline has not changed.
+      // asked for the outline has not changed. Nor has the place-search card,
+      // which is still open over the boundary it was drawn for.
       this.restoreQueryAreas();
+      this.$refs?.placeSearch?.restorePreview?.();
       await this._rebuildAreaTools();
     },
 
@@ -1331,6 +1350,9 @@ export default {
     // its own answer, or the reader cannot check the answer against it.
     raiseQueryAreas() {
       for (const overlay of this._areaOverlays?.values() ?? []) {overlay.raise();}
+      // The boundary of a place the reader is still deciding about is the same
+      // kind of thing, and the rows would cover it too.
+      this.$refs?.placeSearch?.raisePreview?.();
     },
 
     // --- Drawing an area to filter by -------------------------------------
@@ -1477,6 +1499,7 @@ export default {
       this.stopAreaDraw();
       this.stopAreaEdit({ emitEnded: false });
       this.editing = true;
+      this._armEditEscape();
       this._editFormat = format;
       // Kept so a style change can build the handles again on the same shape.
       this._editShape = shape;
@@ -1540,6 +1563,7 @@ export default {
     stopAreaEdit({ emitEnded = true } = {}) {
       const wasEditing = this.editing;
       this.editing = false;
+      this._disarmEditEscape();
       // Any editor still loading was armed for the mode that ends here.
       this._areaToolGeneration += 1;
       this._flushEdit();
@@ -1558,6 +1582,36 @@ export default {
       // The chip's outline goes back on, from the ring the chip now holds.
       if (format !== null) {this.setQueryArea(format, ...this._queryAreaArgs(format));}
       if (wasEditing && emitEnded) {this.$emit('edit-ended');}
+    },
+
+    /**
+     * Escape leaves the editing mode, as it leaves the drawing one.
+     *
+     * On the document, like BboxDrawInteraction's: the reader's focus may be on
+     * the canvas, on the chip bar, or on the table, and the way out of a mode
+     * must not depend on which. The handles themselves have no key handling of
+     * their own, so without this and the "Done" button the mode could only be
+     * ended from the chip's menu — which a reader who reached it from the place
+     * search has never seen.
+     *
+     * The ending is immediate: a keypress is nothing like the editor's own
+     * disarm-then-emit, which is why the drawing mode defers (see
+     * `_startPolygonDraw`). The last edit is flushed by `stopAreaEdit` either
+     * way, so the shape the reader just dragged still reaches the chip.
+     */
+    _armEditEscape() {
+      if (this._editKeyHandler) {return;}
+      this._editKeyHandler = (e) => {
+        if (e.key !== 'Escape' || !this.editing) {return;}
+        this.stopAreaEdit();
+      };
+      document.addEventListener('keydown', this._editKeyHandler);
+    },
+
+    _disarmEditEscape() {
+      if (!this._editKeyHandler) {return;}
+      document.removeEventListener('keydown', this._editKeyHandler);
+      this._editKeyHandler = null;
     },
 
     // The outline of one preview, taken off the map but not forgotten: the
@@ -1670,6 +1724,22 @@ export default {
     font-size: 0.8125rem;
     text-align: center;
     background: rgba(0, 0, 0, 0.72);
+    border-radius: 999px;
+  }
+
+  .map-draw-hint-actions {
+    display: flex;
+    gap: 0.5rem;
+    align-items: center;
+  }
+
+  .map-draw-done {
+    flex: none;
+    padding: 1px 10px;
+    color: #000;
+    font-size: 0.75rem;
+    background: #fff;
+    border: 0;
     border-radius: 999px;
   }
 

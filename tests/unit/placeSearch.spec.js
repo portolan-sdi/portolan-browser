@@ -22,7 +22,7 @@ vi.mock('../../src/utils/areaTools.js', async (importOriginal) => {
   }
 })
 
-import PlaceSearch from '../../src/components/maps/PlaceSearch.vue'
+import PlaceSearch, { placeContext } from '../../src/components/maps/PlaceSearch.vue'
 import QueryMapMixin from '../../src/views/QueryMapMixin.js'
 import { loadAreaTools, OVERTURE_INDEX_URL, GEOBOUNDARIES_INDEX_URL } from '../../src/utils/areaTools.js'
 
@@ -61,7 +61,45 @@ function fakeControl() {
   }
 }
 
-const mapStub = () => ({ id: 'map', getContainer: () => document.createElement('div') })
+// The map, reduced to the sources and layers an outline needs. The preview is
+// drawn through QueryAreaOverlay, so what the spec reads is the data that
+// reached the source — the same thing the map would draw.
+const mapStub = () => {
+  const sources = new Map()
+  const layers = new Map()
+  return {
+    id: 'map',
+    sources,
+    layers,
+    getContainer: () => document.createElement('div'),
+    getSource(id) {return sources.get(id);},
+    addSource(id, spec) {
+      sources.set(id, {
+        data: spec.data,
+        setData(data) {this.data = data;},
+      })
+    },
+    addLayer(layer) {layers.set(layer.id, layer);},
+    getLayer(id) {return layers.get(id);},
+    moveLayer() {},
+    removeLayer(id) {layers.delete(id);},
+    removeSource(id) {sources.delete(id);},
+    // What `map.setStyle` does to every source and layer of the old style.
+    dropStyle() {
+      sources.clear()
+      layers.clear()
+    },
+  }
+}
+
+const PREVIEW_SOURCE = 'place-search-preview'
+
+// The geometry the preview outline is drawing, or null for nothing drawn.
+const previewGeometry = (map) => {
+  const data = map.sources.get(PREVIEW_SOURCE)?.data
+  if (!data || data.type === 'FeatureCollection') {return null;}
+  return data.geometry
+}
 
 describe('the place search', () => {
   let control
@@ -157,6 +195,181 @@ describe('the place search', () => {
     expect(wrapper.find('.place-search-name').text()).toBe('Luxembourg')
     expect(wrapper.emitted('filter-area')).toBeUndefined()
     expect(wrapper.emitted('edit-area')).toBeUndefined()
+  })
+
+  // The defect this covers: the camera flew to Prague, Oklahoma, the card
+  // offered to filter to it, and nothing on the map said what "it" was. A
+  // reader cannot choose between two buttons over a shape they cannot see.
+  it('draws the boundary as soon as a place is chosen', async () => {
+    const wrapper = await search()
+
+    control.fire('select', { area: AREA })
+    await wrapper.vm.$nextTick()
+
+    expect(previewGeometry(wrapper.props('map'))).toEqual(SHAPE)
+  })
+
+  // The same dashed language as a committed area, in grey rather than blue:
+  // the shape is the kind of thing a filter is made of, but nothing has been
+  // filtered yet, and the two can be on the map at once.
+  it('draws it apart from the outline of an area already in effect', async () => {
+    const wrapper = await search()
+
+    control.fire('select', { area: AREA })
+    await wrapper.vm.$nextTick()
+
+    const line = wrapper.props('map').layers.get(`${PREVIEW_SOURCE}-line`)
+    expect(line.paint['line-color']).toBe('#6c757d')
+    expect(line.paint['line-dasharray']).toEqual([2, 2])
+  })
+
+  // The outline the reader checks has to be the shape the button would act on,
+  // so the full boundary replaces the simplified one here as it does behind
+  // the card.
+  it('swaps the full boundary into the outline when it arrives', async () => {
+    const wrapper = await search()
+    control.fire('select', { area: { ...AREA, filterGeometry: OUTLINE } })
+    await wrapper.vm.$nextTick()
+    expect(previewGeometry(wrapper.props('map'))).toEqual(OUTLINE)
+
+    control.fire('upgrade', { area: AREA })
+    await wrapper.vm.$nextTick()
+
+    expect(previewGeometry(wrapper.props('map'))).toEqual(SHAPE)
+  })
+
+  // The outline lives exactly as long as the card: it is the card's own
+  // answer to "which area?", and the card is gone.
+  it('takes the outline off when the card is dismissed', async () => {
+    const wrapper = await search()
+    control.fire('select', { area: AREA })
+    await wrapper.vm.$nextTick()
+
+    await wrapper.find('.place-search-dismiss').trigger('click')
+
+    expect(previewGeometry(wrapper.props('map'))).toBeNull()
+  })
+
+  it('takes it off when the reader presses Escape, and the card with it', async () => {
+    const wrapper = await search()
+    control.fire('select', { area: AREA })
+    await wrapper.vm.$nextTick()
+
+    document.dispatchEvent(new KeyboardEvent('keydown', { key: 'Escape' }))
+    await wrapper.vm.$nextTick()
+
+    expect(wrapper.find('.place-search-card').exists()).toBe(false)
+    expect(previewGeometry(wrapper.props('map'))).toBeNull()
+  })
+
+  // The chip draws its own outline, and the editor its own handles. Two
+  // outlines over one area read as two areas.
+  it.each([[0, 'filter-area'], [1, 'edit-area']])(
+    'hands the shape over and takes its own outline off (button %i)',
+    async (index, event) => {
+      const wrapper = await search()
+      control.fire('select', { area: AREA })
+      await wrapper.vm.$nextTick()
+
+      await wrapper.findAll('.place-search-actions button')[index].trigger('click')
+
+      expect(wrapper.emitted(event)).toEqual([[SHAPE]])
+      expect(previewGeometry(wrapper.props('map'))).toBeNull()
+    },
+  )
+
+  // A second choice replaces the first. One outline per question.
+  it('replaces the outline rather than adding a second', async () => {
+    const wrapper = await search()
+    control.fire('select', { area: AREA })
+    await wrapper.vm.$nextTick()
+
+    control.fire('select', { area: { ...AREA, name: 'Liechtenstein', filterGeometry: OUTLINE } })
+    await wrapper.vm.$nextTick()
+
+    expect(wrapper.props('map').sources.size).toBe(1)
+    expect(previewGeometry(wrapper.props('map'))).toEqual(OUTLINE)
+  })
+
+  // `map.setStyle` keeps the map and drops every source the new style does not
+  // carry. The card is still open, over a map with nothing on it.
+  it('draws the outline again after a base-map change', async () => {
+    const wrapper = await search()
+    control.fire('select', { area: AREA })
+    await wrapper.vm.$nextTick()
+
+    wrapper.props('map').dropStyle()
+    wrapper.vm.restorePreview()
+
+    expect(previewGeometry(wrapper.props('map'))).toEqual(SHAPE)
+  })
+
+  it('draws nothing again once the card is gone', async () => {
+    const wrapper = await search()
+    control.fire('select', { area: AREA })
+    await wrapper.vm.$nextTick()
+    await wrapper.find('.place-search-dismiss').trigger('click')
+
+    wrapper.props('map').dropStyle()
+    wrapper.vm.restorePreview()
+
+    expect(wrapper.props('map').sources.size).toBe(0)
+  })
+
+  it('takes the outline off the map when the control goes', async () => {
+    const wrapper = await search()
+    control.fire('select', { area: AREA })
+    await wrapper.vm.$nextTick()
+    const map = wrapper.props('map')
+
+    wrapper.unmount()
+
+    expect(map.sources.size).toBe(0)
+    expect(map.layers.size).toBe(0)
+  })
+
+  // Prague, Oklahoma against Prague, Czechia. The gazetteer row carries the
+  // context; the card only has to show it.
+  it('says where the place is, under its name', async () => {
+    const wrapper = await search()
+
+    control.fire('select', {
+      area: { ...AREA, name: 'Prague' },
+      result: { name: 'Prague', parentName: 'Oklahoma', countryName: 'United States' },
+    })
+    await wrapper.vm.$nextTick()
+
+    expect(wrapper.find('.place-search-context').text()).toBe('Oklahoma, United States')
+  })
+
+  // An index without the context columns is not a reason to show an empty
+  // line, and the upgrade that follows a choice carries no row of its own.
+  it('shows the name alone where the index carries no context', async () => {
+    const wrapper = await search()
+
+    control.fire('select', { area: AREA })
+    await wrapper.vm.$nextTick()
+    control.fire('upgrade', { area: AREA })
+    await wrapper.vm.$nextTick()
+
+    expect(wrapper.find('.place-search-context').exists()).toBe(false)
+    expect(wrapper.find('.place-search-name').text()).toBe('Luxembourg')
+  })
+
+  // The upgrade is the same place, and it brings no gazetteer row with it.
+  it('keeps the context across the upgrade', async () => {
+    const wrapper = await search()
+    control.fire('select', {
+      area: { ...AREA, name: 'Jaipur', filterGeometry: OUTLINE },
+      result: { name: 'Jaipur', parentName: 'Rajasthan', country: 'IN' },
+    })
+    await wrapper.vm.$nextTick()
+    expect(wrapper.find('.place-search-context').text()).toBe('Rajasthan, IN')
+
+    control.fire('upgrade', { area: { ...AREA, name: 'Jaipur' } })
+    await wrapper.vm.$nextTick()
+
+    expect(wrapper.find('.place-search-context').text()).toBe('Rajasthan, IN')
   })
 
   it('hands over the filter geometry when the reader asks to filter', async () => {
@@ -259,6 +472,27 @@ describe('the place search', () => {
 
     expect(control.removed).toBe(true)
     expect(GeocoderControl).toHaveBeenCalledTimes(2)
+  })
+})
+
+describe('the place’s context line', () => {
+  // Nothing is derived and nothing is guessed: these are columns of the index,
+  // and a column an index does not carry is simply absent.
+  it('reads the parent division and the country the index carries', () => {
+    expect(placeContext({ name: 'Prague', parentName: 'Oklahoma', countryName: 'United States' }))
+      .toBe('Oklahoma, United States')
+    expect(placeContext({ name: 'Jaipur', parentName: 'Rajasthan', country: 'IN' }))
+      .toBe('Rajasthan, IN')
+    expect(placeContext({ name: 'Luxembourg' })).toBe('')
+    expect(placeContext(null)).toBe('')
+  })
+
+  // "Czechia, Czechia" tells the reader nothing, and a country row carries
+  // its own name in the country column.
+  it('leaves out a part that only repeats the name', () => {
+    expect(placeContext({ name: 'Czechia', countryName: 'Czechia' })).toBe('')
+    expect(placeContext({ name: 'Praha', parentName: 'Praha', countryName: 'Czechia' }))
+      .toBe('Czechia')
   })
 })
 

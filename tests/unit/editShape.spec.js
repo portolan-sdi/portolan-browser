@@ -6,8 +6,9 @@
 // last, takes its own outline off while the handles are on and puts it back
 // after, and that the page routes an edit into the chip it came from.
 
-import { describe, it, expect, beforeEach, vi } from 'vitest'
+import { describe, it, expect, afterEach, beforeEach, vi } from 'vitest'
 import { mount } from '@vue/test-utils'
+import { createStore } from 'vuex'
 
 const createEditTool = vi.fn()
 vi.mock('../../src/utils/areaTools.js', async (importOriginal) => {
@@ -39,6 +40,10 @@ function fakeTool() {
   }
 }
 
+// Every view built, so a test that leaves the editing mode on does not leave
+// its document key listener behind for the next one to trip over.
+const built = []
+
 // MapView reduced to the state its editing methods read.
 function view() {
   const emitted = []
@@ -53,6 +58,7 @@ function view() {
     _areaToolGeneration: 0,
     _edit: null,
     _editFormat: null,
+    _editKeyHandler: null,
     _editTimer: null,
     _pendingEdit: null,
     _areaRings: new Map(),
@@ -63,14 +69,20 @@ function view() {
   for (const name of [
     'startAreaEdit', 'stopAreaEdit', '_onEdited', '_flushEdit', '_hideQueryArea',
     '_queryAreaArgs', 'setQueryArea', 'stopAreaDraw',
+    '_armEditEscape', '_disarmEditEscape',
   ]) {
     vm[name] = MapView.methods[name].bind(vm)
   }
+  built.push(vm)
   return { vm, emitted, overlay }
 }
 
 describe('the map’s shape-editing mode', () => {
   let tool
+
+  afterEach(() => {
+    for (const vm of built.splice(0)) {vm._disarmEditEscape();}
+  })
 
   beforeEach(() => {
     vi.useFakeTimers()
@@ -176,6 +188,52 @@ describe('the map’s shape-editing mode', () => {
     expect(vm.editing).toBe(true)
   })
 
+  /**
+   * The defect this covers: a reader who opened the handles from the place
+   * search was stuck in the mode. The handles have no exit of their own, the
+   * hint named none, and the chip menu that would toggle the mode off is not
+   * where that reader came from. Escape is the way out of the drawing mode, so
+   * it is the way out of this one.
+   */
+  it('leaves the mode on Escape, with the handles off and the last edit kept', async () => {
+    const { vm, emitted } = view()
+    await vm.startAreaEdit(SHAPE, 'parquet')
+    tool.fire('change', { area: { geometry: EDITED } })
+
+    document.dispatchEvent(new KeyboardEvent('keydown', { key: 'Escape' }))
+
+    expect(vm.editing).toBe(false)
+    expect(tool.removed).toBe(true)
+    // The chip keeps the shape as the reader last dragged it, not as it was
+    // when the mode began.
+    expect(emitted).toEqual([['area-edited', EDITED], ['edit-ended']])
+  })
+
+  it('leaves the keys alone once the mode is over', async () => {
+    const { vm, emitted } = view()
+    await vm.startAreaEdit(SHAPE, 'parquet')
+    vm.stopAreaEdit()
+    emitted.length = 0
+
+    document.dispatchEvent(new KeyboardEvent('keydown', { key: 'Escape' }))
+
+    expect(emitted).toEqual([])
+  })
+
+  // The chip's outline goes back on when the mode ends, however it ends: a
+  // reader who leaves the editor must not be left with an area in effect and
+  // nothing on the map to say which.
+  it('puts the chip’s outline back when Escape ends the mode', async () => {
+    const { vm, overlay } = view()
+    vm._areaRings.set('parquet', { ring: RING, origin: 'area', geometry: null })
+    await vm.startAreaEdit(SHAPE, 'parquet')
+    overlay.setRing.mockClear()
+
+    document.dispatchEvent(new KeyboardEvent('keydown', { key: 'Escape' }))
+
+    expect(overlay.setRing).toHaveBeenCalledWith(RING, 'area', null)
+  })
+
   it('builds nothing when the reader has left before the editor loaded', async () => {
     const { vm } = view()
     const started = vm.startAreaEdit(SHAPE, 'parquet')
@@ -184,6 +242,51 @@ describe('the map’s shape-editing mode', () => {
     await started
 
     expect(createEditTool).not.toHaveBeenCalled()
+  })
+})
+
+// The way out has to be *visible*, not only bound to a key: a reader with the
+// handles on the map and no button anywhere is stuck until they guess.
+describe('the way out of the editing mode on the map', () => {
+  const mapView = (methods = {}) => mount(
+    { ...MapView, mounted() {}, methods: { ...MapView.methods, ...methods } },
+    {
+      shallow: true,
+      global: { plugins: [createStore({ state: {} })], mocks: { $t: key => key } },
+    },
+  )
+
+  it('offers a Done control while the handles are on, and not before', async () => {
+    const wrapper = mapView()
+
+    expect(wrapper.find('.map-draw-done').exists()).toBe(false)
+
+    await wrapper.setData({ editing: true })
+
+    expect(wrapper.find('.map-draw-done').text()).toBe('query.draw.editDone')
+    // The hint is still what it was: the control stands beside it.
+    expect(wrapper.find('.map-draw-hint').text()).toContain('query.draw.editHint')
+  })
+
+  it('ends the mode when the reader presses it', async () => {
+    const stopAreaEdit = vi.fn()
+    const wrapper = mapView({ stopAreaEdit })
+    await wrapper.setData({ editing: true })
+
+    await wrapper.find('.map-draw-done').trigger('click')
+
+    expect(stopAreaEdit).toHaveBeenCalledTimes(1)
+  })
+
+  // The drawing mode names Escape in its own hint and finishes a shape with a
+  // click. A Done button there would be a second way to end something that is
+  // already ended by the gesture.
+  it('leaves the drawing mode’s own hint alone', async () => {
+    const wrapper = mapView()
+
+    await wrapper.setData({ drawing: true, drawingTool: 'polygon' })
+
+    expect(wrapper.find('.map-draw-done').exists()).toBe(false)
   })
 })
 
