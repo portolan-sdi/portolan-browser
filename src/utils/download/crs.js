@@ -40,7 +40,25 @@ import { MAP_RENDERABLE_CRS } from '../crs.js';
 // logical type arrives as the publisher wrote it, and these three spellings all
 // mean lon/lat. An empty string is GeoParquet's and Parquet's own wording for
 // "unset", which defaults to OGC:CRS84.
-const LONLAT_SPELLINGS = ['', 'CRS84', 'OGC:CRS84:1.3', 'urn:ogc:def:crs:OGC:1.3:CRS84'];
+const LONLAT_SPELLINGS = [
+  '', 'CRS84', 'OGC:CRS84:1.3', 'urn:ogc:def:crs:OGC:1.3:CRS84',
+  // The PROJJSON names of the same CRS, which a `geoparquet:metadata` payload
+  // with no usable `id` may be reduced to. `@cngeo/spec` lists both.
+  'WGS84', 'WGS 84',
+];
+
+/**
+ * What a declared-but-unresolvable CRS normalizes to: a `geoparquet:metadata`
+ * crs that is an explicit `null` ("no CRS assigned to this column", per
+ * GeoParquet 1.1 — which is NOT the absent key that means CRS84), or a
+ * PROJJSON object that names no authority code and no WGS84 name. The same
+ * marker `@cngeo/extract-core`'s `normalizeDeclaredCrs` produces for those
+ * shapes, so the upfront gate here and the library's own `assertFormatSupportsCrs`
+ * refuse the same sources. `isLonLatCrs` is false for it on purpose: an
+ * unknown system is not WGS84, and offering a format would hand the reader a
+ * post-click DATASET_CRS_UNSUPPORTED instead of a reason.
+ */
+export const UNKNOWN_CRS = 'UNKNOWN';
 
 /**
  * Whether a declared CRS means lon/lat, so the writers' hardcoded WGS84 is the
@@ -169,7 +187,18 @@ export function descriptorInCrs(descriptor, crs) {
  *     utils/parquet.js reads off the real footer.
  *
  * A collection that declares nothing returns null and is taken as lon/lat,
- * which is what both specifications say it is.
+ * which is what both specifications say it is. Declaring is not the same as
+ * resolving, though, and the distinction mirrors `normalizeDeclaredCrs` in
+ * `@cngeo/extract-core` exactly:
+ *
+ *   - crs key ABSENT → null (the GeoParquet default, CRS84);
+ *   - crs is the explicit JSON `null` → `UNKNOWN_CRS` ("no CRS assigned");
+ *   - PROJJSON whose `id` names a CRS → `AUTHORITY:code` (EPSG:4326 and
+ *     OGC:CRS84 then read as lon/lat downstream);
+ *   - PROJJSON with no `id` but a WGS84 name ("WGS 84", "WGS 84 (CRS84)") →
+ *     null, lon/lat;
+ *   - PROJJSON with no `id` and any other name → `UNKNOWN_CRS`;
+ *   - a plain string → that string, trimmed (empty → null).
  *
  * @param entity The plain collection or item JSON (an item's `properties` are
  *   searched too, since that is where an item carries the extension fields).
@@ -187,10 +216,28 @@ export function stacSourceCrs(entity, asset = null) {
   const meta = asset?.['geoparquet:metadata']
     ?? entity?.['geoparquet:metadata'] ?? properties?.['geoparquet:metadata'];
   const column = meta?.primary_column ?? entity?.['table:primary_geometry'] ?? 'geometry';
-  const projjson = meta?.columns?.[column]?.crs;
-  if (!projjson || typeof projjson !== 'object') {return null;}
+  const columnMeta = meta?.columns?.[column];
+  // Absent altogether: the key that is not there means CRS84 by specification.
+  if (!columnMeta || typeof columnMeta !== 'object' || !('crs' in columnMeta)) {return null;}
+  const projjson = columnMeta.crs;
+  // The explicit `null` does NOT mean CRS84: GeoParquet 1.1 reads it as "no
+  // CRS assigned to this column (CRS is undefined or unknown)".
+  if (projjson === null) {return UNKNOWN_CRS;}
+  if (typeof projjson !== 'object') {
+    const text = String(projjson).trim();
+    return text === '' ? null : text;
+  }
   const authority = projjson.id?.authority;
   const code = projjson.id?.code;
-  if (authority && code !== undefined) {return `${authority}:${code}`;}
-  return typeof projjson.name === 'string' ? projjson.name : null;
+  if (typeof authority === 'string' && authority.trim() !== '' && code !== undefined) {
+    return `${authority.trim().toUpperCase()}:${String(code).trim()}`;
+  }
+  // No usable identifier. The name is all a reader could go on, and only the
+  // WGS84 ones are safe to act on; anything else stays UNKNOWN rather than
+  // being guessed into a mislabelled file.
+  if (typeof projjson.name === 'string'
+      && isLonLatCrs(projjson.name.replace(/\s*\(CRS84\)\s*$/i, ''))) {
+    return null;
+  }
+  return UNKNOWN_CRS;
 }

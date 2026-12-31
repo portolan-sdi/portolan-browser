@@ -17,6 +17,7 @@ import {
   descriptorInCrs,
   isLonLatCrs,
   stacSourceCrs,
+  UNKNOWN_CRS,
   REFUSAL_CRS_MISLABEL,
   REFUSAL_CRS_SILENT,
   REFUSAL_CRS_WGS84,
@@ -212,13 +213,56 @@ describe('stacSourceCrs', () => {
     expect(stacSourceCrs(entity)).toBe('EPSG:28992')
   })
 
-  // PROJJSON with no `id` is legal and cannot be assumed to be lon/lat, so the
-  // name is reported and the formats are refused on it.
-  it('falls back to the PROJJSON name when there is no code', () => {
+  // PROJJSON with no `id` is legal and cannot be assumed to be lon/lat, so it
+  // normalizes to the UNKNOWN marker -- the same value `normalizeDeclaredCrs`
+  // in @cngeo/extract-core produces, so the gate here and the library's own
+  // refuse the same sources.
+  it('normalizes a PROJJSON with no code and an unrecognized name to UNKNOWN', () => {
     const entity = {
       'geoparquet:metadata': { columns: { geometry: { crs: { name: 'Luxembourg 1930 / Gauss' } } } },
     }
-    expect(stacSourceCrs(entity)).toBe('Luxembourg 1930 / Gauss')
+    expect(stacSourceCrs(entity)).toBe(UNKNOWN_CRS)
+    expect(isLonLatCrs(stacSourceCrs(entity))).toBe(false)
+  })
+
+  it('normalizes a PROJJSON with neither code nor name to UNKNOWN', () => {
+    const entity = {
+      'geoparquet:metadata': { columns: { geometry: { crs: { type: 'GeographicCRS' } } } },
+    }
+    expect(stacSourceCrs(entity)).toBe(UNKNOWN_CRS)
+  })
+
+  // GeoParquet 1.1: an explicit `null` crs means "no CRS assigned to this
+  // column (CRS is undefined or unknown)" -- NOT the absent key, which means
+  // CRS84. The two must land on opposite sides of the gate.
+  it('normalizes an explicit null crs to UNKNOWN', () => {
+    const entity = {
+      'geoparquet:metadata': { columns: { geometry: { crs: null } } },
+    }
+    expect(stacSourceCrs(entity)).toBe(UNKNOWN_CRS)
+    expect(crsFormatRefusal('geojson', stacSourceCrs(entity))).toBe(REFUSAL_CRS_WGS84)
+  })
+
+  it('takes an absent crs key as lon/lat, the GeoParquet default', () => {
+    const entity = {
+      'geoparquet:metadata': { columns: { geometry: { encoding: 'WKB' } } },
+    }
+    expect(stacSourceCrs(entity)).toBeNull()
+  })
+
+  // The spec's own shortcut identifiers for CRS84, and its other name.
+  it('reads a lon/lat PROJJSON id as lon/lat', () => {
+    for (const id of [{ authority: 'EPSG', code: 4326 }, { authority: 'OGC', code: 'CRS84' }]) {
+      const entity = { 'geoparquet:metadata': { columns: { geometry: { crs: { id } } } } }
+      expect(isLonLatCrs(stacSourceCrs(entity))).toBe(true)
+    }
+  })
+
+  it('reads the WGS84 PROJJSON names as lon/lat when there is no id', () => {
+    for (const name of ['WGS 84', 'WGS 84 (CRS84)']) {
+      const entity = { 'geoparquet:metadata': { columns: { geometry: { crs: { name } } } } }
+      expect(stacSourceCrs(entity)).toBeNull()
+    }
   })
 
   it('returns null for a collection that declares nothing', () => {

@@ -237,6 +237,7 @@
       "geocoderNotLoaded": "The place search is not ready yet."
     },
     "crs": {
+      "undeclared": "an undeclared coordinate system",
       "blocked": "This file is in {crs}, not lon/lat. Nothing converted here can say so: every format written in your browser states WGS84, and GeoParquet written here omits the coordinate system, which means WGS84 too. So the converted file would hold these coordinates under the wrong label. Download the published file as it is, or open the table and take a working copy, which reprojects the rows as it reads them."
     }
   },

@@ -237,6 +237,7 @@
       "geocoderNotLoaded": "La búsqueda de lugares todavía no está lista."
     },
     "crs": {
+      "undeclared": "un sistema de coordenadas sin declarar",
       "blocked": "Este archivo está en {crs}, no en longitud y latitud. Nada de lo que se convierte aquí puede decirlo: todos los formatos que se escriben en tu navegador declaran WGS84, y el GeoParquet que se escribe aquí omite el sistema de coordenadas, lo que también significa WGS84. Así que el archivo convertido tendría estas coordenadas con la etiqueta equivocada. Descarga el archivo publicado tal cual, o abre la tabla y toma una copia de trabajo, que reproyecta las filas al leerlas."
     }
   },

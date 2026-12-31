@@ -23,7 +23,7 @@
          says so. Said once, above the picker, because otherwise the reader
          reads seven identical refusals and no explanation of what to do. -->
     <div v-if="crsBlocked" class="alert alert-warning py-2" role="alert">
-      <p class="mb-0">{{ $t('download.crs.blocked', { crs: sourceCrs }) }}</p>
+      <p class="mb-0">{{ $t('download.crs.blocked', { crs: crsLabel }) }}</p>
     </div>
 
     <!-- The honesty gate. A copy that stopped short, or that never held the
@@ -49,7 +49,7 @@
            from anything else on screen. Without this the reader sees Update
            working copy alone and no hint why the source file is off limits. -->
       <p v-else-if="streamRefusal" class="download-note mb-0 mt-1">
-        {{ $t(`download.update.${streamRefusal}`, { crs: sourceCrs ?? '' }) }}
+        {{ $t(`download.update.${streamRefusal}`, { crs: crsLabel }) }}
       </p>
     </div>
 
@@ -236,7 +236,7 @@ import {
 } from '../utils/download/engine.js';
 import { downloadFilename, PART_SUBSET, PART_WHOLE } from '../utils/download/filename.js';
 import { formatRefusal, SCOPE_STREAM, SCOPE_WHOLE } from '../utils/download/scope.js';
-import { crsFormatRefusal, isLonLatCrs } from '../utils/download/crs.js';
+import { crsFormatRefusal, isLonLatCrs, UNKNOWN_CRS } from '../utils/download/crs.js';
 
 /**
  * One download, from the choice of format to the file on disk.
@@ -448,6 +448,19 @@ export default {
      */
     crsBlocked() {
       return !this.explain && !isLonLatCrs(this.sourceCrs);
+    },
+    /**
+     * The CRS as the refusal copy names it. `UNKNOWN` is this app's marker for
+     * a source that declares a CRS it does not name (an explicit `null`, or
+     * PROJJSON with no authority code) — a reader shown "this file is in
+     * UNKNOWN" would go looking for a system called that, so the marker is
+     * replaced with words that say what is actually known.
+     */
+    crsLabel() {
+      if (this.sourceCrs === UNKNOWN_CRS) {
+        return this.$t('download.crs.undeclared');
+      }
+      return this.sourceCrs ?? '';
     },
     part() {
       return this.activeScope === SCOPE_WHOLE ? PART_WHOLE : PART_SUBSET;
@@ -719,7 +732,7 @@ export default {
      * reader has to be able to look it up.
      */
     refusalText(reason) {
-      return this.$t(`download.format.${reason}`, { crs: this.sourceCrs ?? '' });
+      return this.$t(`download.format.${reason}`, { crs: this.crsLabel });
     },
     // Answer from the source file instead of from the working copy. The
     // picker narrows to the streaming formats, so a choice the reader made
