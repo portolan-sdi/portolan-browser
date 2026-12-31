@@ -1,5 +1,5 @@
-// The download feature's reproducibility generators: the serialized
-// DownloadRequest, and its DuckDB SQL equivalent (@cngeo design doc §2.3
+// The download feature's reproducibility generator: the DuckDB SQL
+// equivalent of a DownloadRequest (@cngeo design doc §2.3
 // and §2.9). Ported out of the download-widget branch's combined
 // downloadWidget.spec.js -- this file keeps only the generator tests;
 // everything about the old widget's Vue components (the map host, the
@@ -20,7 +20,6 @@
 import { describe, it, expect } from 'vitest'
 import { Collection } from 'stac-js'
 import { describeDataset } from '../../src/utils/download/descriptor.js'
-import DownloadRequestGenerator from '../../src/codegen/DownloadRequestGenerator.js'
 import DuckDbSqlGenerator from '../../src/codegen/DuckDbSqlGenerator.js'
 
 const COLLECTION_URL = 'https://data.example.org/geoboundaries/adm0/collection.json'
@@ -111,22 +110,6 @@ function request(overrides = {}) {
     generator: { name: 'portolan-browser/AreaDownload', version: 'test', at: '2026-11-12T00:00:00Z' }
   }
 }
-
-describe('DownloadRequestGenerator', () => {
-  it('emits the request as JSON that round-trips', () => {
-    const generator = new DownloadRequestGenerator()
-    const code = generator.generate(request())
-    expect(generator.outputFile).toBe('download-request.json')
-    expect(generator.highlightLanguage).toBe('json')
-    expect(generator.labelKey).toBe('download.code.request')
-    expect(JSON.parse(code).spec).toBe('cng-request/1.0')
-    expect(JSON.parse(code).dataset.source.url).toMatch(/cgaz_adm0\.parquet$/)
-  })
-
-  it('emits nothing when there is no request yet', () => {
-    expect(new DownloadRequestGenerator().generate(null)).toBe('')
-  })
-})
 
 describe('DuckDbSqlGenerator names a coordinate system that is not lon/lat', () => {
   // Nothing in the statement transforms anything, which is exactly what the

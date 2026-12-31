@@ -51,9 +51,9 @@ Portolan Browser 0.1.0 forked from upstream 5.1.0-dev.
   GeoParquet by leaving the coordinate system out — so a converted file would hold the source's eastings
   and northings under a label that says degrees. The published file still downloads as it is, and a working
   copy reprojects the rows as it reads them, which puts every format back on offer.
-- The download dialog can echo the run as a portable request document and as DuckDB SQL. Over a projected
-  source both state the file's own coordinate system, and the area they carry is in it, so the statement
-  selects the rows the table shows rather than none.
+- The download dialog can echo the run as DuckDB SQL. Over a projected source the statement names the
+  file's own coordinate system, and the area it carries is in it, so it selects the rows the table shows
+  rather than none.
 - New options gate the format offers: `downloadFormats`, `downloadSmallBytes`, `downloadSmallPolygonBytes`,
   `downloadMaxOutputBytes` and `downloadBlobMaxBytes`, each documented in docs/options.md.
 - A GeoParquet preview holds a working copy: the rows the browser reads once over HTTP range requests, and

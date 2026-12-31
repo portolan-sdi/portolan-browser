@@ -14,8 +14,12 @@
 // Running this in DuckDB and running the widget must produce the same rows;
 // that equivalence is the point of emitting it at all.
 //
-// See DownloadRequestGenerator.js for why this does not extend
-// CodeGenerator.
+// This does not extend CodeGenerator: that base class models a STAC API
+// item search rendered into the search view's "Example code" modal, and a
+// download request is neither a search nor on that view. The generator
+// keeps the shape of the house interface (`language`, `outputFile`,
+// `highlightLanguage`, one-argument `generate`) so CodeBox/CodeHighlighted
+// render it unchanged, and stays out of `codeGenerators.config.js`.
 
 import { isLonLatCrs, UNKNOWN_CRS } from '../utils/download/crs.js';
 
