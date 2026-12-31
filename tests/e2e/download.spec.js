@@ -252,6 +252,14 @@ test.describe('Downloading the rows the table holds', () => {
     await expect(success).toContainText(download.suggestedFilename());
     await expect(success).toContainText(new RegExp(`\\b${PARQUET_ROWS}\\b`));
     await expect(success).toContainText(/\d+(\.\d+)?\s*[kKMG]?i?B/);
+
+    // And the file itself holds them. A receipt that says three rows over a
+    // file that holds none is the exact failure the picker path once shipped,
+    // so the bytes are opened rather than trusted.
+    const written = JSON.parse(fs.readFileSync(await download.path(), 'utf8'));
+    expect(written.type).toBe('FeatureCollection');
+    expect(written.features).toHaveLength(PARQUET_ROWS);
+    expect(written.features.every(feature => feature.geometry?.type)).toBe(true);
   });
 });
 

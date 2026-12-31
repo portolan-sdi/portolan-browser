@@ -105,7 +105,13 @@
       <!-- The run. Rows and bytes, not only a bar: with no bbox covering the
            bar sits still for a long time while the numbers move. -->
       <div v-if="running || state === 'blocked'" class="download-progress" role="status" aria-live="polite">
-        <span class="spinner-border spinner-border-sm text-primary" aria-hidden="true" />
+        <!-- No spinner over a run that is not running: a spinner above
+             "Paused" or above a ceiling the reader has to answer is the one
+             thing that would make either look like a hang. -->
+        <span
+          v-if="running && !paused" class="spinner-border spinner-border-sm text-primary"
+          aria-hidden="true"
+        />
         <span class="download-phase">{{ phaseText }}</span>
         <span v-if="progressText" class="download-counters">{{ progressText }}</span>
       </div>
