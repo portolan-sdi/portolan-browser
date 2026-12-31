@@ -61,7 +61,7 @@ const planOf = (overrides = {}) => ({ dataset: {}, area: null, filter: {}, ...ov
  * engine's estimate path instead of a plugin's own `estimateBytes` would
  * fail these tests with a TypeError rather than silently pass.
  */
-function makeApi({ formats: formatList = defaultFormats(), buffering = ['gpkg'], download = vi.fn() } = {}) {
+function makeApi({ formats: formatList = defaultFormats(), buffering = ['gpkg'], download = vi.fn(() => makeHandle()) } = {}) {
   const unsubscribe = vi.fn()
   const onFormatState = vi.fn(() => unsubscribe)
   const core = {
