@@ -518,6 +518,7 @@
     "loadingData": "Cargando datos...",
     "loadingFileDetails": "Cargando los detalles del archivo...",
     "networkError": "No se puede mostrar la vista previa: el acceso entre orígenes no está permitido o hay un error de red.",
+    "noRowsMatch": "Ninguna fila coincide. Edite un chip de arriba, o desactívelo, para ampliar la pregunta.",
     "parquetDataPreview": "Tabla Parquet",
     "partitionedData": "Datos particionados | Datos particionados ({count} archivo) | Datos particionados ({count} archivos)",
     "rangeIgnored": "No se puede mostrar la vista previa: el servidor envió el archivo completo en lugar de la parte que pidió la vista previa, así que la vista previa se detuvo en vez de descargarlo.",

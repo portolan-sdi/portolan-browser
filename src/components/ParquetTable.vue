@@ -22,12 +22,18 @@
             >
               {{ geometryColumn }}
             </th>
+            <!-- Sorting is one of the three things this table does, so the
+                 header answers the keyboard as well as the pointer. -->
             <th
               v-for="col in displayColumns"
               :key="col"
               class="parquet-header-cell"
+              tabindex="0"
               :title="descriptions[col]"
+              :aria-sort="ariaSort(col)"
               @click="toggleSort(col)"
+              @keydown.enter.prevent="toggleSort(col)"
+              @keydown.space.prevent="toggleSort(col)"
             >
               <span class="parquet-header-text">{{ col }}</span>
               <span v-if="sort && sort.column === col" class="parquet-sort-indicator">
@@ -74,10 +80,19 @@
                 </svg>
               </button>
             </td>
-            <td v-for="ci in displayIndexes" :key="ci" class="parquet-data-cell">
+            <!-- A long value is clipped by the cell's max-width; the title
+                 keeps it readable. Short values skip it: a tooltip that
+                 repeats the visible text is noise. -->
+            <td v-for="ci in displayIndexes" :key="ci" class="parquet-data-cell" :title="cellTitle(row.values[ci])">
               <a v-if="isUrl(row.values[ci])" :href="row.values[ci]" target="_blank" rel="noopener noreferrer">{{ formatCellValue(row.values[ci]) }}</a>
               <template v-else>{{ formatCellValue(row.values[ci]) }}</template>
             </td>
+          </tr>
+          <!-- Zero rows is a real answer, but bare column headers over
+               nothing read as a broken table; the row says what happened and
+               where the remedy is. -->
+          <tr v-if="emptyNote && rows.length === 0" class="parquet-empty">
+            <td :colspan="cellCount">{{ emptyNote }}</td>
           </tr>
           <tr v-if="windowRange.padBottom > 0" class="parquet-spacer" aria-hidden="true">
             <td :colspan="cellCount" :style="{ height: `${windowRange.padBottom}px` }" />
@@ -90,7 +105,10 @@
         v-if="sorting" class="spinner-border spinner-border-sm text-primary parquet-counting"
         aria-hidden="true"
       />
-      <span class="parquet-row-count" role="status" aria-live="polite">{{ footerCount }}</span>
+      <span class="parquet-row-count">{{ footerCount }}</span>
+      <!-- The visible count follows every keystroke; the announcement waits
+           for a pause, so a screen reader is not read a count per character. -->
+      <span class="visually-hidden" role="status" aria-live="polite">{{ announcedCount }}</span>
       <!-- Which part of a partitioned collection these rows came from. The
            footer counts rows; this says where they are from. -->
       <span v-if="partitionNote" class="parquet-partition-note">{{ partitionNote }}</span>
@@ -169,6 +187,13 @@ export default {
       type: String,
       default: null
     },
+    // What to say in the body when there are no rows to draw. The parent
+    // words it, because only it knows whether zero rows means "no match for
+    // these filters" or something else; null keeps the body bare.
+    emptyNote: {
+      type: String,
+      default: null
+    },
     /**
      * What the footer says about the rows.
      *
@@ -220,6 +245,9 @@ export default {
       // The reader's own choice of columns, as storage holds it, or null for
       // the table's guess.
       storedColumns: null,
+      // The count as last announced to assistive tech; trails the visible
+      // count by a pause so filtering does not narrate every keystroke.
+      announcedCount: null,
     };
   },
   computed: {
@@ -303,6 +331,13 @@ export default {
     }
   },
   watch: {
+    footerCount: {
+      immediate: true,
+      handler(text) {
+        clearTimeout(this.announceTimer);
+        this.announceTimer = setTimeout(() => { this.announcedCount = text; }, 500);
+      }
+    },
     // A new result set, not more of the old one.
     queryKey() {
       this.selectedIndex = null;
@@ -337,6 +372,7 @@ export default {
   },
   beforeUnmount() {
     this.paneObserver?.disconnect();
+    clearTimeout(this.announceTimer);
   },
   methods: {
     // The pane's size and the height of one row, which is what the window math
@@ -359,6 +395,17 @@ export default {
     },
     onScroll(event) {
       this.scrollTop = event.target.scrollTop;
+    },
+    // What a screen reader is told about the column's order.
+    ariaSort(col) {
+      if (this.sort?.column !== col) {return 'none';}
+      return this.sort.dir === 'desc' ? 'descending' : 'ascending';
+    },
+    // The full value for a cell its max-width clips. Short values carry no
+    // title: a tooltip that repeats the visible text is noise.
+    cellTitle(val) {
+      const text = String(this.formatCellValue(val));
+      return text.length > 40 ? text : null;
     },
     readStoredColumns() {
       if (!this.storageKey) {return null;}
@@ -489,6 +536,12 @@ export default {
   white-space: nowrap;
 }
 
+// The count changes with every keystroke of a filter; even digit widths keep
+// the notes beside it from jittering.
+.parquet-row-count {
+  font-variant-numeric: tabular-nums;
+}
+
 .parquet-budget-note {
   white-space: normal;
 }
@@ -516,6 +569,12 @@ export default {
   border: 0;
 }
 
+.parquet-empty td {
+  padding: 0.75rem;
+  color: $secondary;
+  white-space: normal;
+}
+
 
 .parquet-data-table {
   margin-bottom: 0;
@@ -540,12 +599,24 @@ export default {
   white-space: nowrap;
   vertical-align: middle;
 
-  &:hover {
-    background-color: darken($light, 5%);
+  @media (hover: hover) {
+    &:hover {
+      background-color: darken($light, 5%);
+    }
+  }
+
+  &:focus-visible {
+    outline: 2px solid $primary;
+    outline-offset: -2px;
   }
 }
 
+// A fixed slot: the glyphs differ in width, and a swap that re-measures the
+// column shifts the whole table sideways on every sort click.
 .parquet-sort-indicator {
+  display: inline-block;
+  width: 1em;
+  text-align: center;
   margin-left: 0.25rem;
   font-size: 0.75rem;
 }
