@@ -27,7 +27,7 @@
 import {
   CONDITION_AREA, CONDITION_EXTENT, areaShapeFields, bboxFromRing, completeConditions,
   conditionGeometry, conditionRings, conditionType, conditionsKey, createAreaCondition,
-  createExtentCondition, geometryPolygons, isEnabledCondition, mergeBoxes, normalizeBbox,
+  createExtentCondition, isEnabledCondition, mergeBoxes, normalizeBbox,
   ringBbox, ringFromBbox, splitBbox, validateConditions,
 } from '../utils/queryBuilder';
 
@@ -70,14 +70,14 @@ export default {
         .find(c => isSpatial(c) && isEnabledCondition(c));
       if (!condition) {return null;}
       if (isArea(condition)) {
-        // The whole shape when the area is more than one ring — a boundary the
+        // Both fields through their one writer, so the ring here is the same
+        // ring the chip holds and the drawing tool reopens. `geometry` is the
+        // whole shape when the area is more than one ring — a boundary the
         // place search returned — so the outline draws its islands and holes
         // and not just the ring around its largest part.
-        const geometry = conditionGeometry(condition);
-        if (!geometry) {return null;}
-        const polygons = geometryPolygons(geometry);
-        const multi = polygons.length > 1 || polygons[0].length > 1;
-        return { ring: polygons[0][0], geometry: multi ? geometry : null, origin: 'area' };
+        const { ring, geometry } = areaShapeFields(conditionGeometry(condition));
+        if (!ring) {return null;}
+        return { ring, geometry, origin: 'area' };
       }
       const box = normalizeBbox(condition.bbox);
       if (!box) {return null;}

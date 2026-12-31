@@ -181,7 +181,7 @@
       :initialFilters="dialogFilters"
       :hasGeometry="Boolean(copy && definitionRing(copy.definition))"
       :canUseGeometry="canDrawArea && geometryQueryGate.ok"
-      :drawnRing="dialogDrawnRing"
+      :drawnShape="dialogDrawnShape"
       :preferGeometry="dialogPreferGeometry"
       :estimate="dialogEstimate"
       :estimateBound="dialogEstimate?.bound ?? 'exact'"
@@ -498,7 +498,7 @@ export default {
       dialogOpen: false,
       dialogFilters: [],
       dialogChoice: null,
-      dialogDrawnRing: null,
+      dialogDrawnShape: null,
       dialogPreferGeometry: null,
       dialogEstimate: null,
       // The reader has already been offered the live extent chip for this
@@ -889,10 +889,15 @@ export default {
      * nothing the reader cannot already see; worse, it would compete with the
      * copy's boundary, which is the one outline that matters here. A drawn
      * area is a shape they made, so it stays.
+     *
+     * Through the mixin and not rebuilt here: the area it reports carries the
+     * whole shape beside its ring, and an outline built from the ring alone
+     * would draw the largest part of a boundary and leave its islands and
+     * holes off the map.
      */
     activeArea() {
-      const ring = this.liveAreaRing;
-      return ring ? { ring, origin: 'area' } : null;
+      const area = QueryChipsMixin.computed.activeArea.call(this);
+      return area?.origin === 'area' ? area : null;
     },
     // Which of the three the estimate falls in. The dialog's buttons follow.
     //
@@ -1091,7 +1096,7 @@ export default {
       this.runPartitions = null;
       this.partitionsScanned = 0;
       this.dialogOpen = false;
-      this.dialogDrawnRing = null;
+      this.dialogDrawnShape = null;
       this.dialogEstimate = null;
       this.endQuery();
 
@@ -1899,7 +1904,7 @@ export default {
      * "Update working copy to this area" lands on the area that raised it
      * rather than on the copy the reader is replacing.
      */
-    openDialog({ prefer = null, ring = null } = {}) {
+    openDialog({ prefer = null, shape = null } = {}) {
       // The copy's own filters come first. They are part of what the reader
       // has, so the dialog shows them rather than let an Update quietly drop
       // them. The live chips follow, which is what the reader is asking of
@@ -1907,7 +1912,7 @@ export default {
       const live = completeConditions(this.query.conditions)
         .filter(condition => !isExtentChip(condition) && !isAreaChip(condition));
       this.dialogFilters = [...this.copyFilters, ...live].map(condition => ({ ...condition }));
-      this.dialogDrawnRing = ring;
+      this.dialogDrawnShape = shape;
       this.dialogPreferGeometry = prefer;
       this.dialogEstimate = null;
       this.dialogMounted = true;
@@ -1917,8 +1922,13 @@ export default {
     // The live extent or drawn area has left the copy, and the reader wants a
     // copy that covers it.
     updateToLiveArea() {
-      if (this.liveAreaRing) {
-        this.openDialog({ prefer: 'drawn', ring: this.liveAreaRing });
+      // The whole shape, not the ring of its largest part: the copy has to
+      // cover the islands and respect the holes of the area the reader is
+      // asking about, and a copy defined by one ring of it could never answer
+      // `copyCoverage` with 'inside' — the notice and its button would stand
+      // there for ever, one Update after another.
+      if (this.liveAreaShape) {
+        this.openDialog({ prefer: 'drawn', shape: this.liveAreaShape });
         return;
       }
       this.openDialog({ prefer: 'extent' });
@@ -1934,8 +1944,8 @@ export default {
       } else if (geometry === 'extent') {
         const box = normalizeBbox(this.mapApi?.getBounds?.());
         shape = box ? { kind: GEOMETRY_EXTENT, bbox: box } : null;
-      } else if (geometry === 'drawn' && this.dialogDrawnRing) {
-        shape = { kind: GEOMETRY_AREA, ring: this.dialogDrawnRing };
+      } else if (geometry === 'drawn' && this.dialogDrawnShape) {
+        shape = { kind: GEOMETRY_AREA, geometry: this.dialogDrawnShape };
       }
       return createCopyDefinition({ geometry: shape, filters });
     },
@@ -1995,20 +2005,34 @@ export default {
     },
 
     /**
-     * The reader drew a rectangle on the map.
+     * The reader settled on an area: a shape they drew on the map, or a
+     * boundary the place search found.
      *
-     * A ring drawn for the dialog goes back to the dialog, which reopens with
-     * it. Any other ring is a live filter over the copy, and the mixin turns
-     * it into the one geometry chip the bar holds.
+     * A shape drawn for the dialog goes back to the dialog, which reopens with
+     * it. Anything else is a live filter over the copy, and the mixin turns it
+     * into the one geometry chip the bar holds.
+     *
+     * The flag is cleared the moment the drawing is called off, by
+     * `onDrawCancelled` and not by the `drawing` watcher, which is a tick too
+     * late: "Filter table to this area" cancels the draw and hands the
+     * boundary over in the same breath, and a flag still standing would send
+     * that boundary to the dialog instead of to the chip bar.
      */
-    setDrawnArea(ring, id = null) {
+    setDrawnArea(shape, id = null) {
       if (this._dialogWantsRing) {
         this._dialogWantsRing = false;
-        if (!ring) {return false;}
-        this.openDialog({ prefer: 'drawn', ring });
+        if (!shape) {return false;}
+        this.openDialog({ prefer: 'drawn', shape });
         return true;
       }
-      return QueryChipsMixin.methods.setDrawnArea.call(this, ring, id);
+      return QueryChipsMixin.methods.setDrawnArea.call(this, shape, id);
+    },
+
+    // The drawing the dialog was waiting for was called off, so the next area
+    // the reader settles on belongs to the chip bar again. The page calls this
+    // as it cancels, before anything else can hand an area over.
+    onDrawCancelled() {
+      this._dialogWantsRing = false;
     },
 
     // --- The map ------------------------------------------------------------

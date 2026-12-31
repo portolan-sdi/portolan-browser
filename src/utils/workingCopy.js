@@ -69,6 +69,8 @@ import {
 } from './parquetShared.js';
 import { extentOfSource, partitionMissesBbox, readExtentCache } from './partitionExtent.js';
 import {
+  areaGeometry,
+  areaShapeFields,
   bboxCrossesDateline,
   bboxFromRing,
   closedRing,
@@ -131,15 +133,29 @@ export const SCATTERED_EXTENT_SHARE = 0.6;
 // ---------------------------------------------------------------------------
 
 // A definition geometry with its shape read once, or null when it carries none.
-// An `auto` or `extent` geometry is a box; an `area` is a ring. Anything that
-// does not read as a shape is no geometry at all, because a copy whose
-// boundary cannot be drawn cannot be honest about what it covers.
+// An `auto` or `extent` geometry is a box; an `area` is a whole shape, which
+// may be several parts with holes. Anything that does not read as a shape is no
+// geometry at all, because a copy whose boundary cannot be drawn cannot be
+// honest about what it covers.
+//
+// An `area` is written as `{ kind, ring, geometry }` through the one writer of
+// that pair, `areaShapeFields`, exactly as an area condition is: `ring` is the
+// exterior ring of the shape's largest part and `geometry` is the whole shape,
+// absent when a single ring already *is* the shape. A caller may hand over a
+// ring, a GeoJSON Polygon or MultiPolygon, or either of the two fields — a
+// definition written before the shape existed carries `ring` alone, and still
+// reads as the polygon that ring is.
 function normalizeGeometry(geometry) {
   const kind = geometry?.kind ?? null;
   if (!kind) {return null;}
   if (kind === GEOMETRY_AREA) {
-    const ring = closedRing(geometry.ring);
-    return ring ? { kind, ring } : null;
+    const shape = areaGeometry(geometry.geometry ?? geometry.shape ?? geometry.ring ?? null);
+    if (!shape) {return null;}
+    const fields = areaShapeFields(shape);
+    if (!fields.ring) {return null;}
+    return fields.geometry
+      ? { kind, ring: fields.ring, geometry: fields.geometry }
+      : { kind, ring: fields.ring };
   }
   if (kind === GEOMETRY_EXTENT || kind === GEOMETRY_AUTO) {
     const bbox = normalizeBbox(geometry.bbox);
@@ -151,9 +167,9 @@ function normalizeGeometry(geometry) {
 /**
  * The definition of a copy: at most one geometry, plus attribute filters.
  *
- * `geometry` is `{ kind, bbox }` or `{ kind, ring }` in **lon/lat**, with
- * `kind` one of GEOMETRY_EXTENT, GEOMETRY_AREA or GEOMETRY_AUTO, or null for a
- * copy no shape bounds. `filters` are conditions as utils/queryBuilder.js
+ * `geometry` is `{ kind, bbox }` or `{ kind, ring, geometry }` in **lon/lat**,
+ * with `kind` one of GEOMETRY_EXTENT, GEOMETRY_AREA or GEOMETRY_AUTO, or null
+ * for a copy no shape bounds. `filters` are conditions as utils/queryBuilder.js
  * builds them.
  *
  * One geometry and not a list: two shapes AND, and the intersection of two
@@ -166,13 +182,33 @@ export function createCopyDefinition({ geometry = null, filters = [] } = {}) {
 /**
  * The lon/lat ring a definition's geometry covers, or null when it has none.
  *
- * This is the boundary the map draws for a subset copy. A box becomes the
- * rectangle it is, so one kind of outline covers every copy.
+ * This is the one ring a caller can draw or hand to the editing tool: the
+ * exterior ring of the largest part of an area, and the rectangle itself for a
+ * box. A copy bounded by a boundary of several parts covers more ground than
+ * this ring, so every question about what the copy *answers for* goes through
+ * `definitionShape` instead.
  */
 export function definitionRing(definition) {
   const geometry = definition?.geometry ?? null;
   if (!geometry) {return null;}
   return geometry.kind === GEOMETRY_AREA ? closedRing(geometry.ring) : ringFromBbox(geometry.bbox);
+}
+
+/**
+ * The whole shape a definition's geometry covers, as a GeoJSON Polygon or
+ * MultiPolygon in lon/lat, or null when it has none.
+ *
+ * The shape and not the ring is what a copy promises: a boundary the place
+ * search returned has islands the largest part's ring says nothing about, and a
+ * copy judged against that ring alone would both claim ground it never read and
+ * ask for ground it already holds. See `coversRing`.
+ */
+export function definitionShape(definition) {
+  const geometry = definition?.geometry ?? null;
+  if (!geometry) {return null;}
+  return geometry.kind === GEOMETRY_AREA
+    ? conditionGeometry(geometry)
+    : areaGeometry(ringFromBbox(geometry.bbox));
 }
 
 /** Whether a definition asks for anything at all. */
@@ -192,9 +228,20 @@ export function definitionConditions(definition, geometryColumn = null) {
   const filters = completeConditions(definition?.filters ?? []);
   const geometry = definition?.geometry ?? null;
   if (!geometry || !geometryColumn) {return filters;}
-  const spatial = geometry.kind === GEOMETRY_AREA
-    ? { id: 'copy-geometry', kind: CONDITION_AREA, enabled: true, column: geometryColumn, ring: geometry.ring }
-    : { id: 'copy-geometry', kind: CONDITION_EXTENT, enabled: true, column: geometryColumn, bbox: geometry.bbox };
+  if (geometry.kind !== GEOMETRY_AREA) {
+    return [
+      { id: 'copy-geometry', kind: CONDITION_EXTENT, enabled: true, column: geometryColumn, bbox: geometry.bbox },
+      ...filters,
+    ];
+  }
+  // Both fields of the pair together, through their one writer. The ring alone
+  // would fetch the largest part of a boundary and leave the islands out of a
+  // copy that says it holds them.
+  const { ring, geometry: shape } = areaShapeFields(definitionShape(definition));
+  const spatial = {
+    id: 'copy-geometry', kind: CONDITION_AREA, enabled: true, column: geometryColumn, ring,
+    ...(shape ? { geometry: shape } : {}),
+  };
   return [spatial, ...filters];
 }
 
@@ -846,7 +893,9 @@ function extentTest(copy, bbox) {
  * rule reaches a single ring only, exactly as `sqlCondition` applies it to one:
  * a shape of several parts comes from the place search, whose parts already lie
  * each side of the line. A shape reprojected into the data's own CRS carries no
- * longitudes and never reaches the local layer.
+ * longitudes and never reaches the local layer — `refuseProjected` keeps that
+ * true rather than leaving it a promise, because such a shape read here would
+ * be read as degrees.
  */
 function areaPolygons(shape) {
   const polygons = geometryPolygons(shape);
@@ -1154,8 +1203,26 @@ function geometryValueTest(copy, condition) {
   };
 }
 
+// A reprojected condition has reached the local layer, which by construction it
+// cannot: `projectConditions` reprojects only for the remote read, and the copy
+// holds lon/lat. Said once a page, because the mistake would otherwise read
+// eastings as longitudes and quietly answer about the Gulf of Guinea.
+let warnedProjected = false;
+function refuseProjected(condition) {
+  if (!condition?.projected) {return false;}
+  if (!warnedProjected) {
+    warnedProjected = true;
+    console.warn(
+      'workingCopy: a reprojected spatial condition reached the local filter and was dropped.'
+      + ' Its coordinates are not longitudes and latitudes, so the copy cannot answer it.',
+    );
+  }
+  return true;
+}
+
 // Every test one condition compiles to, whatever its kind.
 function conditionTest(copy, condition) {
+  if (refuseProjected(condition)) {return null;}
   switch (conditionType(condition)) {
     case CONDITION_EXTENT:
       return extentTest(copy, condition.bbox);
@@ -1602,15 +1669,24 @@ export const COVERS_PARTIAL = 'partial';
 export const COVERS_OUTSIDE = 'outside';
 
 // Whether a copy covers one polygon of the question. See `coversRing`.
+//
+// The copy's own boundary is its whole shape, part by part. A question lies
+// inside the copy when one part contains it: the parts of a boundary are
+// disjoint, so a question no single part contains is a question that reaches
+// ground the copy did not read, whichever parts it touches.
 function coversPolygon(copy, asked) {
-  const boundary = ringPolygon(definitionRing(copy.definition));
-  if (!boundary) {
+  const boundaries = geometryPolygons(definitionShape(copy.definition))
+    .map(rings => ({ type: 'Polygon', coordinates: rings }));
+  if (boundaries.length === 0) {
     // No boundary: a sample. Its rows are the only thing it knows about.
     if (!copy.bounds) {return COVERS_OUTSIDE;}
     const reach = ringPolygon(ringFromBbox(copy.bounds));
     return intersectsGeometry(reach, asked) ? COVERS_PARTIAL : COVERS_OUTSIDE;
   }
-  if (evaluateSpatialFunc({ funcName: 'ST_CONTAINS', args: [boundary, asked] }) === true) {
+  const contained = boundaries.some(boundary => evaluateSpatialFunc({
+    funcName: 'ST_CONTAINS', args: [boundary, asked],
+  }) === true);
+  if (contained) {
     // The boundary covers the question, so the copy answers it — but only if the
     // copy holds every row inside that boundary. A read the budget or the row
     // rail cut short holds part of its own area, and inside is then a promise it
@@ -1619,12 +1695,15 @@ function coversPolygon(copy, asked) {
     // which is the truth and is what makes the reader offer an Update.
     return copy.provenance?.complete === false ? COVERS_PARTIAL : COVERS_INSIDE;
   }
-  return intersectsGeometry(boundary, asked) ? COVERS_PARTIAL : COVERS_OUTSIDE;
+  return boundaries.some(boundary => intersectsGeometry(boundary, asked))
+    ? COVERS_PARTIAL
+    : COVERS_OUTSIDE;
 }
 
 /**
- * Whether a copy can answer for a lon/lat ring: 'inside', 'partial' or
- * 'outside'. See `coversBbox`.
+ * Whether a copy can answer for a lon/lat shape: 'inside', 'partial' or
+ * 'outside'. Takes a ring or a GeoJSON Polygon or MultiPolygon, and asks the
+ * copy about every part of it. See `coversBbox`.
  */
 export function coversRing(copy, ring) {
   if (!copy) {return COVERS_PARTIAL;}

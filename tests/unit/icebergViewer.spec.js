@@ -572,6 +572,52 @@ describe('IcebergViewer', () => {
      * chip was made, and the dialog opened unbidden with that ring as the
      * boundary of a copy to re-fetch.
      */
+    /**
+     * A boundary of several parts reaches the dialog whole.
+     *
+     * Asked for by its largest part, the copy left the islands out and the
+     * coverage question could never be answered 'inside' — so the update offer
+     * renewed itself however many times the reader took it.
+     */
+    it('asks for the whole of a boundary of several parts', async () => {
+      const mainland = [[0, -1], [10, -1], [10, 1], [0, 1], [0, -1]]
+      const island = [[20, -1], [22, -1], [22, 1], [20, 1], [20, -1]]
+      const shape = { type: 'MultiPolygon', coordinates: [[mainland], [island]] }
+      fetchIcebergWorkingCopy.mockResolvedValue(overBudget())
+      const wrapper = viewer({ mapApi: mapOf() })
+      await settle()
+
+      wrapper.vm.setDrawnArea(shape)
+      await settle()
+
+      // The outline the page is given holds every part of the boundary.
+      expect(wrapper.vm.activeArea).toMatchObject({ origin: 'area', ring: mainland, geometry: shape })
+      expect(wrapper.vm.liveAreaShape).toEqual(shape)
+
+      wrapper.vm.updateToLiveArea()
+      await settle()
+
+      expect(wrapper.vm.dialogDrawnShape).toEqual(shape)
+      expect(wrapper.vm.dialogPreferGeometry).toBe('drawn')
+    })
+
+    // A live extent chip is the frame of the canvas, which says nothing the
+    // reader cannot already see. A shape they made stays outlined.
+    it('outlines a drawn area over a copy, and never the live extent', async () => {
+      fetchIcebergWorkingCopy.mockResolvedValue(overBudget())
+      const wrapper = viewer({ mapApi: mapOf() })
+      await settle()
+
+      expect(wrapper.vm.captureExtent()).toBe(true)
+      await settle()
+      expect(wrapper.vm.activeArea).toBeNull()
+
+      const ring = [[20, 0], [30, 0], [30, 10], [20, 10], [20, 0]]
+      wrapper.vm.setDrawnArea(ring)
+      await settle()
+      expect(wrapper.vm.activeArea).toMatchObject({ origin: 'area', ring })
+    })
+
     it('forgets a dialog draw the reader cancelled', async () => {
       fetchIcebergWorkingCopy.mockResolvedValue(overBudget())
       const wrapper = viewer({ mapApi: mapOf() })

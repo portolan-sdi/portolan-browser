@@ -164,10 +164,11 @@ export default {
       type: Boolean,
       default: false
     },
-    // A ring the reader has just drawn for this dialog, which reopens with it
-    // selected. Null when they have not drawn one.
-    drawnRing: {
-      type: Array,
+    // The shape the reader has just drawn or picked for this dialog, which
+    // reopens with it selected: a ring, or a GeoJSON Polygon or MultiPolygon.
+    // Null when they have not chosen one.
+    drawnShape: {
+      type: [Array, Object],
       default: null
     },
     /**
@@ -243,10 +244,10 @@ export default {
         });
         options.push({
           value: 'drawn',
-          label: this.drawnRing
+          label: this.drawnShape
             ? this.$t('query.copy.geometryDrawnReady')
             : this.$t('query.copy.geometryDraw'),
-          help: this.drawnRing ? null : this.$t('query.copy.geometryDrawHelp'),
+          help: this.drawnShape ? null : this.$t('query.copy.geometryDrawHelp'),
         });
       }
       options.push({ value: 'none', label: this.$t('query.copy.geometryNone') });
@@ -270,7 +271,7 @@ export default {
     // area" with nothing drawn yet is a trip to the map, not an area.
     hasArea() {
       if (this.choice === 'extent') {return true;}
-      if (this.choice === 'drawn') {return Boolean(this.drawnRing);}
+      if (this.choice === 'drawn') {return Boolean(this.drawnShape);}
       if (this.choice === 'keep') {return this.hasGeometry;}
       return false;
     },
@@ -334,7 +335,7 @@ export default {
         this.filters = this.initialFilters.map(filter => ({ ...filter }));
         const offered = new Set(this.geometryOptions.map(option => option.value));
         if (this.preferGeometry && offered.has(this.preferGeometry)) {this.choice = this.preferGeometry;}
-        else if (this.drawnRing) {this.choice = 'drawn';}
+        else if (this.drawnShape) {this.choice = 'drawn';}
         else if (this.hasGeometry) {this.choice = 'keep';}
         else if (this.canUseGeometry) {this.choice = 'extent';}
         else {this.choice = 'none';}
@@ -353,7 +354,7 @@ export default {
       // "Draw an area" with nothing drawn yet is a trip to the map. The parent
       // shuts the dialog, takes the rectangle and opens this again with the
       // ring, which is when 'drawn' becomes a choice that means something.
-      if (value === 'drawn' && !this.drawnRing) {
+      if (value === 'drawn' && !this.drawnShape) {
         this.$emit('draw', { filters: this.filters });
         return;
       }
