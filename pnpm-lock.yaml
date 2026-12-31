@@ -5,6 +5,9 @@ settings:
   excludeLinksFromLockfile: false
 
 overrides:
+  '@cngeo/spec': file:/Users/cholmes/repos/cng-map-widgets/.claude-worktrees/memory-dataset/packages/spec
+  '@cngeo/extract-core': file:/Users/cholmes/repos/cng-map-widgets/.claude-worktrees/memory-dataset/packages/extract-core
+  hyparquet-writer>hyparquet: ^1.34.3
   rollup: 4.71.1
   '@deck.gl/geo-layers': 9.4.3
   '@deck.gl/mesh-layers': 9.4.3
@@ -22,6 +25,18 @@ importers:
         specifier: ^16.0.0
         version: 16.1.8(@types/json-schema@7.0.15)
       '@cngeo/extract-core':
+        specifier: file:/Users/cholmes/repos/cng-map-widgets/.claude-worktrees/memory-dataset/packages/extract-core
+        version: file:../../../../cng-map-widgets/.claude-worktrees/memory-dataset/packages/extract-core
+      '@cngeo/format-extras':
+        specifier: 0.5.0
+        version: 0.5.0
+      '@cngeo/format-flatgeobuf':
+        specifier: 0.5.0
+        version: 0.5.0
+      '@cngeo/format-gpkg':
+        specifier: 0.5.0
+        version: 0.5.0
+      '@cngeo/format-shapefile':
         specifier: 0.5.0
         version: 0.5.0
       '@cngeo/geocoder-core':
@@ -30,6 +45,9 @@ importers:
       '@cngeo/maplibre':
         specifier: 0.5.0
         version: 0.5.0(maplibre-gl@5.24.2)
+      '@cngeo/spec':
+        specifier: file:/Users/cholmes/repos/cng-map-widgets/.claude-worktrees/memory-dataset/packages/spec
+        version: file:../../../../cng-map-widgets/.claude-worktrees/memory-dataset/packages/spec
       '@cngeo/stac':
         specifier: 0.5.0
         version: 0.5.0
@@ -117,6 +135,9 @@ importers:
       hyparquet-compressors:
         specifier: ^1.1.4
         version: 1.1.5
+      hyparquet-writer:
+        specifier: ^0.18.13
+        version: 0.18.13
       icebird:
         specifier: ^0.10.4
         version: 0.10.9
@@ -237,7 +258,7 @@ importers:
         version: 12.0.1
       remark-gfm:
         specifier: 4.0.1
-        version: 4.0.1(supports-color@9.4.0)
+        version: 4.0.1
       remark-lint-no-literal-urls:
         specifier: 4.0.1
         version: 4.0.1
@@ -252,7 +273,7 @@ importers:
         version: 7.0.1
       remark-validate-links:
         specifier: 13.1.0
-        version: 13.1.0(supports-color@9.4.0)
+        version: 13.1.0
       rollup-plugin-visualizer:
         specifier: 6.0.11
         version: 6.0.11(rollup@4.71.1)
@@ -321,8 +342,20 @@ packages:
     resolution: {integrity: sha512-UBkmb1uRqy3B0b3jI8zUR5tWEZGHjwBgLWegiwPTTbKurULJLmUSxtkGVZiRcxLl5mEr24LrdAezU0yO4tbSZg==}
     engines: {node: '>=16.0.0'}
 
-  '@cngeo/extract-core@0.5.0':
-    resolution: {integrity: sha512-xPUvjArnu414zLVhA6TPw7x/OylF/XP7pNI/6lNqQxjXaqYAFAf6GsTabw3RYWe1kjqodkW/aSGW666ST0kLKA==}
+  '@cngeo/extract-core@file:../../../../cng-map-widgets/.claude-worktrees/memory-dataset/packages/extract-core':
+    resolution: {directory: ../../../../cng-map-widgets/.claude-worktrees/memory-dataset/packages/extract-core, type: directory}
+
+  '@cngeo/format-extras@0.5.0':
+    resolution: {integrity: sha512-lJyq3K21kve5mcIqRkYYNHrjyZPbTJDUwsOyfzRifsew8YbnJzYko1MjnGCsAlnnbBMUnO9bizAnQwNeQnRegg==}
+
+  '@cngeo/format-flatgeobuf@0.5.0':
+    resolution: {integrity: sha512-sgPzHHkEL2ZOOiEt8O9b5oQO4KfoESZ3AM5P8XL8Vb0iGeZrbU4ucWMO84yJpvYvK2q2UTKoqu96nb2hg3t7Tg==}
+
+  '@cngeo/format-gpkg@0.5.0':
+    resolution: {integrity: sha512-VE4Q4wylqgUOUfgIImPP4wGfPAOJHpRHdi4lzroIoZdmXq5OUoK27a2s5rjR+I5LTokSCP74l5WsuQnZw848BQ==}
+
+  '@cngeo/format-shapefile@0.5.0':
+    resolution: {integrity: sha512-lKwiCYuG8iw5m+ZxKUhkEMo7oIvmMB9wzZMXIz9fmUt1SswCKU6h9f8tS4YyJnWLjsxAsQnTWcg+k8OiYNH2mw==}
 
   '@cngeo/geocoder-core@0.5.0':
     resolution: {integrity: sha512-uMsiKnriQs3WFAkuyn3bj4n7dtqWv7CedSoeAKbrOfx2CaEg8qNgAwebopu/NiVndO6QKCFtBeOMwrKdlWAHUA==}
@@ -332,8 +365,8 @@ packages:
     peerDependencies:
       maplibre-gl: ^4.0.0 || ^5.0.0
 
-  '@cngeo/spec@0.5.0':
-    resolution: {integrity: sha512-vh3T4F/DK94fc2/6VFNwgPUggX9NL+xDht5kPRi3InZvlhFGHOE6/O4fOasMJxcZLtLWCV0qZz4uvqlmJ+BfWA==}
+  '@cngeo/spec@file:../../../../cng-map-widgets/.claude-worktrees/memory-dataset/packages/spec':
+    resolution: {directory: ../../../../cng-map-widgets/.claude-worktrees/memory-dataset/packages/spec, type: directory}
 
   '@cngeo/stac@0.5.0':
     resolution: {integrity: sha512-kbT4NnLZR8NdAwPLIM0WI421XNCbBDlNTx8xjJ0E0R6qP64CVV6rnYU7fEbNUh9kqROAJ4PxYKRiwBfnlMF+3w==}
@@ -2526,6 +2559,9 @@ packages:
   hyparquet-writer@0.18.12:
     resolution: {integrity: sha512-KHEqhDnaxRSuUKFTIBnR8CbR8DsUnw4+1ri+AHqB6adAeyxd6xVAVnlfdrXuZSY1banvN67u0oX8OCZjKVlJtA==}
 
+  hyparquet-writer@0.18.13:
+    resolution: {integrity: sha512-brKCsqQuqCtbgkamO3q4foNWzQ12yLbtm8XRePBxoLRtVYXMKeSD88Qbhbv1NE9WGBsdLioseoFe5Ykwp0TatQ==}
+
   hyparquet@1.35.3:
     resolution: {integrity: sha512-iBBq9l7g5oVRDO7y9x0/Sst8/hcH3NSNuJ2lsIiDDasi3eRFsKK89pjv6gDjZSShWsHjdH7MW0HjtqvXZyRWRQ==}
 
@@ -4337,30 +4373,46 @@ snapshots:
 
   '@chunkd/source@11.4.2': {}
 
-  '@cngeo/extract-core@0.5.0':
+  '@cngeo/extract-core@file:../../../../cng-map-widgets/.claude-worktrees/memory-dataset/packages/extract-core':
     dependencies:
-      '@cngeo/spec': 0.5.0
+      '@cngeo/spec': file:../../../../cng-map-widgets/.claude-worktrees/memory-dataset/packages/spec
+
+  '@cngeo/format-extras@0.5.0':
+    dependencies:
+      '@cngeo/spec': file:../../../../cng-map-widgets/.claude-worktrees/memory-dataset/packages/spec
+
+  '@cngeo/format-flatgeobuf@0.5.0':
+    dependencies:
+      '@cngeo/spec': file:../../../../cng-map-widgets/.claude-worktrees/memory-dataset/packages/spec
+
+  '@cngeo/format-gpkg@0.5.0':
+    dependencies:
+      '@cngeo/spec': file:../../../../cng-map-widgets/.claude-worktrees/memory-dataset/packages/spec
+
+  '@cngeo/format-shapefile@0.5.0':
+    dependencies:
+      '@cngeo/spec': file:../../../../cng-map-widgets/.claude-worktrees/memory-dataset/packages/spec
 
   '@cngeo/geocoder-core@0.5.0':
     dependencies:
-      '@cngeo/spec': 0.5.0
+      '@cngeo/spec': file:../../../../cng-map-widgets/.claude-worktrees/memory-dataset/packages/spec
 
   '@cngeo/maplibre@0.5.0(maplibre-gl@5.24.2)':
     dependencies:
-      '@cngeo/spec': 0.5.0
+      '@cngeo/spec': file:../../../../cng-map-widgets/.claude-worktrees/memory-dataset/packages/spec
       '@cngeo/timeline': 0.5.0
       maplibre-gl: 5.24.2
 
-  '@cngeo/spec@0.5.0': {}
+  '@cngeo/spec@file:../../../../cng-map-widgets/.claude-worktrees/memory-dataset/packages/spec': {}
 
   '@cngeo/stac@0.5.0':
     dependencies:
-      '@cngeo/extract-core': 0.5.0
-      '@cngeo/spec': 0.5.0
+      '@cngeo/extract-core': file:../../../../cng-map-widgets/.claude-worktrees/memory-dataset/packages/extract-core
+      '@cngeo/spec': file:../../../../cng-map-widgets/.claude-worktrees/memory-dataset/packages/spec
 
   '@cngeo/timeline@0.5.0':
     dependencies:
-      '@cngeo/spec': 0.5.0
+      '@cngeo/spec': file:../../../../cng-map-widgets/.claude-worktrees/memory-dataset/packages/spec
 
   '@codemirror/autocomplete@6.20.4':
     dependencies:
@@ -6881,6 +6933,10 @@ snapshots:
     dependencies:
       hyparquet: 1.35.3
 
+  hyparquet-writer@0.18.13:
+    dependencies:
+      hyparquet: 1.35.3
+
   hyparquet@1.35.3: {}
 
   hysnappy@1.1.1: {}
@@ -7192,7 +7248,7 @@ snapshots:
       '@types/unist': 3.0.3
       ccount: 2.0.1
       devlop: 1.1.0
-      mdast-util-from-markdown: 2.1.0(supports-color@9.4.0)
+      mdast-util-from-markdown: 2.1.0
       mdast-util-to-markdown: 2.2.6
       micromark-util-character: 2.1.1
       parse-entities: 4.0.2
@@ -7207,14 +7263,14 @@ snapshots:
       unist-util-is: 6.0.1
       unist-util-visit-parents: 6.1.0
 
-  mdast-util-from-markdown@2.1.0(supports-color@9.4.0):
+  mdast-util-from-markdown@2.1.0:
     dependencies:
       '@types/mdast': 4.0.4
       '@types/unist': 3.0.3
       decode-named-character-reference: 1.3.0
       devlop: 1.1.0
       mdast-util-to-string: 4.0.0
-      micromark: 4.0.3(supports-color@9.4.0)
+      micromark: 4.0.3
       micromark-util-decode-numeric-character-reference: 2.0.2
       micromark-util-decode-string: 2.0.1
       micromark-util-normalize-identifier: 2.0.1
@@ -7236,7 +7292,7 @@ snapshots:
     dependencies:
       '@types/mdast': 4.0.4
       devlop: 1.1.0
-      mdast-util-from-markdown: 2.1.0(supports-color@9.4.0)
+      mdast-util-from-markdown: 2.1.0
       mdast-util-to-markdown: 2.2.6
       micromark-util-normalize-identifier: 2.0.1
     transitivePeerDependencies:
@@ -7245,7 +7301,7 @@ snapshots:
   mdast-util-gfm-strikethrough@2.0.1:
     dependencies:
       '@types/mdast': 4.0.4
-      mdast-util-from-markdown: 2.1.0(supports-color@9.4.0)
+      mdast-util-from-markdown: 2.1.0
       mdast-util-to-markdown: 2.2.6
     transitivePeerDependencies:
       - supports-color
@@ -7255,7 +7311,7 @@ snapshots:
       '@types/mdast': 4.0.4
       devlop: 1.1.0
       markdown-table: 3.1.0
-      mdast-util-from-markdown: 2.1.0(supports-color@9.4.0)
+      mdast-util-from-markdown: 2.1.0
       mdast-util-to-markdown: 2.2.6
       mdast-util-to-string: 4.0.0
       unist-util-visit: 5.2.0
@@ -7266,14 +7322,14 @@ snapshots:
     dependencies:
       '@types/mdast': 4.0.4
       devlop: 1.1.0
-      mdast-util-from-markdown: 2.1.0(supports-color@9.4.0)
+      mdast-util-from-markdown: 2.1.0
       mdast-util-to-markdown: 2.2.6
     transitivePeerDependencies:
       - supports-color
 
-  mdast-util-gfm@3.1.0(supports-color@9.4.0):
+  mdast-util-gfm@3.1.0:
     dependencies:
-      mdast-util-from-markdown: 2.1.0(supports-color@9.4.0)
+      mdast-util-from-markdown: 2.1.0
       mdast-util-gfm-autolink-literal: 2.1.2
       mdast-util-gfm-footnote: 2.1.0
       mdast-util-gfm-strikethrough: 2.0.1
@@ -7293,7 +7349,7 @@ snapshots:
       '@types/hast': 3.0.5
       '@types/mdast': 4.0.4
       devlop: 1.1.0
-      mdast-util-from-markdown: 2.1.0(supports-color@9.4.0)
+      mdast-util-from-markdown: 2.1.0
       mdast-util-to-markdown: 2.2.6
     transitivePeerDependencies:
       - supports-color
@@ -7513,7 +7569,7 @@ snapshots:
 
   micromark-util-types@2.0.3: {}
 
-  micromark@4.0.3(supports-color@9.4.0):
+  micromark@4.0.3:
     dependencies:
       '@types/debug': 4.1.13
       debug: 4.4.3(supports-color@9.4.0)
@@ -8008,10 +8064,10 @@ snapshots:
       - bluebird
       - supports-color
 
-  remark-gfm@4.0.1(supports-color@9.4.0):
+  remark-gfm@4.0.1:
     dependencies:
       '@types/mdast': 4.0.4
-      mdast-util-gfm: 3.1.0(supports-color@9.4.0)
+      mdast-util-gfm: 3.1.0
       micromark-extension-gfm: 3.0.0
       remark-parse: 11.0.0
       remark-stringify: 11.0.0
@@ -8262,7 +8318,7 @@ snapshots:
   remark-parse@11.0.0:
     dependencies:
       '@types/mdast': 4.0.4
-      mdast-util-from-markdown: 2.1.0(supports-color@9.4.0)
+      mdast-util-from-markdown: 2.1.0
       micromark-util-types: 2.0.3
       unified: 11.0.5
     transitivePeerDependencies:
@@ -8314,7 +8370,7 @@ snapshots:
       mdast-util-to-markdown: 2.2.6
       unified: 11.0.5
 
-  remark-validate-links@13.1.0(supports-color@9.4.0):
+  remark-validate-links@13.1.0:
     dependencies:
       '@types/hosted-git-info': 3.0.5
       '@types/mdast': 4.0.4
@@ -8324,7 +8380,7 @@ snapshots:
       mdast-util-to-string: 4.0.0
       propose: 0.0.5
       trough: 2.2.0
-      unified-engine: 11.3.0(supports-color@9.4.0)
+      unified-engine: 11.3.0
       unist-util-visit: 5.2.0
       vfile: 6.0.3
     transitivePeerDependencies:
@@ -8722,12 +8778,12 @@ snapshots:
       json5: 2.2.3
       minimist: 1.2.8
       text-table: 0.2.0
-      unified-engine: 11.3.0(supports-color@9.4.0)
+      unified-engine: 11.3.0
     transitivePeerDependencies:
       - bluebird
       - supports-color
 
-  unified-engine@11.3.0(supports-color@9.4.0):
+  unified-engine@11.3.0:
     dependencies:
       '@types/debug': 4.1.13
       '@types/is-empty': 1.2.3

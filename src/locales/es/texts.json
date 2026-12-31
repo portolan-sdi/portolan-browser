@@ -115,6 +115,150 @@
     "warning": "Por favor ten en cuenta que este {type} está obsoleto por lo que puede ser eliminado en cualquier momento. Debería dejar de usarse lo antes posible. Abstenerse de usarlo en nuevos proyectos."
   },
   "description": "Descripción",
+  "download": {
+    "dialogTitle": "Descargar datos",
+    "start": "Descargar",
+    "pause": "Pausar",
+    "pauseWaiting": "La lectura se puede pausar una vez iniciada. La planificación no se puede pausar, solo detener.",
+    "resume": "Reanudar",
+    "stop": "Detener",
+    "again": "Descargar otra cosa",
+    "engineFailed": "No se pudo cargar el motor de descarga. Revisa tu conexión e inténtalo de nuevo.",
+    "blobCap": "Este navegador guarda el archivo entero en memoria mientras lo escribe, así que aquí una descarga está limitada a {size}. Chrome y Edge escriben directamente en disco.",
+    "cancelled": "Detenido. No se guardó nada.",
+    "subsetButton": "Descargar {count} fila|Descargar {count} filas",
+    "subsetHelp": "Escribe en un archivo las filas que tiene esta tabla.",
+    "subsetEmpty": "Tus filtros no seleccionan ninguna fila, así que no hay nada que escribir. Amplía el área o los filtros.",
+    "subsetFetching": "La copia de trabajo todavía se está descargando. La descarga espera a que termine.",
+    "moreFormats": "Más formatos…",
+    "otherFormats": "Otros formatos…",
+    "readingFile": "Leyendo el archivo…",
+    "opening": "Preparando la descarga…",
+    "warningsMore": "y {count} cambio más como estos.|y {count} cambios más como estos.",
+    "scope": {
+      "whole": "Este archivo, entero: {rows} fila.|Este archivo, entero: {rows} filas.",
+      "wholePlain": "Este archivo, entero.",
+      "copy": "La {rows} fila que tiene la tabla.|Las {rows} filas que tiene la tabla.",
+      "copyFiltered": "{rows} de las {total} filas que tiene la tabla, según los filtros de abajo.",
+      "copyPlain": "Las filas que tiene la tabla.",
+      "stream": "Todos los elementos del archivo de origen que selecciona tu área y tus filtros. El archivo se vuelve a leer mientras se escribe, así que puede tardar.",
+      "selection": "Obtienes la selección que se indica abajo, no la parte de ella que muestra el mapa. Mover el mapa o cambiar el zoom no la cambia.",
+      "intersects": "Se incluye todo elemento que toca el área, fronteras compartidas incluidas. Los datos no se recortan al límite."
+    },
+    "selection": {
+      "area": "Dentro del área que seleccionaste",
+      "extent": "Dentro de la extensión del mapa que capturaste"
+    },
+    "source": {
+      "legend": "De dónde salen las filas",
+      "copy": "La copia de trabajo de este navegador",
+      "copyHelp": "Las filas que tiene la tabla, escritas desde la memoria. Todos los formatos se pueden escribir así.",
+      "stream": "El archivo de origen",
+      "streamHelp": "El archivo se vuelve a leer mientras se escribe la salida, así que puede tardar. Solo se ofrece un formato que se pueda escribir según llegan las filas.",
+      "formatCount": "{count} de {total} formatos"
+    },
+    "update": {
+      "action": "Actualizar la copia de trabajo y descargar",
+      "actionNote": "La copia se trae para la selección que hiciste. Después este diálogo vuelve con esa misma selección, lista para descargar.",
+      "incomplete": "La copia de trabajo se detuvo antes de tener todas las filas de su propia definición, así que a esta descarga le faltarían filas sin decir cuáles.",
+      "outside": "Lo que estás filtrando queda fuera de la copia de trabajo, así que aquí no hay nada que escribir.",
+      "partial": "Parte de lo que estás filtrando queda fuera de la copia de trabajo, así que a esta descarga le faltarían filas sin decir cuáles.",
+      "crsStream": "El archivo de origen está en {crs}, y todos los formatos que se escriben aquí declaran WGS84 en su lugar. Actualiza la copia de trabajo, que reproyecta las filas al leerlas."
+    },
+    "unexpressed": {
+      "areaSecond": "Solo se puede enviar un área al lector, así que solo la primera filtra esta descarga. Esta descarga puede tener más filas de las que muestra la tabla.",
+      "areaWins": "La extensión del mapa no se puede enviar junto con un área dibujada, así que solo el área filtra esta descarga.",
+      "extentSecond": "Solo se puede enviar una extensión del mapa al lector, así que solo la primera filtra esta descarga. Esta descarga puede tener más filas de las que muestra la tabla.",
+      "likeWildcard": "El filtro sobre {column} contiene un % o un _, que el lector interpreta como comodín. Esta descarga puede tener más filas de las que muestra la tabla.",
+      "numberPrecision": "El número del filtro sobre {column} es demasiado grande para enviarlo con exactitud, así que esta descarga puede no coincidir con la tabla.",
+      "operatorUnmapped": "El filtro sobre {column} no se puede enviar al lector, así que esta descarga no coincidiría con la tabla.",
+      "unsupported": "Uno de tus filtros no se puede enviar al lector, así que esta descarga no coincidiría con la tabla.",
+      "areaCrs": "Tu área no cae dentro del terreno que cubre {crs}, así que la petición de abajo lleva los filtros sin ella. Respondería sobre la colección entera."
+    },
+    "explain": {
+      "body": "GeoParquet es este conjunto tal como se publica: entero, leído directamente del archivo y sin convertir nada. Los demás formatos se escriben en tu navegador, de modo que sirven para una parte de los datos y no para todos.",
+      "action": "Elige un área o filtros en la tabla de abajo"
+    },
+    "format": {
+      "legend": "Formato",
+      "preparing": "Preparando los formatos…",
+      "about": "unos {size}",
+      "loadFailed": "No se pudo cargar este escritor. GeoJSON y GeoParquet no necesitan nada.",
+      "bufferingNeedsCopy": "Este escritor guarda el archivo entero en memoria, así que se ofrece para las filas que tiene la tabla y no para una lectura en continuo. GeoParquet y GeoJSON sí van en continuo."
+    },
+    "phase": {
+      "planning": "Planificando la lectura…",
+      "pruning": "Eligiendo qué leer…",
+      "reading": "Leyendo…",
+      "writing": "Escribiendo…",
+      "copying": "Copiando…",
+      "finalizing": "Terminando el archivo…",
+      "paused": "En pausa.",
+      "loadingFormat": "Cargando el escritor de {format}…"
+    },
+    "progress": {
+      "rows": "{count} fila|{count} filas",
+      "read": "{size} leídos"
+    },
+    "success": {
+      "saved": "Guardado {filename} · {rows} filas · {size} · {seconds} s",
+      "savedPlain": "Guardado {filename} · {size} · {seconds} s"
+    },
+    "ceiling": {
+      "accept": "Descargar de todos modos",
+      "plain": "Esta descarga es mayor de lo que permite esta instalación.",
+      "note": "Esto escribiría unos {size}, por encima de los {limit} que permite esta instalación."
+    },
+    "code": {
+      "hide": "Ocultar el código",
+      "note": "Esta sentencia lee el archivo publicado. Puede seleccionar más filas que el archivo que descargas, cuando un límite tiene varias partes o se comparte con un vecino.",
+      "reprojected": "También conserva el sistema de coordenadas del archivo, {crs}: DuckDB no transforma nada, mientras que el archivo guardado aquí se reproyecta a WGS84 lon/lat.",
+      "show": "Ver esto como código",
+      "sql": "SQL de DuckDB"
+    },
+    "errors": {
+      "areaInvalidCrs": "El área está en un sistema de coordenadas que este lector no puede usar.",
+      "areaUnsupportedGeometry": "Solo un polígono puede delimitar una descarga. Dibuja un área o busca un lugar.",
+      "areaEmpty": "El área no cubre nada. Dibújala de nuevo.",
+      "areaVertexCeiling": "El límite tiene demasiados puntos para filtrar con él. Una forma más sencilla funcionará.",
+      "areaAntimeridianClip": "El área cruza el antimeridiano y hubo que dividirla. Prueba con dos áreas más pequeñas.",
+      "uploadTooLarge": "Ese archivo es demasiado grande para leerlo como área.",
+      "indexFetchFailed": "No se pudo obtener el índice de lugares.",
+      "indexSchemaMismatch": "El índice de lugares no tiene una forma que esta versión pueda leer.",
+      "indexVersionMismatch": "El índice de lugares se escribió para otra versión.",
+      "indexTooLarge": "El índice de lugares es demasiado grande para cargarlo aquí.",
+      "rangeNotSupported": "Este servidor no sirve rangos de bytes, así que el archivo no se puede leer por partes. Usa el botón de descarga normal.",
+      "geometryNotFound": "No se pudo leer el límite de ese lugar.",
+      "datasetUnresolved": "No se pudieron leer los archivos de este conjunto. El servidor puede estar inaccesible o los datos pueden haberse movido.",
+      "datasetUnsupported": "Este conjunto no se puede descargar en otro formato. Usa el botón de descarga normal.",
+      "datasetNoGeometryColumn": "Esta tabla no tiene columna de geometría, así que no hay nada que escribir como formato espacial. CSV sí funcionará.",
+      "datasetCrsUnsupported": "El sistema de coordenadas de este conjunto no se puede convertir aquí.",
+      "filterUnknownColumn": "Un filtro nombra una columna que esta tabla no tiene.",
+      "filterUnsupportedPredicate": "Un filtro usa una comparación que este lector no puede ejecutar.",
+      "filterRequiresEngine": "Este filtro necesita un motor que el navegador no tiene.",
+      "ceilingExceeded": "Esta descarga es mayor de lo que permite esta instalación. Reduce el área o los filtros, o elige GeoParquet.",
+      "formatUnavailable": "Ese formato no está disponible aquí.",
+      "formatCapability": "Ese formato no puede contener estos datos. Los tipos de geometría, los tipos de columna o el tamaño lo superan.",
+      "formatLoadFailed": "No se pudo cargar el escritor de ese formato. GeoJSON y GeoParquet no necesitan nada.",
+      "sinkPermissionDenied": "No se permitió guardar. Puede que se haya cerrado el diálogo.",
+      "sinkQuotaExceeded": "El archivo es mayor de lo que este navegador puede retener. Reduce el área o los filtros, o usa Chrome o Edge, que escriben directamente en disco.",
+      "sinkUnsupported": "Este navegador no puede guardar un archivo de esta manera.",
+      "network": "La red se cortó durante la lectura. Inténtalo de nuevo.",
+      "cors": "El servidor no permitió que esta página leyera el archivo. Es un ajuste del servidor de los datos, no algo que esta página pueda arreglar.",
+      "httpStatus": "El servidor rechazó la petición.",
+      "cancelled": "Detenido. No se guardó nada.",
+      "internal": "Algo falló dentro del lector.",
+      "geocoderNotLoaded": "La búsqueda de lugares todavía no está lista."
+    },
+    "crs": {
+      "undeclared": "un sistema de coordenadas sin declarar",
+      "blocked": "Este archivo está en {crs}, y nada de lo que se escribe aquí puede decirlo. Descarga el archivo publicado tal cual.",
+      "tooLarge": "Este archivo está en {crs} y es demasiado grande para reproyectarlo en tu navegador. Descarga el archivo publicado tal cual.",
+      "unresolved": "Este archivo está en {crs}, y aquí no hay ninguna transformación que llegue a longitud y latitud desde ahí. Descarga el archivo publicado tal cual.",
+      "reprojected": "Reproyectado a longitud y latitud WGS84 desde {crs} al leer el archivo.",
+      "readFailed": "Este archivo está en {crs} y no se pudo leer para reproyectarlo. Descarga el archivo publicado tal cual."
+    }
+  },
   "errors": {
     "apiListRequested": "La petición es inválida. Actualmente no se soportan las peticiones directas a /collections o .../items.",
     "authFailed": "La petición falló, puede que los datos de autenticación sean incorrectos.",

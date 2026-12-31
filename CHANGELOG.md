@@ -31,6 +31,33 @@ Portolan Browser 0.1.0 forked from upstream 5.1.0-dev.
   nothing is fetched until the reader focuses the box. Picking a place fits the map to its boundary and
   offers "Filter table to this area" and "Edit shape". The default index is Overture divisions (ODbL), the
   `areaSearchIndexUrl` option names another index, and `null` removes the control.
+- A data file offers downloads in more formats. A small GeoParquet asset shows GeoJSON and GeoPackage
+  beside its Download action, and "More formats…" adds FlatGeobuf, Shapefile, CSV and Esri JSON. A large
+  asset keeps GeoParquet first, and its dialog explains that converted formats come from a subset the map
+  and the table select.
+- The table's working copy can be downloaded in any offered format, in the table's own sort order. The
+  dialog says in words what it writes: the area, each filter, and the row count. It names the selection the
+  file is bounded by and says that the map's own view does not change it, and the selection is held still
+  while the dialog is open, so a map that refits itself does not move what the reader asked for. A copy that
+  does not cover that selection blocks the download and offers one action: update the working copy and
+  download, which fetches the copy for the selection and comes back on it.
+- A selection the browser cannot hold streams from the published file instead, as GeoParquet, GeoJSON or
+  CSV, filtered to the area and the chips, and saved through the browser's file picker. The two sources are
+  one choice in the dialog, each stating how many formats it can write, so the narrower path is visible
+  before it is taken and reversible after. A browser without a picker holds the whole file in memory, so the
+  dialog caps that path and says so.
+- A collection whose geometry is not in lon/lat is reprojected as it is read, rather than refused. A
+  streamed conversion states WGS84 in every format it writes — GeoParquet by leaving the coordinate system
+  out — so the whole-file download reads the published file into memory through the same reader the table
+  uses, which moves every shape to lon/lat off the PROJJSON in the file's own footer, and writes the chosen
+  format from those rows. The dialog names the coordinate system the rows came out of. A file too large to
+  hold whole, or a coordinate system proj4 cannot construct, is still refused, in one sentence rather than
+  one per writer. The published file still downloads as it is.
+- The download dialog can echo the run as DuckDB SQL. Over a projected source the statement names the
+  file's own coordinate system, and the area it carries is in it, so it selects the rows the table shows
+  rather than none.
+- New options gate the format offers: `downloadFormats`, `downloadSmallBytes`, `downloadSmallPolygonBytes`,
+  `downloadMaxOutputBytes` and `downloadBlobMaxBytes`, each documented in docs/options.md.
 - A GeoParquet preview holds a working copy: the rows the browser reads once over HTTP range requests, and
   the only network action in the preview. A control above the chips says what the copy is. It states "entire
   dataset", "this area" or "sample", by what the read covered. The line then names each attribute filter the

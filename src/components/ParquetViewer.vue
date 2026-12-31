@@ -86,6 +86,24 @@
           @resume="resumeCopy"
           @get-more="fetchMoreCopy"
         />
+        <!-- The rows the reader is looking at, written to a file. Beside the
+             line that says what those rows are, because that line is the only
+             honest label a subset download has: "Download 1,240 rows" means
+             the 1,240 the table holds and nothing else. -->
+        <!-- Disabled rather than removed when there is nothing to write:
+             panning over empty ground takes the live count to zero, and a
+             link that vanished reflowed the row under the pointer that was
+             about to press it. The reason goes in the tooltip. -->
+        <button
+          v-if="downloadOffered"
+          type="button"
+          class="btn btn-sm btn-link working-copy-download p-0"
+          :disabled="!canDownloadCopy || downloadPreparing"
+          :title="downloadButtonTitle"
+          @click="openDownload"
+        >
+          {{ $t('download.subsetButton', { count: downloadRowCountText }, downloadRowCount) }}
+        </button>
       </div>
       <div v-if="queryColumns.length > 0 || geoInfo.geometryColumn" class="parquet-chips">
         <ConditionChips
@@ -190,6 +208,28 @@
       @draw="onDialogDraw"
       @fetch="onDialogFetch"
     />
+    <!-- Mounted only once the reader has asked for a download: it brings the
+         extract engine and seven format writers behind it. -->
+    <DownloadDialog
+      v-if="downloadMounted"
+      v-model="downloadOpen"
+      :scope="SCOPE_COPY"
+      :title="downloadTitle"
+      :plan="downloadPlan"
+      :rowCount="downloadRowCount"
+      :totalRows="copy?.rows?.length ?? null"
+      :schema="columnFields"
+      :filterLabels="downloadFilterLabels"
+      :streamFilterLabels="downloadStreamFilterLabels"
+      :areaFiltered="downloadAreaFiltered"
+      :blocked="downloadBlocked"
+      :unexpressed="downloadUnexpressed"
+      :streamPlan="downloadStreamPlan"
+      :streamUnexpressed="downloadStreamUnexpressed"
+      :streamRefusal="downloadStreamRefusal"
+      :echo="downloadEcho"
+      @update-copy="updateCopyForDownload"
+    />
   </section>
 </template>
 
@@ -221,8 +261,8 @@ import { prunePartitionsByExtent } from '../utils/partitionExtent';
 import { isLoadableIcebergAsset } from '../utils/icebergShared';
 import {
   attributeColumns, completeConditions, conditionType, createExtentCondition, createQueryState,
-  isEnabledCondition, normalizeBbox, closedRing, conditionGeometry, queryToSql,
-  CONDITION_AREA, CONDITION_EXTENT,
+  isEnabledCondition, needsValue, normalizeBbox, closedRing, conditionGeometry, queryToSql,
+  CONDITION_AREA, CONDITION_ATTRIBUTE, CONDITION_EXTENT,
 } from '../utils/queryBuilder';
 import {
   canQueryGeometry, GEOMETRY_CRS_UNKNOWN, projectConditions,
@@ -235,6 +275,10 @@ import {
   SCOPE_ENTIRE, SCOPE_SAMPLE, SCOPE_SUBSET,
   WORKING_COPY_BYTES, WORKING_COPY_MAX_BYTES, WORKING_COPY_MAX_ROWS,
 } from '../utils/workingCopy';
+// The honesty gate and the scope names only: ./memory.js and ./filter.js pull
+// the extract library in, so they are imported on demand inside `openDownload`.
+import { copyDownloadScope, SCOPE_COPY } from '../utils/download/scope.js';
+import { downloadFormatsEnabled } from '../utils/download/limits.js';
 import { canSceneSearch } from '../utils/sceneSearch.js';
 import { hasTileAsset } from '../utils/mapAssets';
 import QueryChipsMixin from './QueryChipsMixin';
@@ -328,6 +372,8 @@ export default {
     WorkingCopyControl,
     // The dialog brings a modal with it, and most readers never open it.
     WorkingCopyDialog: defineAsyncComponent(() => import('./WorkingCopyDialog.vue')),
+    // And this one brings the extract engine and seven format writers.
+    DownloadDialog: defineAsyncComponent(() => import('./DownloadDialog.vue')),
     ParquetTable: defineAsyncComponent(() => import('./ParquetTable.vue')),
   },
   mixins: [QueryChipsMixin],
@@ -496,10 +542,62 @@ export default {
       // first open and stays mounted after that.
       dialogMounted: false,
       dialogOpen: false,
+      SCOPE_COPY,
+      // The download dialog, mounted only once asked for. `downloadPlan` holds
+      // a memory dataset over the copy's own live arrays, so it is markRaw'd:
+      // a reactive proxy over it would install getters on every row.
+      downloadMounted: false,
+      downloadOpen: false,
+      /**
+       * `openDownload()` from the press to the dialog opening.
+       *
+       * It imports the memory and filter modules and then builds the remote
+       * plan, which is several awaits. Both the re-entry guard — two presses
+       * used to build two plans and race them — and the reason the link is
+       * disabled while it runs, which is the only feedback a cold cache gives.
+       */
+      downloadPreparing: false,
+      /**
+       * A download is waiting for a working copy that can answer it.
+       *
+       * Set from the moment the reader presses "Update the working copy and
+       * download" until the dialog comes back, and read by `onMapSettled`: the
+       * map refits itself to every new copy, and a live extent chip that
+       * followed that refit would hand the reopened dialog a wider question
+       * than the one the reader asked — which is the block they just answered,
+       * raised again by the answer.
+       */
+      downloadPending: false,
+      downloadPlan: null,
+      downloadUnexpressed: [],
+      // The same question asked of the source file, for a copy that cannot
+      // answer it. Null when there is no area to stream against.
+      downloadStreamPlan: null,
+      downloadStreamUnexpressed: [],
+      // Why there is no streamed read to offer, when the reason is worth
+      // saying: a projected source, which no writer in the library can label
+      // honestly. Null when a streamed read is offered or when there is simply
+      // no area to stream against.
+      downloadStreamRefusal: null,
+      // The same download as a portable request, over the published file. The
+      // copy download runs on a memory dataset that cannot be serialized, so
+      // the echo is deliberately the remote equivalent of it.
+      downloadEcho: null,
       dialogFilters: [],
       dialogChoice: null,
       dialogDrawnShape: null,
       dialogPreferGeometry: null,
+      /**
+       * The box the dialog's "map extent" option means, when the dialog was
+       * opened on one in particular.
+       *
+       * The extent the reader asked to be covered, not the one the camera
+       * happens to be in when they press Fetch: those are the same box until
+       * the map moves, and a copy fetched for a box a pixel wider or narrower
+       * than the chip's cannot answer the chip. Null for a dialog the reader
+       * opened themselves, where "map extent" means the live view.
+       */
+      dialogExtentBox: null,
       dialogEstimate: null,
       // The reader has already been offered the live extent chip for this
       // file, so removing it is their decision and it stays removed.
@@ -537,6 +635,20 @@ export default {
       // First, so the default selection previews the collection's data rather
       // than a side asset such as its item mirror.
       return this.partitionPlaceholder ? [this.partitionPlaceholder, ...assets] : assets;
+    },
+    // The saved file is named after the file its rows came from: a reader who
+    // downloads from stops.parquet gets stops-subset.gpkg, not a name built
+    // from the panel's own label. The panel label is the fallback for the rare
+    // asset whose URL names no file at all.
+    downloadTitle() {
+      let base = String(this.fileUrl ?? '').split(/[?#]/)[0].split('/').pop() ?? '';
+      try {
+        base = decodeURIComponent(base);
+      } catch {
+        // A malformed escape keeps the raw name; the slug strips it anyway.
+      }
+      const stem = base.replace(/\.[^.]*$/, '');
+      return stem || this.selectedAsset?.title || this.previewTitle;
     },
     // Names the format when an Iceberg preview sits beside this one, so the two
     // can be told apart. Alone, the preview keeps the plain title.
@@ -738,6 +850,97 @@ export default {
         // A copy at the byte ceiling can grow no further, so the control does
         // not offer a read that would return nothing.
         && remainingCopyBytes(provenance?.totalBytes) > 0;
+    },
+
+    // --- Downloading what the table holds -----------------------------------
+
+    /**
+     * The rows a download from here would write: the ones the table shows.
+     *
+     * Never the copy's own count when a chip narrows it, and never the remote
+     * dataset's. The button says this number, the dialog's first sentence says
+     * it, and the file holds exactly it — which is the whole promise of
+     * downloading a working copy rather than re-reading the source.
+     */
+    downloadRowCount() {
+      return this.copy ? this.view.count : 0;
+    },
+    downloadRowCountText() {
+      return Number(this.downloadRowCount).toLocaleString(this.$i18n.locale);
+    },
+    /**
+     * Why this download would not be honest, or null when it would be.
+     *
+     * The same two questions the notice above the table asks — is the copy
+     * whole, and does it cover what the chips ask about — asked through the
+     * one function that owns the rule.
+     */
+    downloadBlocked() {
+      const answer = copyDownloadScope(this.copy, {
+        liveAreaShape: this.liveAreaShape,
+        liveExtentBbox: this.liveExtentBbox,
+      });
+      return answer.ok ? null : answer.reason;
+    },
+    // An area bounds the rows the download would write: a live area or extent
+    // chip, or the copy's own boundary, whichever kind of shape that is. The
+    // selection is by intersection either way, which is what the dialog says.
+    downloadAreaFiltered() {
+      return Boolean(this.liveAreaShape || this.liveExtentBbox || this.copy?.definition?.geometry);
+    },
+    // `downloadFormats: false` turns the feature off, and this is one of its
+    // entry points: the Files panel honoured the switch and the table did not,
+    // so a deployment that said no still had a working Download button here.
+    canDownloadCopy() {
+      if (!downloadFormatsEnabled()) {return false;}
+      return Boolean(this.copy) && !this.copyFetching && this.downloadRowCount > 0;
+    },
+    /**
+     * Whether the offer belongs on screen at all, which is a different
+     * question from whether it can be pressed right now.
+     *
+     * A copy exists and the deployment allows downloads: that is structural
+     * and changes rarely. Whether the filters currently select any rows is
+     * not, and must not take the control off the page — see the template.
+     */
+    downloadOffered() {
+      return downloadFormatsEnabled() && Boolean(this.copy);
+    },
+    /** Why the download cannot be pressed, or what it would do when it can. */
+    downloadButtonTitle() {
+      if (this.copyFetching) {return this.$t('download.subsetFetching');}
+      if (this.downloadRowCount < 1) {return this.$t('download.subsetEmpty');}
+      return this.$t('download.subsetHelp');
+    },
+    /**
+     * What the download is filtered by, worded as the chip bar words it: the
+     * copy's own definition filters first, then the live chips over them.
+     *
+     * The spatial conditions lead, and they are named. A reader who has just
+     * watched the map refit itself has no way of telling whether the file is
+     * the area they chose or the view they are looking at, and the one
+     * sentence that settles it is the one that names the area.
+     */
+    downloadFilterLabels() {
+      return [
+        ...this.spatialLabelsOf(this.appliedConditions),
+        ...this.filterLabelsOf(this.appliedConditions),
+      ];
+    },
+    /**
+     * What a STREAMED read is filtered by: the live chips alone.
+     *
+     * `buildRemotePlan` compiles the streamed filter from `query.conditions`
+     * and not from `appliedConditions`, because a read that bypasses the copy
+     * owes the copy's definition nothing. The dialog has to list the same
+     * conditions that read applies, or it names a filter the streamed file does
+     * not hold to.
+     */
+    downloadStreamFilterLabels() {
+      return [
+        ...this.spatialLabelsOf(this.query.conditions),
+        ...this.filterLabelsOf(this.query.conditions),
+      ];
     },
     // How many rows the map draws for this preview now, so the "Show on map"
     // note does not claim tiles while the layer shows nothing. -1 means the
@@ -959,6 +1162,22 @@ export default {
     liveExtentBbox(box, before) {
       if (box) {this.watchMap();}
       else if (before) {this.unwatchMap();}
+    },
+    // The download is done with the selection it was opened on, so the chip
+    // that follows the map catches up with wherever the map went meanwhile.
+    // Not while an update is pending: the dialog is coming back, on this same
+    // selection, and the copy behind it is still being read.
+    downloadOpen(open) {
+      if (!open) {this.syncExtentToMap();}
+    },
+    // The reader closed the update dialog without fetching anything, so the
+    // download that sent them there is waiting on a copy that is never coming.
+    // Nothing is held still for it.
+    dialogOpen(open) {
+      if (!open && this.downloadPending && !this._downloadAwaitsCopy) {
+        this.downloadPending = false;
+        this.syncExtentToMap();
+      }
     }
   },
   created() {
@@ -992,6 +1211,10 @@ export default {
     // The reader left the dialog to draw a rectangle, so the ring they draw
     // belongs to the dialog rather than to the chip bar.
     this._dialogWantsRing = false;
+    // A download is waiting on the copy this fetch is reading. Not reactive:
+    // nothing renders it, and it only tells a dialog the reader closed apart
+    // from a dialog that started a fetch.
+    this._downloadAwaitsCopy = false;
   },
   beforeUnmount() {
     // The reader has navigated away: a bucket listing still walking its pages
@@ -1880,7 +2103,20 @@ export default {
       this._unwatchMap?.();
       this._unwatchMap = null;
     },
+    /**
+     * The camera came to rest, so the chip that follows it moves with it.
+     *
+     * Unless a download is on the table. The map refits itself to every
+     * working copy that lands, with padding, so the view that follows an
+     * update is wider than the copy that caused it — and a chip that followed
+     * it there would ask the fresh copy about ground outside its boundary, put
+     * the block the reader has just answered back up, and send them round the
+     * same loop for as long as they kept pressing Update. The selection the
+     * download was opened on is held still until the download is done with it;
+     * `syncExtentToMap` hands the chip back to the camera afterwards.
+     */
     onMapSettled(bounds) {
+      if (this.downloadOpen || this.downloadPending) {return;}
       const box = normalizeBbox(bounds ?? this.mapApi?.getBounds?.());
       if (!box) {return;}
       const chip = this.query.conditions.find(c => isExtentChip(c) && isEnabledCondition(c));
@@ -1897,14 +2133,29 @@ export default {
       };
     },
 
+    /**
+     * Give the chip back to the camera.
+     *
+     * Called when a download lets go of the selection. Without it the chip
+     * would sit on the box the download was opened on until the reader moved
+     * the map themselves, and the table under a map they can see would answer
+     * for a view they have left.
+     */
+    syncExtentToMap() {
+      if (this.downloadOpen || this.downloadPending) {return;}
+      this.onMapSettled(this.mapApi?.getBounds?.());
+    },
+
     // --- The update dialog --------------------------------------------------
 
     /**
      * Open the dialog. `prefer` forces the geometry it opens on, which is how
      * "Update working copy to this area" lands on the area that raised it
-     * rather than on the copy the reader is replacing.
+     * rather than on the copy the reader is replacing. `box` is the extent
+     * that area is, when the caller has one in particular: see
+     * `dialogExtentBox`.
      */
-    openDialog({ prefer = null, shape = null } = {}) {
+    openDialog({ prefer = null, shape = null, box = null } = {}) {
       // The copy's own filters come first. They are part of what the reader
       // has, so the dialog shows them rather than let an Update quietly drop
       // them. The live chips follow, which is what the reader is asking of
@@ -1914,9 +2165,270 @@ export default {
       this.dialogFilters = [...this.copyFilters, ...live].map(condition => ({ ...condition }));
       this.dialogDrawnShape = shape;
       this.dialogPreferGeometry = prefer;
+      this.dialogExtentBox = box ? normalizeBbox(box) : null;
       this.dialogEstimate = null;
       this.dialogMounted = true;
       this.dialogOpen = true;
+    },
+
+    /**
+     * The spatial conditions, named for the dialog's own list.
+     *
+     * One line per KIND, not per condition: the copy's own boundary and a live
+     * chip over it are two conditions and one question, and a list that said
+     * "Inside the map extent you captured" twice would read as a bug. Which of
+     * the two a reader is looking at is what the wording says; whether both
+     * reach the remote reader is what the unexpressed notes say.
+     */
+    spatialLabelsOf(conditions) {
+      const labels = completeConditions(conditions)
+        .map((condition) => {
+          const kind = conditionType(condition);
+          if (kind === CONDITION_AREA) {return this.$t('download.selection.area');}
+          if (kind === CONDITION_EXTENT) {return this.$t('download.selection.extent');}
+          return null;
+        })
+        .filter(Boolean);
+      return [...new Set(labels)];
+    },
+
+    // Attribute chips as the chip bar words them, for the dialog's filter list.
+    filterLabelsOf(conditions) {
+      return completeConditions(conditions)
+        .filter(condition => conditionType(condition) === CONDITION_ATTRIBUTE)
+        .map((condition) => {
+          const op = this.$t(`query.operators.${condition.op}`);
+          if (!needsValue(condition.op)) {return `${condition.column} ${op}`;}
+          return `${condition.column} ${op} ${condition.value ?? ''}`.trim();
+        });
+    },
+
+    /**
+     * Download the rows the table shows.
+     *
+     * The dataset is built from the copy's own arrays and the indexes
+     * `queryCopy` just returned, so the file holds exactly the rows on screen,
+     * in exactly the order they are sorted in — no filter is sent to the
+     * engine at all, because a second evaluation of the same chips is a second
+     * chance for the two to disagree. That is the whole reason this path
+     * exists rather than re-reading the source file.
+     *
+     * The library is imported here and not at the top of this component: it
+     * carries the extract planner and seven format writers, and a reader who
+     * only looks at a table must not fetch them.
+     */
+    async openDownload() {
+      if (!this.canDownloadCopy || this.downloadPreparing) {return;}
+      this.downloadPreparing = true;
+      try {
+        await this.prepareDownload();
+      } finally {
+        this.downloadPreparing = false;
+      }
+      this.downloadOpen = true;
+    },
+
+    /** Everything `openDownload` has to have in place before the dialog opens. */
+    async prepareDownload() {
+      this.downloadMounted = true;
+      const [{ datasetFromCopy, datasetFromCopyView }, { filterFromConditions }] = await Promise.all([
+        import('../utils/download/memory.js'),
+        import('../utils/download/filter.js'),
+      ]);
+      const narrowed = this.view.count !== this.copy.rows.length
+        || Boolean(this.query.sort?.column);
+      const options = { id: this.fileUrl ?? undefined, title: this.previewTitle };
+      const dataset = narrowed
+        ? datasetFromCopyView(this.copy, this.view.rows, options)
+        : datasetFromCopy(this.copy, options);
+      // Nothing to express: the rows are already the answer. The conditions are
+      // still run through the filter builder so the dialog can say which of
+      // them a reader could NOT have sent to a remote reader — the code echo
+      // beside it is a remote request, and that request would differ.
+      const { unexpressed } = filterFromConditions(this.appliedConditions);
+      this.downloadUnexpressed = unexpressed;
+      this.downloadPlan = markRaw({
+        dataset,
+        area: null,
+        filter: { spec: 'cng-filter/1.0' },
+      });
+      this.downloadStreamPlan = null;
+      this.downloadStreamUnexpressed = [];
+      this.downloadStreamRefusal = null;
+      this.downloadEcho = null;
+      await this.buildRemotePlan();
+    },
+
+    /**
+     * The remote half of a download: the portable request, and the streamed
+     * read when the copy cannot answer.
+     *
+     * Both are derived from the published collection and cost no request of
+     * their own — `describeDataset` reads the collection JSON the page already
+     * has. A failure here is not fatal: the copy download still works, the
+     * code echo is simply absent, and a blocked copy is left with Update
+     * working copy, which is the other honest answer.
+     *
+     * The copy cannot answer — it stopped short, or the chips reach past its
+     * boundary — so this reads the remote parquet again and writes the output
+     * as it goes. Only the two streaming formats can be written that way, and
+     * the dialog says so.
+     *
+     * The area it filters on is the chip's WHOLE geometry, holes and islands
+     * and all, and not the exterior ring a working-copy fetch uses. That is
+     * the one place in this feature where the two differ on purpose: a fetch
+     * by the exterior ring is a safe superset the copy then filters exactly,
+     * and a streamed read has no second pass to correct it with.
+     *
+     * A failure here is not fatal to the dialog: the reader is left with
+     * Update working copy, which is the other honest answer.
+     *
+     * ## A source whose coordinates are not lon/lat
+     *
+     * Both halves change, and in opposite directions.
+     *
+     * The echo is the remote equivalent of what the table shows, and a remote
+     * read compares the area against the file's own numbers with no transform
+     * anywhere — so the area has to be stated in the file's CRS or the
+     * statement selects nothing at all. `appliedShape` has already moved every
+     * spatial chip into that CRS for the table's own SQL, so the echo is built
+     * from the same conditions, and the descriptor and the area document both
+     * say which CRS the numbers are in. A shape that does not go into the CRS
+     * at all leaves the echo with no area rather than a lon/lat one.
+     *
+     * The streamed read is refused outright. The library writes WGS84 into
+     * every output it can label and omits the CRS from the one it cannot, so a
+     * streamed GeoParquet of a projected file would assert lon/lat over metres
+     * (see utils/download/crs.js). A reader is left with Update working copy,
+     * which reprojects on the way in and is therefore the honest route to every
+     * format.
+     */
+    async buildRemotePlan() {
+      try {
+        const [{ describeDataset }, { areaFromConditions, filterFromConditions }, crs, spec] = await Promise.all([
+          import('../utils/download/descriptor.js'),
+          import('../utils/download/filter.js'),
+          import('../utils/download/crs.js'),
+          import('@cngeo/spec'),
+        ]);
+        const support = describeDataset(this.stac, { assetKey: this.selectedAsset?.getKey?.() });
+        if (!support.supported) {return;}
+        const sourceCrs = this.geoInfo.crs;
+        const lonLat = crs.isLonLatCrs(sourceCrs);
+        // Everything the rows on screen answer, not only the live chips: the
+        // copy's own definition bounds them too, and a request that left it
+        // out would read more of the file than the table ever showed. Over a
+        // projected file these are the reprojected conditions, which are also
+        // the ones the statement under the table runs.
+        const shaped = this.appliedShape;
+        const echoConditions = lonLat ? this.appliedConditions : shaped.conditions;
+        const area = shaped.ok
+          ? areaFromConditions(echoConditions, { name: this.$t('query.chips.drawnArea') })
+          : null;
+        const { filter } = filterFromConditions(echoConditions);
+        this.downloadEcho = markRaw({
+          dataset: crs.descriptorInCrs(support.descriptor, sourceCrs),
+          area: area ? crs.areaDocumentInCrs(spec.toAreaDocument(area), sourceCrs) : null,
+          filter,
+        });
+        // `echoRequest` drops an area ref it cannot inline, so a shape that
+        // would not go into the file's CRS leaves the statement with its
+        // attribute filters and NO spatial test — a statement that reads the
+        // whole collection under a sentence naming an area. Never quietly: the
+        // dialog lists this beside the other filters it cannot carry.
+        if (filter.area && !area) {
+          this.downloadUnexpressed = [
+            ...this.downloadUnexpressed,
+            { kind: 'area', reason: crs.UNEXPRESSED_AREA_CRS, crs: sourceCrs ?? '' },
+          ];
+        }
+        /*
+         * The streamed read answers the LIVE question and not the copy's own.
+         *
+         * A read that bypasses the copy owes nothing to the boundary that copy
+         * was fetched under — and that boundary is carried as the exterior
+         * ring of its largest part, which is a safe superset for a fetch the
+         * copy then filters exactly and the wrong shape for a download that
+         * has no second pass. The live chip carries the whole geometry, holes
+         * and islands and all, so that is what filters this one.
+         *
+         * Offered only when there is a shape to stream against: a filter with
+         * no area at all would read the entire file.
+         *
+         * And only over a file whose coordinates are lon/lat. The area could be
+         * reprojected into the file's CRS — the echo's is — but nothing the
+         * library can write would then say so: the GeoParquet writer omits the
+         * CRS, which *means* lon/lat, and every other writer states WGS84
+         * outright. A streamed read of a projected file is therefore refused
+         * with a reason rather than offered with a caveat.
+         */
+        const live = areaFromConditions(this.query.conditions, {
+          name: this.$t('query.chips.drawnArea'),
+        });
+        if (this.downloadBlocked && live && !lonLat) {
+          this.downloadStreamRefusal = crs.REFUSAL_CRS_STREAM;
+        } else if (this.downloadBlocked && live) {
+          const compiled = filterFromConditions(this.query.conditions);
+          this.downloadStreamUnexpressed = compiled.unexpressed;
+          this.downloadStreamPlan = markRaw({
+            dataset: support.descriptor, area: live, filter: compiled.filter,
+          });
+        }
+      } catch (err) {
+        console.error(err);
+      }
+    },
+
+    /**
+     * The reader pressed Update working copy from inside the download dialog.
+     *
+     * The download dialog has to close, and its plan has to go with it. That
+     * plan holds a memory dataset over the copy's **live arrays**: `setCopy`
+     * replaces the copy wholesale, leaving the plan pointing at arrays nothing
+     * else holds, and `appendToWorkingCopy` grows the arrays in place while the
+     * memory engine is still reading them a batch at a time. Either way a
+     * dialog left standing says one row count over a file that holds another.
+     * The plan is cheap to rebuild and is rebuilt when the dialog reopens.
+     *
+     * `updateToLiveArea`, not a bare `openDialog`: what blocked the download is
+     * the live area or extent, so the update dialog has to open on that shape
+     * rather than on the boundary of the copy being replaced — otherwise the
+     * reader fetches the same copy again and the block stands.
+     *
+     * One action, and the download is part of it. The reader asked for a file,
+     * not for a working copy, so the copy is fetched and the dialog comes back
+     * on the same selection rather than leaving them to find the Download
+     * button again — and `downloadPending` holds that selection still while the
+     * map refits itself to the copy that just landed.
+     */
+    updateCopyForDownload() {
+      this.downloadPending = true;
+      this.downloadOpen = false;
+      this.downloadPlan = null;
+      this.downloadStreamPlan = null;
+      this.downloadUnexpressed = [];
+      this.downloadStreamUnexpressed = [];
+      this.downloadStreamRefusal = null;
+      this.downloadEcho = null;
+      this.updateToLiveArea();
+    },
+
+    /**
+     * The copy has answered the download's question, or it never will.
+     *
+     * Either way the selection stops being held: the chip follows the map
+     * again from the next view the camera settles in. A failed or superseded
+     * fetch leaves the reader at the table with the banner that says so, and
+     * no dialog over it claiming a file it cannot write.
+     */
+    resumeDownload() {
+      this.downloadPending = false;
+      this._downloadAwaitsCopy = false;
+      if (this.copyError || !this.canDownloadCopy) {
+        this.syncExtentToMap();
+        return undefined;
+      }
+      return this.openDownload();
     },
 
     // The live extent or drawn area has left the copy, and the reader wants a
@@ -1931,7 +2443,10 @@ export default {
         this.openDialog({ prefer: 'drawn', shape: this.liveAreaShape });
         return;
       }
-      this.openDialog({ prefer: 'extent' });
+      // The chip's own box, not the camera's. They are the same box while the
+      // chip is following the map, and they are not the same box the moment
+      // anything holds the chip still — which is exactly what a download does.
+      this.openDialog({ prefer: 'extent', box: this.liveExtentBbox });
     },
 
     // The definition the dialog proposes now, from the choice it reports and
@@ -1942,7 +2457,10 @@ export default {
       if (geometry === 'keep') {
         shape = current?.geometry ?? null;
       } else if (geometry === 'extent') {
-        const box = normalizeBbox(this.mapApi?.getBounds?.());
+        // The box the dialog was opened on, where there is one. A copy fetched
+        // for the camera's box rather than the chip's cannot contain the
+        // chip's, and the download it was fetched for stays blocked.
+        const box = this.dialogExtentBox ?? normalizeBbox(this.mapApi?.getBounds?.());
         shape = box ? { kind: GEOMETRY_EXTENT, bbox: box } : null;
       } else if (geometry === 'drawn' && this.dialogDrawnShape) {
         shape = { kind: GEOMETRY_AREA, geometry: this.dialogDrawnShape };
@@ -1987,9 +2505,15 @@ export default {
      * the same definition bounded by that budget, which is the honest offer
      * when the whole of it will not fit. 'everything' raises the budget to the
      * ceiling, which is the most this browser holds.
+     *
+     * A fetch a download is waiting on hands the dialog back when the rows are
+     * in. The flag is taken here and not read off `downloadPending` later: the
+     * reader may close this dialog without fetching anything, and the watcher
+     * that notices that has to be able to tell the two apart.
      */
     onDialogFetch({ mode, geometry, filters }) {
       const definition = this.definitionFor({ geometry, filters });
+      this._downloadAwaitsCopy = this.downloadPending;
       this.dialogOpen = false;
       // The copy's own filters become the copy's. The chips below the table
       // start again from nothing, because every row they would filter is now
@@ -2001,7 +2525,9 @@ export default {
       const options = mode === 'everything'
         ? { budget: WORKING_COPY_MAX_BYTES, maxRows: WORKING_COPY_MAX_ROWS }
         : { budget: WORKING_COPY_BYTES, maxRows: WORKING_COPY_MAX_ROWS };
-      return this.fetchCopy(definition, options);
+      const fetching = this.fetchCopy(definition, options);
+      if (!this._downloadAwaitsCopy) {return fetching;}
+      return fetching.then(() => this.resumeDownload());
     },
 
     /**

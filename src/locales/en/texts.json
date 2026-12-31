@@ -115,6 +115,150 @@
     "warning": "Please note that this {type} is deprecated with the potential to be removed anytime. It should be transitioned out of usage as soon as possible. Refrain from using it in new projects."
   },
   "description": "Description",
+  "download": {
+    "dialogTitle": "Download data",
+    "start": "Download",
+    "pause": "Pause",
+    "pauseWaiting": "The read can be paused once it has started. Planning cannot be paused, only stopped.",
+    "resume": "Resume",
+    "stop": "Stop",
+    "again": "Download something else",
+    "engineFailed": "The download engine could not be loaded. Check your connection and try again.",
+    "blobCap": "This browser holds the whole file in memory while it is written, so a download here is capped at {size}. Chrome and Edge write straight to disk.",
+    "cancelled": "Stopped. Nothing was kept.",
+    "subsetButton": "Download {count} row | Download {count} rows",
+    "subsetHelp": "Write the rows this table holds to a file.",
+    "subsetEmpty": "Your filters select no rows, so there is nothing to write. Widen the area or the filters.",
+    "subsetFetching": "The working copy is still being fetched. The download waits for it to finish.",
+    "moreFormats": "More formats…",
+    "otherFormats": "Other formats…",
+    "readingFile": "Reading the file…",
+    "opening": "Preparing the download…",
+    "warningsMore": "and {count} more change like these.|and {count} more changes like these.",
+    "scope": {
+      "whole": "This file, whole: {rows} row.|This file, whole: {rows} rows.",
+      "wholePlain": "This file, whole.",
+      "copy": "The {rows} row the table holds.|The {rows} rows the table holds.",
+      "copyFiltered": "{rows} of the {total} rows the table holds, as the filters below describe them.",
+      "copyPlain": "The rows the table holds.",
+      "stream": "Every feature of the source file that your area and filters select. The file is read again as it is written, so this can take a while.",
+      "selection": "You get the selection listed below, not the part of it the map is showing. Moving or zooming the map does not change it.",
+      "intersects": "A feature that touches the area is included, shared boundaries and all. The data is not clipped to the boundary."
+    },
+    "selection": {
+      "area": "Inside the area you selected",
+      "extent": "Inside the map extent you captured"
+    },
+    "source": {
+      "legend": "Where the rows come from",
+      "copy": "The working copy in this browser",
+      "copyHelp": "The rows the table holds, written straight from memory. Every format can be written this way.",
+      "stream": "The source file",
+      "streamHelp": "The file is read again as the output is written, so this can take a while. Only a format that can be written as the rows arrive is offered.",
+      "formatCount": "{count} of {total} formats"
+    },
+    "update": {
+      "action": "Update the working copy and download",
+      "actionNote": "The copy is fetched for the selection you made. This dialog then comes back with that same selection, ready to download.",
+      "incomplete": "The working copy stopped before it held every row of its own definition, so this download would be missing rows without saying which.",
+      "outside": "What you are filtering for is outside the working copy, so there is nothing here to write.",
+      "partial": "Part of what you are filtering for is outside the working copy, so this download would be missing rows without saying which.",
+      "crsStream": "The source file is in {crs}, and every format written here states WGS84 instead. Update the working copy, which reprojects the rows as it reads them."
+    },
+    "unexpressed": {
+      "areaSecond": "Only one area can be sent to the reader, so the first one alone filters this download. This download may hold more rows than the table shows.",
+      "areaWins": "The map extent cannot be sent alongside a drawn area, so the area alone filters this download.",
+      "extentSecond": "Only one map extent can be sent to the reader, so the first one alone filters this download. This download may hold more rows than the table shows.",
+      "likeWildcard": "The filter on {column} holds a % or an _, which the reader reads as a wildcard. This download may hold more rows than the table shows.",
+      "numberPrecision": "The number in the filter on {column} is too large to send exactly, so this download may not match the table.",
+      "operatorUnmapped": "The filter on {column} cannot be sent to the reader, so this download would not match the table.",
+      "unsupported": "One of your filters cannot be sent to the reader, so this download would not match the table.",
+      "areaCrs": "Your area does not fall inside the ground {crs} covers, so the request below carries the filters without it. It would answer over the whole collection."
+    },
+    "explain": {
+      "body": "GeoParquet is this dataset as published: the whole of it, read straight from the file, with nothing converted. The other formats are written in your browser, which means they are for a part of the data rather than all of it.",
+      "action": "Choose an area or filters in the table below"
+    },
+    "format": {
+      "legend": "Format",
+      "preparing": "Preparing the formats…",
+      "about": "about {size}",
+      "loadFailed": "This writer could not be loaded. GeoJSON and GeoParquet need nothing.",
+      "bufferingNeedsCopy": "This writer holds the whole file in memory, so it is offered for the rows the table holds rather than for a streamed read. GeoParquet and GeoJSON stream."
+    },
+    "phase": {
+      "planning": "Planning the read…",
+      "pruning": "Choosing what to read…",
+      "reading": "Reading…",
+      "writing": "Writing…",
+      "copying": "Copying…",
+      "finalizing": "Finishing the file…",
+      "paused": "Paused.",
+      "loadingFormat": "Loading the {format} writer…"
+    },
+    "progress": {
+      "rows": "{count} row|{count} rows",
+      "read": "{size} read"
+    },
+    "success": {
+      "saved": "Saved {filename} · {rows} rows · {size} · {seconds} s",
+      "savedPlain": "Saved {filename} · {size} · {seconds} s"
+    },
+    "ceiling": {
+      "accept": "Download anyway",
+      "plain": "This download is larger than this deployment allows.",
+      "note": "This would write about {size}, over the {limit} this deployment allows."
+    },
+    "code": {
+      "hide": "Hide the code",
+      "note": "This statement reads the published file. It can select more rows than the file you download, where a boundary has several parts or is shared with a neighbour.",
+      "reprojected": "It also keeps the file's own coordinate system, {crs}: DuckDB transforms nothing, while the file saved here is reprojected to WGS84 lon/lat.",
+      "show": "Show this as code",
+      "sql": "DuckDB SQL"
+    },
+    "errors": {
+      "areaInvalidCrs": "The area is in a coordinate system this reader cannot use.",
+      "areaUnsupportedGeometry": "Only a polygon can bound a download. Draw an area or search for a place.",
+      "areaEmpty": "The area covers nothing. Draw it again.",
+      "areaVertexCeiling": "The boundary has too many points to filter on. A simpler shape will work.",
+      "areaAntimeridianClip": "The area crosses the antimeridian and had to be split. Try two smaller areas.",
+      "uploadTooLarge": "That file is too large to read as an area.",
+      "indexFetchFailed": "The place index could not be fetched.",
+      "indexSchemaMismatch": "The place index is not in a shape this version can read.",
+      "indexVersionMismatch": "The place index was written for a different version.",
+      "indexTooLarge": "The place index is too large to load here.",
+      "rangeNotSupported": "This server does not serve byte ranges, so the file cannot be read a piece at a time. Use the plain Download button instead.",
+      "geometryNotFound": "The boundary for that place could not be read.",
+      "datasetUnresolved": "This dataset's files could not be read. The server may be unreachable, or the data may have moved.",
+      "datasetUnsupported": "This dataset cannot be downloaded in another format. Use the plain Download button.",
+      "datasetNoGeometryColumn": "This table has no geometry column, so there is nothing to write as a spatial format. CSV will still work.",
+      "datasetCrsUnsupported": "This dataset's coordinate system cannot be converted here.",
+      "filterUnknownColumn": "A filter names a column this table does not have.",
+      "filterUnsupportedPredicate": "A filter uses a comparison this reader cannot run.",
+      "filterRequiresEngine": "This filter needs an engine the browser does not have.",
+      "ceilingExceeded": "This download is larger than this deployment allows. Narrow the area or the filters, or choose GeoParquet.",
+      "formatUnavailable": "That format is not available here.",
+      "formatCapability": "That format cannot hold this data. The geometry types, the column types or the size are beyond it.",
+      "formatLoadFailed": "That format's writer could not be loaded. GeoJSON and GeoParquet need nothing.",
+      "sinkPermissionDenied": "The save was not permitted. The dialog may have been dismissed.",
+      "sinkQuotaExceeded": "The file is larger than this browser can hold. Narrow the area or the filters, or use Chrome or Edge, which write straight to disk.",
+      "sinkUnsupported": "This browser cannot save a file this way.",
+      "network": "The network dropped during the read. Try again.",
+      "cors": "The server did not allow this page to read the file. This is a setting on the data's host, not something this page can fix.",
+      "httpStatus": "The server refused the request.",
+      "cancelled": "Stopped. Nothing was kept.",
+      "internal": "Something went wrong inside the reader.",
+      "geocoderNotLoaded": "The place search is not ready yet."
+    },
+    "crs": {
+      "undeclared": "an undeclared coordinate system",
+      "blocked": "This file is in {crs}, and nothing written here can say so. Download the published file as it is.",
+      "tooLarge": "This file is in {crs} and too large to reproject in your browser. Download the published file as it is.",
+      "unresolved": "This file is in {crs}, and no transform here reaches lon/lat from it. Download the published file as it is.",
+      "reprojected": "Reprojected to WGS84 lon/lat from {crs} as the file is read.",
+      "readFailed": "This file is in {crs} and could not be read for reprojecting. Download the published file as it is."
+    }
+  },
   "errors": {
     "apiListRequested": "The request is invalid. Direct requests to /collections and .../items endpoints are currently not supported.",
     "authFailed": "The request errored, the provided authentication details may be incorrect.",

@@ -4,16 +4,30 @@ allowBuilds:
   msw: false
   vue-demi: false
 
-
 # Upstream pins rollup: 4.63.0 breaks tree-shaking (radiantearth/stac-browser#1002)
 minimumReleaseAgeExclude:
   - '@cngeo/extract-core@0.5.0'
+  - '@cngeo/format-extras@0.5.0'
+  - '@cngeo/format-flatgeobuf@0.5.0'
+  - '@cngeo/format-gpkg@0.5.0'
+  - '@cngeo/format-shapefile@0.5.0'
   - '@cngeo/maplibre@0.5.0'
   - '@cngeo/spec@0.5.0'
   - '@cngeo/stac@0.5.0'
   - '@cngeo/timeline@0.5.0'
+  - hyparquet-writer@0.18.13
 
 overrides:
+  # TODO(re-pin): temporary link to the cng-map-widgets feat/memory-dataset
+  # worktree for the in-memory dataset API. Replace both with the next
+  # published @cngeo release before merge.
+  '@cngeo/spec': 'file:/Users/cholmes/repos/cng-map-widgets/.claude-worktrees/memory-dataset/packages/spec'
+  '@cngeo/extract-core': 'file:/Users/cholmes/repos/cng-map-widgets/.claude-worktrees/memory-dataset/packages/extract-core'
+  # One hyparquet on the page. hyparquet-writer declares its own, a patch
+  # ahead of the one this app bundles, and two parsers that disagree about
+  # metadata shapes would write GeoParquet the reader cannot describe.
+  # `$hyparquet` is this package.json's own range, so the two never drift.
+  'hyparquet-writer>hyparquet': '$hyparquet'
   rollup: 4.71.1
   # pnpm resolves these transitive peers of the @developmentseed packages to
   # 9.3.3, which mixes two deck.gl minors in one layer graph. The app runs
