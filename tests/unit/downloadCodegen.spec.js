@@ -128,6 +128,37 @@ describe('DownloadRequestGenerator', () => {
   })
 })
 
+describe('DuckDbSqlGenerator names a coordinate system that is not lon/lat', () => {
+  // Nothing in the statement transforms anything, which is exactly what the
+  // widget does too — so the inlined area is in the file's own units, and a
+  // reader who read those numbers as degrees would conclude the dataset is
+  // somewhere else entirely.
+  it('says so in the header, and says the area shares it', () => {
+    const base = request()
+    const sql = new DuckDbSqlGenerator().generate({
+      ...base,
+      dataset: { ...base.dataset, table: { ...base.dataset.table, crs: 'EPSG:28992' } },
+    })
+    expect(sql).toContain('-- Coordinates are in EPSG:28992, not lon/lat.')
+    expect(sql).toContain('-- The area below is stated in EPSG:28992 as well, so the two compare directly.')
+  })
+
+  it('says nothing about an area the request does not carry', () => {
+    const base = request()
+    const sql = new DuckDbSqlGenerator().generate({
+      ...base,
+      dataset: { ...base.dataset, table: { ...base.dataset.table, crs: 'EPSG:28992' } },
+      filter: { spec: 'cng-filter/1.0', spatial: { mode: 'bbox' } },
+    })
+    expect(sql).toContain('-- Coordinates are in EPSG:28992, not lon/lat.')
+    expect(sql).not.toContain('The area below')
+  })
+
+  it('stays quiet for a lon/lat table', () => {
+    expect(new DuckDbSqlGenerator().generate(request())).not.toContain('not lon/lat')
+  })
+})
+
 describe('DuckDbSqlGenerator', () => {
   it('translates the request into the §2.9 SQL shape', () => {
     const generator = new DuckDbSqlGenerator()

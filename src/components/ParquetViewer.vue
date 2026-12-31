@@ -221,6 +221,7 @@
       :unexpressed="downloadUnexpressed"
       :streamPlan="downloadStreamPlan"
       :streamUnexpressed="downloadStreamUnexpressed"
+      :streamRefusal="downloadStreamRefusal"
       :echo="downloadEcho"
       @update-copy="updateCopyForDownload"
     />
@@ -548,6 +549,11 @@ export default {
       // answer it. Null when there is no area to stream against.
       downloadStreamPlan: null,
       downloadStreamUnexpressed: [],
+      // Why there is no streamed read to offer, when the reason is worth
+      // saying: a projected source, which no writer in the library can label
+      // honestly. Null when a streamed read is offered or when there is simply
+      // no area to stream against.
+      downloadStreamRefusal: null,
       // The same download as a portable request, over the published file. The
       // copy download runs on a memory dataset that cannot be serialized, so
       // the echo is deliberately the remote equivalent of it.
@@ -2087,6 +2093,7 @@ export default {
       });
       this.downloadStreamPlan = null;
       this.downloadStreamUnexpressed = [];
+      this.downloadStreamRefusal = null;
       this.downloadEcho = null;
       await this.buildRemotePlan();
       this.downloadOpen = true;
@@ -2115,28 +2122,66 @@ export default {
      *
      * A failure here is not fatal to the dialog: the reader is left with
      * Update working copy, which is the other honest answer.
+     *
+     * ## A source whose coordinates are not lon/lat
+     *
+     * Both halves change, and in opposite directions.
+     *
+     * The echo is the remote equivalent of what the table shows, and a remote
+     * read compares the area against the file's own numbers with no transform
+     * anywhere — so the area has to be stated in the file's CRS or the
+     * statement selects nothing at all. `appliedShape` has already moved every
+     * spatial chip into that CRS for the table's own SQL, so the echo is built
+     * from the same conditions, and the descriptor and the area document both
+     * say which CRS the numbers are in. A shape that does not go into the CRS
+     * at all leaves the echo with no area rather than a lon/lat one.
+     *
+     * The streamed read is refused outright. The library writes WGS84 into
+     * every output it can label and omits the CRS from the one it cannot, so a
+     * streamed GeoParquet of a projected file would assert lon/lat over metres
+     * (see utils/download/crs.js). A reader is left with Update working copy,
+     * which reprojects on the way in and is therefore the honest route to every
+     * format.
      */
     async buildRemotePlan() {
       try {
-        const [{ describeDataset }, { areaFromConditions, filterFromConditions }, spec] = await Promise.all([
+        const [{ describeDataset }, { areaFromConditions, filterFromConditions }, crs, spec] = await Promise.all([
           import('../utils/download/descriptor.js'),
           import('../utils/download/filter.js'),
+          import('../utils/download/crs.js'),
           import('@cngeo/spec'),
         ]);
         const support = describeDataset(this.stac, { assetKey: this.selectedAsset?.getKey?.() });
         if (!support.supported) {return;}
+        const sourceCrs = this.geoInfo.crs;
+        const lonLat = crs.isLonLatCrs(sourceCrs);
         // Everything the rows on screen answer, not only the live chips: the
         // copy's own definition bounds them too, and a request that left it
-        // out would read more of the file than the table ever showed.
-        const area = areaFromConditions(this.appliedConditions, {
-          name: this.$t('query.chips.drawnArea'),
-        });
-        const { filter } = filterFromConditions(this.appliedConditions);
+        // out would read more of the file than the table ever showed. Over a
+        // projected file these are the reprojected conditions, which are also
+        // the ones the statement under the table runs.
+        const shaped = this.appliedShape;
+        const echoConditions = lonLat ? this.appliedConditions : shaped.conditions;
+        const area = shaped.ok
+          ? areaFromConditions(echoConditions, { name: this.$t('query.chips.drawnArea') })
+          : null;
+        const { filter } = filterFromConditions(echoConditions);
         this.downloadEcho = markRaw({
-          dataset: support.descriptor,
-          area: area ? spec.toAreaDocument(area) : null,
+          dataset: crs.descriptorInCrs(support.descriptor, sourceCrs),
+          area: area ? crs.areaDocumentInCrs(spec.toAreaDocument(area), sourceCrs) : null,
           filter,
         });
+        // `echoRequest` drops an area ref it cannot inline, so a shape that
+        // would not go into the file's CRS leaves the statement with its
+        // attribute filters and NO spatial test — a statement that reads the
+        // whole collection under a sentence naming an area. Never quietly: the
+        // dialog lists this beside the other filters it cannot carry.
+        if (filter.area && !area) {
+          this.downloadUnexpressed = [
+            ...this.downloadUnexpressed,
+            { kind: 'area', reason: crs.UNEXPRESSED_AREA_CRS, crs: sourceCrs ?? '' },
+          ];
+        }
         /*
          * The streamed read answers the LIVE question and not the copy's own.
          *
@@ -2149,11 +2194,20 @@ export default {
          *
          * Offered only when there is a shape to stream against: a filter with
          * no area at all would read the entire file.
+         *
+         * And only over a file whose coordinates are lon/lat. The area could be
+         * reprojected into the file's CRS — the echo's is — but nothing the
+         * library can write would then say so: the GeoParquet writer omits the
+         * CRS, which *means* lon/lat, and every other writer states WGS84
+         * outright. A streamed read of a projected file is therefore refused
+         * with a reason rather than offered with a caveat.
          */
         const live = areaFromConditions(this.query.conditions, {
           name: this.$t('query.chips.drawnArea'),
         });
-        if (this.downloadBlocked && live) {
+        if (this.downloadBlocked && live && !lonLat) {
+          this.downloadStreamRefusal = crs.REFUSAL_CRS_STREAM;
+        } else if (this.downloadBlocked && live) {
           const compiled = filterFromConditions(this.query.conditions);
           this.downloadStreamUnexpressed = compiled.unexpressed;
           this.downloadStreamPlan = markRaw({
@@ -2187,6 +2241,7 @@ export default {
       this.downloadStreamPlan = null;
       this.downloadUnexpressed = [];
       this.downloadStreamUnexpressed = [];
+      this.downloadStreamRefusal = null;
       this.downloadEcho = null;
       this.updateToLiveArea();
     },

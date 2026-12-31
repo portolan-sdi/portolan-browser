@@ -9,6 +9,16 @@
 import { afterEach, beforeEach, describe, expect, it, vi } from 'vitest'
 import { flushPromises, mount } from '@vue/test-utils'
 import { createI18n } from 'vue-i18n'
+import proj4 from 'proj4'
+
+// RD New, which portolan-nl's `panden` collection declares. proj4 ships no
+// national datum, so the definition is registered here as a file's own PROJJSON
+// supplies one.
+proj4.defs(
+  'EPSG:28992',
+  '+proj=sterea +lat_0=52.1561605555556 +lon_0=5.38763888888889 +k=0.9999079'
+  + ' +x_0=155000 +y_0=463000 +ellps=bessel +units=m +no_defs',
+)
 
 import ParquetViewer from '../../src/components/ParquetViewer.vue'
 import '../../src/components/ParquetTable.vue'
@@ -53,10 +63,16 @@ vi.mock('../../src/utils/download/memory.js', () => ({
   datasetFromCopyView: vi.fn(() => ({ source: { kind: 'memory' }, whole: false })),
 }))
 
+// `table.crs` is 'OGC:CRS84' because `collectionDownloadSupport` writes that
+// literal whatever the collection declared -- the fixture has to carry the
+// library's own laundering for the echo's correction of it to mean anything.
 vi.mock('../../src/utils/download/descriptor.js', () => ({
   describeDataset: vi.fn(() => ({
     supported: true,
-    descriptor: { source: { kind: 'parquet', url: 'https://data.test/a.parquet' } },
+    descriptor: {
+      source: { kind: 'parquet', url: 'https://data.test/a.parquet' },
+      table: { geometryColumn: 'geometry', crs: 'OGC:CRS84' },
+    },
   })),
 }))
 
@@ -77,7 +93,7 @@ const dialogStub = {
   props: [
     'modelValue', 'scope', 'title', 'plan', 'rowCount', 'totalRows', 'schema', 'filterLabels',
     'streamFilterLabels', 'areaFiltered', 'blocked', 'unexpressed', 'streamPlan',
-    'streamUnexpressed', 'echo',
+    'streamUnexpressed', 'streamRefusal', 'echo',
   ],
   emits: ['update:modelValue', 'update-copy'],
   template: '<div class="download-dialog-stub" />',
@@ -299,6 +315,106 @@ describe('ParquetViewer hands the dialog the rows the table shows', () => {
     // the host's live arrays and `JSON.stringify` of them would write them all.
     expect(describeDataset).toHaveBeenCalled()
     expect(dialogOf(wrapper).props('echo').dataset.source.kind).toBe('parquet')
+    wrapper.unmount()
+  })
+})
+
+// Rows inside the Flevoland box the tests below filter by, so the live view
+// still holds something to download: an empty view disables the button, and
+// `openDownload` would return before the dialog was ever mounted.
+//
+// Two sets, because a copy holds its rows in the FILE's coordinates and
+// reprojects them to lon/lat as it reads them: RD New eastings and northings
+// for the projected source (165000/495000 is 5.53E 52.44N), degrees for the
+// lon/lat one. Row geometry in the wrong units lands the copy in the North Sea
+// and empties the view, which is how this fixture was first written.
+const dutchRows = [
+  { id: 1, name: 'one', height: 1, geometry: point(5.5, 52.5) },
+  { id: 2, name: 'two', height: 5, geometry: point(5.6, 52.55) },
+]
+const rdRows = [
+  { id: 1, name: 'one', height: 1, geometry: point(165000, 495000) },
+  { id: 2, name: 'two', height: 5, geometry: point(175000, 505000) },
+]
+const FLEVOLAND_CHIP = {
+  id: 'a1', kind: 'extent', enabled: true, column: 'geometry', bbox: [5.4, 52.4, 5.8, 52.6],
+}
+
+describe('ParquetViewer keeps a projected source out of the remote path', () => {
+  // The reader draws in lon/lat and the file holds metres, and nothing on the
+  // remote path transforms either one. So the request the echo carries states
+  // the area in the file's own CRS -- the same reprojected shape the statement
+  // under the table already uses -- and both the descriptor and the area
+  // document say which CRS those numbers are in.
+  it('echoes the area in the data CRS and names the CRS', async () => {
+    loadParquetMetadata.mockImplementation(async () => ({ ...metadataOf(), crs: 'EPSG:28992' }))
+    readWorkingSet.mockImplementation(async () => readOf({ list: rdRows }))
+    const wrapper = await openViewer()
+    wrapper.vm.query = {
+      ...wrapper.vm.query,
+      conditions: [{ ...FLEVOLAND_CHIP }],
+    }
+    await flushPromises()
+    await wrapper.vm.openDownload()
+    await flushPromises()
+
+    const echo = dialogOf(wrapper).props('echo')
+    expect(echo.dataset.table.crs).toBe('EPSG:28992')
+    expect(echo.area.properties['area:crs']).toBe('EPSG:28992')
+    // Flevoland in RD New metres, not the degrees the chip holds.
+    expect(echo.area.bbox[0]).toBeCloseTo(155837.37, 0)
+    expect(echo.area.bbox[1]).toBeCloseTo(490127.16, 0)
+    wrapper.unmount()
+  })
+
+  // A streamed read of a projected file cannot be written honestly in any
+  // format the library has, so it is refused with a reason rather than offered
+  // with a caveat. The reader is left with Update working copy, which
+  // reprojects the rows as it reads them.
+  it('offers no streamed read, and says why', async () => {
+    loadParquetMetadata.mockImplementation(async () => ({ ...metadataOf(), crs: 'EPSG:28992' }))
+    readWorkingSet.mockImplementation(async () => readOf({ list: rdRows }))
+    const wrapper = await openViewer()
+    wrapper.vm.setCopy({
+      ...wrapper.vm.copy,
+      provenance: { ...(wrapper.vm.copy.provenance ?? {}), complete: false },
+    })
+    wrapper.vm.query = {
+      ...wrapper.vm.query,
+      conditions: [{ ...FLEVOLAND_CHIP }],
+    }
+    await flushPromises()
+    await wrapper.vm.openDownload()
+    await flushPromises()
+
+    expect(dialogOf(wrapper).props('blocked')).toBe('incomplete')
+    expect(dialogOf(wrapper).props('streamPlan')).toBeNull()
+    expect(dialogOf(wrapper).props('streamRefusal')).toBe('crsStream')
+    wrapper.unmount()
+  })
+
+  // A lon/lat source is untouched by any of this: the area stays in degrees,
+  // the descriptor keeps the CRS the library gave it, and the streamed read is
+  // still on offer.
+  it('leaves a lon/lat source on the streamed path', async () => {
+    readWorkingSet.mockImplementation(async () => readOf({ list: dutchRows }))
+    const wrapper = await openViewer()
+    wrapper.vm.setCopy({
+      ...wrapper.vm.copy,
+      provenance: { ...(wrapper.vm.copy.provenance ?? {}), complete: false },
+    })
+    wrapper.vm.query = {
+      ...wrapper.vm.query,
+      conditions: [{ ...FLEVOLAND_CHIP }],
+    }
+    await flushPromises()
+    await wrapper.vm.openDownload()
+    await flushPromises()
+
+    expect(dialogOf(wrapper).props('streamRefusal')).toBeNull()
+    expect(dialogOf(wrapper).props('streamPlan')).not.toBeNull()
+    expect(dialogOf(wrapper).props('echo').dataset.table.crs).toBe('OGC:CRS84')
+    expect(dialogOf(wrapper).props('echo').area.bbox).toEqual([5.4, 52.4, 5.8, 52.6])
     wrapper.unmount()
   })
 })
