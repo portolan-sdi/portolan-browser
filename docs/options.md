@@ -994,10 +994,10 @@ The dialog then says which of the two it is, in one sentence rather than one per
 The plain Download button still hands over the published file as it is.
 
 These options bound that work.
-Their defaults are placeholders.
-The numbers that belong here are a measurement nobody has taken yet.
+Their defaults come from a benchmark run over nineteen live registry datasets (December 2026, `tests/smoke/export.smoke.js`).
 Geometry bytes a row, and not the row count, is what decides whether a conversion finishes in a browser tab.
 A collection of 343 country outlines at 2.2 MB a row costs far more than 7 million points.
+The registry's RESOLVE ecoregions prove it: 175 MB for 847 rows, 206 KB of boundary a row.
 
 ### downloadFormats
 
@@ -1011,10 +1011,15 @@ This covers both entry points: the format buttons in the Files panel, and the ta
 ### downloadSmallBytes
 <!-- vale Portolan-Mechanics.Headings = YES -->
 
-The `file:size` at or under which a parquet file counts as small (`52428800`, 50 MB, by default).
+The `file:size` at or under which a parquet file counts as small (`83886080`, 80 MiB, by default).
 
 A small file gets the formats as a prominent offer beside its Download button.
 A larger one gets a single "Other formats" link, which explains that GeoParquet is the whole dataset and that a conversion is for a part of it.
+
+The default is calibrated so the prominent offer stays snappy.
+At 76 MB (us-ntad rail-lines, 303 thousand lines) the slowest offered format measured 8.6 seconds whole.
+Just past the threshold both 96 MB cases measured over it: Vermont parcels at 13 seconds and gridfinder's 3.7 million tiny lines at 20 seconds for GeoJSON.
+Those two carry the same bytes and a 12-fold row difference, so bytes cannot split them; the line sits under both.
 
 A file that declares no `file:size` counts as large.
 Most published collections carry `file:size` but not `geoparquet:geometry_type`, so this is the threshold that decides almost every case.
@@ -1025,10 +1030,11 @@ Must be a positive whole number. Any other value falls back to the default.
 ### downloadSmallPolygonBytes
 <!-- vale Portolan-Mechanics.Headings = YES -->
 
-The same threshold for a file whose declared geometry is polygons (`20971520`, 20 MB, by default).
+The same threshold for a file whose declared geometry is polygons (`50331648`, 48 MiB, by default).
 
 A polygon file of a given size holds far more vertices to decode and rewrite than a point file of that size.
 The threshold is therefore lower.
+In the calibration run, 42 MB of wildfire perimeters converted in 3.4 seconds at worst, while 92 MB of cadastral parcels took 13; the default sits between the two.
 
 It applies only when the collection or the asset declares `geoparquet:geometry_type` and that value names a polygon type.
 Without that field [downloadSmallBytes](#downloadsmallbytes) applies.
@@ -1043,6 +1049,8 @@ The largest file a download may write (`4294967296`, 4 GiB, by default).
 
 Past this size the dialog stops and asks before it goes on.
 A reader who means it can still say "Download anyway".
+The refusal is cheap: in the calibration run, blocking a 6 GB GeoJSON of 7 million points cost three requests and under half a megabyte of metadata.
+Streamed subset writes measured around 6 MB of output a second, so 4 GiB marks roughly where a download becomes a project rather than a click.
 
 The reader's browser applies a tighter limit of its own for a buffering format, from the memory that format holds per byte it writes.
 This option is the deployment's own ceiling over that.
@@ -1058,6 +1066,7 @@ The cap on a download in a browser that cannot write straight to disk (`26843545
 Chrome and Edge open a save dialog and the file is written into it as it is read.
 Firefox and Safari have no such dialog, so the whole file is held in memory until it is finished.
 This is the cap on that, and the dialog says it before the reader starts rather than refusing part way through.
+It stays at the browsers' own practical blob ceiling: in the calibration run a 232 MB in-memory output already peaked past a gigabyte of heap, counting the decode buffers beside it.
 
 Must be a positive whole number. Any other value falls back to the default.
 
