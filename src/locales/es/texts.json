@@ -142,7 +142,8 @@
       "action": "Actualizar la copia de trabajo",
       "incomplete": "La copia de trabajo se detuvo antes de tener todas las filas de su propia definición, así que a esta descarga le faltarían filas sin decir cuáles.",
       "outside": "Lo que estás filtrando queda fuera de la copia de trabajo, así que aquí no hay nada que escribir.",
-      "partial": "Parte de lo que estás filtrando queda fuera de la copia de trabajo, así que a esta descarga le faltarían filas sin decir cuáles."
+      "partial": "Parte de lo que estás filtrando queda fuera de la copia de trabajo, así que a esta descarga le faltarían filas sin decir cuáles.",
+      "stream": "Leer del archivo de origen"
     },
     "unexpressed": {
       "areaWins": "La extensión del mapa no se puede enviar junto con un área dibujada, así que solo el área filtra esta descarga.",

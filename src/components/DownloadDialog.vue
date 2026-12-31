@@ -22,10 +22,21 @@
     <!-- The honesty gate. A copy that stopped short, or that never held the
          ground the filters now ask about, cannot be shipped as "what you see":
          the reader is sent back to the one action that fixes it. -->
-    <div v-if="blocked" class="alert alert-warning py-2" role="alert">
+    <div v-if="showBlocked" class="alert alert-warning py-2" role="alert">
       <p class="mb-1">{{ $t(`download.update.${blocked}`) }}</p>
       <button type="button" class="btn btn-sm btn-warning" @click="$emit('update-copy')">
         {{ $t('download.update.action') }}
+      </button>
+      <!-- Or do not hold it at all. A selection bigger than this browser will
+           keep is still downloadable: the source file is read again as the
+           output is written, which is slow and exact. -->
+      <button
+        v-if="streamPlan"
+        type="button"
+        class="btn btn-sm btn-outline-secondary ms-2"
+        @click="useStream"
+      >
+        {{ $t('download.update.stream') }}
       </button>
     </div>
 
@@ -192,7 +203,7 @@ import {
   loadDownloadEngine, PARQUET_OUTPUT_FORMATS, saveBlob,
 } from '../utils/download/engine.js';
 import { downloadFilename, PART_SUBSET, PART_WHOLE } from '../utils/download/filename.js';
-import { formatRefusal, SCOPE_COPY, SCOPE_STREAM, SCOPE_WHOLE } from '../utils/download/scope.js';
+import { formatRefusal, SCOPE_STREAM, SCOPE_WHOLE } from '../utils/download/scope.js';
 
 /**
  * One download, from the choice of format to the file on disk.
@@ -246,6 +257,15 @@ export default {
     schema: { type: Array, default: () => [] },
     /** The filters applied, worded as the chip bar words them. */
     filterLabels: { type: Array, default: () => [] },
+    /**
+     * An area bounds these rows.
+     *
+     * Decides whether the dialog says the shared-boundary sentence. Both
+     * paths select by intersection — the working copy's own `areaTest` and the
+     * library's `spatial.intersects` alike — so the note is as true of a copy
+     * as it is of a streamed read.
+     */
+    areaFiltered: { type: Boolean, default: false },
     /** 'incomplete', 'outside' or 'partial' — the honesty gate. Null when clear. */
     blocked: { type: String, default: null },
     /** `{ kind, reason }` entries the FilterSpec could not carry. */
@@ -254,6 +274,19 @@ export default {
     request: { type: Object, default: null },
     /** The equivalent DuckDB SQL for the code echo, or null. */
     sql: { type: String, default: null },
+    /**
+     * The same download, read from the source file instead.
+     *
+     * `{ dataset, area, filter }` over the remote parquet, with the chips
+     * compiled into a real `FilterSpec` and the area condition's whole
+     * geometry as an `Area`. Offered when the working copy cannot honestly
+     * answer: a selection larger than this browser will hold is still
+     * downloadable, it just has to be read again as it is written — and only
+     * a streaming format can be written that way.
+     */
+    streamPlan: { type: Object, default: null },
+    /** `{ kind, reason }` entries the streamed filter could not carry. */
+    streamUnexpressed: { type: Array, default: () => [] },
     /**
      * The format to start on.
      *
@@ -284,6 +317,8 @@ export default {
       ceiling: null,
       showCode: false,
       unsubscribe: null,
+      // The reader moved a blocked copy download onto the streamed read.
+      streaming: false,
       // Measured here and not read off `DownloadResult.elapsedMs`, which is
       // the *estimate's* elapsed time — on a one-minute read that is the one
       // number a reader would never mean.
@@ -294,6 +329,27 @@ export default {
     running() {
       return this.state === 'running';
     },
+    /**
+     * Which of the three roles is live.
+     *
+     * The host decides the first one; the reader can move a blocked copy
+     * download onto the streamed read, which answers the same question from
+     * the source file instead of from rows the browser does not hold.
+     */
+    activeScope() {
+      return this.streaming ? SCOPE_STREAM : this.scope;
+    },
+    activePlan() {
+      return this.streaming ? this.streamPlan : this.plan;
+    },
+    activeUnexpressed() {
+      return this.streaming ? this.streamUnexpressed : this.unexpressed;
+    },
+    // A streamed read answers from the source file, so the copy's coverage is
+    // no longer a reason to refuse.
+    showBlocked() {
+      return Boolean(this.blocked) && !this.streaming;
+    },
     canStream() {
       return canStreamToDisk();
     },
@@ -301,20 +357,20 @@ export default {
       return formatBytes(CONFIG.downloadBlobMaxBytes, this.$i18n.locale);
     },
     spatialNote() {
-      return this.scope === SCOPE_STREAM || (this.scope === SCOPE_COPY && this.filterLabels.length > 0);
+      return this.activeScope === SCOPE_STREAM || this.areaFiltered;
     },
     part() {
-      return this.scope === SCOPE_WHOLE ? PART_WHOLE : PART_SUBSET;
+      return this.activeScope === SCOPE_WHOLE ? PART_WHOLE : PART_SUBSET;
     },
     /** What this download is, in one sentence, from what the host knows. */
     scopeSentence() {
       const count = this.rowCount === null ? null : formatCount(this.rowCount);
-      if (this.scope === SCOPE_WHOLE) {
+      if (this.activeScope === SCOPE_WHOLE) {
         return count
           ? this.$t('download.scope.whole', { rows: count }, this.rowCount)
           : this.$t('download.scope.wholePlain');
       }
-      if (this.scope === SCOPE_STREAM) {
+      if (this.activeScope === SCOPE_STREAM) {
         return this.$t('download.scope.stream');
       }
       if (count === null) {
@@ -345,7 +401,7 @@ export default {
         .filter(entry => entry.id !== this.api.core.RAW_FORMAT_ID)
         .map((entry) => {
           const weight = this.api.formats.pluginWeight(entry);
-          const refusal = buffering.has(entry.id) ? formatRefusal(this.scope, entry.id) : null;
+          const refusal = buffering.has(entry.id) ? formatRefusal(this.activeScope, entry.id) : null;
           return {
             ...entry,
             refusal,
@@ -355,7 +411,7 @@ export default {
         });
     },
     canStart() {
-      return Boolean(this.chosen) && !this.blocked && !this.loadingEngine && Boolean(this.plan);
+      return Boolean(this.chosen) && !this.showBlocked && !this.loadingEngine && Boolean(this.activePlan);
     },
     phaseText() {
       const phase = this.progress?.phase;
@@ -422,7 +478,7 @@ export default {
      * answer a different question from the table.
      */
     unexpressedText() {
-      return (this.unexpressed ?? []).map((item) => {
+      return (this.activeUnexpressed ?? []).map((item) => {
         const key = `download.unexpressed.${item.reason}`;
         const args = { column: item.column ?? item.kind, kind: item.kind, op: item.op ?? '' };
         return this.$te(key) ? this.$t(key, args) : this.$t('download.unexpressed.unsupported', args);
@@ -440,6 +496,7 @@ export default {
       immediate: true,
       handler(open) {
         if (open) {
+          this.streaming = false;
           this.prepare();
           if (this.api) {this.chooseDefault();}
         }
@@ -481,6 +538,13 @@ export default {
         this.loadingEngine = false;
       }
     },
+    // Answer from the source file instead of from the working copy. The
+    // picker narrows to the streaming formats, so a choice the reader made
+    // before pressing this may no longer be offerable.
+    useStream() {
+      this.streaming = true;
+      this.chooseDefault();
+    },
     // The format the picker starts on: the one the reader already pressed a
     // button for, or the first that this scope can actually offer.
     chooseDefault() {
@@ -498,6 +562,10 @@ export default {
      * why this is a quiet caption beside a button and not a promise.
      */
     outputSizeOf(entry) {
+      // A streamed read has no row count to model from: how many features a
+      // multi-gigabyte file holds inside an area is the thing the run is
+      // about to find out. A caption here would be a guess wearing a suit.
+      if (this.activeScope === SCOPE_STREAM) {return null;}
       if (typeof entry.estimateBytes !== 'function' || this.rowCount === null) {
         return null;
       }
@@ -546,9 +614,9 @@ export default {
       let handle;
       try {
         handle = core.download(
-          this.plan.dataset,
-          this.plan.area ?? null,
-          this.plan.filter,
+          this.activePlan.dataset,
+          this.activePlan.area ?? null,
+          this.activePlan.filter,
           { format: this.chosen, filename },
           {
             sink,

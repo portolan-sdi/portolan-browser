@@ -215,8 +215,11 @@
       :totalRows="copy?.rows?.length ?? null"
       :schema="columnFields"
       :filterLabels="downloadFilterLabels"
+      :areaFiltered="downloadAreaFiltered"
       :blocked="downloadBlocked"
       :unexpressed="downloadUnexpressed"
+      :streamPlan="downloadStreamPlan"
+      :streamUnexpressed="downloadStreamUnexpressed"
       :sql="sql"
       @update-copy="openDialog()"
     />
@@ -539,6 +542,10 @@ export default {
       downloadOpen: false,
       downloadPlan: null,
       downloadUnexpressed: [],
+      // The same question asked of the source file, for a copy that cannot
+      // answer it. Null when there is no area to stream against.
+      downloadStreamPlan: null,
+      downloadStreamUnexpressed: [],
       dialogFilters: [],
       dialogChoice: null,
       dialogDrawnShape: null,
@@ -812,6 +819,11 @@ export default {
         liveExtentBbox: this.liveExtentBbox,
       });
       return answer.ok ? null : answer.reason;
+    },
+    // An area bounds the rows the download would write: a live area chip, or
+    // the copy's own boundary. Either way the selection is by intersection.
+    downloadAreaFiltered() {
+      return Boolean(this.liveAreaShape || this.liveExtentBbox || definitionRing(this.copy?.definition));
     },
     canDownloadCopy() {
       return Boolean(this.copy) && !this.copyFetching && this.downloadRowCount > 0;
@@ -2045,7 +2057,49 @@ export default {
         area: null,
         filter: { spec: 'cng-filter/1.0' },
       });
+      this.downloadStreamPlan = null;
+      this.downloadStreamUnexpressed = [];
+      if (this.downloadBlocked) {
+        await this.buildStreamPlan();
+      }
       this.downloadOpen = true;
+    },
+
+    /**
+     * The same question, asked of the source file.
+     *
+     * The copy cannot answer — it stopped short, or the chips reach past its
+     * boundary — so this reads the remote parquet again and writes the output
+     * as it goes. Only the two streaming formats can be written that way, and
+     * the dialog says so.
+     *
+     * The area it filters on is the chip's WHOLE geometry, holes and islands
+     * and all, and not the exterior ring a working-copy fetch uses. That is
+     * the one place in this feature where the two differ on purpose: a fetch
+     * by the exterior ring is a safe superset the copy then filters exactly,
+     * and a streamed read has no second pass to correct it with.
+     *
+     * A failure here is not fatal to the dialog: the reader is left with
+     * Update working copy, which is the other honest answer.
+     */
+    async buildStreamPlan() {
+      try {
+        const [{ describeDataset }, { areaFromConditions, filterFromConditions }] = await Promise.all([
+          import('../utils/download/descriptor.js'),
+          import('../utils/download/filter.js'),
+        ]);
+        const support = describeDataset(this.stac, { assetKey: this.selectedAsset?.getKey?.() });
+        if (!support.supported) {return;}
+        const area = areaFromConditions(this.query.conditions, {
+          name: this.$t('query.chips.drawnArea'),
+        });
+        if (!area) {return;}
+        const { filter, unexpressed } = filterFromConditions(this.query.conditions);
+        this.downloadStreamUnexpressed = unexpressed;
+        this.downloadStreamPlan = markRaw({ dataset: support.descriptor, area, filter });
+      } catch (err) {
+        console.error(err);
+      }
     },
 
     // The live extent or drawn area has left the copy, and the reader wants a

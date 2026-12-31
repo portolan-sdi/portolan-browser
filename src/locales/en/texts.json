@@ -142,7 +142,8 @@
       "action": "Update working copy",
       "incomplete": "The working copy stopped before it held every row of its own definition, so this download would be missing rows without saying which.",
       "outside": "What you are filtering for is outside the working copy, so there is nothing here to write.",
-      "partial": "Part of what you are filtering for is outside the working copy, so this download would be missing rows without saying which."
+      "partial": "Part of what you are filtering for is outside the working copy, so this download would be missing rows without saying which.",
+      "stream": "Read from the source file instead"
     },
     "unexpressed": {
       "areaWins": "The map extent cannot be sent alongside a drawn area, so the area alone filters this download.",
