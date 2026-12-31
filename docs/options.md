@@ -993,8 +993,13 @@ A file too large to hold whole, or a coordinate system proj4 cannot construct, i
 The dialog then says which of the two it is, in one sentence rather than one per writer.
 The plain Download button still hands over the published file as it is.
 
+The refusal does not depend on size.
+A projected source sees it for every converted format, under every threshold below.
+The thresholds sort only collections whose geometry is in lon/lat.
+
 These options bound that work.
 Their defaults come from a benchmark run over nineteen live registry datasets (December 2026, `tests/smoke/export.smoke.js`).
+The calibration stands beside the refusals: the run measured lon/lat sources, and read performance is unchanged.
 Geometry bytes a row, and not the row count, is what decides whether a conversion finishes in a browser tab.
 A collection of 343 country outlines at 2.2 MB a row costs far more than 7 million points.
 The registry's RESOLVE ecoregions prove it: 175 MB for 847 rows, 206 KB of boundary a row.
