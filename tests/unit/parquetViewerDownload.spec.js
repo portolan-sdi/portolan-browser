@@ -254,6 +254,150 @@ describe('ParquetViewer drops the download plan when the copy is replaced', () =
   })
 })
 
+/**
+ * The map moves itself, and the download must not move with it.
+ *
+ * A new working copy is a new query result, and the map fits itself to the
+ * rows of one — with padding, so the view that follows an update is WIDER than
+ * the copy that caused it. A live extent chip follows the camera, so it
+ * followed the map out past the boundary of the copy that had just been
+ * fetched to cover it, and the reader who pressed "Update working copy" was
+ * met by the same block their update had just answered. Every press repeated
+ * it, because every press refitted the map again.
+ */
+describe('ParquetViewer holds the download selection still while the map refits', () => {
+  // The chip's own box, and the camera the chip follows. `settle` is what
+  // MapView calls its subscribers with when the camera comes to rest.
+  function mapStub(start) {
+    const handlers = new Set()
+    let bounds = start
+    return {
+      getBounds: () => bounds,
+      onSettled(handler) {
+        handlers.add(handler)
+        return () => handlers.delete(handler)
+      },
+      awaitStyleFields: async () => {},
+      settle(box) {
+        bounds = box
+        for (const handler of handlers) {handler(box)}
+      },
+    }
+  }
+
+  const extentChip = bbox => ({ id: 'e1', kind: 'extent', enabled: true, column: 'geometry', bbox })
+  const subsetCopy = (wrapper, bbox) => wrapper.vm.setCopy({
+    ...wrapper.vm.copy,
+    definition: { geometry: { kind: 'extent', bbox }, filters: [] },
+    provenance: { ...wrapper.vm.copy.provenance, scope: 'subset' },
+  })
+
+  it('leaves the chip where the reader left it while the dialog is open', async () => {
+    const map = mapStub([-20, -20, 20, 20])
+    const wrapper = await openViewer({ mapApi: map })
+    subsetCopy(wrapper, [-20, -20, 20, 20])
+    wrapper.vm.query = { ...wrapper.vm.query, conditions: [extentChip([-20, -20, 20, 20])] }
+    await flushPromises()
+    expect(wrapper.vm.downloadBlocked).toBeNull()
+
+    await wrapper.vm.openDownload()
+    await flushPromises()
+    map.settle([-25, -25, 25, 25])
+    await flushPromises()
+
+    expect(wrapper.vm.liveExtentBbox).toEqual([-20, -20, 20, 20])
+    expect(wrapper.vm.downloadBlocked).toBeNull()
+    wrapper.unmount()
+  })
+
+  it('comes back from the update unblocked, however far the map moved meanwhile', async () => {
+    const map = mapStub([-20, -20, 20, 20])
+    const wrapper = await openViewer({ mapApi: map })
+    // A copy narrower than the question the chips ask of it.
+    subsetCopy(wrapper, [-1, -1, 2, 2])
+    wrapper.vm.query = { ...wrapper.vm.query, conditions: [extentChip([-20, -20, 20, 20])] }
+    await flushPromises()
+    expect(wrapper.vm.downloadBlocked).toBe('partial')
+
+    await wrapper.vm.openDownload()
+    await flushPromises()
+    // A camera still settling while the reader reads the dialog. The chip is
+    // held, so the two part company here.
+    map.settle([-10, -10, 10, 10])
+    await flushPromises()
+
+    dialogOf(wrapper).vm.$emit('update-copy')
+    await flushPromises()
+    // The update opens on the chip's own box, not on the camera's: a copy
+    // fetched for the view cannot answer for the selection.
+    expect(wrapper.vm.dialogPreferGeometry).toBe('extent')
+    expect(wrapper.vm.dialogExtentBox).toEqual([-20, -20, 20, 20])
+
+    const fetching = wrapper.vm.onDialogFetch({ mode: 'default', geometry: 'extent', filters: [] })
+    // The refit lands while the copy is still reading, and again once it is in.
+    map.settle([-25, -25, 25, 25])
+    await fetching
+    await flushPromises()
+    map.settle([-30, -30, 30, 30])
+    await flushPromises()
+
+    expect(wrapper.vm.liveExtentBbox).toEqual([-20, -20, 20, 20])
+    expect(wrapper.vm.copy.definition.geometry.bbox).toEqual([-20, -20, 20, 20])
+    // The download the reader asked for, back on the same selection and with
+    // nothing left to answer.
+    expect(wrapper.vm.downloadOpen).toBe(true)
+    expect(wrapper.vm.downloadBlocked).toBeNull()
+    expect(dialogOf(wrapper).props('blocked')).toBeNull()
+    expect(wrapper.vm.downloadPending).toBe(false)
+    wrapper.unmount()
+  })
+
+  // Nothing is held still for a download that is not coming back: the chip
+  // belongs to the camera again the moment the reader walks away from it.
+  it('hands the chip back to the map when the reader closes the update instead', async () => {
+    const map = mapStub([-20, -20, 20, 20])
+    const wrapper = await openViewer({ mapApi: map })
+    subsetCopy(wrapper, [-1, -1, 2, 2])
+    wrapper.vm.query = { ...wrapper.vm.query, conditions: [extentChip([-20, -20, 20, 20])] }
+    await flushPromises()
+
+    await wrapper.vm.openDownload()
+    await flushPromises()
+    dialogOf(wrapper).vm.$emit('update-copy')
+    await flushPromises()
+    expect(wrapper.vm.downloadPending).toBe(true)
+
+    wrapper.vm.dialogOpen = false
+    await flushPromises()
+
+    expect(wrapper.vm.downloadPending).toBe(false)
+    map.settle([-25, -25, 25, 25])
+    await flushPromises()
+    expect(wrapper.vm.liveExtentBbox).toEqual([-25, -25, 25, 25])
+    wrapper.unmount()
+  })
+
+  // A closed dialog is the reader done with the selection, so the chip catches
+  // up with wherever the map went while they were deciding.
+  it('catches the chip up with the map once the dialog closes', async () => {
+    const map = mapStub([-20, -20, 20, 20])
+    const wrapper = await openViewer({ mapApi: map })
+    subsetCopy(wrapper, [-20, -20, 20, 20])
+    wrapper.vm.query = { ...wrapper.vm.query, conditions: [extentChip([-20, -20, 20, 20])] }
+    await flushPromises()
+    await wrapper.vm.openDownload()
+    await flushPromises()
+    map.settle([-25, -25, 25, 25])
+    await flushPromises()
+
+    wrapper.vm.downloadOpen = false
+    await flushPromises()
+
+    expect(wrapper.vm.liveExtentBbox).toEqual([-25, -25, 25, 25])
+    wrapper.unmount()
+  })
+})
+
 describe('ParquetViewer tells the dialog which filters each run applies', () => {
   // A copy download answers the copy's own definition AND the live chips over
   // it. A streamed read bypasses the copy, owes its definition nothing, and
@@ -287,6 +431,54 @@ describe('ParquetViewer tells the dialog which filters each run applies', () => 
     await flushPromises()
     expect(dialogOf(wrapper).props('filterLabels')).toEqual(['name is one', 'height is greater than 2'])
     expect(dialogOf(wrapper).props('streamFilterLabels')).toEqual(['height is greater than 2'])
+    wrapper.unmount()
+  })
+
+  /**
+   * The area leads the list, and it is named.
+   *
+   * What a download is bounded by is the one thing the dialog could not say: a
+   * reader who has just watched the map refit itself has no way of telling
+   * whether the file is the area they chose or the view they are looking at.
+   * One line per kind — the copy's own boundary and the chip over it are two
+   * conditions and one question.
+   */
+  it('names the spatial selection, once, ahead of the attribute filters', async () => {
+    const wrapper = await openViewer()
+    wrapper.vm.setCopy({
+      ...wrapper.vm.copy,
+      definition: { geometry: { kind: 'extent', bbox: [-20, -20, 20, 20] }, filters: [] },
+      provenance: { ...wrapper.vm.copy.provenance, scope: 'subset' },
+    })
+    wrapper.vm.query = {
+      ...wrapper.vm.query,
+      conditions: [
+        { id: 'e1', kind: 'extent', enabled: true, column: 'geometry', bbox: [-20, -20, 20, 20] },
+        {
+          id: 'l1', kind: 'attribute', enabled: true, column: 'height',
+          valueKind: 'number', op: OPERATORS.gt, value: '2',
+        },
+      ],
+    }
+    await wrapper.vm.$nextTick()
+
+    expect(wrapper.vm.downloadFilterLabels).toEqual([
+      'Inside the map extent you captured', 'height is greater than 2',
+    ])
+    expect(wrapper.vm.downloadAreaFiltered).toBe(true)
+    wrapper.unmount()
+  })
+
+  it('names a drawn area as an area', async () => {
+    const wrapper = await openViewer()
+    const ring = [[-20, -20], [20, -20], [20, 20], [-20, 20], [-20, -20]]
+    wrapper.vm.query = {
+      ...wrapper.vm.query,
+      conditions: [{ id: 'a1', kind: 'area', enabled: true, column: 'geometry', ring }],
+    }
+    await wrapper.vm.$nextTick()
+
+    expect(wrapper.vm.downloadFilterLabels).toEqual(['Inside the area you selected'])
     wrapper.unmount()
   })
 })

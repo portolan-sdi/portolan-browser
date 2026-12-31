@@ -139,6 +139,10 @@
       "stream": "Every feature of the source file that your area and filters select. The file is read again as it is written, so this can take a while.",
       "intersects": "A feature that touches the area is included, shared boundaries and all. The data is not clipped to the boundary."
     },
+    "selection": {
+      "area": "Inside the area you selected",
+      "extent": "Inside the map extent you captured"
+    },
     "update": {
       "action": "Update working copy",
       "incomplete": "The working copy stopped before it held every row of its own definition, so this download would be missing rows without saying which.",

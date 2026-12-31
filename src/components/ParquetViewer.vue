@@ -543,6 +543,17 @@ export default {
       // a reactive proxy over it would install getters on every row.
       downloadMounted: false,
       downloadOpen: false,
+      /**
+       * A download is waiting for a working copy that can answer it.
+       *
+       * Set from the moment the reader presses "Update the working copy and
+       * download" until the dialog comes back, and read by `onMapSettled`: the
+       * map refits itself to every new copy, and a live extent chip that
+       * followed that refit would hand the reopened dialog a wider question
+       * than the one the reader asked — which is the block they just answered,
+       * raised again by the answer.
+       */
+      downloadPending: false,
       downloadPlan: null,
       downloadUnexpressed: [],
       // The same question asked of the source file, for a copy that cannot
@@ -562,6 +573,17 @@ export default {
       dialogChoice: null,
       dialogDrawnShape: null,
       dialogPreferGeometry: null,
+      /**
+       * The box the dialog's "map extent" option means, when the dialog was
+       * opened on one in particular.
+       *
+       * The extent the reader asked to be covered, not the one the camera
+       * happens to be in when they press Fetch: those are the same box until
+       * the map moves, and a copy fetched for a box a pixel wider or narrower
+       * than the chip's cannot answer the chip. Null for a dialog the reader
+       * opened themselves, where "map extent" means the live view.
+       */
+      dialogExtentBox: null,
       dialogEstimate: null,
       // The reader has already been offered the live extent chip for this
       // file, so removing it is their decision and it stays removed.
@@ -845,10 +867,20 @@ export default {
       if (!downloadFormatsEnabled()) {return false;}
       return Boolean(this.copy) && !this.copyFetching && this.downloadRowCount > 0;
     },
-    // What the download is filtered by, worded as the chip bar words it: the
-    // copy's own definition filters first, then the live chips over them.
+    /**
+     * What the download is filtered by, worded as the chip bar words it: the
+     * copy's own definition filters first, then the live chips over them.
+     *
+     * The spatial conditions lead, and they are named. A reader who has just
+     * watched the map refit itself has no way of telling whether the file is
+     * the area they chose or the view they are looking at, and the one
+     * sentence that settles it is the one that names the area.
+     */
     downloadFilterLabels() {
-      return this.filterLabelsOf(this.appliedConditions);
+      return [
+        ...this.spatialLabelsOf(this.appliedConditions),
+        ...this.filterLabelsOf(this.appliedConditions),
+      ];
     },
     /**
      * What a STREAMED read is filtered by: the live chips alone.
@@ -860,7 +892,10 @@ export default {
      * not hold to.
      */
     downloadStreamFilterLabels() {
-      return this.filterLabelsOf(this.query.conditions);
+      return [
+        ...this.spatialLabelsOf(this.query.conditions),
+        ...this.filterLabelsOf(this.query.conditions),
+      ];
     },
     // How many rows the map draws for this preview now, so the "Show on map"
     // note does not claim tiles while the layer shows nothing. -1 means the
@@ -1082,6 +1117,22 @@ export default {
     liveExtentBbox(box, before) {
       if (box) {this.watchMap();}
       else if (before) {this.unwatchMap();}
+    },
+    // The download is done with the selection it was opened on, so the chip
+    // that follows the map catches up with wherever the map went meanwhile.
+    // Not while an update is pending: the dialog is coming back, on this same
+    // selection, and the copy behind it is still being read.
+    downloadOpen(open) {
+      if (!open) {this.syncExtentToMap();}
+    },
+    // The reader closed the update dialog without fetching anything, so the
+    // download that sent them there is waiting on a copy that is never coming.
+    // Nothing is held still for it.
+    dialogOpen(open) {
+      if (!open && this.downloadPending && !this._downloadAwaitsCopy) {
+        this.downloadPending = false;
+        this.syncExtentToMap();
+      }
     }
   },
   created() {
@@ -1115,6 +1166,10 @@ export default {
     // The reader left the dialog to draw a rectangle, so the ring they draw
     // belongs to the dialog rather than to the chip bar.
     this._dialogWantsRing = false;
+    // A download is waiting on the copy this fetch is reading. Not reactive:
+    // nothing renders it, and it only tells a dialog the reader closed apart
+    // from a dialog that started a fetch.
+    this._downloadAwaitsCopy = false;
   },
   beforeUnmount() {
     // The reader has navigated away: a bucket listing still walking its pages
@@ -2003,7 +2058,20 @@ export default {
       this._unwatchMap?.();
       this._unwatchMap = null;
     },
+    /**
+     * The camera came to rest, so the chip that follows it moves with it.
+     *
+     * Unless a download is on the table. The map refits itself to every
+     * working copy that lands, with padding, so the view that follows an
+     * update is wider than the copy that caused it — and a chip that followed
+     * it there would ask the fresh copy about ground outside its boundary, put
+     * the block the reader has just answered back up, and send them round the
+     * same loop for as long as they kept pressing Update. The selection the
+     * download was opened on is held still until the download is done with it;
+     * `syncExtentToMap` hands the chip back to the camera afterwards.
+     */
     onMapSettled(bounds) {
+      if (this.downloadOpen || this.downloadPending) {return;}
       const box = normalizeBbox(bounds ?? this.mapApi?.getBounds?.());
       if (!box) {return;}
       const chip = this.query.conditions.find(c => isExtentChip(c) && isEnabledCondition(c));
@@ -2020,14 +2088,29 @@ export default {
       };
     },
 
+    /**
+     * Give the chip back to the camera.
+     *
+     * Called when a download lets go of the selection. Without it the chip
+     * would sit on the box the download was opened on until the reader moved
+     * the map themselves, and the table under a map they can see would answer
+     * for a view they have left.
+     */
+    syncExtentToMap() {
+      if (this.downloadOpen || this.downloadPending) {return;}
+      this.onMapSettled(this.mapApi?.getBounds?.());
+    },
+
     // --- The update dialog --------------------------------------------------
 
     /**
      * Open the dialog. `prefer` forces the geometry it opens on, which is how
      * "Update working copy to this area" lands on the area that raised it
-     * rather than on the copy the reader is replacing.
+     * rather than on the copy the reader is replacing. `box` is the extent
+     * that area is, when the caller has one in particular: see
+     * `dialogExtentBox`.
      */
-    openDialog({ prefer = null, shape = null } = {}) {
+    openDialog({ prefer = null, shape = null, box = null } = {}) {
       // The copy's own filters come first. They are part of what the reader
       // has, so the dialog shows them rather than let an Update quietly drop
       // them. The live chips follow, which is what the reader is asking of
@@ -2037,9 +2120,31 @@ export default {
       this.dialogFilters = [...this.copyFilters, ...live].map(condition => ({ ...condition }));
       this.dialogDrawnShape = shape;
       this.dialogPreferGeometry = prefer;
+      this.dialogExtentBox = box ? normalizeBbox(box) : null;
       this.dialogEstimate = null;
       this.dialogMounted = true;
       this.dialogOpen = true;
+    },
+
+    /**
+     * The spatial conditions, named for the dialog's own list.
+     *
+     * One line per KIND, not per condition: the copy's own boundary and a live
+     * chip over it are two conditions and one question, and a list that said
+     * "Inside the map extent you captured" twice would read as a bug. Which of
+     * the two a reader is looking at is what the wording says; whether both
+     * reach the remote reader is what the unexpressed notes say.
+     */
+    spatialLabelsOf(conditions) {
+      const labels = completeConditions(conditions)
+        .map((condition) => {
+          const kind = conditionType(condition);
+          if (kind === CONDITION_AREA) {return this.$t('download.selection.area');}
+          if (kind === CONDITION_EXTENT) {return this.$t('download.selection.extent');}
+          return null;
+        })
+        .filter(Boolean);
+      return [...new Set(labels)];
     },
 
     // Attribute chips as the chip bar words them, for the dialog's filter list.
@@ -2234,8 +2339,15 @@ export default {
      * the live area or extent, so the update dialog has to open on that shape
      * rather than on the boundary of the copy being replaced — otherwise the
      * reader fetches the same copy again and the block stands.
+     *
+     * One action, and the download is part of it. The reader asked for a file,
+     * not for a working copy, so the copy is fetched and the dialog comes back
+     * on the same selection rather than leaving them to find the Download
+     * button again — and `downloadPending` holds that selection still while the
+     * map refits itself to the copy that just landed.
      */
     updateCopyForDownload() {
+      this.downloadPending = true;
       this.downloadOpen = false;
       this.downloadPlan = null;
       this.downloadStreamPlan = null;
@@ -2244,6 +2356,24 @@ export default {
       this.downloadStreamRefusal = null;
       this.downloadEcho = null;
       this.updateToLiveArea();
+    },
+
+    /**
+     * The copy has answered the download's question, or it never will.
+     *
+     * Either way the selection stops being held: the chip follows the map
+     * again from the next view the camera settles in. A failed or superseded
+     * fetch leaves the reader at the table with the banner that says so, and
+     * no dialog over it claiming a file it cannot write.
+     */
+    resumeDownload() {
+      this.downloadPending = false;
+      this._downloadAwaitsCopy = false;
+      if (this.copyError || !this.canDownloadCopy) {
+        this.syncExtentToMap();
+        return undefined;
+      }
+      return this.openDownload();
     },
 
     // The live extent or drawn area has left the copy, and the reader wants a
@@ -2258,7 +2388,10 @@ export default {
         this.openDialog({ prefer: 'drawn', shape: this.liveAreaShape });
         return;
       }
-      this.openDialog({ prefer: 'extent' });
+      // The chip's own box, not the camera's. They are the same box while the
+      // chip is following the map, and they are not the same box the moment
+      // anything holds the chip still — which is exactly what a download does.
+      this.openDialog({ prefer: 'extent', box: this.liveExtentBbox });
     },
 
     // The definition the dialog proposes now, from the choice it reports and
@@ -2269,7 +2402,10 @@ export default {
       if (geometry === 'keep') {
         shape = current?.geometry ?? null;
       } else if (geometry === 'extent') {
-        const box = normalizeBbox(this.mapApi?.getBounds?.());
+        // The box the dialog was opened on, where there is one. A copy fetched
+        // for the camera's box rather than the chip's cannot contain the
+        // chip's, and the download it was fetched for stays blocked.
+        const box = this.dialogExtentBox ?? normalizeBbox(this.mapApi?.getBounds?.());
         shape = box ? { kind: GEOMETRY_EXTENT, bbox: box } : null;
       } else if (geometry === 'drawn' && this.dialogDrawnShape) {
         shape = { kind: GEOMETRY_AREA, geometry: this.dialogDrawnShape };
@@ -2314,9 +2450,15 @@ export default {
      * the same definition bounded by that budget, which is the honest offer
      * when the whole of it will not fit. 'everything' raises the budget to the
      * ceiling, which is the most this browser holds.
+     *
+     * A fetch a download is waiting on hands the dialog back when the rows are
+     * in. The flag is taken here and not read off `downloadPending` later: the
+     * reader may close this dialog without fetching anything, and the watcher
+     * that notices that has to be able to tell the two apart.
      */
     onDialogFetch({ mode, geometry, filters }) {
       const definition = this.definitionFor({ geometry, filters });
+      this._downloadAwaitsCopy = this.downloadPending;
       this.dialogOpen = false;
       // The copy's own filters become the copy's. The chips below the table
       // start again from nothing, because every row they would filter is now
@@ -2328,7 +2470,9 @@ export default {
       const options = mode === 'everything'
         ? { budget: WORKING_COPY_MAX_BYTES, maxRows: WORKING_COPY_MAX_ROWS }
         : { budget: WORKING_COPY_BYTES, maxRows: WORKING_COPY_MAX_ROWS };
-      return this.fetchCopy(definition, options);
+      const fetching = this.fetchCopy(definition, options);
+      if (!this._downloadAwaitsCopy) {return fetching;}
+      return fetching.then(() => this.resumeDownload());
     },
 
     /**

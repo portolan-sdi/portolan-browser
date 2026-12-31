@@ -139,6 +139,10 @@
       "stream": "Todos los elementos del archivo de origen que selecciona tu área y tus filtros. El archivo se vuelve a leer mientras se escribe, así que puede tardar.",
       "intersects": "Se incluye todo elemento que toca el área, fronteras compartidas incluidas. Los datos no se recortan al límite."
     },
+    "selection": {
+      "area": "Dentro del área que seleccionaste",
+      "extent": "Dentro de la extensión del mapa que capturaste"
+    },
     "update": {
       "action": "Actualizar la copia de trabajo",
       "incomplete": "La copia de trabajo se detuvo antes de tener todas las filas de su propia definición, así que a esta descarga le faltarían filas sin decir cuáles.",
