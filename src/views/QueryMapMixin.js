@@ -161,6 +161,10 @@ export default {
     startDraw(format, request = {}) {
       const { id = null, tool = 'rectangle' } = request ?? {};
       if (tool === 'edit') {
+        // Reshaping while the draw tool is armed leaves the page in its drawing
+        // mode forever otherwise: MapView.stopAreaDraw tears the tool down
+        // without it emitting a cancel, so nothing else clears the flag.
+        this.cancelDraw();
         this.toggleEdit(format, id);
         return;
       }
@@ -183,8 +187,14 @@ export default {
       this.$refs.mapView?.startAreaDraw?.(bbox, this.drawingTool);
     },
     cancelDraw() {
+      // The preview is told now and not through a watcher on `drawing`: a
+      // watcher runs a tick later, and `filterToArea` cancels the draw and
+      // hands the area over within the one tick. See
+      // ParquetViewer.onDrawCancelled.
+      const preview = this.drawingSource ? this.previewFor(this.drawingSource) : null;
       this.endDraw();
       this.$refs.mapView?.stopAreaDraw?.();
+      preview?.onDrawCancelled?.();
     },
     /**
      * The reader finished a shape. The rectangle tool hands over a lon/lat box
@@ -285,8 +295,12 @@ export default {
     },
     stopEdit() {
       if (!this.editing) {return;}
-      this.onEditEnded();
+      // The map flushes the last coalesced edit as it stops, and onAreaEdited
+      // drops a shape once `editing` is false, so the teardown comes first.
+      // onEditEnded is idempotent, so the map's own edit-ended event, which
+      // arrives during this call, costs nothing.
       this.$refs.mapView?.stopAreaEdit?.();
+      this.onEditEnded();
     },
 
     // --- Rows and shapes ----------------------------------------------------
