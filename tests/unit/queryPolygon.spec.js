@@ -52,6 +52,16 @@ const TWO_SQUARES = {
   coordinates: [[ring(0, 0, 10)], [ring(100, 0, 10)]],
 }
 
+// A country whose file lists a small offshore island before its mainland, which
+// is how plenty of boundaries come back from the place search. The island is a
+// 1×1 square and the mainland a 20×20 one.
+const ISLAND_FIRST = {
+  type: 'MultiPolygon',
+  coordinates: [[ring(100, 0, 1)], [ring(0, 0, 20)]],
+}
+const ISLAND = ring(100, 0, 1)
+const MAINLAND = ring(0, 0, 20)
+
 function copyOf(rows) {
   return createWorkingCopy({
     definition: createCopyDefinition(),
@@ -133,10 +143,38 @@ describe('areaShapeFields', () => {
       .toEqual({ ring: [[0, 0], [1, 0], [1, 1]], geometry: null })
   })
 
-  it('keeps the whole shape beside the exterior ring of its first part', () => {
+  it('keeps the whole shape beside the exterior ring it picked out', () => {
     expect(areaShapeFields(TWO_SQUARES)).toEqual({ ring: ring(0, 0, 10), geometry: TWO_SQUARES })
     expect(areaShapeFields(SQUARE_WITH_HOLE))
       .toEqual({ ring: ring(0, 0, 10), geometry: SQUARE_WITH_HOLE })
+  })
+
+  // The outline on the map and the ring the edit tool opens both come from
+  // `ring`. Taking the first part handed a reader who picked a country with a
+  // small offshore island the island to look at and to edit, and left the
+  // mainland undrawn.
+  it('picks the largest part and not the first one', () => {
+    expect(areaShapeFields(ISLAND_FIRST)).toEqual({ ring: MAINLAND, geometry: ISLAND_FIRST })
+    expect(createAreaCondition('geom', ISLAND_FIRST).ring).toEqual(MAINLAND)
+  })
+
+  // "Largest" is the ground the exterior ring encloses, holes and all: a part
+  // is as big as the ring around it. A region hollowed out by an enclave is
+  // still the part a reader means by the shape.
+  it('measures a part by its exterior ring, with the holes left in', () => {
+    // The hollowed part covers 400 square degrees inside its exterior ring and
+    // only 76 once its 18×18 hole is taken off it, so a ranking that subtracted
+    // the hole would pick the solid 10×10 part beside it.
+    const holed = [ring(0, 0, 20), ring(1, 1, 18)]
+    const shape = { type: 'MultiPolygon', coordinates: [holed, [ring(100, 0, 10)]] }
+
+    expect(areaShapeFields(shape).ring).toEqual(ring(0, 0, 20))
+  })
+
+  // Equal parts keep the order they came in, which is what every shape of
+  // same-sized parts did before the parts were ranked at all.
+  it('keeps the earlier part when two are the same size', () => {
+    expect(areaShapeFields(TWO_SQUARES).ring).toEqual(ring(0, 0, 10))
   })
 
   it('says nothing for a shape that describes no area', () => {
@@ -232,6 +270,28 @@ describe('the SQL and the local test answer the same question', () => {
     expect(answer.local).toEqual(answer.sql)
   })
 
+  // Which part lands in `ring` is a question about what the map draws, and
+  // neither compiler may answer a row by it: both read the whole shape. So a
+  // boundary that lists its island first and one that lists its mainland first
+  // select the same rows, and the SQL and the local test agree on them.
+  it('answers by the whole shape and not by the part `ring` holds, both ways', async () => {
+    const islandFirst = { type: 'MultiPolygon', coordinates: [[ISLAND], [MAINLAND]] }
+    const mainlandFirst = { type: 'MultiPolygon', coordinates: [[MAINLAND], [ISLAND]] }
+    const straddling = [
+      { id: 1, geom: point(5, 5) },
+      { id: 2, geom: point(100.5, 0.5) },
+      { id: 3, geom: point(-50, -50) },
+    ]
+
+    const island = await bothWays(createAreaCondition('geom', islandFirst), straddling)
+    expect(island.sql).toEqual([1, 2])
+    expect(island.local).toEqual(island.sql)
+
+    const mainland = await bothWays(createAreaCondition('geom', mainlandFirst), straddling)
+    expect(mainland.sql).toEqual(island.sql)
+    expect(mainland.local).toEqual(island.sql)
+  })
+
   it('still answers a lone ring the way it always did', async () => {
     const answer = await bothWays(createAreaCondition('geom', ring(0, 0, 10)), rows)
 
@@ -296,7 +356,51 @@ describe('a polygon reprojected into the data’s own CRS', () => {
 
     expect(result.conditions[0].geometry.type).toBe('MultiPolygon')
     expect(result.conditions[0].geometry.coordinates).toHaveLength(2)
-    expect(result.conditions[0].rings).toHaveLength(2)
     expect(conditionsToSql(result.conditions)).toContain('MULTIPOLYGON')
+  })
+
+  // The projected path hand-built its own `{ ring, geometry }` pair, which made
+  // it a second writer of a pair that only works while one writer owns it, and
+  // it set a `rings` field besides that nothing ever read. Both fields now come
+  // from `areaShapeFields`, so a reprojected condition carries exactly what a
+  // drawn one does: the whole shape, the exterior ring of its largest part, and
+  // no third field.
+  it('takes its shape fields from the one writer of them', () => {
+    const result = projectConditions([createAreaCondition('geometry', {
+      type: 'MultiPolygon',
+      coordinates: [[ring(8, 48, 0.1)], [ring(9, 49, 1)]],
+    })], { geometryColumn: 'geometry', crs: 'EPSG:32632', crsDefinition: null })
+
+    const projected = result.conditions[0]
+    expect(projected).toEqual({
+      id: expect.anything(),
+      kind: CONDITION_AREA,
+      enabled: true,
+      column: 'geometry',
+      ...areaShapeFields(projected.geometry),
+      projected: true,
+    })
+    expect('rings' in projected).toBe(false)
+    // And the ring is the larger part's, in the data's own metres: the 1°
+    // square, not the 0.1° one the shape lists first.
+    expect(projected.ring).toEqual(projected.geometry.coordinates[1][0])
+  })
+
+  // A reprojected shape of one ring is one ring like any other: `geometry` is
+  // absent because `ring` already is the shape, and every reader falls back to
+  // it through `conditionGeometry`.
+  it('leaves a single reprojected ring in `ring` with no `geometry` beside it', () => {
+    const result = projectConditions(
+      [createAreaCondition('geometry', ring(8, 48, 1))],
+      { geometryColumn: 'geometry', crs: 'EPSG:32632', crsDefinition: null },
+    )
+
+    const projected = result.conditions[0]
+    expect(projected.geometry).toBeNull()
+    expect(projected.ring.length).toBeGreaterThan(4)
+    expect(conditionRings(projected)).toEqual([projected.ring])
+    expect(conditionGeometry(projected)).toEqual({ type: 'Polygon', coordinates: [projected.ring] })
+    expect(conditionsToSql([projected])).toContain('POLYGON ((')
+    expect(firstPruneBbox([projected])).toEqual(result.bbox)
   })
 })

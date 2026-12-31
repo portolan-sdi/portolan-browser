@@ -391,7 +391,8 @@ function closedRings(rings) {
  * Takes a closed or open ring, a GeoJSON Polygon or MultiPolygon, anything
  * wrapping one in `geometry` — a GeoJSON Feature, or the `Area` the drawing
  * tools and the place search hand back — and a plain list of rings, which is
- * what a reprojected condition carries. A MultiPolygon of one part comes back
+ * how a caller states a shape of several parts without naming a type. A
+ * MultiPolygon of one part comes back
  * as the Polygon it is, so two shapes that cover the same ground compile to the
  * same text and key the same.
  */
@@ -416,8 +417,8 @@ export function areaGeometry(shape) {
     return rings ? { type: 'Polygon', coordinates: rings } : null;
   }
   if (shape.type === 'MultiPolygon') {return multi(shape.coordinates);}
-  // A list of rings: each is a polygon of its own, which is what the two halves
-  // of a reprojected crossing box are.
+  // A list of rings: each is a polygon of its own, so the list reads as the
+  // MultiPolygon of its parts and not as one polygon with holes.
   if (Array.isArray(shape) && shape.every(isRing)) {return multi(shape.map(ring => [ring]));}
   return null;
 }
@@ -427,11 +428,13 @@ export function areaGeometry(shape) {
  * MultiPolygon in the condition's own coordinates, or null for a condition
  * carrying no shape yet.
  *
- * `geometry` is the whole shape and wins. `rings` is what a reprojected
- * condition carries, each ring a polygon of its own: a lon/lat box that crosses
- * the antimeridian reprojects into two, and a row matches when it meets
- * *either*, which is what a MultiPolygon says. `ring` alone is every condition
- * written before this existed, and the rectangle the drawing tool still makes.
+ * `geometry` is the whole shape and wins. `rings` is the fallback for a
+ * condition built by hand from a list of rings, each a polygon of its own: a
+ * row matches when it meets *either*, which is what a MultiPolygon says.
+ * Nothing in the app writes it — `areaShapeFields` writes `ring` and `geometry`
+ * and nothing else — so it is here for a caller that assembles a condition
+ * itself. `ring` alone is every condition written before this existed, and the
+ * rectangle the drawing tool still makes.
  */
 export function conditionGeometry(condition) {
   if (condition?.geometry) {return areaGeometry(condition.geometry);}
@@ -457,7 +460,9 @@ export function geometryPolygons(shape) {
  * shape is the box around all of its rings.
  *
  * A condition that carries a single `ring` reads as a list of one, uncleaned,
- * which is what every caller written before polygons existed expects.
+ * which is what every caller written before polygons existed expects. A
+ * hand-built condition's `rings` reads as the list it is — see
+ * `conditionGeometry` for why that fallback is here.
  */
 export function conditionRings(condition) {
   if (condition?.geometry) {return geometryPolygons(condition.geometry).flat();}
@@ -466,18 +471,69 @@ export function conditionRings(condition) {
   return condition?.ring ? [condition.ring] : [];
 }
 
+// The ground a closed ring encloses, by the shoelace formula, in the units of
+// the ring's own coordinates squared. The sign of the sum says which way the
+// ring winds, which is nothing to do with how big it is, so the result is
+// absolute.
+function ringArea(ring) {
+  let twice = 0;
+  for (let i = 0; i < ring.length - 1; i++) {
+    const [x1, y1] = ring[i];
+    const [x2, y2] = ring[i + 1];
+    twice += x1 * y2 - x2 * y1;
+  }
+  return Math.abs(twice) / 2;
+}
+
+/**
+ * The part of a shape to outline: the one whose exterior ring comes out
+ * largest. `polygons` is what `geometryPolygons` returns, and the answer is one
+ * of its entries, `[exterior, …holes]`.
+ *
+ * "Largest" here means the greatest `ringArea` of the exterior ring, measured
+ * in the shape's own coordinates — square degrees for a boundary in lon/lat,
+ * square metres for a shape already reprojected into the data's CRS. In degrees
+ * that number is not an area: a degree of longitude narrows towards the poles,
+ * so the figure runs high by about 1/cos(latitude) and two parts far apart in
+ * latitude can come out in the wrong order. That is accepted on purpose. The
+ * ranking picks which part the map outlines and the edit tool opens, where
+ * being one part out is a cosmetic surprise and not a wrong answer, and a true
+ * area on the ellipsoid would need a projection in a module that deliberately
+ * has none. Holes are not subtracted either, for the same reason: a part is as
+ * big as the ring around it.
+ *
+ * Ties keep the earlier part, so a shape whose parts come out the same size
+ * outlines the one it lists first — which is what every such shape did before
+ * this ranking existed.
+ */
+function largestPart(polygons) {
+  let best = polygons[0];
+  let bestArea = ringArea(polygons[0][0]);
+  for (const rings of polygons.slice(1)) {
+    const area = ringArea(rings[0]);
+    if (area > bestArea) {
+      bestArea = area;
+      best = rings;
+    }
+  }
+  return best;
+}
+
 /**
  * The `ring` and `geometry` an area condition holds for a shape.
  *
  * One writer for both fields, so the two can never disagree: a caller that set
  * `ring` and left a `geometry` from an earlier shape standing would filter on
  * the shape the reader replaced. Every maker and editor of an area condition
- * goes through this.
+ * goes through this, `projectConditions` in queryShape.js included.
  *
  * `geometry` is null for a shape that is one ring, because such a shape is
  * fully described by `ring` and the compilers read it there. `ring` is the
- * exterior ring of the first polygon, which is what the outline on the map and
- * the drawing tool read — see `createEditTool`, which edits one ring too.
+ * exterior ring of the shape's largest part, which is what the outline on the
+ * map and the drawing tool read — see `createEditTool`, which edits one ring
+ * too. Largest and not first, because a country whose file lists a small
+ * offshore island before the mainland would otherwise hand the reader the
+ * island to look at and to edit. See `largestPart` for what "largest" means.
  */
 export function areaShapeFields(shape) {
   if (isRing(shape)) {return { ring: shape, geometry: null };}
@@ -485,7 +541,7 @@ export function areaShapeFields(shape) {
   if (!geometry) {return { ring: null, geometry: null };}
   const polygons = geometryPolygons(geometry);
   const single = geometry.type === 'Polygon' && polygons[0].length === 1;
-  return { ring: polygons[0][0], geometry: single ? null : geometry };
+  return { ring: largestPart(polygons)[0], geometry: single ? null : geometry };
 }
 
 /**
@@ -803,8 +859,16 @@ function sqlCondition(condition) {
       if (geometry.type === 'MultiPolygon' || geometry.coordinates.length > 1) {
         return shapeSql(column, geometryWkt(geometry));
       }
-      // A rectangle the reader drew over the antimeridian is two rectangles.
-      // Every other ring compiles as the polygon it is.
+      // Any single ring whose box crosses the antimeridian compiles as the two
+      // halves of that box, not as the ring: the ring's own outline is lost,
+      // and a row inside the box but outside the drawn shape matches. For the
+      // rectangle the drawing tool makes the two are the same thing, which is
+      // the case this rule is for; for a hand-drawn polygon over the line it is
+      // a degradation, and the in-browser filter degrades it the same way (see
+      // `areaPolygons` in utils/workingCopy.js), so the table and the statement
+      // beside it agree about which rows it means. docs/options.md states the
+      // rule to the reader. Every ring away from the line compiles as the
+      // polygon it is.
       const ring = geometry.coordinates[0];
       const box = bboxFromRing(ring);
       if (box && bboxCrossesDateline(box)) {

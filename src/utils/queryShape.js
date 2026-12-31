@@ -15,7 +15,7 @@
 
 import { clampToAreaOfUse, createDomainGuard, createLonLatTransform, MAP_RENDERABLE_CRS } from './crs.js';
 import {
-  areaGeometry,
+  areaShapeFields,
   bboxCrossesDateline,
   bboxFromRing,
   closedRing,
@@ -234,11 +234,12 @@ export function firstPruneBbox(conditions) {
  *
  * - `conditions` are the conditions to compile. For a lon/lat column they are
  *   the ones that came in, untouched. For a projected column each spatial
- *   condition becomes one `area` condition marked `projected`, holding the
- *   densified reprojected shape in `geometry` — a box that crosses the
- *   antimeridian reprojects into two parts, and a MultiPolygon is one shape
- *   that either part satisfies. `ring` and `rings` carry the exterior rings
- *   alongside it, for callers that read one ring or a list of them.
+ *   condition becomes one `area` condition marked `projected`, carrying the
+ *   densified reprojected shape in the `ring` and `geometry` pair that
+ *   `areaShapeFields` writes — a box that crosses the antimeridian reprojects
+ *   into two parts, and a MultiPolygon is one shape that either part satisfies.
+ *   As with any area condition, `geometry` is absent when the shape is a single
+ *   ring that `ring` already describes.
  * - `bbox` is the box for row-group pruning, in the data's own units, or null
  *   when the shapes cannot be pruned by. A shape that crosses the antimeridian
  *   reprojects into two rings whose joint box can cover most of the CRS, so
@@ -316,22 +317,24 @@ export function projectConditions(conditions, geoInfo) {
         reason: GEOMETRY_SHAPE_UNPROJECTABLE,
       };
     }
-    const geometry = areaGeometry(projected.length === 1
+    // The reprojected parts are one shape, and the condition's `ring` and
+    // `geometry` come from the one writer of that pair — the same call a drawn
+    // or picked area goes through. The numbers are eastings and northings here
+    // rather than longitudes, but nothing in `areaShapeFields` reads them as
+    // degrees: it closes the rings, keeps the whole shape when there is more
+    // than one ring to keep, and ranks the parts by the ground their exterior
+    // rings enclose, which is as true of metres as of degrees. So the two
+    // halves of a reprojected crossing box stay the two parts of one
+    // MultiPolygon — as two conditions they would AND, and no row lies in both.
+    const shape = projected.length === 1
       ? { type: 'Polygon', coordinates: projected[0] }
-      : { type: 'MultiPolygon', coordinates: projected });
+      : { type: 'MultiPolygon', coordinates: projected };
     out.push({
       id: condition.id,
       kind: CONDITION_AREA,
       enabled: true,
       column: condition.column,
-      // `geometry` is the shape, holes and all. `ring` is the exterior ring of
-      // its first part, for a reader of one ring, and `rings` lists every
-      // exterior ring, which is what callers written before holes existed read.
-      // The parts are one condition: as several they would AND, and no row lies
-      // in all of them.
-      ring: projected[0][0],
-      rings: projected.map(rings => rings[0]),
-      geometry,
+      ...areaShapeFields(shape),
       projected: true,
     });
     for (const ring of projected.flat()) {
