@@ -1,0 +1,304 @@
+// The table's own download: the button beside the working-copy line, and what
+// the dialog behind it is handed.
+//
+// Three things here cannot be tested in the dialog's own spec, because they are
+// all about what the HOST passes: the gate that turns the feature off, the plan
+// a stale copy would leave behind, and the two different filter lists a copy
+// download and a streamed read answer.
+
+import { afterEach, beforeEach, describe, expect, it, vi } from 'vitest'
+import { flushPromises, mount } from '@vue/test-utils'
+import { createI18n } from 'vue-i18n'
+
+import ParquetViewer from '../../src/components/ParquetViewer.vue'
+import '../../src/components/ParquetTable.vue'
+import '../../src/components/WorkingCopyDialog.vue'
+import CONFIG from '../../src/merged-config.js'
+import en from '../../src/locales/en/texts.json'
+import { loadParquetMetadata, resolveParquetGlob } from '../../src/utils/parquet'
+import { readWorkingSet } from '../../src/utils/parquetWorkingSet'
+import { estimateCopy, suggestDefaultBox } from '../../src/utils/workingCopy'
+import { datasetFromCopy, datasetFromCopyView } from '../../src/utils/download/memory.js'
+import { describeDataset } from '../../src/utils/download/descriptor.js'
+import { OPERATORS } from '../../src/utils/queryBuilder.js'
+
+vi.mock('../../src/utils/parquet', async (importOriginal) => ({
+  ...(await importOriginal()),
+  createPartitionPlaceholder: vi.fn(),
+  findParquetAssets: assets => assets,
+  loadParquetMetadata: vi.fn(),
+  GLOB_UNRESOLVED: 'globUnresolved',
+  isLoadableParquetAsset: () => true,
+  isParquetAsset: asset => /\.parquet/i.test(asset.href || ''),
+  isPartitionPlaceholder: () => false,
+  readMirrorRowTotal: vi.fn(),
+  resolveParquetGlob: vi.fn(),
+}))
+
+vi.mock('../../src/utils/workingCopy', async (importOriginal) => {
+  const actual = await importOriginal()
+  return { ...actual, estimateCopy: vi.fn(), suggestDefaultBox: vi.fn() }
+})
+
+vi.mock('../../src/utils/parquetWorkingSet', async (importOriginal) => {
+  const actual = await importOriginal()
+  return { ...actual, readWorkingSet: vi.fn() }
+})
+
+// Both of these pull `@cngeo/extract-core` in behind a dynamic import. The
+// memory dataset's own wrapping is covered in downloadMemory.spec.js; what
+// matters here is WHICH of the two the host asks for and what it hands over.
+vi.mock('../../src/utils/download/memory.js', () => ({
+  datasetFromCopy: vi.fn(() => ({ source: { kind: 'memory' }, whole: true })),
+  datasetFromCopyView: vi.fn(() => ({ source: { kind: 'memory' }, whole: false })),
+}))
+
+vi.mock('../../src/utils/download/descriptor.js', () => ({
+  describeDataset: vi.fn(() => ({
+    supported: true,
+    descriptor: { source: { kind: 'parquet', url: 'https://data.test/a.parquet' } },
+  })),
+}))
+
+const A = 'https://data.test/a.parquet'
+const asset = (key, href) => ({ getKey: () => key, href, title: key })
+const point = (lon, lat) => ({ type: 'Point', coordinates: [lon, lat] })
+
+const tableStub = {
+  name: 'ParquetTable',
+  props: ['columns', 'rows', 'fields', 'sort', 'footerCount', 'queryKey', 'storageKey', 'hoveredIndex'],
+  template: '<div class="parquet-table-stub" />',
+}
+
+// The real dialog loads the extract engine and seven writers. Its own spec
+// covers what it does with these props; this one covers what it is given.
+const dialogStub = {
+  name: 'DownloadDialog',
+  props: [
+    'modelValue', 'scope', 'title', 'plan', 'rowCount', 'totalRows', 'schema', 'filterLabels',
+    'streamFilterLabels', 'areaFiltered', 'blocked', 'unexpressed', 'streamPlan',
+    'streamUnexpressed', 'echo',
+  ],
+  emits: ['update:modelValue', 'update-copy'],
+  template: '<div class="download-dialog-stub" />',
+}
+
+const viewer = ({ assets = [asset('a', A)], mapApi = null, ...props } = {}) => mount(ParquetViewer, {
+  props: { assets, mapApi, ...props },
+  global: {
+    plugins: [createI18n({ legacy: true, locale: 'en', messages: { en } })],
+    stubs: {
+      BCollapse: { template: '<div><slot /></div>' },
+      BBadge: { template: '<span><slot /></span>' },
+      BModal: { template: '<div class="modal-stub"><slot /><slot name="footer" /></div>' },
+      BButton: { template: '<button><slot /></button>' },
+      ParquetTable: tableStub,
+      DownloadDialog: dialogStub,
+    },
+  },
+})
+
+const rows = [
+  { id: 1, name: 'one', height: 1, geometry: point(0, 0) },
+  { id: 2, name: 'two', height: 5, geometry: point(1, 1) },
+]
+
+const readOf = ({ list = rows, complete = true } = {}) => ({
+  rows: list,
+  indexes: list.map((_, index) => ({ file: A, index })),
+  columns: ['id', 'name', 'height', 'geometry'],
+  totalMatched: { count: list.length, exact: complete },
+  scanned: { rowGroups: 1, partitions: 1, bytes: 2048, geometryBytes: 1024 },
+  complete,
+  sources: [{ url: A, file: {}, metadata: { num_rows: list.length } }],
+  unopened: [],
+  reprojected: null,
+  geometryColumn: 'geometry',
+  reason: null,
+})
+
+const metadataOf = () => ({
+  file: {},
+  metadata: { num_rows: 2 },
+  columnNames: ['id', 'name', 'height', 'geometry'],
+  columnFields: [
+    { name: 'id', type: 'long' },
+    { name: 'name', type: 'string' },
+    { name: 'height', type: 'long' },
+    { name: 'geometry', type: 'byte_array' },
+  ],
+  totalRows: 2,
+  geometryColumn: 'geometry',
+  bboxMapping: null,
+  crs: null,
+  crsDefinition: null,
+})
+
+const dialogOf = wrapper => wrapper.findComponent({ name: 'DownloadDialog' })
+const held = CONFIG.downloadFormats
+
+// A copy, open, with its first rows in.
+async function openViewer(options = {}) {
+  const wrapper = viewer(options)
+  await flushPromises()
+  await flushPromises()
+  return wrapper
+}
+
+beforeEach(() => {
+  vi.spyOn(console, 'error').mockImplementation(() => {})
+  resolveParquetGlob.mockImplementation(async a => ({
+    url: a.href, files: [a.href], expandAll: null, partition: null,
+  }))
+  loadParquetMetadata.mockImplementation(async () => metadataOf())
+  estimateCopy.mockReturnValue({ rows: 2, bytes: 2048, seconds: 1, slow: false, footerBytes: 0, partitions: 1 })
+  suggestDefaultBox.mockReturnValue(null)
+  readWorkingSet.mockImplementation(async () => readOf())
+  datasetFromCopy.mockClear()
+  datasetFromCopyView.mockClear()
+})
+
+afterEach(() => {
+  CONFIG.downloadFormats = held
+  vi.resetAllMocks()
+  vi.restoreAllMocks()
+})
+
+describe('ParquetViewer offers the copy download', () => {
+  it('names the rows the table holds', async () => {
+    const wrapper = await openViewer()
+    expect(wrapper.find('.working-copy-download').text()).toBe('Download 2 rows')
+    wrapper.unmount()
+  })
+
+  // `downloadFormats: false` turns the feature off. The Files panel honoured
+  // the switch and this entry point did not, so a deployment that said no kept
+  // a working Download button here.
+  it('offers nothing when a deployment turned the formats off', async () => {
+    CONFIG.downloadFormats = false
+    const wrapper = await openViewer()
+    expect(wrapper.find('.working-copy-download').exists()).toBe(false)
+    expect(wrapper.vm.canDownloadCopy).toBe(false)
+    wrapper.unmount()
+  })
+})
+
+describe('ParquetViewer drops the download plan when the copy is replaced', () => {
+  /**
+   * The plan holds a memory dataset over the copy's LIVE arrays: `setCopy`
+   * replaces the copy wholesale and leaves the plan pointing at arrays nothing
+   * else holds, while `appendToWorkingCopy` grows those same arrays in place as
+   * the memory engine reads them a batch at a time. A dialog left standing over
+   * either says one row count over a file that holds another.
+   */
+  it('closes the dialog, clears the plan, and opens the update on the live area', async () => {
+    const wrapper = await openViewer()
+    // A live extent chip: whatever raised Update working copy, this is the
+    // shape the reader is asking about, and the one the update has to open on.
+    wrapper.vm.query = {
+      ...wrapper.vm.query,
+      conditions: [{ id: 'e1', kind: 'extent', enabled: true, column: 'geometry', bbox: [-20, -20, 20, 20] }],
+    }
+    await wrapper.vm.openDownload()
+    await flushPromises()
+    expect(wrapper.vm.downloadOpen).toBe(true)
+    expect(wrapper.vm.downloadPlan).not.toBeNull()
+
+    dialogOf(wrapper).vm.$emit('update-copy')
+    await flushPromises()
+
+    expect(wrapper.vm.downloadOpen).toBe(false)
+    expect(wrapper.vm.downloadPlan).toBeNull()
+    expect(wrapper.vm.downloadEcho).toBeNull()
+    expect(wrapper.vm.downloadStreamPlan).toBeNull()
+    // The update dialog, on the shape that blocked the download -- not on the
+    // boundary of the copy being replaced, which would fetch the same copy
+    // again and leave the block standing.
+    expect(wrapper.vm.dialogOpen).toBe(true)
+    expect(wrapper.vm.dialogPreferGeometry).toBe('extent')
+    wrapper.unmount()
+  })
+
+  it('opens the update on a drawn area when that is what the chips name', async () => {
+    const wrapper = await openViewer()
+    const ring = [[-20, -20], [20, -20], [20, 20], [-20, 20], [-20, -20]]
+    wrapper.vm.query = {
+      ...wrapper.vm.query,
+      conditions: [{ id: 'a1', kind: 'area', enabled: true, column: 'geometry', ring }],
+    }
+    await wrapper.vm.openDownload()
+    await flushPromises()
+
+    dialogOf(wrapper).vm.$emit('update-copy')
+    await flushPromises()
+
+    expect(wrapper.vm.dialogPreferGeometry).toBe('drawn')
+    expect(wrapper.vm.dialogDrawnShape).toBeTruthy()
+    wrapper.unmount()
+  })
+})
+
+describe('ParquetViewer tells the dialog which filters each run applies', () => {
+  // A copy download answers the copy's own definition AND the live chips over
+  // it. A streamed read bypasses the copy, owes its definition nothing, and
+  // `buildRemotePlan` compiles the live chips alone -- so one list over both
+  // would name a filter the streamed file does not hold to.
+  it('separates the copy\'s own filters from the live ones', async () => {
+    const wrapper = await openViewer()
+    wrapper.vm.setCopy({
+      ...wrapper.vm.copy,
+      definition: {
+        geometry: null,
+        filters: [{
+          id: 'd1', kind: 'attribute', enabled: true, column: 'name',
+          valueKind: 'text', op: OPERATORS.eq, value: 'one',
+        }],
+      },
+    })
+    wrapper.vm.query = {
+      ...wrapper.vm.query,
+      conditions: [{
+        id: 'l1', kind: 'attribute', enabled: true, column: 'height',
+        valueKind: 'number', op: OPERATORS.gt, value: '2',
+      }],
+    }
+    await wrapper.vm.$nextTick()
+
+    expect(wrapper.vm.downloadFilterLabels).toEqual(['name is one', 'height is greater than 2'])
+    expect(wrapper.vm.downloadStreamFilterLabels).toEqual(['height is greater than 2'])
+
+    await wrapper.vm.openDownload()
+    await flushPromises()
+    expect(dialogOf(wrapper).props('filterLabels')).toEqual(['name is one', 'height is greater than 2'])
+    expect(dialogOf(wrapper).props('streamFilterLabels')).toEqual(['height is greater than 2'])
+    wrapper.unmount()
+  })
+})
+
+describe('ParquetViewer hands the dialog the rows the table shows', () => {
+  it('uses the whole copy when no chip narrows it, and the view when one does', async () => {
+    const wrapper = await openViewer()
+    await wrapper.vm.openDownload()
+    await flushPromises()
+    expect(datasetFromCopy).toHaveBeenCalled()
+    expect(datasetFromCopyView).not.toHaveBeenCalled()
+
+    wrapper.vm.query = {
+      ...wrapper.vm.query,
+      conditions: [{
+        id: 'l1', kind: 'attribute', enabled: true, column: 'height',
+        valueKind: 'number', op: OPERATORS.gt, value: '2',
+      }],
+    }
+    await flushPromises()
+    await wrapper.vm.openDownload()
+    await flushPromises()
+    expect(datasetFromCopyView).toHaveBeenCalled()
+
+    // The echo is the remote request, never the memory dataset: its rows are
+    // the host's live arrays and `JSON.stringify` of them would write them all.
+    expect(describeDataset).toHaveBeenCalled()
+    expect(dialogOf(wrapper).props('echo').dataset.source.kind).toBe('parquet')
+    wrapper.unmount()
+  })
+})

@@ -215,13 +215,14 @@
       :totalRows="copy?.rows?.length ?? null"
       :schema="columnFields"
       :filterLabels="downloadFilterLabels"
+      :streamFilterLabels="downloadStreamFilterLabels"
       :areaFiltered="downloadAreaFiltered"
       :blocked="downloadBlocked"
       :unexpressed="downloadUnexpressed"
       :streamPlan="downloadStreamPlan"
       :streamUnexpressed="downloadStreamUnexpressed"
       :echo="downloadEcho"
-      @update-copy="openDialog()"
+      @update-copy="updateCopyForDownload"
     />
   </section>
 </template>
@@ -271,6 +272,7 @@ import {
 // The honesty gate and the scope names only: ./memory.js and ./filter.js pull
 // the extract library in, so they are imported on demand inside `openDownload`.
 import { copyDownloadScope, SCOPE_COPY } from '../utils/download/scope.js';
+import { downloadFormatsEnabled } from '../utils/download/limits.js';
 import { canSceneSearch } from '../utils/sceneSearch.js';
 import { hasTileAsset } from '../utils/mapAssets';
 import QueryChipsMixin from './QueryChipsMixin';
@@ -830,19 +832,29 @@ export default {
     downloadAreaFiltered() {
       return Boolean(this.liveAreaShape || this.liveExtentBbox || this.copy?.definition?.geometry);
     },
+    // `downloadFormats: false` turns the feature off, and this is one of its
+    // entry points: the Files panel honoured the switch and the table did not,
+    // so a deployment that said no still had a working Download button here.
     canDownloadCopy() {
+      if (!downloadFormatsEnabled()) {return false;}
       return Boolean(this.copy) && !this.copyFetching && this.downloadRowCount > 0;
     },
     // What the download is filtered by, worded as the chip bar words it: the
     // copy's own definition filters first, then the live chips over them.
     downloadFilterLabels() {
-      return completeConditions(this.appliedConditions)
-        .filter(condition => conditionType(condition) === CONDITION_ATTRIBUTE)
-        .map((condition) => {
-          const op = this.$t(`query.operators.${condition.op}`);
-          if (!needsValue(condition.op)) {return `${condition.column} ${op}`;}
-          return `${condition.column} ${op} ${condition.value ?? ''}`.trim();
-        });
+      return this.filterLabelsOf(this.appliedConditions);
+    },
+    /**
+     * What a STREAMED read is filtered by: the live chips alone.
+     *
+     * `buildRemotePlan` compiles the streamed filter from `query.conditions`
+     * and not from `appliedConditions`, because a read that bypasses the copy
+     * owes the copy's definition nothing. The dialog has to list the same
+     * conditions that read applies, or it names a filter the streamed file does
+     * not hold to.
+     */
+    downloadStreamFilterLabels() {
+      return this.filterLabelsOf(this.query.conditions);
     },
     // How many rows the map draws for this preview now, so the "Show on map"
     // note does not claim tiles while the layer shows nothing. -1 means the
@@ -2024,6 +2036,17 @@ export default {
       this.dialogOpen = true;
     },
 
+    // Attribute chips as the chip bar words them, for the dialog's filter list.
+    filterLabelsOf(conditions) {
+      return completeConditions(conditions)
+        .filter(condition => conditionType(condition) === CONDITION_ATTRIBUTE)
+        .map((condition) => {
+          const op = this.$t(`query.operators.${condition.op}`);
+          if (!needsValue(condition.op)) {return `${condition.column} ${op}`;}
+          return `${condition.column} ${op} ${condition.value ?? ''}`.trim();
+        });
+    },
+
     /**
      * Download the rows the table shows.
      *
@@ -2140,6 +2163,32 @@ export default {
       } catch (err) {
         console.error(err);
       }
+    },
+
+    /**
+     * The reader pressed Update working copy from inside the download dialog.
+     *
+     * The download dialog has to close, and its plan has to go with it. That
+     * plan holds a memory dataset over the copy's **live arrays**: `setCopy`
+     * replaces the copy wholesale, leaving the plan pointing at arrays nothing
+     * else holds, and `appendToWorkingCopy` grows the arrays in place while the
+     * memory engine is still reading them a batch at a time. Either way a
+     * dialog left standing says one row count over a file that holds another.
+     * The plan is cheap to rebuild and is rebuilt when the dialog reopens.
+     *
+     * `updateToLiveArea`, not a bare `openDialog`: what blocked the download is
+     * the live area or extent, so the update dialog has to open on that shape
+     * rather than on the boundary of the copy being replaced — otherwise the
+     * reader fetches the same copy again and the block stands.
+     */
+    updateCopyForDownload() {
+      this.downloadOpen = false;
+      this.downloadPlan = null;
+      this.downloadStreamPlan = null;
+      this.downloadUnexpressed = [];
+      this.downloadStreamUnexpressed = [];
+      this.downloadEcho = null;
+      this.updateToLiveArea();
     },
 
     // The live extent or drawn area has left the copy, and the reader wants a
