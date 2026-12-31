@@ -1,0 +1,457 @@
+[
+ {
+  "name": "trimet/stops",
+  "catalog": "trimet",
+  "collection_id": "stops",
+  "collection_url": "https://data.source.coop/cholmes/trimet/stops/collection.json",
+  "asset_href": "https://data.source.coop/cholmes/trimet/stops/stops.parquet",
+  "file_size": 278310,
+  "row_count": 5947,
+  "geometry_type": null,
+  "geometry_type_source": "absent (expected: Point)",
+  "host": "data.source.coop",
+  "verified": {
+   "range": true,
+   "cors": true
+  },
+  "probe_detail": {
+   "range_status": 206,
+   "magic_ok": true,
+   "cors_status": 206,
+   "acao": "*"
+  }
+ },
+ {
+  "name": "infrabel-open-data/reseau/sections-de-ligne",
+  "catalog": "infrabel-open-data",
+  "collection_id": "reseau/sections-de-ligne",
+  "collection_url": "https://storage.googleapis.com/carto-open-catalogs/infrabel-open-data/main/reseau/sections-de-ligne/collection.json",
+  "asset_href": "https://storage.googleapis.com/carto-open-catalogs/infrabel-open-data/main/reseau/sections-de-ligne/lijnsecties.parquet",
+  "file_size": 895861,
+  "row_count": 1210,
+  "geometry_type": "LineString",
+  "geometry_type_source": "metadata",
+  "host": "storage.googleapis.com",
+  "verified": {
+   "range": true,
+   "cors": true
+  },
+  "probe_detail": {
+   "range_status": 206,
+   "magic_ok": true,
+   "cors_status": 206,
+   "acao": "*"
+  }
+ },
+ {
+  "name": "luxembourg-act/limites-administratives/communes",
+  "catalog": "luxembourg-act",
+  "collection_id": "limites-administratives/communes",
+  "collection_url": "https://storage.googleapis.com/carto-open-catalogs/luxembourg-act/main/limites-administratives/communes/collection.json",
+  "asset_href": "https://storage.googleapis.com/carto-open-catalogs/luxembourg-act/main/limites-administratives/communes/LIMADM_COMMUNES.parquet",
+  "file_size": 1165697,
+  "row_count": 100,
+  "geometry_type": [
+   "MultiPolygon",
+   "Polygon"
+  ],
+  "geometry_type_source": "metadata",
+  "host": "storage.googleapis.com",
+  "verified": {
+   "range": true,
+   "cors": true
+  },
+  "probe_detail": {
+   "range_status": 206,
+   "magic_ok": true,
+   "cors_status": 206,
+   "acao": "*"
+  }
+ },
+ {
+  "name": "luxembourg-act/adresses/bd-adresses",
+  "catalog": "luxembourg-act",
+  "collection_id": "adresses/bd-adresses",
+  "collection_url": "https://storage.googleapis.com/carto-open-catalogs/luxembourg-act/main/adresses/bd-adresses/collection.json",
+  "asset_href": "https://storage.googleapis.com/carto-open-catalogs/luxembourg-act/main/adresses/bd-adresses/addresses.parquet",
+  "file_size": 15030298,
+  "row_count": 179817,
+  "geometry_type": "Point",
+  "geometry_type_source": "metadata",
+  "host": "storage.googleapis.com",
+  "verified": {
+   "range": true,
+   "cors": true
+  },
+  "probe_detail": {
+   "range_status": 206,
+   "magic_ok": true,
+   "cors_status": 206,
+   "acao": "*"
+  }
+ },
+ {
+  "name": "us-ntad/transit-routes",
+  "catalog": "us-ntad",
+  "collection_id": "transit-routes",
+  "collection_url": "https://data.source.coop/portolan-mirrors/us-ntad/transit-routes/collection.json",
+  "asset_href": "https://data.source.coop/portolan-mirrors/us-ntad/transit-routes/transit-routes.parquet",
+  "file_size": 27666793,
+  "row_count": 76687,
+  "geometry_type": null,
+  "geometry_type_source": "absent (expected: LineString)",
+  "host": "data.source.coop",
+  "verified": {
+   "range": true,
+   "cors": true
+  },
+  "probe_detail": {
+   "range_status": 206,
+   "magic_ok": true,
+   "cors_status": 206,
+   "acao": "*"
+  }
+ },
+ {
+  "name": "us-ntad/rail-lines",
+  "catalog": "us-ntad",
+  "collection_id": "rail-lines",
+  "collection_url": "https://data.source.coop/portolan-mirrors/us-ntad/rail-lines/collection.json",
+  "asset_href": "https://data.source.coop/portolan-mirrors/us-ntad/rail-lines/rail-lines.parquet",
+  "file_size": 76226470,
+  "row_count": 302774,
+  "geometry_type": null,
+  "geometry_type_source": "absent (expected: LineString)",
+  "host": "data.source.coop",
+  "verified": {
+   "range": true,
+   "cors": true
+  },
+  "probe_detail": {
+   "range_status": 206,
+   "magic_ok": true,
+   "cors_status": 206,
+   "acao": "*"
+  }
+ },
+ {
+  "name": "us-wildfire-perimeters/year_to_date",
+  "catalog": "us-wildfire-perimeters",
+  "collection_id": "year_to_date",
+  "collection_url": "https://parquetry.geomermaids.com/fire/catalog/year_to_date/collection.json",
+  "asset_href": "https://parquetry.geomermaids.com/fire/wfigs/latest/year_to_date.parquet",
+  "file_size": 43720750,
+  "row_count": 9057,
+  "geometry_type": null,
+  "geometry_type_source": "absent (expected: Polygon)",
+  "host": "parquetry.geomermaids.com",
+  "verified": {
+   "range": true,
+   "cors": true
+  },
+  "probe_detail": {
+   "range_status": 206,
+   "magic_ok": true,
+   "cors_status": 206,
+   "acao": "*"
+  }
+ },
+ {
+  "name": "us-wildfire-perimeters/mtbs_perimeters",
+  "catalog": "us-wildfire-perimeters",
+  "collection_id": "mtbs_perimeters",
+  "collection_url": "https://parquetry.geomermaids.com/fire/catalog/mtbs_perimeters/collection.json",
+  "asset_href": "https://parquetry.geomermaids.com/fire/mtbs/latest/mtbs_perimeters.parquet",
+  "file_size": 405333537,
+  "row_count": 31515,
+  "geometry_type": null,
+  "geometry_type_source": "absent (expected: Polygon)",
+  "host": "parquetry.geomermaids.com",
+  "verified": {
+   "range": true,
+   "cors": true
+  },
+  "probe_detail": {
+   "range_status": 206,
+   "magic_ok": true,
+   "cors_status": 206,
+   "acao": "*"
+  }
+ },
+ {
+  "name": "finland-nls-geographic-names/places",
+  "catalog": "finland-nls-geographic-names",
+  "collection_id": "places",
+  "collection_url": "https://storage.googleapis.com/carto-open-catalogs/finland-nls-geographic-names/main/places/collection.json",
+  "asset_href": "https://storage.googleapis.com/carto-open-catalogs/finland-nls-geographic-names/main/places/places.parquet",
+  "file_size": 48716273,
+  "row_count": 804947,
+  "geometry_type": "Point",
+  "geometry_type_source": "metadata",
+  "host": "storage.googleapis.com",
+  "verified": {
+   "range": true,
+   "cors": true
+  },
+  "probe_detail": {
+   "range_status": 206,
+   "magic_ok": true,
+   "cors_status": 206,
+   "acao": "*"
+  }
+ },
+ {
+  "name": "finland-nls-geographic-names/mapnames",
+  "catalog": "finland-nls-geographic-names",
+  "collection_id": "mapnames",
+  "collection_url": "https://storage.googleapis.com/carto-open-catalogs/finland-nls-geographic-names/main/mapnames/collection.json",
+  "asset_href": "https://storage.googleapis.com/carto-open-catalogs/finland-nls-geographic-names/main/mapnames/mapnames.parquet",
+  "file_size": 137990488,
+  "row_count": 1401664,
+  "geometry_type": "Point",
+  "geometry_type_source": "metadata",
+  "host": "storage.googleapis.com",
+  "verified": {
+   "range": true,
+   "cors": true
+  },
+  "probe_detail": {
+   "range_status": 206,
+   "magic_ok": true,
+   "cors_status": 206,
+   "acao": "*"
+  }
+ },
+ {
+  "name": "vermont-open-geodata/parcels",
+  "catalog": "vermont-open-geodata",
+  "collection_id": "parcels",
+  "collection_url": "https://parquetry.geomermaids.com/vt/catalog/cadastre/parcels/collection.json",
+  "asset_href": "https://parquetry.geomermaids.com/vt/cadastre/parcels.parquet",
+  "file_size": 96482614,
+  "row_count": 344231,
+  "geometry_type": null,
+  "geometry_type_source": "absent (expected: Polygon)",
+  "host": "parquetry.geomermaids.com",
+  "verified": {
+   "range": true,
+   "cors": true
+  },
+  "probe_detail": {
+   "range_status": 206,
+   "magic_ok": true,
+   "cors_status": 206,
+   "acao": "*"
+  }
+ },
+ {
+  "name": "gridfinder/grid",
+  "catalog": "gridfinder",
+  "collection_id": "grid",
+  "collection_url": "https://data.source.coop/portolan-mirrors/gridfinder/grid/collection.json",
+  "asset_href": "https://data.source.coop/portolan-mirrors/gridfinder/grid/gridfinder-grid.parquet",
+  "file_size": 96333629,
+  "row_count": 3678243,
+  "geometry_type": null,
+  "geometry_type_source": "absent (expected: LineString)",
+  "host": "data.source.coop",
+  "verified": {
+   "range": true,
+   "cors": true
+  },
+  "probe_detail": {
+   "range_status": 206,
+   "magic_ok": true,
+   "cors_status": 206,
+   "acao": "*"
+  }
+ },
+ {
+  "name": "resolve-ecoregions-2017/ecoregions",
+  "catalog": "resolve-ecoregions-2017",
+  "collection_id": "ecoregions",
+  "collection_url": "https://data.source.coop/portolan-mirrors/resolve-ecoregions-2017/ecoregions/collection.json",
+  "asset_href": "https://data.source.coop/portolan-mirrors/resolve-ecoregions-2017/ecoregions/ecoregions.parquet",
+  "file_size": 174607877,
+  "row_count": 847,
+  "geometry_type": null,
+  "geometry_type_source": "absent (expected: Polygon)",
+  "host": "data.source.coop",
+  "verified": {
+   "range": true,
+   "cors": true
+  },
+  "probe_detail": {
+   "range_status": 206,
+   "magic_ok": true,
+   "cors_status": 206,
+   "acao": "*"
+  }
+ },
+ {
+  "name": "us-census-tiger/bg",
+  "catalog": "us-census-tiger",
+  "collection_id": "bg",
+  "collection_url": "https://parquetry.geomermaids.com/census/catalog/tiger-2026-substategeo/bg/collection.json",
+  "asset_href": "https://parquetry.geomermaids.com/census/tiger/2026/substategeo/bg.parquet",
+  "file_size": 335788546,
+  "row_count": 242748,
+  "geometry_type": null,
+  "geometry_type_source": "absent (expected: Polygon)",
+  "host": "parquetry.geomermaids.com",
+  "verified": {
+   "range": true,
+   "cors": true
+  },
+  "probe_detail": {
+   "range_status": 206,
+   "magic_ok": true,
+   "cors_status": 206,
+   "acao": "*"
+  }
+ },
+ {
+  "name": "portolan-nl/nwb_wegen",
+  "catalog": "portolan-nl",
+  "collection_id": "nwb_wegen",
+  "collection_url": "https://data.source.coop/cholmes/portolan-nl/rijkswaterstaat/nwb_wegen/collection.json",
+  "asset_href": "https://data.source.coop/cholmes/portolan-nl/rijkswaterstaat/nwb_wegen/nwb_wegen.parquet",
+  "file_size": 536603495,
+  "row_count": 1626321,
+  "geometry_type": "MultiLineString",
+  "geometry_type_source": "metadata",
+  "host": "data.source.coop",
+  "verified": {
+   "range": true,
+   "cors": true
+  },
+  "probe_detail": {
+   "range_status": 206,
+   "magic_ok": true,
+   "cors_status": 206,
+   "acao": "*"
+  }
+ },
+ {
+  "name": "portolan-nl/panden",
+  "catalog": "portolan-nl",
+  "collection_id": "panden",
+  "collection_url": "https://data.source.coop/cholmes/portolan-nl/kadaster/panden/collection.json",
+  "asset_href": "https://data.source.coop/cholmes/portolan-nl/kadaster/panden/bag-light.parquet",
+  "file_size": 977876688,
+  "row_count": 11367850,
+  "geometry_type": [
+   "Polygon"
+  ],
+  "geometry_type_source": "metadata",
+  "host": "data.source.coop",
+  "verified": {
+   "range": true,
+   "cors": true
+  },
+  "probe_detail": {
+   "range_status": 206,
+   "magic_ok": true,
+   "cors_status": 206,
+   "acao": "*"
+  }
+ },
+ {
+  "name": "fieldmaps-international/cc0/disaggregated/adm0-polygons",
+  "catalog": "fieldmaps-international",
+  "collection_id": "cc0/disaggregated/adm0-polygons",
+  "collection_url": "https://data.source.coop/fieldmaps/international/cc0/disaggregated/adm0-polygons/collection.json",
+  "asset_href": "https://data.source.coop/fieldmaps/international/cc0/disaggregated/adm0-polygons/adm0_polygons.parquet",
+  "file_size": 759522897,
+  "row_count": 343,
+  "geometry_type": [
+   "MultiPolygon"
+  ],
+  "geometry_type_source": "metadata",
+  "host": "data.source.coop",
+  "verified": {
+   "range": true,
+   "cors": true
+  },
+  "probe_detail": {
+   "range_status": 206,
+   "magic_ok": true,
+   "cors_status": 206,
+   "acao": "*"
+  }
+ },
+ {
+  "name": "anncsu/indirizzi",
+  "catalog": "anncsu",
+  "collection_id": "indirizzi",
+  "collection_url": "https://pub-1e760dc850cb4a5aa5f8afb77713f8cd.r2.dev/indirizzi/collection.json",
+  "asset_href": "https://pub-1e760dc850cb4a5aa5f8afb77713f8cd.r2.dev/anncsu-indirizzi.parquet",
+  "file_size": 1061620685,
+  "row_count": 20742931,
+  "geometry_type": null,
+  "geometry_type_source": "absent (expected: Point)",
+  "host": "pub-1e760dc850cb4a5aa5f8afb77713f8cd.r2.dev",
+  "verified": {
+   "range": true,
+   "cors": true
+  },
+  "probe_detail": {
+   "range_status": 206,
+   "magic_ok": true,
+   "cors_status": 206,
+   "acao": "*"
+  }
+ },
+ {
+  "name": "all-the-places/places",
+  "catalog": "all-the-places",
+  "collection_id": "places",
+  "collection_url": "https://data.source.coop/portolan-mirrors/all-the-places/places/collection.json",
+  "asset_href": "https://data.source.coop/portolan-mirrors/all-the-places/places/places.parquet",
+  "file_size": 1231191479,
+  "row_count": 7008648,
+  "geometry_type": null,
+  "geometry_type_source": "absent (expected: Point)",
+  "host": "data.source.coop",
+  "verified": {
+   "range": true,
+   "cors": true
+  },
+  "probe_detail": {
+   "range_status": 206,
+   "magic_ok": true,
+   "cors_status": 206,
+   "acao": "*"
+  }
+ },
+ {
+  "name": "fema-usa-structures/structures",
+  "catalog": "fema-usa-structures",
+  "collection_id": "structures",
+  "collection_url": "https://parquetry.geomermaids.com/structures/catalog/structures/collection.json",
+  "asset_href": "https://parquetry.geomermaids.com/structures/latest/state=AK/structures.parquet",
+  "file_size": 48242380,
+  "row_count": null,
+  "geometry_type": null,
+  "geometry_type_source": "absent (expected: Polygon)",
+  "host": "parquetry.geomermaids.com",
+  "verified": {
+   "range": true,
+   "cors": true
+  },
+  "probe_detail": {
+   "range_status": 206,
+   "magic_ok": true,
+   "cors_status": 206,
+   "acao": "*"
+  },
+  "partition": {
+   "scheme": "hive, one file per state",
+   "pattern": "https://parquetry.geomermaids.com/structures/latest/state={XX}/structures.parquet",
+   "n_files": 56,
+   "total_size": 19525319009,
+   "total_rows": 146381550
+  },
+  "note": "file_size and probes are for the state=AK partition; partition block has totals across 56 files"
+ }
+]
