@@ -11,11 +11,24 @@
  * MapLibre needs a visible tab to animate, which Playwright gives it; the unit
  * suite does not, which is the other reason these live here.
  */
+import fs from 'node:fs';
 import { test, expect } from './fixtures.js';
 import { configureBrowser, waitForBrowserReady, waitForMapReady } from './helpers.js';
 import StaticCatalog from '../fixtures/instances/static.js';
 
 const INDEX_URL = 'https://gazetteer.example/names/index.json';
+
+// The message the browser shows for a search that failed, read from the locale
+// so a copy change does not break this test. `{message}` is the reason the
+// control gave, which is the vendor's wording; everything before it is this
+// browser's own and is what the reader is told.
+const SEARCH_FAILED_PREFIX = JSON.parse(fs.readFileSync(
+  new URL('../../src/locales/en/texts.json', import.meta.url), 'utf-8'
+)).query.search.failed.split('{message}')[0];
+
+// The drawing tool's own preview source. `createDrawTool` is given
+// `id: 'query-area-draw'` (see MapView._startPolygonDraw) and suffixes it.
+const DRAW_SOURCE_ID = 'query-area-draw-preview';
 
 function catalogWithMap() {
   const catalog = new StaticCatalog({ url: 'https://stac.example/catalog.json' });
@@ -83,6 +96,70 @@ function armPolygon(page) {
   });
 }
 
+/**
+ * Record the shapes the map hands up to the page.
+ *
+ * `area-drawn` is a Vue emit and not a DOM event, so there is nothing for
+ * Playwright to listen for. The emit goes through a function on the component's
+ * internal instance, which `$emit` looks up at the moment of the emit, so
+ * wrapping it records the shape and still lets the page do its own work with it.
+ * Wrapped there rather than on the vnode's handler so that a re-render of the
+ * page around the map cannot drop it. Test-side only: the application code
+ * carries no hook for this.
+ */
+function recordDrawnShapes(page) {
+  return page.evaluate(() => {
+    let el = document.querySelector('.map-container .map');
+    while (el) {
+      const instance = el.__vueParentComponent;
+      if (typeof instance?.proxy?.startAreaDraw === 'function') {
+        window.__drawnShapes = [];
+        const emit = instance.emit;
+        instance.emit = (event, ...args) => {
+          if (event === 'area-drawn') {window.__drawnShapes.push(args[0]);}
+          return emit(event, ...args);
+        };
+        return true;
+      }
+      el = el.parentElement;
+    }
+    return false;
+  });
+}
+
+function drawnShapes(page) {
+  return page.evaluate(() => window.__drawnShapes ?? null);
+}
+
+/** What the drawing tool is showing, from its own source and no other. */
+function previewShape(page, sourceId) {
+  return page.evaluate((id) => {
+    let el = document.querySelector('.map-container .map');
+    let map = null;
+    while (el) {
+      const candidate = el.__vueParentComponent?.proxy?.map;
+      if (candidate?.getSource) {
+        map = candidate;
+        break;
+      }
+      el = el.parentElement;
+    }
+    // MapLibre keeps a GeoJSON source's data wrapped, and an older version did
+    // not, so both shapes are read here.
+    const source = map?.getSource(id);
+    const data = source?._data?.geojson ?? source?._data;
+    if (!data) {return null;}
+    const features = data.type === 'FeatureCollection' ? (data.features ?? []) : [data];
+    return {
+      // The corners committed so far, one Point each.
+      vertices: features.filter(f => f?.geometry?.type === 'Point').length,
+      rings: features
+        .filter(f => f?.geometry?.type === 'Polygon')
+        .map(f => f.geometry.coordinates[0].length),
+    };
+  }, sourceId);
+}
+
 test.describe('Drawing a polygon on the map', () => {
   test('clicking corner by corner leaves a closed ring on the map', async ({ page, worker }) => {
     const { catalog, collection } = catalogWithMap();
@@ -112,41 +189,63 @@ test.describe('Drawing a polygon on the map', () => {
     // so they cannot be sent at once.
     // eslint-disable-next-line no-await-in-loop
     for (const [x, y] of corners) {await clickAt(page, x, y);}
+
+    // Three corners, on the drawing tool's own source and no other. The map
+    // also holds the collection's extent, which is a four-corner polygon too,
+    // so a test that read every source in the style would pass on the extent
+    // alone with the tool never having drawn anything.
+    await expect.poll(() => previewShape(page, DRAW_SOURCE_ID), { timeout: 10000 })
+      .toMatchObject({ vertices: 3 });
+
     await page.keyboard.press('Enter');
 
-    // The tool's own ring is on the map: a GeoJSON source whose polygon holds
-    // the three corners plus the closing point.
-    await expect.poll(() => page.evaluate(() => {
-      const el = document.querySelector('.map-container .map');
-      let node = el;
-      let map = null;
-      while (node) {
-        const candidate = node.__vueParentComponent?.proxy?.map;
-        if (candidate?.getStyle) {
-          map = candidate;
-          break;
-        }
-        node = node.parentElement;
-      }
-      if (!map) {return null;}
-      const sources = Object.keys(map.getStyle()?.sources ?? {});
-      for (const id of sources) {
-        const data = map.getSource(id)?._data?.geojson ?? map.getSource(id)?._data;
-        let features = [];
-        if (data?.type === 'FeatureCollection') {
-          features = data.features ?? [];
-        } else if (data) {
-          features = [data];
-        }
-        for (const feature of features) {
-          const geometry = feature?.geometry ?? feature;
-          if (geometry?.type === 'Polygon' && geometry.coordinates?.[0]?.length >= 4) {
-            return geometry.coordinates[0].length;
-          }
-        }
-      }
-      return null;
-    }), { timeout: 10000 }).toBeGreaterThanOrEqual(4);
+    // The mode is over, and the tool's preview went with it.
+    await expect.poll(() => previewShape(page, DRAW_SOURCE_ID), { timeout: 10000 }).toBeNull();
+  });
+
+  /**
+   * Closing the ring hands the shape up to the page.
+   *
+   * This is the case the old assertion missed. `createDrawTool.finishPolygon`
+   * disarms the tool and only then emits `area`, and MapView used to read that
+   * disarm as an ending: it removed the tool, `remove()` cleared the tool's
+   * listeners, and the shape that followed reached nobody — a closed polygon
+   * left the page with a cancel and no geometry at all. MapView now lets the
+   * ending wait a microtask, which the shape arrives inside.
+   */
+  test('closing the ring hands the shape up to the page', async ({ page, worker }) => {
+    const { catalog, collection } = catalogWithMap();
+    await catalog.createServer(worker);
+
+    await page.goto(collection.getBrowserPath());
+    await waitForBrowserReady(page);
+    const mapContainer = await waitForMapReady(page);
+
+    expect(await armPolygon(page)).toBe(true);
+    await expect.poll(() => polygonToolReady(page), { timeout: 15000 }).toBe(true);
+    expect(await recordDrawnShapes(page)).toBe(true);
+
+    const box = await mapContainer.boundingBox();
+    const corners = [
+      [box.x + box.width * 0.3, box.y + box.height * 0.3],
+      [box.x + box.width * 0.6, box.y + box.height * 0.32],
+      [box.x + box.width * 0.55, box.y + box.height * 0.6],
+    ];
+    // eslint-disable-next-line no-await-in-loop
+    for (const [x, y] of corners) {await clickAt(page, x, y);}
+    await expect.poll(() => previewShape(page, DRAW_SOURCE_ID), { timeout: 10000 })
+      .toMatchObject({ vertices: 3 });
+
+    await page.keyboard.press('Enter');
+
+    // The three corners, closed: four positions and no more, so a stray click
+    // read as a fourth corner would fail here too.
+    await expect.poll(() => drawnShapes(page), { timeout: 10000 }).toHaveLength(1);
+    const [shape] = await drawnShapes(page);
+    expect(shape.type).toBe('Polygon');
+    expect(shape.coordinates).toHaveLength(1);
+    expect(shape.coordinates[0]).toHaveLength(4);
+    expect(shape.coordinates[0][3]).toEqual(shape.coordinates[0][0]);
   });
 
   test('Escape leaves the mode and takes the hint away', async ({ page, worker }) => {
@@ -216,8 +315,13 @@ test.describe('Searching for a place', () => {
 
     await page.locator('.place-search input').fill('Luxembourg');
 
-    await expect(page.locator('.place-search [role="alert"], .place-search-error, .cng-geocoder [role="alert"]').first())
-      .toBeVisible({ timeout: 15000 });
+    // This browser's own message, and not the control's: the vendor puts an
+    // alert in its combobox for an empty result as well as for an unreadable
+    // index, and a module that failed to load leaves a message of its own. Only
+    // `query.search.failed` says that the search itself failed and why.
+    const error = page.locator('.place-search-error');
+    await expect(error).toBeVisible({ timeout: 15000 });
+    await expect(error).toHaveText(new RegExp(`^${SEARCH_FAILED_PREFIX.replace(/[.*+?^${}()|[\]\\]/g, '\\$&')}`));
   });
 
   test('is absent where the deployment configured no gazetteer', async ({ page, worker }) => {

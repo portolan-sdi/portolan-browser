@@ -49,6 +49,8 @@ function view() {
     drawingTool: null,
     editing: false,
     _draw: null,
+    _drawBbox: null,
+    _areaToolGeneration: 0,
     _edit: null,
     _editFormat: null,
     _editTimer: null,

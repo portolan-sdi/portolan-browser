@@ -431,6 +431,16 @@ export default {
     // The drawing interaction, while one is on. Not reactive: it holds a
     // MapLibre map and DOM listeners.
     this._draw = null;
+    // The box the armed drawing was started from, so a style change can arm
+    // the tool again over the rectangle a chip seeded it with.
+    this._drawBbox = null;
+    // Which arming of a borrowed tool is the current one. Both tools load on
+    // demand, so a build is in flight for a tick or two; it reads this before
+    // it awaits and again after, and drops its tool when the number has moved
+    // on. The map object cannot stand in for the count: `setStyle` keeps the
+    // same map, so a tool rebuilt for a new style would look current to a
+    // build armed under the old one, and the map would end up with two.
+    this._areaToolGeneration = 0;
     this._hoveredFeature = null;
     this._lastFeatureHover = 0;
     // The view as it was when the camera last came to rest. See getBoundsArray.
@@ -738,11 +748,16 @@ export default {
      * Without this a reader who changes the base map mid-gesture is left in a
      * mode with nothing on the map to show for it.
      *
-     * A shape being reshaped comes back as it stands. A half-drawn ring does
-     * not: the tool is re-armed empty, because resuming from half a ring whose
-     * drawn edges have gone is worse than starting the shape again.
+     * A shape being reshaped comes back as it stands, and so does the
+     * rectangle a chip seeded the drawing with: a reader who is adjusting an
+     * area they already have would otherwise watch it disappear. A half-drawn
+     * ring does not come back: resuming from half a ring whose drawn edges
+     * have gone is worse than starting the shape again.
      */
     async _rebuildAreaTools() {
+      // Nothing still loading belongs to the new style: its sources and layers
+      // would go onto the map the old style's tool was armed for.
+      this._areaToolGeneration += 1;
       if (this.editing) {
         const shape = this._editShape;
         const format = this._editFormat;
@@ -752,8 +767,9 @@ export default {
       }
       if (this.drawing) {
         const tool = this.drawingTool;
+        const bbox = this._drawBbox;
         this.stopAreaDraw();
-        this.startAreaDraw(null, tool);
+        this.startAreaDraw(bbox, tool);
       }
     },
 
@@ -1337,6 +1353,8 @@ export default {
       this.stopAreaDraw();
       this.drawing = true;
       this.drawingTool = tool;
+      // Kept so a style change can arm the tool again over the same rectangle.
+      this._drawBbox = bbox;
       if (tool === 'polygon') {
         this._startPolygonDraw();
         return;
@@ -1370,17 +1388,22 @@ export default {
      * and a way to have the renderer walk a live map on every change.
      */
     async _startPolygonDraw() {
-      const generation = this.map;
+      const generation = this._areaToolGeneration;
+      const map = this.map;
       let tools;
       try {
         tools = await loadAreaTools();
       } catch (e) {
+        // A failure that lands after the arming it belongs to has been
+        // replaced says nothing: the mode it would end is somebody else's.
+        if (this._areaToolGeneration !== generation) {return;}
         console.warn('Failed to load the polygon drawing tool', e);
         this.stopAreaDraw();
         this.$emit('draw-cancel');
         return;
       }
-      if (!this.drawing || this.map !== generation) {return;}
+      if (!this.drawing || this.map !== map
+        || this._areaToolGeneration !== generation) {return;}
       const draw = markRaw(tools.createDrawTool(this.map, {
         tools: ['polygon'],
         id: 'query-area-draw',
@@ -1399,10 +1422,20 @@ export default {
       // The tool disarms itself when the reader presses Escape, and says so
       // either way. Both end the mode, so the chip bar stops offering to cancel
       // a drawing that is over.
+      //
+      // The end of the mode waits a microtask, because the tool also disarms
+      // itself as it finishes a shape: `finishPolygon` in @cngeo/maplibre calls
+      // `disarm()` and emits the shape after it. Taking the tool down inside
+      // that disarm clears the listener the shape was about to reach, and the
+      // reader's polygon went nowhere — the page saw a cancel and no geometry.
+      // By the time this runs, a finished shape has already ended the mode
+      // itself, and there is nothing here to do.
       const cancel = () => {
-        if (!this.drawing) {return;}
-        this.stopAreaDraw();
-        this.$emit('draw-cancel');
+        queueMicrotask(() => {
+          if (!this.drawing) {return;}
+          this.stopAreaDraw();
+          this.$emit('draw-cancel');
+        });
       };
       draw.on('cancel', cancel);
       draw.on('disarmed', cancel);
@@ -1425,11 +1458,19 @@ export default {
      * Every edit comes back as `area-edited` with the reshaped geometry, and
      * `edit-ended` says the mode is over.
      *
-     * The editor reshapes the exterior ring of the shape's largest part alone.
+     * The editor reshapes the exterior ring of one part of the shape alone.
      * Holes and every other part are carried through untouched rather than
      * dropped, which is the honest half of that limitation; the menu entry says
      * so in words, because a reader dragging the coast of the mainland should
      * not have to discover that the islands did not follow.
+     *
+     * Which part that is comes from `@cngeo/maplibre`, which takes the exterior
+     * ring of the most vertices. The chip's own `ring` — what the outline draws
+     * and `areaShapeFields` writes — is the ring of the greatest enclosed
+     * ground instead, so on a boundary whose biggest part is not its most
+     * detailed one the reader can be offered a different part from the one the
+     * outline emphasises. Both are parts of the shape they picked, so nothing
+     * is lost; aligning the two means a change in that library.
      */
     async startAreaEdit(shape, format = null) {
       if (!this.map || !shape) {return;}
@@ -1441,16 +1482,21 @@ export default {
       this._editShape = shape;
       // The chip's own outline comes off for as long as the editor's is on.
       if (format !== null) {this._hideQueryArea(format);}
-      const generation = this.map;
+      const generation = this._areaToolGeneration;
+      const map = this.map;
       let tools;
       try {
         tools = await loadAreaTools();
       } catch (e) {
+        // As in the drawing mode: a failure for an arming that has already
+        // been replaced must not end the mode that replaced it.
+        if (this._areaToolGeneration !== generation) {return;}
         console.warn('Failed to load the shape editor', e);
         this.stopAreaEdit();
         return;
       }
-      if (!this.editing || this.map !== generation) {return;}
+      if (!this.editing || this.map !== map
+        || this._areaToolGeneration !== generation) {return;}
       // A name and a geometry are all the editor reads of an area; it builds
       // the edited one itself, lineage and all.
       const tool = markRaw(tools.createEditTool(
@@ -1494,6 +1540,8 @@ export default {
     stopAreaEdit({ emitEnded = true } = {}) {
       const wasEditing = this.editing;
       this.editing = false;
+      // Any editor still loading was armed for the mode that ends here.
+      this._areaToolGeneration += 1;
       this._flushEdit();
       const tool = this._edit;
       this._edit = null;
@@ -1527,6 +1575,9 @@ export default {
     stopAreaDraw() {
       this.drawing = false;
       this.drawingTool = null;
+      this._drawBbox = null;
+      // Any tool still loading was armed for the mode that ends here.
+      this._areaToolGeneration += 1;
       if (!this._draw) {return;}
       const draw = this._draw;
       this._draw = null;
