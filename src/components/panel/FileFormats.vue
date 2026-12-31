@@ -38,8 +38,8 @@
 <script>
 import { defineAsyncComponent, markRaw } from 'vue';
 import { mapState } from 'vuex';
-import CONFIG from '../../merged-config.js';
 import { isParquetAsset } from '../../utils/parquetShared.js';
+import { downloadFormatsEnabled, downloadLimits } from '../../utils/download/limits.js';
 import { downloadSizeClass } from '../../utils/download/support.js';
 import { SCOPE_WHOLE } from '../../utils/download/scope.js';
 
@@ -97,10 +97,7 @@ export default {
       return downloadSizeClass({
         'file:size': asset['file:size'] ?? asset.getMetadata?.('file:size'),
         'geoparquet:geometry_type': geometryType,
-      }, {
-        smallBytes: CONFIG.downloadSmallBytes,
-        smallPolygonBytes: CONFIG.downloadSmallPolygonBytes,
-      });
+      }, downloadLimits());
     },
     small() {
       return this.sizeClass === 'small';
@@ -114,7 +111,7 @@ export default {
      * feature on a good share of real collections.
      */
     offer() {
-      if (CONFIG.downloadFormats === false) {return false;}
+      if (!downloadFormatsEnabled()) {return false;}
       if (!isParquetAsset(this.asset)) {return false;}
       const roles = Array.isArray(this.asset.roles) ? this.asset.roles : [];
       return roles.length === 0 || roles.includes('data');
@@ -135,6 +132,22 @@ export default {
         ?? this.data?.['table:columns']
         ?? [];
       return columns.map(column => ({ name: column.name, type: column.type }));
+    },
+  },
+  watch: {
+    /**
+     * A different asset is a different file, and the plan names a file.
+     *
+     * `asset` is not fixed for the life of this component: FileRow hands over
+     * whichever alternate is current, so a reader who switches to another
+     * distribution and presses GeoPackage again would otherwise download the
+     * first one — `open()` keeps the plan it already built. The echo goes with
+     * it, since it names the same descriptor.
+     */
+    asset() {
+      this.plan = null;
+      this.echo = null;
+      this.error = null;
     },
   },
   methods: {
