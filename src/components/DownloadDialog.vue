@@ -141,10 +141,10 @@
           {{ showCode ? $t('download.code.hide') : $t('download.code.show') }}
         </button>
         <template v-if="showCode">
-          <template v-if="sql">
+          <template v-if="echoSql">
             <h6 class="download-code-title">{{ $t('download.code.sql') }}</h6>
-            <pre class="download-code"><code>{{ sql }}</code></pre>
-            <CopyButton :copyText="sql" size="sm" variant="outline-secondary">
+            <pre class="download-code"><code>{{ echoSql }}</code></pre>
+            <CopyButton :copyText="echoSql" size="sm" variant="outline-secondary">
               {{ $t('query.sql.copy') }}
             </CopyButton>
           </template>
@@ -196,6 +196,8 @@
 import { defineAsyncComponent, markRaw } from 'vue';
 import { BButton, BModal } from 'bootstrap-vue-next';
 import CONFIG from '../merged-config.js';
+import DownloadRequestGenerator from '../codegen/DownloadRequestGenerator.js';
+import DuckDbSqlGenerator from '../codegen/DuckDbSqlGenerator.js';
 import { formatBytes } from '../utils/format';
 import { describeError, formatCount } from '../utils/download/present.js';
 import {
@@ -270,10 +272,17 @@ export default {
     blocked: { type: String, default: null },
     /** `{ kind, reason }` entries the FilterSpec could not carry. */
     unexpressed: { type: Array, default: () => [] },
-    /** The serializable DownloadRequest for the code echo, or null. */
-    request: { type: Object, default: null },
-    /** The equivalent DuckDB SQL for the code echo, or null. */
-    sql: { type: String, default: null },
+    /**
+     * The same download as a portable request, for the code echo.
+     *
+     * `{ dataset, area, filter }`, all of it serializable and all of it over
+     * the REMOTE source — never the memory dataset a copy download actually
+     * runs on, whose `source.rows` holds the host's live arrays and whose
+     * `JSON.stringify` would write every row. A reader who takes this to
+     * DuckDB or the QGIS plugin reads the published file, which is the only
+     * form of it anything outside this tab can reach.
+     */
+    echo: { type: Object, default: null },
     /**
      * The same download, read from the source file instead.
      *
@@ -464,6 +473,17 @@ export default {
       }
       return described.code ? `${described.code}: ${described.message}` : described.message;
     },
+    /**
+     * The name this download would be saved under.
+     *
+     * The echo names it too, so the SQL beside the button writes to the same
+     * file the button would — otherwise a reader who ran the statement would
+     * get a `.parquet` holding GeoJSON.
+     */
+    suggestedFilename() {
+      const entry = this.formatChoices.find(e => e.id === this.chosen);
+      return downloadFilename({ title: this.title, extension: entry?.extension, part: this.part });
+    },
     /** Shapefile's field-name truncation and the like, as the writer reports it. */
     formatWarnings() {
       return (this.result?.formatWarnings ?? []).slice(0, 4);
@@ -485,10 +505,37 @@ export default {
       });
     },
     hasCode() {
-      return Boolean(this.sql || this.request);
+      return Boolean(this.echo?.dataset) && !this.explain;
+    },
+    /**
+     * The portable request, with the format the reader has chosen in it.
+     *
+     * Built here and not handed over whole, because `output.format` is the one
+     * field only the picker knows — and a request echoing a format the reader
+     * did not pick is worse than no echo.
+     */
+    echoRequest() {
+      if (!this.echo?.dataset) {return null;}
+      return {
+        spec: 'cng-request/1.0',
+        dataset: this.echo.dataset,
+        area: this.echo.area ?? null,
+        filter: this.echo.filter ?? { spec: 'cng-filter/1.0' },
+        output: { format: this.chosen ?? 'geoparquet', filename: this.suggestedFilename },
+      };
     },
     requestJson() {
-      return this.request ? `${JSON.stringify(this.request, null, 2)}\n` : null;
+      const request = this.echoRequest;
+      return request ? new DownloadRequestGenerator().generate(request) : null;
+    },
+    echoSql() {
+      const request = this.echoRequest;
+      if (!request) {return null;}
+      try {
+        return new DuckDbSqlGenerator().generate(request) || null;
+      } catch {
+        return null;
+      }
     },
   },
   watch: {
@@ -496,7 +543,11 @@ export default {
       immediate: true,
       handler(open) {
         if (open) {
+          // A reopened dialog is a fresh question. Leaving the last run's
+          // success box up would have the reader press Download under a
+          // sentence that already says "Saved".
           this.streaming = false;
+          this.reset();
           this.prepare();
           if (this.api) {this.chooseDefault();}
         }
@@ -581,10 +632,7 @@ export default {
     },
     async start() {
       if (!this.canStart) {return;}
-      const entry = this.formatChoices.find(e => e.id === this.chosen);
-      const filename = downloadFilename({
-        title: this.title, extension: entry?.extension, part: this.part,
-      });
+      const filename = this.suggestedFilename;
       this.state = 'running';
       this.progress = null;
       this.error = null;
@@ -665,7 +713,9 @@ export default {
         this.state = 'done';
         this.handle = null;
       } catch (err) {
-        if (err?.code === 'CEILING_EXCEEDED' && this.handle?.state === 'blocked') {
+        // Either the handle or our own ceiling handler will have said so by
+        // now; the two are set a microtask apart and neither order is promised.
+        if (err?.code === 'CEILING_EXCEEDED' && (this.handle?.state === 'blocked' || this.state === 'blocked')) {
           // Stay blocked; `acceptCeiling` or `stop` decides what happens next.
           return;
         }

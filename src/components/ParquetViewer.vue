@@ -220,7 +220,7 @@
       :unexpressed="downloadUnexpressed"
       :streamPlan="downloadStreamPlan"
       :streamUnexpressed="downloadStreamUnexpressed"
-      :sql="sql"
+      :echo="downloadEcho"
       @update-copy="openDialog()"
     />
   </section>
@@ -546,6 +546,10 @@ export default {
       // answer it. Null when there is no area to stream against.
       downloadStreamPlan: null,
       downloadStreamUnexpressed: [],
+      // The same download as a portable request, over the published file. The
+      // copy download runs on a memory dataset that cannot be serialized, so
+      // the echo is deliberately the remote equivalent of it.
+      downloadEcho: null,
       dialogFilters: [],
       dialogChoice: null,
       dialogDrawnShape: null,
@@ -2059,14 +2063,20 @@ export default {
       });
       this.downloadStreamPlan = null;
       this.downloadStreamUnexpressed = [];
-      if (this.downloadBlocked) {
-        await this.buildStreamPlan();
-      }
+      this.downloadEcho = null;
+      await this.buildRemotePlan();
       this.downloadOpen = true;
     },
 
     /**
-     * The same question, asked of the source file.
+     * The remote half of a download: the portable request, and the streamed
+     * read when the copy cannot answer.
+     *
+     * Both are derived from the published collection and cost no request of
+     * their own — `describeDataset` reads the collection JSON the page already
+     * has. A failure here is not fatal: the copy download still works, the
+     * code echo is simply absent, and a blocked copy is left with Update
+     * working copy, which is the other honest answer.
      *
      * The copy cannot answer — it stopped short, or the chips reach past its
      * boundary — so this reads the remote parquet again and writes the output
@@ -2082,21 +2092,34 @@ export default {
      * A failure here is not fatal to the dialog: the reader is left with
      * Update working copy, which is the other honest answer.
      */
-    async buildStreamPlan() {
+    async buildRemotePlan() {
       try {
-        const [{ describeDataset }, { areaFromConditions, filterFromConditions }] = await Promise.all([
+        const [{ describeDataset }, { areaFromConditions, filterFromConditions }, spec] = await Promise.all([
           import('../utils/download/descriptor.js'),
           import('../utils/download/filter.js'),
+          import('@cngeo/spec'),
         ]);
         const support = describeDataset(this.stac, { assetKey: this.selectedAsset?.getKey?.() });
         if (!support.supported) {return;}
-        const area = areaFromConditions(this.query.conditions, {
+        // Everything the rows on screen answer, not only the live chips: the
+        // copy's own definition bounds them too, and a request that left it
+        // out would read more of the file than the table ever showed.
+        const area = areaFromConditions(this.appliedConditions, {
           name: this.$t('query.chips.drawnArea'),
         });
-        if (!area) {return;}
-        const { filter, unexpressed } = filterFromConditions(this.query.conditions);
-        this.downloadStreamUnexpressed = unexpressed;
-        this.downloadStreamPlan = markRaw({ dataset: support.descriptor, area, filter });
+        const { filter, unexpressed } = filterFromConditions(this.appliedConditions);
+        this.downloadEcho = markRaw({
+          dataset: support.descriptor,
+          area: area ? spec.toAreaDocument(area) : null,
+          filter,
+        });
+        // The streamed read is the same request, with the live Area rather
+        // than its wire form. Offered only when there is a shape to stream
+        // against: a filter with no area would read the whole file.
+        if (this.downloadBlocked && area) {
+          this.downloadStreamUnexpressed = unexpressed;
+          this.downloadStreamPlan = markRaw({ dataset: support.descriptor, area, filter });
+        }
       } catch (err) {
         console.error(err);
       }

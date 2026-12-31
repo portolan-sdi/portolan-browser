@@ -29,6 +29,7 @@
       :rowCount="rowCount"
       :schema="schema"
       :preferFormat="preferFormat"
+      :echo="echo"
       @focus-table="focusTable"
     />
   </div>
@@ -73,6 +74,10 @@ export default {
       dialogOpen: false,
       preferFormat: null,
       plan: null,
+      // The same request in portable form, for the dialog's code echo. Safe to
+      // serialize here: a whole-file download already reads the published
+      // file, so the descriptor is the one the echo should name.
+      echo: null,
       error: null,
     };
   },
@@ -153,11 +158,9 @@ export default {
       // The descriptor holds nothing Vue should walk, and a memory descriptor
       // elsewhere in this feature holds live row arrays, so the whole feature
       // keeps one rule: a dataset never enters reactivity.
-      this.plan = markRaw({
-        dataset: support.descriptor,
-        area: null,
-        filter: { spec: 'cng-filter/1.0' },
-      });
+      const filter = { spec: 'cng-filter/1.0' };
+      this.plan = markRaw({ dataset: support.descriptor, area: null, filter });
+      this.echo = markRaw({ dataset: support.descriptor, area: null, filter });
     },
     // Explain mode points at the table, which lives in another part of the
     // layout. Scrolling to it is the whole affordance: the reader's next move
