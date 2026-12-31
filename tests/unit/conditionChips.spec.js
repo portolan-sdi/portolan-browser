@@ -89,6 +89,13 @@ describe('ConditionChips', () => {
       const wrapper = chips({ modelValue: [extent(), area()] })
       expect(labels(wrapper)).toEqual(['Current extent', 'Drawn area'])
     })
+
+    // A boundary the place search found carries the place's own name, and a
+    // chip that says "Bern" says what the filter is.
+    it('calls an area by the name it came with', () => {
+      const wrapper = chips({ modelValue: [area({ name: 'Bern/Berne' })] })
+      expect(labels(wrapper)).toEqual(['Bern/Berne'])
+    })
   })
 
   describe('adding a filter', () => {

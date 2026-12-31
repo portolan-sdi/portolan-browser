@@ -2018,14 +2018,14 @@ export default {
      * boundary over in the same breath, and a flag still standing would send
      * that boundary to the dialog instead of to the chip bar.
      */
-    setDrawnArea(shape, id = null) {
+    setDrawnArea(shape, id = null, name) {
       if (this._dialogWantsRing) {
         this._dialogWantsRing = false;
         if (!shape) {return false;}
         this.openDialog({ prefer: 'drawn', shape });
         return true;
       }
-      return QueryChipsMixin.methods.setDrawnArea.call(this, shape, id);
+      return QueryChipsMixin.methods.setDrawnArea.call(this, shape, id, name);
     },
 
     // The drawing the dialog was waiting for was called off, so the next area

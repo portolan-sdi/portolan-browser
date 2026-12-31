@@ -243,6 +243,40 @@ describe('one geometry chip at a time', () => {
     expect(wrapper.vm.areaBbox(drawn.id + 999)).toBeNull()
   })
 
+  // The place search names the area it hands over, and the chip is what the
+  // reader reads. A name given, null included, replaces whatever the chip was
+  // called; left out, the chip keeps its name — which is what reshaping a
+  // named boundary is.
+  it('takes the name of the area it was given', () => {
+    const wrapper = host([])
+
+    wrapper.vm.setDrawnArea(ringFromBbox([1, 2, 3, 4]), null, 'Bern')
+
+    expect(areaOf(wrapper.vm.query.conditions).name).toBe('Bern')
+  })
+
+  it('keeps the name while the reader reshapes the area it belongs to', () => {
+    const wrapper = host([])
+    wrapper.vm.setDrawnArea(ringFromBbox([1, 2, 3, 4]), null, 'Bern')
+    const drawn = areaOf(wrapper.vm.query.conditions)
+
+    wrapper.vm.setDrawnArea(ringFromBbox([1, 2, 3, 5]), drawn.id)
+
+    expect(areaOf(wrapper.vm.query.conditions).name).toBe('Bern')
+  })
+
+  // A shape drawn over that chip is a new area, and the name of the old one
+  // goes with the shape it described.
+  it('drops the name when a drawn shape replaces the named area', () => {
+    const wrapper = host([])
+    wrapper.vm.setDrawnArea(ringFromBbox([1, 2, 3, 4]), null, 'Bern')
+    const drawn = areaOf(wrapper.vm.query.conditions)
+
+    wrapper.vm.setDrawnArea(ringFromBbox([5, 6, 7, 8]), drawn.id, null)
+
+    expect(areaOf(wrapper.vm.query.conditions).name).toBeNull()
+  })
+
   it('draws nothing without a geometry column to filter', () => {
     const wrapper = host([], { column: null })
 

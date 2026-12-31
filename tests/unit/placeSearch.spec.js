@@ -103,11 +103,24 @@ const previewGeometry = (map) => {
 
 describe('the place search', () => {
   let control
+  let geocoder
 
   beforeEach(() => {
     control = fakeControl()
     Geocoder.mockReset()
-    Geocoder.mockImplementation(function FakeGeocoder(options) {this.options = options;})
+    // The geocoder is an emitter of its own, and the background fetch of the
+    // full boundary is announced on it alone: the control re-emits what
+    // *follows* that fetch and nothing about its start.
+    Geocoder.mockImplementation(function FakeGeocoder(options) {
+      const handlers = new Map()
+      this.options = options
+      this.on = (event, fn) => {
+        handlers.set(event, fn)
+        return () => handlers.delete(event)
+      }
+      this.fire = (event, payload) => handlers.get(event)?.(payload)
+      geocoder = this
+    })
     GeocoderControl.mockReset()
     // A constructor that returns an object hands that object back from `new`,
     // so the spec keeps hold of the very control the component built.
@@ -116,10 +129,11 @@ describe('the place search', () => {
     loadAreaTools.mockClear()
   })
 
-  const search = async (props = {}) => {
+  const search = async (props = {}, options = {}) => {
     const wrapper = mount(PlaceSearch, {
       props: { map: mapStub(), indexUrl: INDEX_URL, ...props },
       global: { mocks: { $t: (key, values) => (values ? `${key}:${values.message}` : key) } },
+      ...options,
     })
     await Promise.resolve()
     await Promise.resolve()
@@ -273,7 +287,7 @@ describe('the place search', () => {
 
       await wrapper.findAll('.place-search-actions button')[index].trigger('click')
 
-      expect(wrapper.emitted(event)).toEqual([[SHAPE]])
+      expect(wrapper.emitted(event)).toEqual([[SHAPE, 'Luxembourg']])
       expect(previewGeometry(wrapper.props('map'))).toBeNull()
     },
   )
@@ -379,7 +393,7 @@ describe('the place search', () => {
 
     await wrapper.findAll('.place-search-actions button')[0].trigger('click')
 
-    expect(wrapper.emitted('filter-area')).toEqual([[SHAPE]])
+    expect(wrapper.emitted('filter-area')).toEqual([[SHAPE, 'Luxembourg']])
     expect(wrapper.find('.place-search-card').exists()).toBe(false)
   })
 
@@ -390,7 +404,7 @@ describe('the place search', () => {
 
     await wrapper.findAll('.place-search-actions button')[1].trigger('click')
 
-    expect(wrapper.emitted('edit-area')).toEqual([[SHAPE]])
+    expect(wrapper.emitted('edit-area')).toEqual([[SHAPE, 'Luxembourg']])
   })
 
   // The simplified outline comes back at once and the full boundary follows.
@@ -406,7 +420,7 @@ describe('the place search', () => {
     await wrapper.findAll('.place-search-actions button')[0].trigger('click')
 
     expect(fitAreaBounds).not.toHaveBeenCalled()
-    expect(wrapper.emitted('filter-area')).toEqual([[SHAPE]])
+    expect(wrapper.emitted('filter-area')).toEqual([[SHAPE, 'Luxembourg']])
   })
 
   // The full boundary can land a second or two after the outline, which is
@@ -424,7 +438,106 @@ describe('the place search', () => {
     await wrapper.vm.$nextTick()
 
     expect(wrapper.find('.place-search-card').exists()).toBe(false)
-    expect(wrapper.emitted('filter-area')).toEqual([[OUTLINE]])
+    expect(wrapper.emitted('filter-area')).toEqual([[OUTLINE, 'Luxembourg']])
+  })
+
+  // The full boundary follows the outline, and the control says so over the
+  // search box. A press in that window used to be a dead click: the shape
+  // behind the card was replaced underneath it, and only a second press, after
+  // the boundary had landed, ever reached the table.
+  it('holds a press made while the full boundary is still loading', async () => {
+    const wrapper = await search()
+    geocoder.fire('select', {})
+    control.fire('select', { area: { ...AREA, filterGeometry: OUTLINE } })
+    geocoder.fire('area:upgrading', { estimate: { vertices: 3900 } })
+    await wrapper.vm.$nextTick()
+
+    await wrapper.findAll('.place-search-actions button')[0].trigger('click')
+    await wrapper.vm.$nextTick()
+
+    expect(wrapper.emitted('filter-area')).toBeUndefined()
+    // The card says the press is held rather than sitting there as it was.
+    expect(wrapper.find('.place-search-pending').exists()).toBe(true)
+
+    control.fire('upgrade', { area: AREA })
+    await wrapper.vm.$nextTick()
+
+    // The boundary the reader picked, not the outline that stood in for it.
+    expect(wrapper.emitted('filter-area')).toEqual([[SHAPE, 'Luxembourg']])
+    expect(wrapper.find('.place-search-card').exists()).toBe(false)
+  })
+
+  // A boundary that never arrives must not leave the press held for ever. The
+  // outline is then the best shape there is, and it is what the reader is
+  // looking at.
+  it('acts on the outline when the full boundary fails', async () => {
+    const wrapper = await search()
+    geocoder.fire('select', {})
+    control.fire('select', { area: { ...AREA, filterGeometry: OUTLINE } })
+    geocoder.fire('area:upgrading', { estimate: {} })
+    await wrapper.vm.$nextTick()
+    await wrapper.findAll('.place-search-actions button')[0].trigger('click')
+
+    geocoder.fire('error', new Error('range read failed'))
+    await wrapper.vm.$nextTick()
+
+    expect(wrapper.emitted('filter-area')).toEqual([[OUTLINE, 'Luxembourg']])
+  })
+
+  // The combobox has an Escape of its own and does not stop the event: it
+  // closes its suggestion list, and the same press used to carry on to the
+  // document and discard the area the reader had just picked.
+  it('leaves Escape to the combobox while its own list is open', async () => {
+    const wrapper = await search({}, { attachTo: document.body })
+    control.fire('select', { area: AREA })
+    await wrapper.vm.$nextTick()
+    const host = wrapper.find('.place-search-host').element
+    const listbox = document.createElement('ul')
+    listbox.setAttribute('role', 'listbox')
+    host.appendChild(listbox)
+    const input = document.createElement('input')
+    host.appendChild(input)
+
+    input.dispatchEvent(new KeyboardEvent('keydown', { key: 'Escape', bubbles: true }))
+    await wrapper.vm.$nextTick()
+
+    expect(wrapper.find('.place-search-card').exists()).toBe(true)
+    wrapper.unmount()
+  })
+
+  // Once the control has nothing of its own left to do with Escape — no list
+  // open, nothing typed — the press is the reader leaving the card.
+  it('takes the card on an Escape the combobox has no use for', async () => {
+    const wrapper = await search({}, { attachTo: document.body })
+    control.fire('select', { area: AREA })
+    await wrapper.vm.$nextTick()
+    const host = wrapper.find('.place-search-host').element
+    const listbox = document.createElement('ul')
+    listbox.setAttribute('role', 'listbox')
+    listbox.hidden = true
+    host.appendChild(listbox)
+    const input = document.createElement('input')
+    host.appendChild(input)
+
+    input.dispatchEvent(new KeyboardEvent('keydown', { key: 'Escape', bubbles: true }))
+    await wrapper.vm.$nextTick()
+
+    expect(wrapper.find('.place-search-card').exists()).toBe(false)
+    wrapper.unmount()
+  })
+
+  // The control's list says "No matches for …" and nothing about what a match
+  // could have been. A reader looking up a district of a city is owed that.
+  it('says what the gazetteer holds when nothing matched', async () => {
+    const wrapper = await search()
+
+    control.fire('results', [])
+    await wrapper.vm.$nextTick()
+    expect(wrapper.find('.place-search-note').text()).toBe('query.search.noMatchesHelp')
+
+    control.fire('results', [{ name: 'Bern' }])
+    await wrapper.vm.$nextTick()
+    expect(wrapper.find('.place-search-note').exists()).toBe(false)
   })
 
   // The dismiss cross is the reader saying they are done with the place, and
@@ -517,8 +630,10 @@ describe('the page routes a searched area into the one table it belongs to', () 
     // Only the chip the search just made holds the boundary. A fake that hands
     // the shape back for any id would hide a mixed-up chip id entirely.
     areaGeometryFor(id) {return id === 11 ? SHAPE : null;},
-    setDrawnArea(shape, id) {
+    name: undefined,
+    setDrawnArea(shape, id, name) {
       this.shape = { shape, id }
+      this.name = name
       return true
     },
   })
@@ -572,6 +687,16 @@ describe('the page routes a searched area into the one table it belongs to', () 
 
     expect(vm.filterToArea(SHAPE)).toBe(false)
     expect(previews.parquet.shape).toBeNull()
+  })
+
+  // "Drawn area" says only that there is an area. The place's own name says
+  // what it is, in the chip, and wherever else the chip is listed.
+  it('carries the place’s own name to the chip', () => {
+    const { vm, previews } = page()
+
+    vm.filterToArea(SHAPE, 'Bern')
+
+    expect(previews.parquet.name).toBe('Bern')
   })
 
   // Adjusting a boundary before filtering by it means filtering by it first:

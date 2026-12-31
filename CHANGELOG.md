@@ -29,7 +29,8 @@ Portolan Browser 0.1.0 forked from upstream 5.1.0-dev.
   part, and each drag reshapes the filter as the reader works. Both tools survive a basemap change.
 - A place search sits on the collection map. It reads a published gazetteer index over range requests, and
   nothing is fetched until the reader focuses the box. Picking a place fits the map to its boundary and
-  offers "Filter table to this area" and "Edit shape". The default index is Overture divisions (ODbL), the
+  offers "Filter table to this area" and "Edit shape". The chip then carries the place's own name, so the
+  bar says "Bern" rather than "Drawn area". The default index is Overture divisions (ODbL), the
   `areaSearchIndexUrl` option names another index, and `null` removes the control.
 - A GeoParquet preview holds a working copy: the rows the browser reads once over HTTP range requests, and
   the only network action in the preview. A control above the chips says what the copy is. It states "entire

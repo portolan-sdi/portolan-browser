@@ -224,12 +224,18 @@ export default {
      * reads — a closed ring, or a GeoJSON Polygon/MultiPolygon. `id` names the
      * chip they were editing, or null for a new one.
      *
-     * Both fields of the chip are rewritten together, through the one writer
-     * that owns them: setting `ring` alone would leave the shape of a boundary
-     * the reader has replaced standing in `geometry`, and the table would answer
-     * for it.
+     * `name` is what to call the area: the place's own name for a boundary the
+     * search found, and null for a shape drawn by hand. Left out altogether, a
+     * name the chip already carries stands — which is what reshaping a boundary
+     * is, a reader adjusting the area they named, not a new area. A shape drawn
+     * over the chip passes null and the name goes with the shape it belonged to.
+     *
+     * Both shape fields of the chip are rewritten together, through the one
+     * writer that owns them: setting `ring` alone would leave the shape of a
+     * boundary the reader has replaced standing in `geometry`, and the table
+     * would answer for it.
      */
-    setDrawnArea(shape, id = null) {
+    setDrawnArea(shape, id = null, name) {
       const column = this.geometryColumnForQuery;
       const fields = areaShapeFields(shape ?? null);
       if (!fields.ring || !column) {return false;}
@@ -239,14 +245,17 @@ export default {
       // holds two areas that would both have to match.
       const held = (id !== null && conditions.find(c => c.id === id))
         || conditions.find(isSpatial);
+      // Undefined keeps what the chip is called; a name given, null included,
+      // replaces it. See the note above.
+      const named = name === undefined ? {} : { name: name ?? null };
       this.applyConditions(held
         ? conditions.map(c => {
           if (c.id !== held.id) {return c;}
           return isArea(c)
-            ? { ...c, column, ...fields, enabled: true }
-            : createAreaCondition(column, shape);
+            ? { ...c, column, ...fields, ...named, enabled: true }
+            : createAreaCondition(column, shape, name ?? null);
         })
-        : [...conditions, createAreaCondition(column, shape)]);
+        : [...conditions, createAreaCondition(column, shape, name ?? null)]);
       return true;
     },
 

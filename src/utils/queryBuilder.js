@@ -666,13 +666,24 @@ export function createExtentCondition(column, bbox) {
  * A condition filtering a column by an area. `shape` is anything
  * `areaShapeFields` reads: the ring of a drawn rectangle or polygon, or the
  * GeoJSON Polygon/MultiPolygon of a boundary the reader picked.
+ *
+ * `name` is what the reader called the area, which for a boundary from the
+ * place search is the place's own name. The chip reads it (see `chipLabel` in
+ * ConditionChips), and so does the filter list of the download dialog: "Bern"
+ * says what the filter is, where "Drawn area" says only that there is one. A
+ * shape with no name of its own — everything drawn by hand — carries null, and
+ * the bar names it for what it is.
+ *
+ * No compiler reads it: it is not part of `conditionsKey` either, so naming an
+ * area never makes the rows on screen look out of date.
  */
-export function createAreaCondition(column, shape) {
+export function createAreaCondition(column, shape, name = null) {
   return {
     id: newConditionId(),
     kind: CONDITION_AREA,
     enabled: true,
     column,
+    name: name ?? null,
     ...areaShapeFields(shape ?? null),
   };
 }

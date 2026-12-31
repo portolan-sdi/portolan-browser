@@ -206,7 +206,10 @@ export default {
       const id = this.drawingFor;
       this.endDraw();
       const drawn = isBbox(shape) ? ringFromBbox(shape) : shape;
-      if (drawn) {preview?.setDrawnArea?.(drawn, id);}
+      // Null, and not left out: a shape drawn over the chip that held a named
+      // boundary is a new area, and the name of the old one must go with it.
+      // Reshaping that boundary keeps the name — see `onAreaEdited`.
+      if (drawn) {preview?.setDrawnArea?.(drawn, id, null);}
     },
     endDraw() {
       this.drawing = false;
@@ -236,13 +239,17 @@ export default {
      * The rows it answers for are the rows that *meet* the area, not the rows
      * wholly inside it: a river that reaches into a region is a row of that
      * region. The chip bar's own wording says so.
+     *
+     * `name` is the place's own name, which the chip takes as its label: a
+     * reader who searched for Bern gets a chip that says Bern, where every
+     * other area the bar holds can only be called the area it is.
      */
-    filterToArea(shape) {
+    filterToArea(shape, name = null) {
       const format = this.previewFormatForArea();
       if (!format || !shape) {return false;}
       this.stopEdit();
       this.cancelDraw();
-      return Boolean(this.previewFor(format)?.setDrawnArea?.(shape, null));
+      return Boolean(this.previewFor(format)?.setDrawnArea?.(shape, null, name ?? null));
     },
 
     /**
@@ -250,9 +257,9 @@ export default {
      * on it. A reader adjusting a boundary before filtering by it is adjusting
      * a filter they can see the effect of, which is the point.
      */
-    editSearchArea(shape) {
+    editSearchArea(shape, name = null) {
       const format = this.previewFormatForArea();
-      if (!this.filterToArea(shape)) {return;}
+      if (!this.filterToArea(shape, name)) {return;}
       const id = this.previewFor(format)?.areaChipId?.() ?? null;
       if (id !== null) {this.toggleEdit(format, id);}
     },

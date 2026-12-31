@@ -336,7 +336,10 @@ export default {
         // once: it follows the map. "Current extent" would promise a snapshot.
         case CONDITION_EXTENT:
           return this.$t(this.live ? 'query.chips.mapExtent' : 'query.chips.currentExtent');
-        case CONDITION_AREA: return this.$t('query.chips.drawnArea');
+        // A boundary the place search found carries the place's own name, and
+        // "Bern" says what the filter is where "Drawn area" says only that
+        // there is one. Everything drawn by hand has no name but that.
+        case CONDITION_AREA: return condition.name || this.$t('query.chips.drawnArea');
         default: break;
       }
       const op = this.$t(`query.operators.${condition.op}`);
