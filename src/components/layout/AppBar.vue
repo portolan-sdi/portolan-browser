@@ -1,5 +1,5 @@
 <template>
-  <header class="app-bar" :class="{ scrolled, flat }">
+  <header class="app-bar" :class="{ scrolled, flat, titled: barTitle.text && barTitle.collapsed }">
     <router-link
       v-if="backLink" :to="backLink" class="btn btn-icon back" :title="backTitle"
     >
@@ -207,6 +207,12 @@ export default {
     flex: 1;
   }
 
+  // While the centered bar title is up, the trail yields the middle of the
+  // bar: a deep trail would otherwise run under the title and overprint it.
+  &.titled .crumbs {
+    max-width: 28%;
+  }
+
   .brand-mark {
     flex: none;
     display: flex;
@@ -259,9 +265,12 @@ export default {
     transition: background 0.15s var(--pb-ease), color 0.15s var(--pb-ease);
     box-shadow: none;
 
-    &:hover {
-      background: var(--pb-fill);
-      color: var(--pb-ink);
+    // Hover-capable pointers only: on touch the wash would stick after a tap.
+    @media (hover: hover) {
+      &:hover {
+        background: var(--pb-fill);
+        color: var(--pb-ink);
+      }
     }
 
     svg {

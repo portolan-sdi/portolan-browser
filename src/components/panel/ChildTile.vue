@@ -184,12 +184,20 @@ export default {
   gap: 10px;
   min-width: 0;
   padding: 8px 8px 12px;
-  border-radius: 14px;
+  // Concentric with the 10px thumbnail at the 8px inset, so the nested
+  // corners share a center instead of pinching.
+  border-radius: 18px;
   transition: background 0.15s var(--pb-ease);
 
-  &:hover,
   &:focus-within {
     background: var(--pb-fill);
+  }
+
+  // Hover-capable pointers only: on touch the wash would stick after a tap.
+  @media (hover: hover) {
+    &:hover {
+      background: var(--pb-fill);
+    }
   }
 }
 

@@ -7,7 +7,9 @@
       <AuthImage v-if="hasImage" v-bind="thumbnail" alt="" lazy />
     </span>
     <span class="row-text">
-      <StacLink :data="[data, catalog]" hideIcon class="stretched-link row-title" />
+      <!-- The row clips long names; the tooltip holds the whole one, which
+           is what tells two rows apart past the ellipsis. -->
+      <StacLink :data="[data, catalog]" :tooltip="rowTitle" hideIcon class="stretched-link row-title" />
       <small v-if="sentence">{{ sentence }}</small>
     </span>
     <span v-if="countText" class="count">{{ countText }}</span>
@@ -20,6 +22,7 @@ import { STAC } from 'stac-js';
 import AuthImage from '../AuthImage.vue';
 import CardMixin from '../CardMixin';
 import StacLink from '../StacLink.vue';
+import { getDisplayTitle } from '../../models/stac';
 import { firstSentence, formatCount } from '../../utils/format';
 import { featureCount } from '../../utils/stacInfo';
 
@@ -42,6 +45,9 @@ export default {
     ...mapGetters(['getStac']),
     data() {
       return this.getStac(this.catalog);
+    },
+    rowTitle() {
+      return getDisplayTitle([this.data, this.catalog]);
     },
     sentence() {
       return this.data instanceof STAC ? firstSentence(this.data.getMetadata('description')) : '';
@@ -75,9 +81,15 @@ export default {
   border-radius: 10px;
   transition: background 0.15s;
 
-  &:hover,
   &:focus-within {
     background: var(--pb-fill);
+  }
+
+  // Hover-capable pointers only: on touch the wash would stick after a tap.
+  @media (hover: hover) {
+    &:hover {
+      background: var(--pb-fill);
+    }
   }
 
   &.no-thumb {

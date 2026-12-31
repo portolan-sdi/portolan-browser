@@ -424,6 +424,12 @@ export default {
   text-wrap: pretty;
 }
 
+// The fact list's last row already draws the boundary; a disclosure right
+// under it would draw a second hairline across the same gap.
+.facts + .details {
+  border-top: 0;
+}
+
 .details :deep(.providers),
 .details :deep(.metadata) {
   margin-bottom: 0 !important;

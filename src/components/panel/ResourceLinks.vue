@@ -92,9 +92,12 @@ export default {
     color: var(--pb-ink-2);
     transition: background 0.15s var(--pb-ease), color 0.15s var(--pb-ease);
 
-    &:hover {
-      background: var(--pb-fill);
-      color: var(--pb-accent);
+    // Hover-capable pointers only: on touch the wash would stick after a tap.
+    @media (hover: hover) {
+      &:hover {
+        background: var(--pb-fill);
+        color: var(--pb-accent);
+      }
     }
 
     svg {

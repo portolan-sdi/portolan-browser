@@ -53,8 +53,11 @@ export default {
       display: none;
     }
 
-    &:hover {
-      color: var(--pb-accent);
+    // Hover-capable pointers only: on touch the wash would stick after a tap.
+    @media (hover: hover) {
+      &:hover {
+        color: var(--pb-accent);
+      }
     }
   }
 

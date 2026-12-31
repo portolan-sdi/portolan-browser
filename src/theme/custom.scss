@@ -21,6 +21,8 @@
   --pb-accent-soft: rgba(65, 99, 204, 0.1);
   --pb-map-bg: #ECEAE4;
   --pb-glass: rgba(251, 250, 247, 0.86);
+  // The favorite star's gold, dark enough to read on the paper surfaces.
+  --pb-star: #a86f00;
   --pb-shadow-1: 0 1px 2px rgba(27, 26, 23, 0.06);
   --pb-shadow-2: 0 10px 30px -12px rgba(27, 26, 23, 0.28), 0 1px 2px rgba(27, 26, 23, 0.06);
   --pb-ease: cubic-bezier(0.3, 0.7, 0.2, 1);
@@ -363,12 +365,22 @@ body {
           border-top: 1px solid var(--pb-line);
         }
 
-        &:hover {
-          background-color: var(--pb-fill);
+        @media (hover: hover) {
+          &:hover {
+            background-color: var(--pb-fill);
+          }
         }
 
         &:active {
           background-color: var(--pb-fill-2);
+        }
+
+        // The group's overflow clip rounds the glass corners but would also
+        // swallow an outline drawn outside the button; an inset ring keeps
+        // keyboard focus visible on the map controls.
+        &:focus-visible {
+          outline: 2px solid var(--pb-accent, #{$primary});
+          outline-offset: -2px;
         }
 
         svg {
