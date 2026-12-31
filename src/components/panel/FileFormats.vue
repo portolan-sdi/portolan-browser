@@ -4,9 +4,13 @@
          formats most people come here for, and the rest behind one more
          press — seven buttons would be most of the panel. -->
     <template v-if="small">
-      <button type="button" class="btn btn-sm btn-primary" @click="open('geojson')">GeoJSON</button>
-      <button type="button" class="btn btn-sm btn-primary" @click="open('gpkg')">GeoPackage</button>
-      <button type="button" class="btn btn-sm btn-link px-1" @click="open(null)">
+      <button type="button" class="btn btn-sm btn-primary" :disabled="preparing" @click="open('geojson')">
+        GeoJSON
+      </button>
+      <button type="button" class="btn btn-sm btn-primary" :disabled="preparing" @click="open('gpkg')">
+        GeoPackage
+      </button>
+      <button type="button" class="btn btn-sm btn-link px-1" :disabled="preparing" @click="open(null)">
         {{ $t('download.moreFormats') }}
       </button>
     </template>
@@ -17,6 +21,9 @@
     <button v-else type="button" class="btn btn-sm btn-link px-1" @click="open(null)">
       {{ $t('download.otherFormats') }}
     </button>
+    <!-- A projected file is read into memory before the dialog can say which
+         formats it can offer, which on a file of this size is a wait. -->
+    <p v-if="preparing" class="file-formats-note" role="status">{{ $t('download.readingFile') }}</p>
     <p v-if="error" class="file-formats-error" role="alert">{{ error }}</p>
 
     <DownloadDialog
@@ -29,7 +36,9 @@
       :rowCount="rowCount"
       :schema="schema"
       :preferFormat="preferFormat"
-      :sourceCrs="sourceCrs"
+      :sourceCrs="dialogSourceCrs"
+      :crsReason="crsReason"
+      :reprojectedFrom="reprojectedFrom"
       :echo="echo"
       @focus-table="focusTable"
     />
@@ -43,7 +52,7 @@ import { isParquetAsset } from '../../utils/parquetShared.js';
 import { downloadFormatsEnabled, downloadLimits } from '../../utils/download/limits.js';
 import { downloadSizeClass } from '../../utils/download/support.js';
 import { SCOPE_WHOLE } from '../../utils/download/scope.js';
-import { descriptorInCrs, stacSourceCrs } from '../../utils/download/crs.js';
+import { descriptorInCrs, isLonLatCrs, stacSourceCrs } from '../../utils/download/crs.js';
 
 /**
  * The formats a published file can be had in, in the Files panel.
@@ -81,6 +90,13 @@ export default {
       // file, so the descriptor is the one the echo should name.
       echo: null,
       error: null,
+      // The reprojecting read, while it runs. See `buildPlan`.
+      preparing: false,
+      // What that read settled: the CRS the rows were moved out of, the rows it
+      // holds, or the marker for why it could not run.
+      reprojectedFrom: null,
+      copyRows: null,
+      crsReason: null,
     };
   },
   computed: {
@@ -124,6 +140,10 @@ export default {
     // The declared row count, for the scope sentence and each format's own
     // size model. Never counted here: counting would mean reading the file.
     rowCount() {
+      // A reprojecting read has counted the rows it holds, and a counted figure
+      // beats a declared one: a collection whose `table:row_count` is stale
+      // would otherwise have the dialog name a number the file does not hold.
+      if (this.copyRows !== null) {return this.copyRows;}
       const own = this.asset['table:row_count'] ?? this.asset.getMetadata?.('table:row_count');
       const value = Number(own ?? this.data?.['table:row_count']);
       return Number.isFinite(value) && value > 0 ? value : null;
@@ -131,16 +151,11 @@ export default {
     /**
      * The CRS the file declares, or null for lon/lat.
      *
-     * A whole-file conversion here reads the published parquet and writes the
-     * output as it goes — the same remote path the table's streamed read uses,
-     * and the same one that never reprojects and never carries a CRS. So a
-     * projected file's conversions are refused, and the dialog says so. The
-     * plain Download button beside this one still hands over the published
-     * bytes, which are right whatever projection they are in.
-     *
      * Read from declared metadata alone, like the size gate above it: the whole
      * point of that gate is that the panel decides what to offer without
-     * fetching anything.
+     * fetching anything. It decides only which route the conversion takes — a
+     * projected file is read through the reprojecting reader (see `buildPlan`),
+     * and the CRS the rows actually came out of is the file's own footer.
      */
     sourceCrs() {
       const asset = this.asset;
@@ -148,6 +163,18 @@ export default {
       const entity = this.data;
       const entityJson = typeof entity?.toJSON === 'function' ? entity.toJSON() : entity;
       return stacSourceCrs(entityJson, plain);
+    },
+    /**
+     * The CRS the dialog refuses formats over, which is a CRS the OUTPUT would
+     * be in — not the file's.
+     *
+     * Null once the rows have been read through the reprojecting reader: they
+     * are lon/lat by then, whatever the file holds, and passing the file's
+     * projection would refuse every format over coordinates the download no
+     * longer writes.
+     */
+    dialogSourceCrs() {
+      return this.copyRows === null ? this.sourceCrs : null;
     },
     schema() {
       const columns = this.asset['table:columns']
@@ -171,6 +198,9 @@ export default {
       this.plan = null;
       this.echo = null;
       this.error = null;
+      this.reprojectedFrom = null;
+      this.copyRows = null;
+      this.crsReason = null;
     },
   },
   methods: {
@@ -185,6 +215,8 @@ export default {
           this.error = this.$t('download.errors.datasetUnsupported');
           console.error(err);
           return;
+        } finally {
+          this.preparing = false;
         }
       }
       this.dialogOpen = true;
@@ -197,6 +229,18 @@ export default {
      * a reader presses one of these buttons. It can disagree with the cheap
      * gate above — a collection whose only `data` asset turns out to be a COG
      * refuses here — and then the dialog says so rather than failing later.
+     *
+     * ## A file whose coordinates are not lon/lat
+     *
+     * The streamed read the descriptor describes never reprojects and never
+     * carries the source's CRS, so every format written from it would state
+     * WGS84 over eastings and northings (see utils/download/crs.js). The rows
+     * are therefore read through the working-copy reader instead, which moves
+     * every shape into lon/lat off the file's own PROJJSON, and the download is
+     * written from those rows. It costs a full read of the file before the
+     * dialog opens, which is why only a file the size gate called small takes
+     * this route — and if the read cannot hold the whole file, or no transform
+     * reaches lon/lat, the streamed descriptor stands and the dialog refuses.
      */
     async buildPlan() {
       const { describeDataset } = await import('../../utils/download/descriptor.js');
@@ -208,7 +252,10 @@ export default {
       // elsewhere in this feature holds live row arrays, so the whole feature
       // keeps one rule: a dataset never enters reactivity.
       const filter = { spec: 'cng-filter/1.0' };
-      this.plan = markRaw({ dataset: support.descriptor, area: null, filter });
+      const reprojected = await this.readReprojected();
+      this.plan = markRaw({
+        dataset: reprojected?.dataset ?? support.descriptor, area: null, filter,
+      });
       // The echo names the CRS the file is really in. `collectionDownloadSupport`
       // writes `table.crs: 'OGC:CRS84'` whatever the collection declared, so the
       // descriptor the engine runs on says lon/lat for every projected source —
@@ -217,6 +264,40 @@ export default {
       this.echo = markRaw({
         dataset: descriptorInCrs(support.descriptor, this.sourceCrs), area: null, filter,
       });
+    },
+    /**
+     * The file's rows in lon/lat, or null when this file needs no reprojecting
+     * and nothing but the streamed descriptor.
+     *
+     * Everything this sets is what the dialog then says about the file: the CRS
+     * the rows came out of, the rows it counted, or the reason the read could
+     * not stand in for the file.
+     */
+    async readReprojected() {
+      if (!this.small || isLonLatCrs(this.sourceCrs)) {return null;}
+      this.preparing = true;
+      const module = await import('../../utils/download/reproject.js');
+      let read;
+      try {
+        read = await module.reprojectedWholeFile(this.asset, { title: this.downloadTitle });
+      } catch (err) {
+        // A read that failed is not a dataset this app cannot download: the
+        // dialog still opens on the published file's own descriptor, and the
+        // banner says the read is what went wrong rather than blaming the
+        // collection for it.
+        console.error(err);
+        read = { reason: module.REPROJECT_FAILED };
+      }
+      if (!read.dataset) {
+        this.crsReason = read.reason;
+        return null;
+      }
+      // Both set together: the dialog reads `copyRows` to know the plan is the
+      // copy's and not the file's, and `reprojectedFrom` to say so.
+      this.copyRows = read.rows;
+      this.reprojectedFrom = read.crs;
+      this.crsReason = null;
+      return read;
     },
     // Explain mode points at the table, which lives in another part of the
     // layout. Scrolling to it is the whole affordance: the reader's next move
@@ -242,5 +323,12 @@ export default {
   margin: 0;
   font-size: 0.78rem;
   color: var(--bs-danger, inherit);
+}
+
+.file-formats-note {
+  width: 100%;
+  margin: 0;
+  font-size: 0.78rem;
+  color: var(--pb-ink-2, inherit);
 }
 </style>

@@ -46,11 +46,13 @@ Portolan Browser 0.1.0 forked from upstream 5.1.0-dev.
   one choice in the dialog, each stating how many formats it can write, so the narrower path is visible
   before it is taken and reversible after. A browser without a picker holds the whole file in memory, so the
   dialog caps that path and says so.
-- A collection whose geometry is not in lon/lat is refused every converted format, with the coordinate
-  system named and the reason said per writer. Nothing here reprojects, and every writer states WGS84 —
-  GeoParquet by leaving the coordinate system out — so a converted file would hold the source's eastings
-  and northings under a label that says degrees. The published file still downloads as it is, and a working
-  copy reprojects the rows as it reads them, which puts every format back on offer.
+- A collection whose geometry is not in lon/lat is reprojected as it is read, rather than refused. A
+  streamed conversion states WGS84 in every format it writes — GeoParquet by leaving the coordinate system
+  out — so the whole-file download reads the published file into memory through the same reader the table
+  uses, which moves every shape to lon/lat off the PROJJSON in the file's own footer, and writes the chosen
+  format from those rows. The dialog names the coordinate system the rows came out of. A file too large to
+  hold whole, or a coordinate system proj4 cannot construct, is still refused, in one sentence rather than
+  one per writer. The published file still downloads as it is.
 - The download dialog can echo the run as DuckDB SQL. Over a projected source the statement names the
   file's own coordinate system, and the area it carries is in it, so it selects the rows the table shows
   rather than none.

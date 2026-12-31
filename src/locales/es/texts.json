@@ -130,6 +130,7 @@
     "subsetHelp": "Escribe en un archivo las filas que tiene esta tabla.",
     "moreFormats": "Más formatos…",
     "otherFormats": "Otros formatos…",
+    "readingFile": "Leyendo el archivo…",
     "scope": {
       "whole": "Este archivo, entero: {rows} fila.|Este archivo, entero: {rows} filas.",
       "wholePlain": "Este archivo, entero.",
@@ -179,10 +180,7 @@
       "preparing": "Preparando los formatos…",
       "about": "unos {size}",
       "loadFailed": "No se pudo cargar este escritor. GeoJSON y GeoParquet no necesitan nada.",
-      "bufferingNeedsCopy": "Este escritor guarda el archivo entero en memoria, así que se ofrece para las filas que tiene la tabla y no para una lectura en continuo. GeoParquet y GeoJSON sí van en continuo.",
-      "crsWgs84Only": "GeoJSON está definido sobre longitud y latitud WGS84, y este archivo está en {crs}. Sus coordenadas se escribirían sin cambios bajo una etiqueta que dice grados.",
-      "crsMislabelled": "Este escritor declara WGS84 en el archivo que escribe, y este archivo está en {crs}. Las coordenadas saldrían sin cambios con la etiqueta equivocada.",
-      "crsUnstated": "Un CSV no tiene dónde decir en qué sistema de coordenadas está, y este archivo está en {crs}. La geometría saldría como números sueltos."
+      "bufferingNeedsCopy": "Este escritor guarda el archivo entero en memoria, así que se ofrece para las filas que tiene la tabla y no para una lectura en continuo. GeoParquet y GeoJSON sí van en continuo."
     },
     "phase": {
       "planning": "Planificando la lectura…",
@@ -249,7 +247,11 @@
     },
     "crs": {
       "undeclared": "un sistema de coordenadas sin declarar",
-      "blocked": "Este archivo está en {crs}, no en longitud y latitud. Nada de lo que se convierte aquí puede decirlo: todos los formatos que se escriben en tu navegador declaran WGS84, y el GeoParquet que se escribe aquí omite el sistema de coordenadas, lo que también significa WGS84. Así que el archivo convertido tendría estas coordenadas con la etiqueta equivocada. Descarga el archivo publicado tal cual, o abre la tabla y toma una copia de trabajo, que reproyecta las filas al leerlas."
+      "blocked": "Este archivo está en {crs}, y nada de lo que se escribe aquí puede decirlo. Descarga el archivo publicado tal cual.",
+      "tooLarge": "Este archivo está en {crs} y es demasiado grande para reproyectarlo en tu navegador. Descarga el archivo publicado tal cual.",
+      "unresolved": "Este archivo está en {crs}, y aquí no hay ninguna transformación que llegue a longitud y latitud desde ahí. Descarga el archivo publicado tal cual.",
+      "reprojected": "Reproyectado a longitud y latitud WGS84 desde {crs} al leer el archivo.",
+      "readFailed": "Este archivo está en {crs} y no se pudo leer para reproyectarlo. Descarga el archivo publicado tal cual."
     }
   },
   "errors": {

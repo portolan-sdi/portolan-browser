@@ -19,18 +19,25 @@
 //      `spatialReference: { wkid: 4326 }`, and GeoJSON and CSV have no CRS
 //      field they could write.
 //
-// So there is no format a projected source can be converted to here without
-// shipping a file that lies about its own coordinates, and a reader who opens
-// one in QGIS sees features in the Gulf of Guinea. Every converted format is
-// refused, with a reason that says which of the three ways it would have lied.
-// The published file itself is still downloadable byte for byte — that is the
-// plain Download button beside this feature, and it is always right.
+// So there is no format a projected source can be converted to from a STREAMED
+// read without shipping a file that lies about its own coordinates, and a
+// reader who opens one in QGIS sees features in the Gulf of Guinea. Such a
+// format is refused, with a reason that says which of the three ways it would
+// have lied. The published file itself is still downloadable byte for byte —
+// that is the plain Download button beside this feature, and it is always right.
 //
-// What is NOT refused: a download written from a working copy. The copy's rows
-// are reprojected to lon/lat when the copy is read (see utils/queryShape.js and
-// the map's own `crs.js`), so a memory dataset holds lon/lat geometry by
-// construction whatever the published file holds. That is why the host passes
-// `sourceCrs` only for a plan that reads the remote file.
+// What is NOT refused: a download written from rows this browser holds. They
+// are reprojected to lon/lat as they are read (see utils/queryShape.js and the
+// map's own `crs.js`), so a memory dataset holds lon/lat geometry by
+// construction whatever the published file holds — which is why the whole-file
+// download of a projected file reads the file that way instead (see
+// utils/download/reproject.js), and why the host passes `sourceCrs` only for a
+// plan that still reads the remote file as it writes.
+//
+// `crsFormatRefusal` keeps a reason per format because the reasons are three
+// different facts about three different writers. The dialog no longer prints
+// them one per format — one banner says it once — but which lie a writer would
+// tell is the thing this module knows, and a boolean would throw it away.
 
 import { MAP_RENDERABLE_CRS } from '../crs.js';
 

@@ -130,6 +130,7 @@
     "subsetHelp": "Write the rows this table holds to a file.",
     "moreFormats": "More formats…",
     "otherFormats": "Other formats…",
+    "readingFile": "Reading the file…",
     "scope": {
       "whole": "This file, whole: {rows} row.|This file, whole: {rows} rows.",
       "wholePlain": "This file, whole.",
@@ -179,10 +180,7 @@
       "preparing": "Preparing the formats…",
       "about": "about {size}",
       "loadFailed": "This writer could not be loaded. GeoJSON and GeoParquet need nothing.",
-      "bufferingNeedsCopy": "This writer holds the whole file in memory, so it is offered for the rows the table holds rather than for a streamed read. GeoParquet and GeoJSON stream.",
-      "crsWgs84Only": "GeoJSON is defined over WGS84 lon/lat, and this file is in {crs}. Its coordinates would be written unchanged under a label that says degrees.",
-      "crsMislabelled": "This writer states WGS84 in the file it writes, and this file is in {crs}. The coordinates would go out unchanged under the wrong label.",
-      "crsUnstated": "A CSV has nowhere to say which coordinate system it is in, and this file is in {crs}. The geometry would go out as bare numbers."
+      "bufferingNeedsCopy": "This writer holds the whole file in memory, so it is offered for the rows the table holds rather than for a streamed read. GeoParquet and GeoJSON stream."
     },
     "phase": {
       "planning": "Planning the read…",
@@ -249,7 +247,11 @@
     },
     "crs": {
       "undeclared": "an undeclared coordinate system",
-      "blocked": "This file is in {crs}, not lon/lat. Nothing converted here can say so: every format written in your browser states WGS84, and GeoParquet written here omits the coordinate system, which means WGS84 too. So the converted file would hold these coordinates under the wrong label. Download the published file as it is, or open the table and take a working copy, which reprojects the rows as it reads them."
+      "blocked": "This file is in {crs}, and nothing written here can say so. Download the published file as it is.",
+      "tooLarge": "This file is in {crs} and too large to reproject in your browser. Download the published file as it is.",
+      "unresolved": "This file is in {crs}, and no transform here reaches lon/lat from it. Download the published file as it is.",
+      "reprojected": "Reprojected to WGS84 lon/lat from {crs} as the file is read.",
+      "readFailed": "This file is in {crs} and could not be read for reprojecting. Download the published file as it is."
     }
   },
   "errors": {

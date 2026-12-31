@@ -27,11 +27,19 @@
          cheaper than a reader discovering it in QGIS. -->
     <p v-if="spatialNote" class="download-note">{{ $t('download.scope.intersects') }}</p>
 
-    <!-- The file is not in lon/lat, and nothing here can write a file that
-         says so. Said once, above the picker, because otherwise the reader
-         reads seven identical refusals and no explanation of what to do. -->
+    <!-- The rows were moved into lon/lat as the file was read, so the writers'
+         hardcoded WGS84 is the truth here. One quiet line: it is a fact about
+         the file, not a question the reader has to answer. -->
+    <p v-if="reprojectedFrom" class="download-note">
+      {{ $t('download.crs.reprojected', { crs: reprojectedFrom }) }}
+    </p>
+
+    <!-- The file is not in lon/lat and could not be reprojected, so nothing
+         here can write a file that says where its coordinates are. Said once,
+         above the picker, and never repeated per format: seven near-identical
+         refusals are seven ways of saying this one sentence. -->
     <div v-if="crsBlocked" class="alert alert-warning py-2" role="alert">
-      <p class="mb-0">{{ $t('download.crs.blocked', { crs: crsLabel }) }}</p>
+      <p class="mb-0">{{ crsBlockedText }}</p>
     </div>
 
     <!-- The honesty gate. A copy that stopped short, or that never held the
@@ -137,8 +145,8 @@
           <label class="form-check-label" :for="`download-format-${entry.id}`">
             {{ entry.label }}
             <span v-if="entry.outputSize" class="download-weight">· {{ entry.outputSize }}</span>
-            <span v-if="entry.refusal" class="download-help">
-              {{ refusalText(entry.refusal) }}
+            <span v-if="entry.refusalNote" class="download-help">
+              {{ refusalText(entry.refusalNote) }}
             </span>
             <span v-else-if="entry.loadState === 'failed'" class="download-help download-failed">
               {{ $t('download.format.loadFailed') }}
@@ -390,6 +398,24 @@ export default {
      */
     sourceCrs: { type: String, default: null },
     /**
+     * Why that CRS could not be reprojected away, when the host knows.
+     *
+     * A bare marker the dialog maps to a sentence: `tooLarge` for a file the
+     * reprojecting read could not hold whole, `unresolved` for a CRS no
+     * transform reaches lon/lat from. Null falls back to the plain refusal,
+     * which is what a host that never tried to reproject should get.
+     */
+    crsReason: { type: String, default: null },
+    /**
+     * The CRS the rows were reprojected OUT OF on the way in, when they were.
+     *
+     * Null for rows that were lon/lat in the file, which is the common case and
+     * needs no note. Set beside a `sourceCrs` of null, never instead of a
+     * non-null one: the rows this dialog writes are lon/lat either way, and
+     * this only says what had to happen for that to be true.
+     */
+    reprojectedFrom: { type: String, default: null },
+    /**
      * The format to start on.
      *
      * The Files panel offers GeoJSON and GeoPackage as buttons of their own,
@@ -527,6 +553,18 @@ export default {
         return this.$t('download.crs.undeclared');
       }
       return this.sourceCrs ?? '';
+    },
+    /**
+     * The refusal, in one sentence.
+     *
+     * A reason with no sentence of its own falls back to the plain refusal
+     * rather than printing a marker: a new reason arriving from a host must
+     * still read as a sentence, and the plain one is true whatever the reason.
+     */
+    crsBlockedText() {
+      const key = `download.crs.${this.crsReason ?? 'blocked'}`;
+      const args = { crs: this.crsLabel };
+      return this.$te(key) ? this.$t(key, args) : this.$t('download.crs.blocked', args);
     },
     part() {
       return this.activeScope === SCOPE_WHOLE ? PART_WHOLE : PART_SUBSET;
@@ -766,9 +804,8 @@ export default {
     /**
      * Why one format is not on offer, in words.
      *
-     * The CRS refusals name the coordinate system, because "this writer states
-     * WGS84" means nothing without the system it would be overwriting, and the
-     * reader has to be able to look it up.
+     * Only for a refusal that is about that one format. A CRS refusal is the
+     * same for all of them and is said once in the banner instead.
      */
     refusalText(reason) {
       return this.$t(`download.format.${reason}`, { crs: this.crsLabel });
@@ -799,11 +836,14 @@ export default {
           // refused for its size whatever the coordinates are, and telling a
           // reader about a projection when the real obstacle is memory would
           // send them off to fix the wrong thing.
-          const refusal = (buffering.has(entry.id) ? formatRefusal(scope, entry.id) : null)
-            ?? crsFormatRefusal(entry.id, this.sourceCrs);
+          const sized = buffering.has(entry.id) ? formatRefusal(scope, entry.id) : null;
+          const refusal = sized ?? crsFormatRefusal(entry.id, this.sourceCrs);
           return {
             ...entry,
             refusal,
+            // A CRS refusal has no note of its own: it is the same refusal for
+            // every format, and the banner above the picker already states it.
+            refusalNote: sized,
             outputSize: this.outputSizeOf(entry, scope),
           };
         });

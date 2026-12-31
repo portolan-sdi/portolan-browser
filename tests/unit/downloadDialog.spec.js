@@ -261,7 +261,7 @@ describe('DownloadDialog lets the reader escape a blocked copy onto a streamed r
 })
 
 describe('DownloadDialog refuses every format over a source that is not lon/lat', () => {
-  // The library never reprojects and never carries the source's CRS, so a
+  // A streamed read never reprojects and never carries the source's CRS, so a
   // converted file would hold eastings and northings under a WGS84 label. There
   // is no format that escapes it, which is why the explanation is said once
   // above the picker rather than seven times inside it.
@@ -269,7 +269,10 @@ describe('DownloadDialog refuses every format over a source that is not lon/lat'
     const { wrapper } = await mountDialog({
       scope: SCOPE_WHOLE, plan: planOf(), rowCount: 5, sourceCrs: 'EPSG:28992',
     })
-    expect(wrapper.find('.alert-warning').text()).toContain('This file is in EPSG:28992, not lon/lat.')
+    expect(wrapper.find('.alert-warning').text()).toBe(
+      'This file is in EPSG:28992, and nothing written here can say so. '
+      + 'Download the published file as it is.',
+    )
     for (const id of ['geojson', 'geoparquet', 'gpkg']) {
       expect(wrapper.find(`#download-format-${id}`).attributes('disabled')).toBeDefined()
     }
@@ -278,18 +281,51 @@ describe('DownloadDialog refuses every format over a source that is not lon/lat'
     expect(buttonNamed(wrapper, 'Download').attributes('disabled')).toBeDefined()
   })
 
-  // The reason has to name the coordinate system: "this writer states WGS84"
-  // means nothing without the system it would be overwriting.
-  it('names the CRS in each writer\'s own reason', async () => {
+  // Seven writers refused for one reason is one sentence, not seven. The
+  // earlier wording repeated a near-identical refusal under every radio, which
+  // is most of a dialog spent saying the same thing.
+  it('says nothing under each individual writer', async () => {
     const { wrapper } = await mountDialog({
       scope: SCOPE_WHOLE, plan: planOf(), rowCount: 5, sourceCrs: 'EPSG:28992',
     })
-    expect(wrapper.find('label[for="download-format-geojson"]').text()).toContain(
-      'GeoJSON is defined over WGS84 lon/lat, and this file is in EPSG:28992.',
-    )
-    expect(wrapper.find('label[for="download-format-geoparquet"]').text()).toContain(
-      'This writer states WGS84 in the file it writes, and this file is in EPSG:28992.',
-    )
+    for (const id of ['geojson', 'geoparquet', 'gpkg']) {
+      expect(wrapper.find(`label[for="download-format-${id}"]`).text())
+        .not.toContain('EPSG:28992')
+    }
+  })
+
+  // The reason the host knows is the reason the reader reads. A file the
+  // reprojecting read could not hold whole is refused for its size, not for the
+  // projection on its own.
+  it('names the reason the host gives', async () => {
+    const { wrapper } = await mountDialog({
+      scope: SCOPE_WHOLE,
+      plan: planOf(),
+      rowCount: 5,
+      sourceCrs: 'EPSG:28992',
+      crsReason: 'tooLarge',
+    })
+    expect(wrapper.find('.alert-warning').text()).toContain('too large to reproject in your browser')
+  })
+
+  // A reason this version has no sentence for must still read as a sentence.
+  it('falls back to the plain refusal for a reason it does not know', async () => {
+    const { wrapper } = await mountDialog({
+      scope: SCOPE_WHOLE, plan: planOf(), rowCount: 5, sourceCrs: 'EPSG:28992', crsReason: 'whatever',
+    })
+    expect(wrapper.find('.alert-warning').text()).toContain('nothing written here can say so')
+  })
+
+  // The rows reached lon/lat on the way in, so every format is honestly on
+  // offer and the only thing left to say is what happened to get there.
+  it('offers every format over rows it reprojected, and says so once', async () => {
+    const { wrapper } = await mountDialog({
+      scope: SCOPE_WHOLE, plan: planOf(), rowCount: 5, reprojectedFrom: 'EPSG:2169',
+    })
+    expect(wrapper.find('.alert-warning').exists()).toBe(false)
+    expect(wrapper.text()).toContain('Reprojected to WGS84 lon/lat from EPSG:2169 as the file is read.')
+    expect(wrapper.find('#download-format-geojson').attributes('disabled')).toBeUndefined()
+    expect(wrapper.find('#download-format-gpkg').attributes('disabled')).toBeUndefined()
   })
 
   // A buffering writer over a streamed read is refused for its size whatever

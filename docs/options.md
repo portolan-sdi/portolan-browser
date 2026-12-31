@@ -980,16 +980,18 @@ The browser can write a collection's vector data to other formats in the page it
 No server converts anything.
 The reader's own browser range-reads the published GeoParquet and writes GeoJSON, GeoPackage, FlatGeobuf, Shapefile, CSV or Esri JSON from it.
 
-A collection whose geometry is not in lon/lat gets none of this, and no option turns it on.
-The conversion never reprojects, and no writer here can say which coordinate system a file is in.
+A collection whose geometry is not in lon/lat is read a different way.
+A streamed conversion never reprojects, and no writer here can say which coordinate system a file is in.
 Each one states WGS84 instead.
 The GeoParquet writer states it by leaving the coordinate system out, which the GeoParquet specification reads as WGS84.
-So a converted file would carry the source's eastings and northings under a label that says degrees.
-The browser therefore refuses every converted format for such a collection and says why.
-It names the coordinate system from the `proj:code`, `proj:epsg` or `geoparquet:metadata` the collection declares.
+So a streamed conversion would carry the source's eastings and northings under a label that says degrees.
+The browser therefore reads such a file into memory first, reprojecting every shape as it decodes it.
+It transforms with the PROJJSON beside the geometry column in the file's own footer.
+The download is written from those rows, so every format is on offer.
+The dialog names the coordinate system the rows came out of.
+A file too large to hold whole, or a coordinate system proj4 cannot construct, is still refused.
+The dialog then says which of the two it is, in one sentence rather than one per writer.
 The plain Download button still hands over the published file as it is.
-A reader who needs another format can open the table and take a working copy.
-That read reprojects the rows on the way in, so its own download is in lon/lat and every format is back on offer.
 
 These options bound that work.
 Their defaults are placeholders.
