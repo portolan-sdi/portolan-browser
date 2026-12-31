@@ -208,6 +208,7 @@
     "code": {
       "hide": "Hide the code",
       "note": "This statement reads the published file. It can select more rows than the file you download, where a boundary has several parts or is shared with a neighbour.",
+      "reprojected": "It also keeps the file's own coordinate system, {crs}: DuckDB transforms nothing, while the file saved here is reprojected to WGS84 lon/lat.",
       "show": "Show this as code",
       "sql": "DuckDB SQL"
     },

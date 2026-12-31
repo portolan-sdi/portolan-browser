@@ -208,6 +208,7 @@
     "code": {
       "hide": "Ocultar el código",
       "note": "Esta sentencia lee el archivo publicado. Puede seleccionar más filas que el archivo que descargas, cuando un límite tiene varias partes o se comparte con un vecino.",
+      "reprojected": "También conserva el sistema de coordenadas del archivo, {crs}: DuckDB no transforma nada, mientras que el archivo guardado aquí se reproyecta a WGS84 lon/lat.",
       "show": "Ver esto como código",
       "sql": "SQL de DuckDB"
     },

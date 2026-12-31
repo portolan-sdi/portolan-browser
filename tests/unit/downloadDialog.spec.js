@@ -328,6 +328,31 @@ describe('DownloadDialog refuses every format over a source that is not lon/lat'
     expect(wrapper.find('#download-format-gpkg').attributes('disabled')).toBeUndefined()
   })
 
+  // The SQL echo reads the published file and transforms nothing, so over a
+  // reprojected download it answers in a different coordinate system from the
+  // saved file. The note has to say so, or the recipe silently disagrees with
+  // the result it claims to reproduce.
+  it('warns beside the SQL that the statement keeps the original projection', async () => {
+    const { wrapper } = await mountDialog({
+      scope: SCOPE_WHOLE,
+      plan: planOf(),
+      rowCount: 5,
+      reprojectedFrom: 'EPSG:2169',
+      echo: {
+        dataset: {
+          source: { kind: 'parquet', url: 'https://data.test/a.parquet' },
+          table: { geometryColumn: 'geometry', bbox: { kind: 'none' } },
+        },
+        area: null,
+        filter: null,
+      },
+    })
+    await buttonNamed(wrapper, 'Show this as code').trigger('click')
+    expect(wrapper.text()).toContain(
+      "It also keeps the file's own coordinate system, EPSG:2169",
+    )
+  })
+
   // A buffering writer over a streamed read is refused for its size whatever
   // the coordinates are. Telling the reader about a projection there would send
   // them to fix the wrong thing.

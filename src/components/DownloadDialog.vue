@@ -212,6 +212,12 @@
                boundary is an intersection either way, so the statement can
                select rows the file itself does not hold. -->
           <p class="download-note mb-1">{{ $t('download.code.note') }}</p>
+          <!-- The statement and the download part ways over a reprojected
+               source: DuckDB reads the published file in its own CRS and
+               transforms nothing, while the file saved here is lon/lat. -->
+          <p v-if="reprojectedFrom" class="download-note mb-1">
+            {{ $t('download.code.reprojected', { crs: reprojectedFrom }) }}
+          </p>
           <template v-if="echoSql">
             <h6 class="download-code-title">{{ $t('download.code.sql') }}</h6>
             <pre class="download-code"><code>{{ echoSql }}</code></pre>
