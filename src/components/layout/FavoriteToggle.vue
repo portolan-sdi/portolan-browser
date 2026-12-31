@@ -76,13 +76,16 @@ export default {
   color: var(--pb-ink-3);
   transition: background 0.15s var(--pb-ease), color 0.15s var(--pb-ease);
 
-  &:hover {
-    background: var(--pb-fill);
-    color: var(--pb-ink);
+  // Hover-capable pointers only: on touch the wash would stick after a tap.
+  @media (hover: hover) {
+    &:hover {
+      background: var(--pb-fill);
+      color: var(--pb-ink);
+    }
   }
 
   &.on {
-    color: #a86f00;
+    color: var(--pb-star);
   }
 
   &.labelled {
@@ -95,7 +98,7 @@ export default {
     font-weight: 500;
 
     &.on svg {
-      color: #a86f00;
+      color: var(--pb-star);
     }
   }
 

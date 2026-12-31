@@ -299,10 +299,17 @@ export default {
     font-size: 0.75rem;
   }
 
-  &.on,
-  &:hover {
+  &.on {
     background: var(--pb-accent-soft);
     text-decoration: none;
+  }
+
+  // Hover-capable pointers only: on touch the wash would stick after a tap.
+  @media (hover: hover) {
+    &:hover {
+      background: var(--pb-accent-soft);
+      text-decoration: none;
+    }
   }
 }
 

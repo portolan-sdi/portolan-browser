@@ -27,11 +27,14 @@
           @update:model-value="$emit('update:showOnMap', $event)"
         />
         <!-- The result is on the map but may be off the screen: a filter can
-             answer with rows from one corner of the collection. -->
+             answer with rows from one corner of the collection. Rendered from
+             the moment the box is ticked, disabled until the result lands, so
+             it does not pop in later and shove the toolbar sideways. -->
         <button
-          v-if="showingQuery"
+          v-if="showOnMap"
           type="button"
           class="btn btn-sm btn-outline-primary parquet-zoom-results"
+          :disabled="!showingQuery"
           :title="$t('query.zoomToResultsHelp')"
           @click="$emit('zoom-to-results')"
         >
@@ -148,6 +151,7 @@
             :bboxMapping="geoInfo.bboxMapping"
             :sort="query.sort"
             :partitionNote="partitionNote"
+            :emptyNote="emptyNote"
             :budgetNote="footerNote"
             :queryKey="queryKey"
             :storageKey="columnStorageKey"
@@ -632,6 +636,14 @@ export default {
     tableRows() {
       const values = this.copy?.values ?? [];
       return this.view.rows.map(index => values[index]);
+    },
+    // What the table body says over zero rows. Only a live filter earns the
+    // sentence: zero rows with nothing filtering them is the file's own
+    // truth, and the chips are not the remedy for it.
+    emptyNote() {
+      return this.query.conditions.some(isEnabledCondition)
+        ? this.$t('parquet.noRowsMatch')
+        : null;
     },
     // The live extent chip's box, when the reader has switched it on. The box
     // follows the map (see `onMapSettled`), so this is where the camera is.

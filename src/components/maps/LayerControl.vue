@@ -1,6 +1,15 @@
 <template>
   <div v-if="showControl" :class="embedded ? 'layer-embedded' : 'map-layercontrol'">
-    <button v-if="!embedded" :id="buttonId" class="maplibregl-ctrl maplibregl-ctrl-group layer-btn">
+    <!-- Icon-only, so the name is spoken and shown: without it the one
+         control that changes what the map draws is anonymous. -->
+    <button
+      v-if="!embedded"
+      :id="buttonId"
+      type="button"
+      class="maplibregl-ctrl maplibregl-ctrl-group layer-btn"
+      :aria-label="$t('mapping.layers.title')"
+      :title="$t('mapping.layers.title')"
+    >
       <b-icon-layers-fill />
     </button>
     <!-- Embedded, the same list renders in place, inside the map card. -->
@@ -41,7 +50,9 @@
               <!-- A categorical raster is unreadable without the class names,
                    so the swatches sit under the layer they belong to. -->
               <ul v-if="layer.legend && layer.legend.length > 0" class="layer-legend">
-                <li v-for="(entry, i) in layer.legend" :key="i">
+                <!-- The row clips long class names, so the title holds the
+                     whole one. -->
+                <li v-for="(entry, i) in layer.legend" :key="i" :title="entry.label">
                   <span class="legend-swatch" :style="{ backgroundColor: entry.color }" />
                   {{ entry.label }}
                 </li>
@@ -224,15 +235,22 @@ export default {
   bottom: 30px;
 }
 
+// Dressed like the zoom stack across the map: same size, glass and line,
+// so the map wears one set of controls.
 .layer-btn {
   cursor: pointer;
-  width: 29px;
-  height: 29px;
+  width: 34px;
+  height: 34px;
   display: flex;
   align-items: center;
   justify-content: center;
-  background: white;
-  border: none;
+  color: var(--pb-ink);
+  background: var(--pb-glass);
+  backdrop-filter: blur(16px) saturate(1.3);
+  -webkit-backdrop-filter: blur(16px) saturate(1.3);
+  border: 1px solid var(--pb-line);
+  border-radius: 10px;
+  box-shadow: var(--pb-shadow-2);
   padding: 0;
 }
 

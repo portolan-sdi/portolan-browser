@@ -143,8 +143,11 @@ export default {
   color: var(--pb-ink);
   text-align: left;
 
-  &:hover {
-    background: var(--pb-fill);
+  // Hover-capable pointers only: on touch the wash would stick after a tap.
+  @media (hover: hover) {
+    &:hover {
+      background: var(--pb-fill);
+    }
   }
 }
 

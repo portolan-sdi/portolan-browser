@@ -11,7 +11,13 @@
       >
       <label class="form-check-label" :for="id">{{ $t('query.showOnMap') }}</label>
     </div>
-    <em :id="stateId" class="show-on-map-state text-muted" role="status" aria-live="polite">{{ stateText }}</em>
+    <!-- Every text the note can say is stacked invisibly in the same cell,
+         so the note never changes width and the controls beside it hold
+         still as the state moves. -->
+    <em :id="stateId" class="show-on-map-state text-muted" role="status" aria-live="polite">
+      <span class="show-on-map-current">{{ stateText }}</span>
+      <span v-for="text in stateTexts" :key="text" class="show-on-map-sample" aria-hidden="true">{{ text }}</span>
+    </em>
   </div>
 </template>
 
@@ -58,6 +64,15 @@ export default {
       }
       return this.$t(this.allPmtiles ? 'query.showingPmtiles' : 'query.showingTiles');
     },
+    // Every string stateText can return, for the width reservation above.
+    stateTexts() {
+      return [
+        this.$t('query.loadingRows'),
+        this.$t('query.showingQuery'),
+        this.$t('query.nothingToShow'),
+        this.$t(this.allPmtiles ? 'query.showingPmtiles' : 'query.showingTiles'),
+      ];
+    },
     hasTiles() {
       return hasTileAsset(this.assets);
     },
@@ -82,5 +97,17 @@ export default {
   .form-check {
     margin: 0;
   }
+}
+
+.show-on-map-state {
+  display: inline-grid;
+
+  > span {
+    grid-area: 1 / 1;
+  }
+}
+
+.show-on-map-sample {
+  visibility: hidden;
 }
 </style>

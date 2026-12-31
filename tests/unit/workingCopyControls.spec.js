@@ -219,7 +219,9 @@ describe('WorkingCopyControl offers what a read in flight allows', () => {
     const wrapper = reading({ paused: true, progressRows: 4000 })
 
     expect(labelOf(wrapper)).toBe('Paused · 4,000 rows · 2.0 MB so far')
-    expect(wrapper.find('.spinner-border').exists()).toBe(false)
+    // The spinner's slot stays, so Pause does not shift the line; its pixels
+    // go, so the pause cannot look like a hang.
+    expect(wrapper.find('.spinner-border').element.style.visibility).toBe('hidden')
     expect(wrapper.find('.working-copy-pause').text()).toBe('Resume')
   })
 

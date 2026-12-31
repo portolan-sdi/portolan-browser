@@ -45,11 +45,16 @@
     <!-- What this costs, recomputed on every change. The reader decides on
          these numbers, so they are never stale by a click. -->
     <p class="working-copy-estimate" role="status" aria-live="polite">{{ estimateText }}</p>
-    <p v-if="transferRail" class="working-copy-nudge">{{ transferNudge }}</p>
-    <p v-else-if="tier === 'over'" class="working-copy-nudge">{{ $t('query.copy.overNudge') }}</p>
-    <p v-else-if="tier === 'ceiling'" class="working-copy-nudge">{{ ceilingText }}</p>
+    <!-- Always rendered: the nudge appearing and vanishing as the estimate
+         crosses the budget would push the footer's buttons under the pointer. -->
+    <p class="working-copy-nudge">{{ nudgeText }}</p>
 
     <template #footer>
+      <!-- Cancel pins left so it never moves when the fetch buttons change
+           number or label with the estimate. -->
+      <b-button variant="secondary" class="me-auto" @click="$emit('update:modelValue', false)">
+        {{ $t('cancel') }}
+      </b-button>
       <b-button v-if="tier === 'under' && !transferRail" variant="primary" :disabled="busy" @click="fetch('default')">
         {{ $t('query.copy.get') }}
       </b-button>
@@ -66,9 +71,6 @@
           {{ $t('query.copy.getEverything', { duration: duration }) }}
         </b-button>
       </template>
-      <b-button variant="secondary" @click="$emit('update:modelValue', false)">
-        {{ $t('cancel') }}
-      </b-button>
     </template>
   </b-modal>
 </template>
@@ -321,6 +323,14 @@ export default {
         size: formatBytes(WORKING_COPY_MAX_BYTES, this.$i18n.locale),
         rows: WORKING_COPY_MAX_ROWS.toLocaleString(this.$i18n.locale),
       });
+    },
+    // One slot for whichever nudge applies, empty when none does. The slot
+    // itself stays, so the footer holds still as the estimate moves.
+    nudgeText() {
+      if (this.transferRail) {return this.transferNudge;}
+      if (this.tier === 'over') {return this.$t('query.copy.overNudge');}
+      if (this.tier === 'ceiling') {return this.ceilingText;}
+      return '';
     }
   },
   watch: {
@@ -406,6 +416,7 @@ export default {
 
   .working-copy-nudge {
     margin-bottom: 0;
+    min-height: 1.3125rem; // one line reserved, even when empty
     color: var(--pb-ink-2);
   }
 }

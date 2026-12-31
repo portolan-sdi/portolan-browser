@@ -1,6 +1,13 @@
 <template>
   <div class="working-copy-control" :class="{ 'working-copy-whole': whole }">
-    <span v-if="fetching && !paused" class="spinner-border spinner-border-sm text-primary" aria-hidden="true" />
+    <!-- The slot stays while the read is paused, so Pause does not shift the
+         line sideways; visibility keeps the geometry and drops the pixels. -->
+    <span
+      v-if="fetching"
+      class="spinner-border spinner-border-sm text-primary"
+      :style="paused ? 'visibility: hidden' : null"
+      aria-hidden="true"
+    />
     <span class="working-copy-label" role="status" aria-live="polite">{{ label }}</span>
     <!-- A read the reader can hold still. The rows already read stay on screen
          and the scan takes up where it left off, so a pause costs nothing. -->
@@ -285,6 +292,12 @@ export default {
   align-items: center;
   font-size: 0.8125rem;
   color: var(--pb-ink-2);
+}
+
+// Progress counts tick many times a second; even digit widths keep Pause and
+// Stop from sliding under the pointer as the figure grows.
+.working-copy-label {
+  font-variant-numeric: tabular-nums;
 }
 
 // The whole dataset: a fact the reader can read and nothing they can act on.

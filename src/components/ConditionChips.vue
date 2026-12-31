@@ -1,7 +1,9 @@
 <template>
   <div class="condition-chips">
     <ul class="chip-bar">
-      <li v-for="condition in modelValue" :key="condition.id" class="chip-item">
+      <!-- Escape is caught on the item, not the popover: the key must work
+           from the chip's own buttons too, not only from inside the editor. -->
+      <li v-for="condition in modelValue" :key="condition.id" class="chip-item" @keydown.esc="onEsc($event)">
         <span class="chip" :class="{ 'chip-off': !isEnabled(condition), 'chip-spatial': isSpatial(condition) }">
           <input
             :id="`chip-toggle-${condition.id}`"
@@ -15,6 +17,7 @@
           <button
             type="button"
             class="chip-label"
+            :data-chip="condition.id"
             :title="chipTitle(condition)"
             :aria-expanded="editing === condition.id ? 'true' : 'false'"
             @click="onChipClick(condition)"
@@ -72,7 +75,7 @@
           </button>
         </div>
       </li>
-      <li class="chip-item">
+      <li class="chip-item" @keydown.esc="onEsc($event)">
         <button
           type="button"
           class="chip chip-add"
@@ -113,7 +116,7 @@
            test, and the reader asks it on the map. One geometry chip at most,
            so once the bar holds one the adder offers to edit it: the menu's
            choices then replace that chip rather than adding another. -->
-      <li v-if="showGeometry" class="chip-item">
+      <li v-if="showGeometry" class="chip-item" @keydown.esc="onEsc($event)">
         <button
           type="button"
           class="chip chip-add chip-add-geometry"
@@ -340,9 +343,35 @@ export default {
       this.adding = null;
       this.editing = this.editing === id ? null : id;
     },
+    // Closing hands focus back to the chip the editor came from: the editor
+    // unmounts, and focus that falls to <body> restarts the tab order.
     closeEditor() {
+      const id = this.editing;
       this.editing = null;
       this.focusChip = null;
+      if (id !== null) {
+        this.$nextTick(() => {
+          this.$el?.querySelector?.(`[data-chip="${id}"]`)?.focus?.();
+        });
+      }
+    },
+    // Escape out of an adder's list, back to the button that opened it.
+    closeAdd() {
+      const selector = this.adding === 'geometry' ? '.chip-add-geometry' : '.chip-add';
+      this.adding = null;
+      this.$nextTick(() => {
+        this.$el?.querySelector?.(selector)?.focus?.();
+      });
+    },
+    // Escape closes whichever popover is open and hands focus back to where
+    // it came from. With nothing open the key is left alone, so it can still
+    // close a dialog above this bar.
+    onEsc(event) {
+      if (this.editing === null && this.adding === null) {return;}
+      event.stopPropagation();
+      event.preventDefault();
+      if (this.adding !== null) {this.closeAdd();}
+      else {this.closeEditor();}
     },
     toggleAdd(which) {
       this.closeEditor();
@@ -467,6 +496,9 @@ export default {
 
   .chip-label {
     overflow: hidden;
+    // A flex item refuses to shrink below its content without this, so a
+    // long column name or value would push the remove button out of the chip.
+    min-width: 0;
     padding: 0;
     color: inherit;
     text-overflow: ellipsis;
@@ -484,6 +516,18 @@ export default {
     border: 0;
   }
 
+  .chip-remove {
+    flex: none;
+  }
+
+  // A custom background suppresses the browser's own disabled look, so the
+  // refusal has to be drawn: an adder that looks pressable and does nothing
+  // reads as broken.
+  .chip-add:disabled {
+    opacity: 0.5;
+    cursor: not-allowed;
+  }
+
   .chip-add,
   .chip-clear {
     background: $light;
@@ -496,6 +540,7 @@ export default {
     top: calc(100% + 0.25rem);
     left: 0;
     min-width: 16rem;
+    max-width: 22rem;
     padding: 0.5rem;
     background: #fff;
     border: 1px solid rgba(0, 0, 0, 0.15);
@@ -535,8 +580,10 @@ export default {
 
   .chip-field-name {
     overflow: hidden;
+    min-width: 0;
     font-family: $font-family-monospace;
     text-overflow: ellipsis;
+    white-space: nowrap;
   }
 
   .chip-field-type,

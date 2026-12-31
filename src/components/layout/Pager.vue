@@ -122,9 +122,12 @@ export default {
   font-variant-numeric: tabular-nums;
   transition: background 0.15s var(--pb-ease);
 
-  &:hover:not(:disabled) {
-    background: var(--pb-fill);
-    color: var(--pb-ink);
+  // Hover-capable pointers only: on touch the wash would stick after a tap.
+  @media (hover: hover) {
+    &:hover:not(:disabled) {
+      background: var(--pb-fill);
+      color: var(--pb-ink);
+    }
   }
 
   &.current {

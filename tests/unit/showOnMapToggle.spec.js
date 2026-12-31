@@ -22,17 +22,17 @@ describe('ShowOnMapToggle', () => {
 
     expect(wrapper.find('label').text()).toBe('Show on map')
     expect(wrapper.find('input').element.checked).toBe(false)
-    expect(wrapper.find('em.show-on-map-state').text()).toBe('(Currently showing PMTiles)')
+    expect(wrapper.find('em.show-on-map-state .show-on-map-current').text()).toBe('(Currently showing PMTiles)')
   })
 
   it('says the PMTiles while the box is set and no query shows yet', () => {
     const wrapper = toggle({ assets: [table, pmtiles], modelValue: true, showingQuery: false })
-    expect(wrapper.find('.show-on-map-state').text()).toBe('(Currently showing PMTiles)')
+    expect(wrapper.find('.show-on-map-current').text()).toBe('(Currently showing PMTiles)')
   })
 
   it('says the query when the map shows it', () => {
     const wrapper = toggle({ assets: [table, pmtiles], modelValue: true, showingQuery: true })
-    expect(wrapper.find('.show-on-map-state').text()).toBe('(Showing query)')
+    expect(wrapper.find('.show-on-map-current').text()).toBe('(Showing query)')
   })
 
   // The map used to claim the PMTiles while the layer held a query with
@@ -41,7 +41,7 @@ describe('ShowOnMapToggle', () => {
     const wrapper = toggle({
       assets: [table, pmtiles], modelValue: true, showingQuery: false, drawnRows: -1,
     })
-    expect(wrapper.find('.show-on-map-state').text()).toBe('(Loading rows)')
+    expect(wrapper.find('.show-on-map-current').text()).toBe('(Loading rows)')
   })
 
   // A result on the map with no shape in it is the map's own notice to give,
@@ -51,7 +51,7 @@ describe('ShowOnMapToggle', () => {
     const wrapper = toggle({
       assets: [table, pmtiles], modelValue: true, showingQuery: true, drawnRows: 0,
     })
-    expect(wrapper.find('.show-on-map-state').text()).toBe('(Showing query)')
+    expect(wrapper.find('.show-on-map-current').text()).toBe('(Showing query)')
   })
 
   // Nothing of the read reached the map at all, which is what a failed read
@@ -60,24 +60,24 @@ describe('ShowOnMapToggle', () => {
     const wrapper = toggle({
       assets: [table, pmtiles], modelValue: true, showingQuery: false, drawnRows: 0,
     })
-    expect(wrapper.find('.show-on-map-state').text()).toBe('(Nothing to show)')
+    expect(wrapper.find('.show-on-map-current').text()).toBe('(Nothing to show)')
   })
 
   it('says the tiles again once the reader clears the box, rows or not', () => {
     const wrapper = toggle({
       assets: [table, pmtiles], modelValue: false, showingQuery: false, drawnRows: -1,
     })
-    expect(wrapper.find('.show-on-map-state').text()).toBe('(Currently showing PMTiles)')
+    expect(wrapper.find('.show-on-map-current').text()).toBe('(Currently showing PMTiles)')
   })
 
   it('says the PMTiles when the box is clear, whatever the map drew before', () => {
     const wrapper = toggle({ assets: [table, pmtiles], modelValue: false, showingQuery: true })
-    expect(wrapper.find('.show-on-map-state').text()).toBe('(Currently showing PMTiles)')
+    expect(wrapper.find('.show-on-map-current').text()).toBe('(Currently showing PMTiles)')
   })
 
   it('says tiles when the map draws other tiles than PMTiles', () => {
     const wrapper = toggle({ assets: [table, pmtiles, tilejson], modelValue: false })
-    expect(wrapper.find('.show-on-map-state').text()).toBe('(Currently showing tiles)')
+    expect(wrapper.find('.show-on-map-current').text()).toBe('(Currently showing tiles)')
   })
 
   it('sends the new value', async () => {

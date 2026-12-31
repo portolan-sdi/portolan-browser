@@ -518,6 +518,7 @@
     "loadingData": "Loading data...",
     "loadingFileDetails": "Loading file details...",
     "networkError": "Unable to preview: cross-origin access not allowed or network error.",
+    "noRowsMatch": "No rows match. Edit a chip above, or switch one off, to widen the question.",
     "parquetDataPreview": "Parquet table",
     "partitionedData": "Partitioned data | Partitioned data ({count} file) | Partitioned data ({count} files)",
     "rangeIgnored": "Unable to preview: the server sent the whole file instead of the part the preview asked for, so the preview stopped rather than download it.",
