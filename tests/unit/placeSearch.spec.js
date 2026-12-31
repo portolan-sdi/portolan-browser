@@ -111,6 +111,18 @@ describe('the place search', () => {
     expect(options.fitBounds).toBe(false)
   })
 
+  // Two constructor calls prove nothing on their own. The control has to be
+  // given the very geocoder that was built with the options above, or the
+  // resolution settings belong to an object nothing reads.
+  it('hands the control the geocoder it built', async () => {
+    await search()
+
+    expect(Geocoder.mock.instances).toHaveLength(1)
+    const options = GeocoderControl.mock.calls[0][0]
+    expect(options.geocoder).toBe(Geocoder.mock.instances[0])
+    expect(options.geocoder.options.indexUrl).toBe(INDEX_URL)
+  })
+
   // MapLibre stacks a control into one of four corners, which would put a text
   // box over the zoom buttons and the layer card.
   it('puts the control in the map’s own furniture, not a MapLibre corner', async () => {
@@ -184,6 +196,42 @@ describe('the place search', () => {
     expect(wrapper.emitted('filter-area')).toEqual([[SHAPE]])
   })
 
+  // The full boundary can land a second or two after the outline, which is
+  // long after a reader can have pressed a button on the card. The card is
+  // gone on purpose by then, and an upgrade for the place it held must not put
+  // it back over a map the reader has moved on from.
+  it('does not re-open the card when the boundary lands after the reader acted', async () => {
+    const wrapper = await search()
+    control.fire('select', { area: { ...AREA, filterGeometry: OUTLINE } })
+    await wrapper.vm.$nextTick()
+    await wrapper.findAll('.place-search-actions button')[0].trigger('click')
+    expect(wrapper.find('.place-search-card').exists()).toBe(false)
+
+    control.fire('upgrade', { area: AREA })
+    await wrapper.vm.$nextTick()
+
+    expect(wrapper.find('.place-search-card').exists()).toBe(false)
+    expect(wrapper.emitted('filter-area')).toEqual([[OUTLINE]])
+  })
+
+  // The dismiss cross is the reader saying they are done with the place, and
+  // it means the same thing as the two buttons do.
+  it('does not re-open a dismissed card, and opens again for the next place', async () => {
+    const wrapper = await search()
+    control.fire('select', { area: AREA })
+    await wrapper.vm.$nextTick()
+    await wrapper.find('.place-search-dismiss').trigger('click')
+
+    control.fire('upgrade', { area: AREA })
+    await wrapper.vm.$nextTick()
+    expect(wrapper.find('.place-search-card').exists()).toBe(false)
+
+    control.fire('select', { area: { ...AREA, name: 'Liechtenstein' } })
+    await wrapper.vm.$nextTick()
+
+    expect(wrapper.find('.place-search-name').text()).toBe('Liechtenstein')
+  })
+
   it('says so when a search fails, rather than only the console', async () => {
     const wrapper = await search()
 
@@ -232,7 +280,9 @@ describe('the page routes a searched area into the one table it belongs to', () 
     shape: null,
     areaBbox: () => null,
     areaChipId: () => 11,
-    areaGeometryFor: () => SHAPE,
+    // Only the chip the search just made holds the boundary. A fake that hands
+    // the shape back for any id would hide a mixed-up chip id entirely.
+    areaGeometryFor(id) {return id === 11 ? SHAPE : null;},
     setDrawnArea(shape, id) {
       this.shape = { shape, id }
       return true

@@ -38,10 +38,24 @@ import { areaShape, loadAreaTools } from '../../utils/areaTools.js';
  * Search for a place by name, and offer what the browser can do with it.
  *
  * The index is a published parquet gazetteer read over ranged requests — no
- * API, no key, and only the rows a search matches are ever fetched. It is not
- * loaded until the reader puts the cursor in the box, so a page nobody searches
- * on costs nothing. See utils/areaTools.js for the index URLs and the licence
- * each one carries.
+ * API, no key, and only the rows a search matches are ever fetched. Nothing is
+ * read from the index itself until the reader types: the control fetches the
+ * manifest on the first search and nothing before it, which is what
+ * tests/e2e/query-geometry.spec.js pins. See utils/areaTools.js for the index
+ * URLs and the licence each one carries.
+ *
+ * The modules behind the control are a separate cost, and that one is not
+ * deferred. `mounted` calls `loadAreaTools`, so a page that configures
+ * `areaSearchIndexUrl` fetches `@cngeo/maplibre`, `@cngeo/geocoder-core` and the
+ * parquet compressors whether or not anybody ever searches.
+ *
+ * TODO: build the control on the first focus instead, so those modules follow
+ * the reader's intent as the index already does. That needs a placeholder input
+ * to receive the focus, the text typed into it and the caret handed over to the
+ * real combobox once it exists (including the `input` event the geocoder
+ * searches on), the combobox's `aria-*` wiring unbroken across the swap, and the
+ * two place-search specs in tests/e2e/query-geometry.spec.js — which type
+ * straight into `.place-search input` — still passing.
  *
  * Choosing a place moves the camera to it and offers two things: filter the
  * table to the boundary, or take hold of its corners and adjust it first.
@@ -139,7 +153,7 @@ export default {
       control.on('select', ({ area }) => this.onSelect(area));
       // The full boundary arrived after the outline. It is the same place, so
       // the card stays as it is and only the shape behind it changes.
-      control.on('upgrade', ({ area }) => this.onSelect(area, { keepCamera: true }));
+      control.on('upgrade', ({ area }) => this.onSelect(area, { upgrade: true }));
       control.on('error', (err) => {
         this.error = err?.message
           ? this.$t('query.search.failed', { message: err.message })
@@ -151,13 +165,24 @@ export default {
     /**
      * The reader chose a place. The camera goes to it; nothing else does
      * anything until they say so.
+     *
+     * `upgrade` marks the second call for the same place, when the full boundary
+     * has followed the outline. It replaces the shape behind the card and leaves
+     * the camera where the reader put it — and it does nothing at all once the
+     * card has been dismissed or acted on. The full boundary can arrive a second
+     * or two after the outline, well after a reader has pressed "Filter table to
+     * this area" or "Edit shape", and a card put back then would offer a choice
+     * they have already made.
      */
-    onSelect(area, { keepCamera = false } = {}) {
+    onSelect(area, { upgrade = false } = {}) {
+      if (upgrade && this._committed) {return;}
       const shape = areaShape(area);
       if (!shape) {return;}
+      // A fresh choice is open again, whatever became of the last one.
+      if (!upgrade) {this._committed = false;}
       this.error = null;
       this.area = { name: area?.name ?? '', shape };
-      if (keepCamera || !this._map) {return;}
+      if (upgrade || !this._map) {return;}
       // The Area carries its boxes antimeridian-safe, which `fitAreaBounds`
       // reads: a country either side of the line fits to the half the reader is
       // nearer, rather than to a box that spans the planet.
@@ -180,9 +205,13 @@ export default {
       this.clear();
     },
 
-    // The card goes; the search box and whatever the reader typed stay.
+    // The card goes; the search box and whatever the reader typed stay. The
+    // choice it held is finished with, by filtering, by editing or by the
+    // dismiss cross, so a boundary still on its way for that place changes
+    // nothing and does not put the card back.
     clear() {
       this.area = null;
+      this._committed = true;
     },
 
     teardown() {
@@ -191,6 +220,8 @@ export default {
       this._geocoder = null;
       this._map = null;
       this._fitAreaBounds = null;
+      // Nothing is on its way any more, and the next control starts over.
+      this._committed = false;
       if (!control) {return;}
       try {
         control.onRemove();

@@ -475,7 +475,7 @@ Neither happens on its own, and plain navigation is untouched.
 
 The index is not an API and needs no key.
 It is a published parquet table read over ranged requests, so only the rows a search matches are ever fetched.
-Nothing is loaded until the reader puts the cursor in the box.
+Nothing is read from it until the reader types a search: a page nobody searches on makes no request to the gazetteer at all.
 
 The default is the [Overture](https://overturemaps.org/) division names mirror:
 
@@ -499,6 +499,11 @@ The map, the drawing tools and the shape editor are unaffected.
 
 Filtering by an area selects the rows that *meet* it, not only the rows wholly inside it.
 A river that reaches into a region is a row of that region.
+
+A hand-drawn area of one ring that crosses the antimeridian is filtered as the two halves of its bounding box.
+Both the generated SQL and the in-browser filter degrade it that way.
+The rows it selects follow those two halves, not the drawn outline.
+A boundary from the place search is unaffected, because its parts already lie each side of the line.
 
 ### buildTileUrlTemplate
 
