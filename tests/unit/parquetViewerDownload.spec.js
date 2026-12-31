@@ -207,6 +207,55 @@ describe('ParquetViewer offers the copy download', () => {
     expect(wrapper.vm.canDownloadCopy).toBe(false)
     wrapper.unmount()
   })
+
+  // The link used to be `v-if`'d on the live count, so panning over empty
+  // ground took it off the page and reflowed the row under the pointer that
+  // was reaching for it. It stays, disabled, with the reason in its tooltip.
+  it('disables the link rather than removing it when the filters select nothing', async () => {
+    const wrapper = await openViewer()
+    wrapper.vm.query = {
+      ...wrapper.vm.query,
+      conditions: [{
+        id: 'l1', kind: 'attribute', enabled: true, column: 'height',
+        valueKind: 'number', op: OPERATORS.gt, value: '999999',
+      }],
+    }
+    await flushPromises()
+    expect(wrapper.vm.downloadRowCount).toBe(0)
+
+    const link = wrapper.find('.working-copy-download')
+    expect(link.exists()).toBe(true)
+    expect(link.attributes('disabled')).toBeDefined()
+    expect(link.attributes('title'))
+      .toBe('Your filters select no rows, so there is nothing to write. Widen the area or the filters.')
+    wrapper.unmount()
+  })
+
+  it('says what the link would do when it can be pressed', async () => {
+    const wrapper = await openViewer()
+    const link = wrapper.find('.working-copy-download')
+    expect(link.attributes('disabled')).toBeUndefined()
+    expect(link.attributes('title')).toBe('Write the rows this table holds to a file.')
+    wrapper.unmount()
+  })
+})
+
+describe('ParquetViewer opens one download at a time', () => {
+  // `openDownload` imports two modules and then builds the remote plan, which
+  // is several awaits. Two presses used to build two plans and race them.
+  it('drops a second call while the first is still preparing', async () => {
+    const wrapper = await openViewer()
+
+    const first = wrapper.vm.openDownload()
+    const second = wrapper.vm.openDownload()
+    await Promise.all([first, second])
+    await flushPromises()
+
+    expect(datasetFromCopy).toHaveBeenCalledTimes(1)
+    expect(wrapper.vm.downloadOpen).toBe(true)
+    expect(wrapper.vm.downloadPreparing).toBe(false)
+    wrapper.unmount()
+  })
 })
 
 describe('ParquetViewer drops the download plan when the copy is replaced', () => {

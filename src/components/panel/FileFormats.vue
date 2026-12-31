@@ -6,13 +6,13 @@
     <template v-if="small">
       <!-- Outlined, not filled: the Download above hands over the published
            bytes and stays the primary answer. -->
-      <button type="button" class="btn btn-sm btn-outline-primary" :disabled="preparing" @click="open('geojson')">
+      <button type="button" class="btn btn-sm btn-outline-primary" :disabled="busy" @click="open('geojson')">
         GeoJSON
       </button>
-      <button type="button" class="btn btn-sm btn-outline-primary" :disabled="preparing" @click="open('gpkg')">
+      <button type="button" class="btn btn-sm btn-outline-primary" :disabled="busy" @click="open('gpkg')">
         GeoPackage
       </button>
-      <button type="button" class="btn btn-sm btn-link px-1" :disabled="preparing" @click="open(null)">
+      <button type="button" class="btn btn-sm btn-link px-1" :disabled="busy" @click="open(null)">
         {{ $t('download.moreFormats') }}
       </button>
     </template>
@@ -20,12 +20,16 @@
          dataset, and converting gigabytes in a browser tab is not something to
          offer as though it were free. So the formats move behind a sentence
          that says what they are for. -->
-    <button v-else type="button" class="btn btn-sm btn-link px-1" @click="open(null)">
+    <button v-else type="button" class="btn btn-sm btn-link px-1" :disabled="busy" @click="open(null)">
       {{ $t('download.otherFormats') }}
     </button>
     <!-- A projected file is read into memory before the dialog can say which
-         formats it can offer, which on a file of this size is a wait. -->
+         formats it can offer, which on a file of this size is a wait. The
+         plainer line covers the other wait: on a cold cache the engine and the
+         descriptor are a fetch away, and a button that did nothing visible for
+         a second read as a dead button. -->
     <p v-if="preparing" class="file-formats-note" role="status">{{ $t('download.readingFile') }}</p>
+    <p v-else-if="busy" class="file-formats-note" role="status">{{ $t('download.opening') }}</p>
     <p v-if="error" class="file-formats-error" role="alert">{{ error }}</p>
 
     <DownloadDialog
@@ -94,6 +98,11 @@ export default {
       error: null,
       // The reprojecting read, while it runs. See `buildPlan`.
       preparing: false,
+      // `open()` from the press to the dialog: the engine import, the
+      // descriptor, and the reprojecting read when there is one. Both the
+      // re-entry guard and the only feedback there is while it runs — two
+      // presses used to start two whole-file reads of the same file.
+      busy: false,
       // What that read settled: the CRS the rows were moved out of, the rows it
       // holds, or the marker for why it could not run.
       reprojectedFrom: null,
@@ -207,10 +216,15 @@ export default {
   },
   methods: {
     async open(format) {
+      // One press at a time. `buildPlan` is several awaits long and can read
+      // the whole file, so a second press before the first resolved started a
+      // second read and then raced it to set `plan`.
+      if (this.busy) {return;}
       this.preferFormat = format;
       this.mounted = true;
       this.error = null;
       if (!this.plan) {
+        this.busy = true;
         try {
           await this.buildPlan();
         } catch (err) {
@@ -219,6 +233,7 @@ export default {
           return;
         } finally {
           this.preparing = false;
+          this.busy = false;
         }
       }
       this.dialogOpen = true;

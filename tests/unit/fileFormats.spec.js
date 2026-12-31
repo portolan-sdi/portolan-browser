@@ -229,3 +229,57 @@ describe('FileFormats reprojects a projected file rather than refuse it', () => 
     expect(wrapper.vm.plan.dataset.source.url).toBe('https://data.test/a.parquet')
   })
 })
+
+describe('FileFormats answers one press at a time', () => {
+  // The read the guard is about: a whole-file reprojecting read, parked so the
+  // test can press again while it is still in flight.
+  const parked = () => {
+    let release
+    reprojectedWholeFile.mockImplementationOnce(() => new Promise((resolve) => {
+      release = () => resolve({ dataset: { source: { kind: 'memory' } }, rows: 42, crs: 'EPSG:2169' })
+    }))
+    return () => release()
+  }
+  const projected = { title: 'Places', 'proj:code': 'EPSG:2169' }
+  const dialogOf = wrapper => wrapper.findComponent({ name: 'DownloadDialog' })
+
+  // `buildPlan` is several awaits long and, for a projected file, a whole-file
+  // read. Two presses used to start two of those and race them to set `plan`.
+  // Called directly rather than through the button, because the button is
+  // disabled by then and the guard behind it is what is under test.
+  it('drops a second call while the first is still building the plan', async () => {
+    const release = parked()
+    const wrapper = panel(assetOf('a'), projected)
+
+    const first = wrapper.vm.open('geojson')
+    await flushPromises()
+    await wrapper.vm.open('gpkg')
+    release()
+    await first
+    await flushPromises()
+
+    expect(reprojectedWholeFile).toHaveBeenCalledTimes(1)
+    // The second call is dropped, not queued: the format the first asked for
+    // is the one the dialog opens on.
+    expect(dialogOf(wrapper).props('preferFormat')).toBe('geojson')
+  })
+
+  // The only feedback there is on a cold cache, where the engine and the
+  // descriptor are both a fetch away.
+  it('disables every button while it is working', async () => {
+    const release = parked()
+    const wrapper = panel(assetOf('a'), projected)
+
+    const first = wrapper.vm.open('geojson')
+    await flushPromises()
+    expect(wrapper.findAll('button').every(button => button.attributes('disabled') !== undefined))
+      .toBe(true)
+
+    release()
+    await first
+    await flushPromises()
+
+    expect(wrapper.findAll('button').some(button => button.attributes('disabled') !== undefined))
+      .toBe(false)
+  })
+})

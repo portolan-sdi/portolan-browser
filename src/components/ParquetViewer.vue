@@ -90,11 +90,16 @@
              line that says what those rows are, because that line is the only
              honest label a subset download has: "Download 1,240 rows" means
              the 1,240 the table holds and nothing else. -->
+        <!-- Disabled rather than removed when there is nothing to write:
+             panning over empty ground takes the live count to zero, and a
+             link that vanished reflowed the row under the pointer that was
+             about to press it. The reason goes in the tooltip. -->
         <button
-          v-if="canDownloadCopy"
+          v-if="downloadOffered"
           type="button"
           class="btn btn-sm btn-link working-copy-download p-0"
-          :title="$t('download.subsetHelp')"
+          :disabled="!canDownloadCopy || downloadPreparing"
+          :title="downloadButtonTitle"
           @click="openDownload"
         >
           {{ $t('download.subsetButton', { count: downloadRowCountText }, downloadRowCount) }}
@@ -544,6 +549,15 @@ export default {
       downloadMounted: false,
       downloadOpen: false,
       /**
+       * `openDownload()` from the press to the dialog opening.
+       *
+       * It imports the memory and filter modules and then builds the remote
+       * plan, which is several awaits. Both the re-entry guard — two presses
+       * used to build two plans and race them — and the reason the link is
+       * disabled while it runs, which is the only feedback a cold cache gives.
+       */
+      downloadPreparing: false,
+      /**
        * A download is waiting for a working copy that can answer it.
        *
        * Set from the moment the reader presses "Update the working copy and
@@ -880,6 +894,23 @@ export default {
     canDownloadCopy() {
       if (!downloadFormatsEnabled()) {return false;}
       return Boolean(this.copy) && !this.copyFetching && this.downloadRowCount > 0;
+    },
+    /**
+     * Whether the offer belongs on screen at all, which is a different
+     * question from whether it can be pressed right now.
+     *
+     * A copy exists and the deployment allows downloads: that is structural
+     * and changes rarely. Whether the filters currently select any rows is
+     * not, and must not take the control off the page — see the template.
+     */
+    downloadOffered() {
+      return downloadFormatsEnabled() && Boolean(this.copy);
+    },
+    /** Why the download cannot be pressed, or what it would do when it can. */
+    downloadButtonTitle() {
+      if (this.copyFetching) {return this.$t('download.subsetFetching');}
+      if (this.downloadRowCount < 1) {return this.$t('download.subsetEmpty');}
+      return this.$t('download.subsetHelp');
     },
     /**
      * What the download is filtered by, worded as the chip bar words it: the
@@ -2187,7 +2218,18 @@ export default {
      * only looks at a table must not fetch them.
      */
     async openDownload() {
-      if (!this.canDownloadCopy) {return;}
+      if (!this.canDownloadCopy || this.downloadPreparing) {return;}
+      this.downloadPreparing = true;
+      try {
+        await this.prepareDownload();
+      } finally {
+        this.downloadPreparing = false;
+      }
+      this.downloadOpen = true;
+    },
+
+    /** Everything `openDownload` has to have in place before the dialog opens. */
+    async prepareDownload() {
       this.downloadMounted = true;
       const [{ datasetFromCopy, datasetFromCopyView }, { filterFromConditions }] = await Promise.all([
         import('../utils/download/memory.js'),
@@ -2215,7 +2257,6 @@ export default {
       this.downloadStreamRefusal = null;
       this.downloadEcho = null;
       await this.buildRemotePlan();
-      this.downloadOpen = true;
     },
 
     /**
