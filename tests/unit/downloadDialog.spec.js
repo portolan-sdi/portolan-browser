@@ -5,7 +5,8 @@ import { createI18n } from 'vue-i18n'
 import DownloadDialog from '../../src/components/DownloadDialog.vue'
 import en from '../../src/locales/en/texts.json'
 import { SCOPE_COPY, SCOPE_STREAM, SCOPE_WHOLE } from '../../src/utils/download/scope.js'
-import { createSink, loadDownloadEngine } from '../../src/utils/download/engine.js'
+import { canStreamToDisk, createSink, loadDownloadEngine } from '../../src/utils/download/engine.js'
+import CONFIG from '../../src/merged-config.js'
 import { areaFromConditions, filterFromConditions } from '../../src/utils/download/filter.js'
 import { CONDITION_AREA, CONDITION_ATTRIBUTE, OPERATORS } from '../../src/utils/queryBuilder.js'
 import { toAreaDocument } from '@cngeo/spec'
@@ -74,6 +75,79 @@ function makeApi({ formats: formatList = defaultFormats(), buffering = ['gpkg'],
   const pluginWeight = vi.fn(entry => entry.approxBytes?.estimate ?? entry.approxBytes?.max ?? null)
   const bufferingFormats = vi.fn(() => buffering)
   return { core, formats: { listFormats, pluginWeight, bufferingFormats }, unsubscribe }
+}
+
+/**
+ * A `DownloadHandle` a test can drive.
+ *
+ * The real one is a state machine with a `result` *slot*: a ceiling breach
+ * rejects the promise the run owned and `acceptCeiling()` installs a fresh one.
+ * Both deferreds are exposed here, because the dialog's behaviour around that
+ * handoff — staying blocked on a rejection, not restarting its own clock — is
+ * exactly what a replaced promise is for.
+ */
+function makeHandle({ state = 'planning' } = {}) {
+  const listeners = {}
+  const first = deferred()
+  const continued = deferred()
+  const handle = {
+    state,
+    on(event, fn) {
+      ;(listeners[event] ||= []).push(fn)
+      return () => {}
+    },
+    emit(event, payload) {
+      for (const fn of listeners[event] ?? []) {fn(payload)}
+    },
+    // The engine's own guards: `pause()` does nothing unless it is running.
+    pause: vi.fn(() => {
+      if (handle.state !== 'running') {return}
+      handle.state = 'paused'
+      handle.emit('state', { state: 'paused' })
+    }),
+    resume: vi.fn(() => {
+      if (handle.state !== 'paused') {return}
+      handle.state = 'running'
+      handle.emit('state', { state: 'running' })
+    }),
+    cancel: vi.fn(),
+    acceptCeiling: vi.fn(() => continued.promise),
+    get result() {
+      return first.promise
+    },
+    // What the engine does when the read actually begins.
+    begin() {
+      handle.state = 'running'
+      handle.emit('state', { state: 'running' })
+    },
+    // What it does at the ceiling: it goes blocked AND rejects the live promise.
+    breach(estimate) {
+      handle.state = 'blocked'
+      handle.emit('ceiling', { estimate })
+      first.reject(Object.assign(new Error('too big'), { code: 'CEILING_EXCEEDED' }))
+    },
+    first,
+    continued,
+  }
+  return handle
+}
+
+function deferred() {
+  let resolve, reject
+  const promise = new Promise((done, fail) => { resolve = done; reject = fail })
+  // An unhandled rejection before the dialog awaits it would fail the run.
+  promise.catch(() => {})
+  return { promise, resolve, reject }
+}
+
+// A dialog with a run already started on a handle the test owns.
+async function startRun(props = {}, { handleState = 'planning' } = {}) {
+  const handle = makeHandle({ state: handleState })
+  const api = makeApi({ download: vi.fn(() => handle) })
+  const { wrapper } = await mountDialog({ scope: SCOPE_WHOLE, plan: planOf(), rowCount: 5, ...props }, { api })
+  await buttonNamed(wrapper, 'Download').trigger('click')
+  await flushPromises()
+  return { wrapper, handle, api }
 }
 
 async function mountDialog(props = {}, { api = makeApi() } = {}) {
@@ -267,6 +341,27 @@ describe('DownloadDialog re-renders the picker from the format registry\'s own p
   })
 })
 
+describe('DownloadDialog never hands the engine a cap of nothing', () => {
+  // `blobSink` reads `maxBytes` with `??`, so a configured 0 survives and every
+  // download on a browser with no save picker refuses with SINK_QUOTA_EXCEEDED
+  // before a byte is written. docs/options.md promises the default instead.
+  it('falls back to the documented default for a cap that is not a positive whole number', async () => {
+    const held = CONFIG.downloadBlobMaxBytes
+    CONFIG.downloadBlobMaxBytes = 0
+    try {
+      canStreamToDisk.mockReturnValueOnce(false)
+      const { wrapper } = await mountDialog({ scope: SCOPE_WHOLE, plan: planOf(), rowCount: 5 })
+      expect(wrapper.find('.download-note').text()).toContain('capped at 268 MB')
+
+      await buttonNamed(wrapper, 'Download').trigger('click')
+      await flushPromises()
+      expect(createSink).toHaveBeenCalledWith(expect.objectContaining({ blobMaxBytes: 268435456 }))
+    } finally {
+      CONFIG.downloadBlobMaxBytes = held
+    }
+  })
+})
+
 describe('DownloadDialog words a failed run', () => {
   it('says the taxonomy\'s own sentence for a known error code', async () => {
     const err = Object.assign(new Error('quota'), { code: 'SINK_QUOTA_EXCEEDED' })
@@ -415,20 +510,201 @@ describe('DownloadDialog echoes the request the app actually builds', () => {
   })
 })
 
-describe('DownloadDialog tears down a live run on unmount', () => {
-  it('cancels the handle and unsubscribes from onFormatState', async () => {
-    let handle
-    const download = vi.fn(() => {
-      handle = { on: vi.fn(), cancel: vi.fn(), result: new Promise(() => {}) }
-      return handle
-    })
-    const api = makeApi({ download })
+describe('DownloadDialog runs, pauses and stops', () => {
+  // `handle.pause()` early-returns unless the engine is `running`, and
+  // `start()` says `running` the moment it is pressed. Gated on the dialog's
+  // own state the button was a no-op through the whole planning phase.
+  it('offers Pause only once the engine is running, and says why meanwhile', async () => {
+    const { wrapper, handle } = await startRun()
 
-    const { wrapper } = await mountDialog({ scope: SCOPE_WHOLE, plan: planOf(), rowCount: 5 }, { api })
-    await buttonNamed(wrapper, 'Download').trigger('click')
+    const paused = buttonNamed(wrapper, 'Pause')
+    expect(paused.attributes('disabled')).toBeDefined()
+    expect(paused.attributes('title')).toBe(
+      'The read can be paused once it has started. Planning cannot be paused, only stopped.',
+    )
+
+    handle.begin()
+    await wrapper.vm.$nextTick()
+    expect(buttonNamed(wrapper, 'Pause').attributes('disabled')).toBeUndefined()
+  })
+
+  it('pauses, words the pause, drops the spinner, and resumes', async () => {
+    const { wrapper, handle } = await startRun()
+    handle.begin()
+    await wrapper.vm.$nextTick()
+
+    await buttonNamed(wrapper, 'Pause').trigger('click')
+    await wrapper.vm.$nextTick()
+    expect(handle.pause).toHaveBeenCalled()
+    expect(wrapper.find('.download-phase').text()).toBe('Paused.')
+    expect(wrapper.find('.spinner-border').exists()).toBe(false)
+
+    await buttonNamed(wrapper, 'Resume').trigger('click')
+    await wrapper.vm.$nextTick()
+    expect(handle.resume).toHaveBeenCalled()
+    expect(wrapper.find('.download-phase').text()).not.toBe('Paused.')
+    expect(wrapper.find('.spinner-border').exists()).toBe(true)
+  })
+
+  it('cancels the run and says nothing was kept', async () => {
+    const { wrapper, handle } = await startRun()
+    handle.begin()
+    await wrapper.vm.$nextTick()
+
+    await buttonNamed(wrapper, 'Stop').trigger('click')
     await flushPromises()
 
-    expect(handle).toBeDefined()
+    expect(handle.cancel).toHaveBeenCalled()
+    expect(wrapper.find('.alert-secondary').text()).toBe('Stopped. Nothing was kept.')
+  })
+
+  // The counters come from two sources: the engines count `rowsMatched`
+  // cumulatively and the writer reports `rowsWritten` for the batch it just
+  // wrote. Replacing the object made the line alternate between 12,288 and
+  // 2,048 and lose the bytes clause every other frame.
+  it('merges the two kinds of progress event rather than alternating between them', async () => {
+    const { wrapper, handle } = await startRun()
+    handle.begin()
+
+    handle.emit('progress', { phase: 'reading', rowsMatched: 12288, bytesRead: 4096 })
+    await wrapper.vm.$nextTick()
+    expect(wrapper.find('.download-counters').text()).toBe('12,288 rows · 4.1 KB read')
+
+    handle.emit('progress', { phase: 'writing', rowsWritten: 2048 })
+    await wrapper.vm.$nextTick()
+    expect(wrapper.find('.download-counters').text()).toBe('12,288 rows · 4.1 KB read')
+    expect(wrapper.find('.download-phase').text()).toBe('Writing…')
+  })
+
+  // A first `reading` event carries `rowsMatched: 0`, which `??` preferred over
+  // rows the writer had already written: the line said nothing while the file
+  // grew.
+  it('counts the rows written while nothing has matched yet', async () => {
+    const { wrapper, handle } = await startRun()
+    handle.begin()
+
+    handle.emit('progress', { phase: 'writing', rowsWritten: 2048 })
+    handle.emit('progress', { phase: 'reading', rowsMatched: 0, bytesRead: 1024 })
+    await wrapper.vm.$nextTick()
+
+    expect(wrapper.find('.download-counters').text()).toBe('2,048 rows · 1.0 KB read')
+  })
+
+  it('states the filename, the rows and the size of a finished run', async () => {
+    const { wrapper, handle } = await startRun({ title: 'Places' })
+    handle.begin()
+    handle.first.resolve({ filename: 'places.geojson', rows: 1240, bytes: 2048 })
+    await flushPromises()
+
+    expect(wrapper.find('.alert-success').text()).toContain('Saved places.geojson · 1,240 rows · 2.0 KB')
+  })
+})
+
+describe('DownloadDialog holds a run at the deployment ceiling', () => {
+  const estimate = { outputBytes: { estimate: 8589934592 }, ceiling: { limits: { outputBytes: 4294967296 } } }
+
+  it('stays blocked on the rejection the breach brings with it, and says the two sizes', async () => {
+    const { wrapper, handle } = await startRun()
+    handle.begin()
+    handle.breach(estimate)
+    await flushPromises()
+
+    // The breach rejects the promise the run owned. That rejection is not the
+    // end of the run and must not be reported as a failure.
+    expect(wrapper.find('.alert-warning').text()).toContain(
+      'This would write about 8.6 GB, over the 4.3 GB this deployment allows.',
+    )
+    expect(buttonNamed(wrapper, 'Download anyway')).toBeDefined()
+  })
+
+  // The elapsed clock measures the READ, not the reader's deliberation. A
+  // clock restarted on acceptance reports the seconds since the button press
+  // over a download that took minutes.
+  it('does not restart its clock when the reader accepts the ceiling', async () => {
+    const now = vi.spyOn(Date, 'now').mockReturnValue(1000)
+    try {
+      const { wrapper, handle } = await startRun()
+      handle.begin()
+      handle.breach(estimate)
+      await flushPromises()
+
+      // A minute of the reader's own deliberation, then the run goes on.
+      now.mockReturnValue(61000)
+      await buttonNamed(wrapper, 'Download anyway').trigger('click')
+      handle.continued.resolve({ filename: 'places.geojson', rows: 10, bytes: 2048 })
+      await flushPromises()
+
+      expect(handle.acceptCeiling).toHaveBeenCalled()
+      expect(wrapper.find('.alert-success').text()).toContain('60 s')
+    } finally {
+      now.mockRestore()
+    }
+  })
+})
+
+describe('DownloadDialog starts a reopened dialog from nothing', () => {
+  it('clears the pause, the handle and the last result when it reopens', async () => {
+    const { wrapper, handle } = await startRun()
+    handle.begin()
+    await wrapper.vm.$nextTick()
+    await buttonNamed(wrapper, 'Pause').trigger('click')
+    await wrapper.vm.$nextTick()
+    expect(wrapper.vm.paused).toBe(true)
+
+    await wrapper.setProps({ modelValue: false })
+    await wrapper.setProps({ modelValue: true })
+    await flushPromises()
+
+    expect(wrapper.vm.paused).toBe(false)
+    expect(wrapper.vm.handle).toBeNull()
+    expect(wrapper.find('.download-phase').exists()).toBe(false)
+    expect(buttonNamed(wrapper, 'Download')).toBeDefined()
+  })
+})
+
+describe('DownloadDialog lists the filters the run it is about to start applies', () => {
+  // A copy download answers the copy's own definition AND the live chips; a
+  // streamed read compiles the live chips alone. One list over both named a
+  // filter the streamed file does not hold to.
+  it('switches to the streamed read\'s own filters when the reader escapes onto it', async () => {
+    const { wrapper } = await mountDialog({
+      scope: SCOPE_COPY,
+      plan: planOf(),
+      streamPlan: planOf(),
+      rowCount: 5,
+      blocked: 'partial',
+      filterLabels: ['country is DE', 'height greater than 2'],
+      streamFilterLabels: ['height greater than 2'],
+    })
+    expect(wrapper.findAll('.download-filters li').map(item => item.text()))
+      .toEqual(['country is DE', 'height greater than 2'])
+
+    await buttonNamed(wrapper, 'Read from the source file instead').trigger('click')
+    await flushPromises()
+
+    expect(wrapper.findAll('.download-filters li').map(item => item.text()))
+      .toEqual(['height greater than 2'])
+  })
+
+  it('keeps the one list when the host offers no separate streamed one', async () => {
+    const { wrapper } = await mountDialog({
+      scope: SCOPE_STREAM, plan: planOf(), streamPlan: planOf(), filterLabels: ['country is DE'],
+    })
+    expect(wrapper.findAll('.download-filters li').map(item => item.text())).toEqual(['country is DE'])
+  })
+})
+
+describe('DownloadDialog tears down a live run on unmount', () => {
+  // `on` is the real subscription and not a spy: a stubbed one never calls the
+  // dialog's progress and state handlers back, so the run under test here was
+  // not a run at all. The handle is driven through one of each first.
+  it('cancels the handle and unsubscribes from onFormatState', async () => {
+    const { wrapper, handle, api } = await startRun()
+    handle.begin()
+    handle.emit('progress', { phase: 'reading', rowsMatched: 10 })
+    await wrapper.vm.$nextTick()
+    expect(wrapper.find('.download-counters').text()).toContain('10 rows')
+
     wrapper.unmount()
 
     expect(handle.cancel).toHaveBeenCalledWith('dialog closed')

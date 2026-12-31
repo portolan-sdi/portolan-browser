@@ -119,6 +119,7 @@
     "dialogTitle": "Descargar datos",
     "start": "Descargar",
     "pause": "Pausar",
+    "pauseWaiting": "La lectura se puede pausar una vez iniciada. La planificación no se puede pausar, solo detener.",
     "resume": "Reanudar",
     "stop": "Detener",
     "again": "Descargar otra cosa",

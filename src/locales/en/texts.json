@@ -119,6 +119,7 @@
     "dialogTitle": "Download data",
     "start": "Download",
     "pause": "Pause",
+    "pauseWaiting": "The read can be paused once it has started. Planning cannot be paused, only stopped.",
     "resume": "Resume",
     "stop": "Stop",
     "again": "Download something else",

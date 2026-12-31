@@ -10,8 +10,8 @@
          number. A download that cannot say what is in it is a download
          nobody can check. -->
     <p class="download-scope" role="status">{{ scopeSentence }}</p>
-    <ul v-if="filterLabels.length > 0" class="download-filters">
-      <li v-for="(label, at) in filterLabels" :key="at">{{ label }}</li>
+    <ul v-if="activeFilterLabels.length > 0" class="download-filters">
+      <li v-for="(label, at) in activeFilterLabels" :key="at">{{ label }}</li>
     </ul>
     <!-- ST_Intersects is true for a shared boundary, so a download of one
          country's municipalities returns its neighbours' border units too,
@@ -190,7 +190,13 @@
         <b-button v-if="paused" variant="outline-primary" @click="resume">
           {{ $t('download.resume') }}
         </b-button>
-        <b-button v-else variant="outline-primary" @click="pause">
+        <!-- `handle.pause()` early-returns unless the engine is `running`,
+             and `start()` says `running` the moment it is called — so during
+             planning the button was a no-op that looked like a dead UI. -->
+        <b-button
+          v-else variant="outline-primary" :disabled="!canPause"
+          :title="canPause ? null : $t('download.pauseWaiting')" @click="pause"
+        >
           {{ $t('download.pause') }}
         </b-button>
         <b-button variant="secondary" @click="stop">{{ $t('download.stop') }}</b-button>
@@ -206,11 +212,11 @@
 <script>
 import { defineAsyncComponent, markRaw } from 'vue';
 import { BButton, BModal } from 'bootstrap-vue-next';
-import CONFIG from '../merged-config.js';
 import DownloadRequestGenerator from '../codegen/DownloadRequestGenerator.js';
 import DuckDbSqlGenerator from '../codegen/DuckDbSqlGenerator.js';
 import { formatBytes } from '../utils/format';
-import { describeError, formatCount } from '../utils/download/present.js';
+import { describeError, formatCount, mergeProgress } from '../utils/download/present.js';
+import { downloadLimits } from '../utils/download/limits.js';
 import {
   canStreamToDisk, createSink, downloadCeiling, ensureParquetWriter,
   loadDownloadEngine, PARQUET_OUTPUT_FORMATS, saveBlob,
@@ -270,6 +276,18 @@ export default {
     schema: { type: Array, default: () => [] },
     /** The filters applied, worded as the chip bar words them. */
     filterLabels: { type: Array, default: () => [] },
+    /**
+     * The filters a streamed read applies, when they differ.
+     *
+     * They do differ. A copy download answers the copy's own definition *and*
+     * the live chips over it, so `filterLabels` lists both; a streamed read
+     * owes the copy's definition nothing and compiles the live chips alone. One
+     * list over both would have the dialog name a filter the streamed file does
+     * not apply — a file holding rows the dialog says were filtered out.
+     * Selected by `activeScope`, exactly as the plan and the unexpressed notes
+     * already are. Null means the host has no separate list to offer.
+     */
+    streamFilterLabels: { type: Array, default: null },
     /**
      * An area bounds these rows.
      *
@@ -332,6 +350,8 @@ export default {
       paused: false,
       handle: null,
       progress: null,
+      // The engine's own state, mirrored off its `state` events. See `canPause`.
+      engineState: null,
       result: null,
       error: null,
       ceiling: null,
@@ -343,6 +363,7 @@ export default {
       // the *estimate's* elapsed time — on a one-minute read that is the one
       // number a reader would never mean.
       elapsedMs: 0,
+      startedAt: 0,
     };
   },
   computed: {
@@ -365,6 +386,13 @@ export default {
     activeUnexpressed() {
       return this.streaming ? this.streamUnexpressed : this.unexpressed;
     },
+    // The filters this run actually applies. See `streamFilterLabels`.
+    activeFilterLabels() {
+      if (this.activeScope === SCOPE_STREAM && this.streamFilterLabels) {
+        return this.streamFilterLabels;
+      }
+      return this.filterLabels;
+    },
     // A streamed read answers from the source file, so the copy's coverage is
     // no longer a reason to refuse.
     showBlocked() {
@@ -374,7 +402,7 @@ export default {
       return canStreamToDisk();
     },
     blobCapText() {
-      return formatBytes(CONFIG.downloadBlobMaxBytes, this.$i18n.locale);
+      return formatBytes(downloadLimits().blobMaxBytes, this.$i18n.locale);
     },
     spatialNote() {
       return this.activeScope === SCOPE_STREAM || this.areaFiltered;
@@ -384,7 +412,7 @@ export default {
     },
     /** What this download is, in one sentence, from what the host knows. */
     scopeSentence() {
-      const count = this.rowCount === null ? null : formatCount(this.rowCount);
+      const count = this.rowCount === null ? null : formatCount(this.rowCount, this.$i18n.locale);
       if (this.activeScope === SCOPE_WHOLE) {
         return count
           ? this.$t('download.scope.whole', { rows: count }, this.rowCount)
@@ -398,7 +426,7 @@ export default {
       }
       if (this.totalRows && this.totalRows !== this.rowCount) {
         return this.$t('download.scope.copyFiltered', {
-          rows: count, total: formatCount(this.totalRows),
+          rows: count, total: formatCount(this.totalRows, this.$i18n.locale),
         }, this.rowCount);
       }
       return this.$t('download.scope.copy', { rows: count }, this.rowCount);
@@ -430,6 +458,16 @@ export default {
           };
         });
     },
+    /**
+     * Whether the engine is at a point it can be paused at.
+     *
+     * Read off the `state` events rather than `handle.state`: the handle is
+     * `markRaw`'d — it has to be — so its own getter is invisible to Vue and a
+     * button bound to it would never re-render.
+     */
+    canPause() {
+      return this.engineState === 'running';
+    },
     canStart() {
       return Boolean(this.chosen) && !this.showBlocked && !this.loadingEngine && Boolean(this.activePlan);
     },
@@ -447,9 +485,12 @@ export default {
       const p = this.progress;
       if (!p) {return null;}
       const parts = [];
-      const rows = p.rowsMatched ?? p.rowsWritten;
+      // `??` kept a `rowsMatched: 0` from a first `reading` event in
+      // preference to rows the writer has already written, so the line said
+      // nothing while the file grew.
+      const rows = p.rowsMatched || p.rowsWritten || 0;
       if (rows > 0) {
-        parts.push(this.$t('download.progress.rows', { count: formatCount(rows) }, rows));
+        parts.push(this.$t('download.progress.rows', { count: formatCount(rows, this.$i18n.locale) }, rows));
       }
       if (p.bytesRead > 0) {
         parts.push(this.$t('download.progress.read', { size: formatBytes(p.bytesRead, this.$i18n.locale) }));
@@ -463,7 +504,7 @@ export default {
       const seconds = Math.max(1, Math.round((this.elapsedMs ?? 0) / 1000));
       if (typeof r.rows === 'number') {
         return this.$t('download.success.saved', {
-          filename: r.filename, rows: formatCount(r.rows), size, seconds,
+          filename: r.filename, rows: formatCount(r.rows, this.$i18n.locale), size, seconds,
         });
       }
       return this.$t('download.success.savedPlain', { filename: r.filename, size, seconds });
@@ -473,7 +514,9 @@ export default {
       if (!est) {return this.$t('download.ceiling.plain');}
       return this.$t('download.ceiling.note', {
         size: formatBytes(est.outputBytes?.estimate ?? 0, this.$i18n.locale),
-        limit: formatBytes(est.ceiling?.limits?.outputBytes ?? CONFIG.downloadMaxOutputBytes, this.$i18n.locale),
+        limit: formatBytes(
+          est.ceiling?.limits?.outputBytes ?? downloadLimits().maxOutputBytes, this.$i18n.locale,
+        ),
       });
     },
     errorText() {
@@ -674,7 +717,7 @@ export default {
         // outside the user's own gesture, and one `await` is enough to lose it.
         sink = await createSink({
           suggestedName: filename,
-          blobMaxBytes: CONFIG.downloadBlobMaxBytes,
+          blobMaxBytes: downloadLimits().blobMaxBytes,
         });
         if (PARQUET_OUTPUT_FORMATS.includes(this.chosen)) {
           await ensureParquetWriter();
@@ -687,7 +730,7 @@ export default {
     },
     run(sink, filename) {
       const { core } = this.api;
-      const started = Date.now();
+      this.startedAt = Date.now();
       let handle;
       try {
         handle = core.download(
@@ -698,8 +741,8 @@ export default {
           {
             sink,
             ceiling: downloadCeiling({
-              maxOutputBytes: CONFIG.downloadMaxOutputBytes,
-              blobMaxBytes: CONFIG.downloadBlobMaxBytes,
+              maxOutputBytes: downloadLimits().maxOutputBytes,
+              blobMaxBytes: downloadLimits().blobMaxBytes,
             }),
           },
         );
@@ -708,19 +751,25 @@ export default {
         return;
       }
       this.handle = markRaw(handle);
+      this.engineState = handle.state ?? 'planning';
       handle.on('progress', (p) => {
         // Phases interleave on the memory engine — `writing` can precede the
-        // first `reading` — so nothing here may assume an order.
-        this.progress = markRaw(p);
+        // first `reading` — so nothing here may assume an order. They also
+        // carry different fields: the engines count `rowsMatched` cumulatively
+        // while the writer reports `rowsWritten` for the batch it just wrote.
+        // Replacing the object made the line alternate between the two counts
+        // and drop the bytes clause every other frame, so they are merged.
+        this.progress = markRaw(mergeProgress(this.progress, p));
       });
       handle.on('state', ({ state }) => {
+        this.engineState = state;
         this.paused = state === 'paused';
       });
       handle.on('ceiling', ({ estimate }) => {
         this.ceiling = markRaw(estimate);
         this.state = 'blocked';
       });
-      this.settle(handle.result, sink, filename, started);
+      this.settle(handle.result);
     },
     /**
      * Wait for the run, through a ceiling breach.
@@ -730,14 +779,14 @@ export default {
      * rejection while the handle is still `blocked` is not the end of the run
      * and must not be reported as one.
      */
-    async settle(promise, sink, filename, started) {
+    async settle(promise) {
       try {
         const result = await promise;
-        this.elapsedMs = Date.now() - started;
+        this.elapsedMs = Date.now() - this.startedAt;
         this.result = markRaw(result);
         // A blob sink held every byte in memory and nothing has saved it yet.
         if (result.sink?.kind === 'blob') {
-          saveBlob(result.sink.blob, result.filename || filename);
+          saveBlob(result.sink.blob, result.filename || this.suggestedFilename);
         }
         this.state = 'done';
         this.handle = null;
@@ -761,9 +810,11 @@ export default {
       if (!handle) {return;}
       this.state = 'running';
       this.ceiling = null;
-      const started = Date.now();
-      // `acceptCeiling()` returns the continued run's own promise.
-      this.settle(handle.acceptCeiling(), null, this.result?.filename, started);
+      // The clock is NOT restarted. A reader who answers the ceiling question
+      // after a minute's thought has still waited for the whole read, and
+      // "Saved … 2 s" over a two-minute download is the one number they would
+      // never mean.
+      this.settle(handle.acceptCeiling());
     },
     pause() {
       this.handle?.pause?.();
@@ -787,6 +838,13 @@ export default {
       this.result = null;
       this.error = null;
       this.ceiling = null;
+      // A fresh question keeps nothing of the last run. A `paused` left set
+      // would word the next run's first frame "Paused.", and a handle left in
+      // place would have Pause and Stop drive a run that is already over.
+      this.paused = false;
+      this.engineState = null;
+      this.handle?.cancel?.('download reset');
+      this.handle = null;
     },
     close(open) {
       if (open) {return;}
