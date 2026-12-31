@@ -5,6 +5,8 @@ import {
   UNEXPRESSED_EXTENT,
   UNEXPRESSED_OPERATOR,
   UNEXPRESSED_PRECISION,
+  UNEXPRESSED_SECOND_AREA,
+  UNEXPRESSED_SECOND_EXTENT,
   UNEXPRESSED_WILDCARD,
   areaFromConditions,
   filterFromConditions,
@@ -124,6 +126,50 @@ describe('filterFromConditions: unexpressed', () => {
     expect(unexpressed).toEqual([{ kind: 'extent', reason: UNEXPRESSED_EXTENT }])
     // The area wins, so the exact test is what the filter asks for.
     expect(filter.spatial).toEqual({ mode: 'intersects' })
+  })
+
+  // `appliedConditions` puts the copy's own definition boundary first, so the
+  // chip a reader DREW to narrow it is the second one — and it is the one
+  // `areaFromConditions` drops. Dropped quietly, the download holds every row
+  // of the wider boundary while the dialog lists the narrower filter.
+  it('reports every area chip past the first', () => {
+    const { filter, unexpressed } = filterFromConditions([
+      area('geom', { ring: ring(-10, -10, 10, 10) }),
+      area('geom', { ring: ring(0, 0, 1, 1) }),
+      area('geom', { ring: ring(0, 0, 2, 2) }),
+    ])
+    expect(unexpressed).toEqual([
+      { kind: 'area', reason: UNEXPRESSED_SECOND_AREA },
+      { kind: 'area', reason: UNEXPRESSED_SECOND_AREA },
+    ])
+    expect(filter.spatial).toEqual({ mode: 'intersects' })
+  })
+
+  it('reports a second extent chip when the extent is the spatial test', () => {
+    const { unexpressed } = filterFromConditions([
+      extent('geom', [-10, -10, 10, 10]),
+      extent('geom', [0, 0, 1, 1]),
+    ])
+    expect(unexpressed).toEqual([{ kind: 'extent', reason: UNEXPRESSED_SECOND_EXTENT }])
+  })
+
+  // The area already wins over every extent, and that sentence says so once.
+  it('reports the area collision alone when both kinds stand several deep', () => {
+    const { unexpressed } = filterFromConditions([
+      area('geom', { ring: ring(0, 0, 1, 1) }),
+      extent('geom', [-10, -10, 10, 10]),
+      extent('geom', [0, 0, 1, 1]),
+    ])
+    expect(unexpressed).toEqual([{ kind: 'extent', reason: UNEXPRESSED_EXTENT }])
+  })
+
+  it('counts only the chips a query would read', () => {
+    const { unexpressed } = filterFromConditions([
+      area('geom', { ring: ring(-10, -10, 10, 10) }),
+      area('geom', { ring: ring(0, 0, 1, 1), enabled: false }),
+      extent('geom', null),
+    ])
+    expect(unexpressed).toEqual([])
   })
 
   it('says nothing when every chip translates', () => {

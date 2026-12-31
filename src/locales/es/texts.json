@@ -146,7 +146,9 @@
       "stream": "Leer del archivo de origen"
     },
     "unexpressed": {
+      "areaSecond": "Solo se puede enviar un área al lector, así que solo la primera filtra esta descarga. Esta descarga puede tener más filas de las que muestra la tabla.",
       "areaWins": "La extensión del mapa no se puede enviar junto con un área dibujada, así que solo el área filtra esta descarga.",
+      "extentSecond": "Solo se puede enviar una extensión del mapa al lector, así que solo la primera filtra esta descarga. Esta descarga puede tener más filas de las que muestra la tabla.",
       "likeWildcard": "El filtro sobre {column} contiene un % o un _, que el lector interpreta como comodín. Esta descarga puede tener más filas de las que muestra la tabla.",
       "numberPrecision": "El número del filtro sobre {column} es demasiado grande para enviarlo con exactitud, así que esta descarga puede no coincidir con la tabla.",
       "operatorUnmapped": "El filtro sobre {column} no se puede enviar al lector, así que esta descarga no coincidiría con la tabla.",

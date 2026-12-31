@@ -146,7 +146,9 @@
       "stream": "Read from the source file instead"
     },
     "unexpressed": {
+      "areaSecond": "Only one area can be sent to the reader, so the first one alone filters this download. This download may hold more rows than the table shows.",
       "areaWins": "The map extent cannot be sent alongside a drawn area, so the area alone filters this download.",
+      "extentSecond": "Only one map extent can be sent to the reader, so the first one alone filters this download. This download may hold more rows than the table shows.",
       "likeWildcard": "The filter on {column} holds a % or an _, which the reader reads as a wildcard. This download may hold more rows than the table shows.",
       "numberPrecision": "The number in the filter on {column} is too large to send exactly, so this download may not match the table.",
       "operatorUnmapped": "The filter on {column} cannot be sent to the reader, so this download would not match the table.",

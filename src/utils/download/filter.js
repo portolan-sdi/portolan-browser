@@ -73,6 +73,16 @@ export const UNEXPRESSED_WILDCARD = 'likeWildcard';
 export const UNEXPRESSED_PRECISION = 'numberPrecision';
 /** An extent chip standing beside an area chip. The area wins. */
 export const UNEXPRESSED_EXTENT = 'areaWins';
+/**
+ * A second area chip. A FilterSpec states one spatial test, and
+ * `areaFromConditions` takes the first chip's shape, so every area past the
+ * first is dropped — and a second chip usually *narrows* the first, which is
+ * exactly the case where dropping it quietly hands back rows the reader
+ * filtered out.
+ */
+export const UNEXPRESSED_SECOND_AREA = 'areaSecond';
+/** A second extent chip, where the extent is the spatial test. Same reason. */
+export const UNEXPRESSED_SECOND_EXTENT = 'extentSecond';
 
 // A timestamp a reader typed with no zone, in either form
 // `validateConditions` accepts. `timeOf` in utils/workingCopy.js reads one as
@@ -259,15 +269,30 @@ export function whereFromConditions(conditions) {
  * An extent chip standing beside an area chip is reported rather than applied.
  * The two AND, and the intersection of a drawn boundary with the map view is
  * not something one `Area` can state; `areaFromConditions` keeps the area,
- * which is the shape the reader chose deliberately.
+ * which is the shape the reader chose deliberately. A second area chip, and a
+ * second extent chip where the extent is the spatial test, are reported for the
+ * same reason and on the same terms.
  */
 export function filterFromConditions(conditions, { limit = null, dropGeometry = false, columns = null } = {}) {
   const applied = completeConditions(conditions);
-  const hasArea = applied.some(condition => conditionType(condition) === CONDITION_AREA);
-  const hasExtent = applied.some(condition => conditionType(condition) === CONDITION_EXTENT);
+  const areaChips = applied.filter(condition => conditionType(condition) === CONDITION_AREA);
+  const extentChips = applied.filter(condition => conditionType(condition) === CONDITION_EXTENT);
+  const hasArea = areaChips.length > 0;
+  const hasExtent = extentChips.length > 0;
   const { predicates, unexpressed } = translateAttributes(conditions);
+  // Every spatial chip past the one that becomes the filter's own area. The
+  // copy's definition boundary comes first in `appliedConditions`, so a chip
+  // the reader drew to narrow it is exactly the one that lands here — and the
+  // chips AND, so dropping it means more rows, not fewer.
+  for (let at = 1; at < areaChips.length; at += 1) {
+    unexpressed.push({ kind: 'area', reason: UNEXPRESSED_SECOND_AREA });
+  }
   if (hasArea && hasExtent) {
     unexpressed.push({ kind: 'extent', reason: UNEXPRESSED_EXTENT });
+  } else {
+    for (let at = 1; at < extentChips.length; at += 1) {
+      unexpressed.push({ kind: 'extent', reason: UNEXPRESSED_SECOND_EXTENT });
+    }
   }
 
   const projection = {
