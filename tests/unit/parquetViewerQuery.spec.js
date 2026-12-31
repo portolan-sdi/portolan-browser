@@ -1273,6 +1273,70 @@ describe('ParquetViewer: the update dialog', () => {
     wrapper.unmount()
   })
 
+  /**
+   * A boundary of several parts, from the chip bar to the copy and back.
+   *
+   * Every step used to narrow such a boundary to the exterior ring of its
+   * largest part: the outline drew one part, the copy was fetched for one part,
+   * and the coverage question — asked about the whole shape — could never be
+   * answered 'inside' by a copy that held one part of it. The reader was left
+   * with an "update the copy" offer that each Update renewed.
+   */
+  it('carries a boundary of several parts through the copy, and settles', async () => {
+    const mainland = [[0, -1], [10, -1], [10, 1], [0, 1], [0, -1]]
+    const island = [[20, -1], [22, -1], [22, 1], [20, 1], [20, -1]]
+    const shape = { type: 'MultiPolygon', coordinates: [[mainland], [island]] }
+    const wrapper = await openDialog({ rows: 900, bytes: 1024 * 1024, seconds: 1 })
+    wrapper.vm.dialogOpen = false
+    await nextTick()
+
+    // The place search hands the boundary over as the one area chip.
+    wrapper.vm.setDrawnArea(shape)
+    await nextTick()
+
+    // The outline the page is given carries the whole shape, islands and all.
+    expect(wrapper.vm.activeArea).toMatchObject({ origin: 'area', ring: mainland, geometry: shape })
+    expect(wrapper.emitted('area-overlay').at(-1)[0].geometry).toEqual(shape)
+
+    // "Update working copy to this area" asks for the whole shape.
+    wrapper.vm.updateToLiveArea()
+    await settle()
+    expect(wrapper.vm.dialogDrawnShape).toEqual(shape)
+
+    readWorkingSet.mockClear()
+    dialogOf(wrapper).vm.fetch('default')
+    await settle()
+
+    // The fetch reads the whole boundary, and the copy says it holds it.
+    expect(readOptions().conditions).toEqual([
+      expect.objectContaining({ kind: 'area', column: 'geometry', ring: mainland, geometry: shape }),
+    ])
+    expect(wrapper.vm.copy.definition.geometry).toMatchObject({ kind: 'area', geometry: shape })
+    // And the offer that raised the dialog is gone, rather than standing for ever.
+    expect(wrapper.vm.liveAreaShape).toEqual(shape)
+    expect(wrapper.vm.copyCoverage).toBe('inside')
+    expect(wrapper.vm.outsideCopyNotice).toBeNull()
+    wrapper.unmount()
+  })
+
+  // A live extent chip is the frame of the canvas, which the reader can
+  // already see. The copy's own boundary is the outline that matters here.
+  it('outlines a drawn area over a copy, and never the live extent', async () => {
+    const wrapper = await openDialog({ rows: 900, bytes: 1024 * 1024, seconds: 1 })
+    wrapper.vm.dialogOpen = false
+    await nextTick()
+
+    expect(wrapper.vm.captureExtent()).toBe(true)
+    await nextTick()
+    expect(wrapper.vm.activeArea).toBeNull()
+
+    const ring = [[20, 0], [30, 0], [30, 10], [20, 10], [20, 0]]
+    wrapper.vm.setDrawnArea(ring)
+    await nextTick()
+    expect(wrapper.vm.activeArea).toMatchObject({ origin: 'area', ring })
+    wrapper.unmount()
+  })
+
   it('fetches the area the reader drew', async () => {
     const wrapper = await openDialog({ rows: 900, bytes: 1024 * 1024, seconds: 1 })
 
@@ -1280,7 +1344,7 @@ describe('ParquetViewer: the update dialog', () => {
     dialogOf(wrapper).vm.setChoice('drawn')
     await nextTick()
     expect(wrapper.vm.dialogOpen).toBe(false)
-    expect(wrapper.emitted('draw-area').at(-1)[0]).toBeNull()
+    expect(wrapper.emitted('draw-area').at(-1)[0]).toEqual({ id: null, tool: 'rectangle' })
 
     const ring = [[20, 0], [30, 0], [30, 10], [20, 10], [20, 0]]
     wrapper.vm.setDrawnArea(ring)
@@ -1288,7 +1352,7 @@ describe('ParquetViewer: the update dialog', () => {
 
     // The dialog reopens with the ring in hand, and no chip was made for it.
     expect(wrapper.vm.dialogOpen).toBe(true)
-    expect(wrapper.vm.dialogDrawnRing).toEqual(ring)
+    expect(wrapper.vm.dialogDrawnShape).toEqual(ring)
     expect(wrapper.vm.liveAreaRing).toBeNull()
 
     readWorkingSet.mockClear()

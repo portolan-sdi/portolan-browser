@@ -21,6 +21,17 @@ Portolan Browser 0.1.0 forked from upstream 5.1.0-dev.
 
 ### Added
 
+- An area chip can hold a polygon or a multipolygon, not only a box. The map outlines every part of the
+  shape, the SQL names the same shape, and the local filter answers with the same rows. A single ring that
+  crosses the antimeridian degrades to the two halves of its box, on both paths alike.
+- "Draw a polygon" in the geometry menu arms a polygon tool on the map. The reader clicks corner by corner,
+  and closing the ring files the shape as a chip. "Edit shape" opens vertex handles on the chip's largest
+  part, and each drag reshapes the filter as the reader works. Both tools survive a basemap change.
+- A place search sits on the collection map. It reads a published gazetteer index over range requests, and
+  nothing is fetched until the reader focuses the box. Picking a place fits the map to its boundary and
+  offers "Filter table to this area" and "Edit shape". The chip then carries the place's own name, so the
+  bar says "Bern" rather than "Drawn area". The default index is Overture divisions (ODbL), the
+  `areaSearchIndexUrl` option names another index, and `null` removes the control.
 - A GeoParquet preview holds a working copy: the rows the browser reads once over HTTP range requests, and
   the only network action in the preview. A control above the chips says what the copy is. It states "entire
   dataset", "this area" or "sample", by what the read covered. The line then names each attribute filter the

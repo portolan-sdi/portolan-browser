@@ -131,9 +131,31 @@
               {{ $t(live ? 'query.chips.mapExtentHelp' : 'query.chips.currentExtentHelp') }}
             </span>
           </button>
-          <button type="button" class="chip-field chip-draw-area" @click="drawArea">
-            <span>{{ drawing ? $t('query.chips.cancelDraw') : $t('query.chips.drawArea') }}</span>
-            <span v-if="!drawing" class="chip-field-type">{{ $t('query.chips.drawAreaHelp') }}</span>
+          <button type="button" class="chip-field chip-draw-area" @click="drawArea('rectangle')">
+            <span>{{ drawingWith('rectangle') ? $t('query.chips.cancelDraw') : $t('query.chips.drawArea') }}</span>
+            <span v-if="!drawingWith('rectangle')" class="chip-field-type">
+              {{ $t('query.chips.drawAreaHelp') }}
+            </span>
+          </button>
+          <button type="button" class="chip-field chip-draw-polygon" @click="drawArea('polygon')">
+            <span>{{ drawingWith('polygon') ? $t('query.chips.cancelDraw') : $t('query.chips.drawPolygon') }}</span>
+            <span v-if="!drawingWith('polygon')" class="chip-field-type">
+              {{ $t('query.chips.drawPolygonHelp') }}
+            </span>
+          </button>
+          <!-- Only an area has a shape to reshape. A captured extent is the
+               camera's own box, and the reader takes another rather than drag
+               its corners about. -->
+          <button
+            v-if="canEditShape"
+            type="button"
+            class="chip-field chip-edit-shape"
+            @click="editShape"
+          >
+            <span>{{ editingShape ? $t('query.chips.editShapeDone') : $t('query.chips.editShape') }}</span>
+            <span v-if="!editingShape" class="chip-field-type">
+              {{ $t('query.chips.editShapeHelp') }}
+            </span>
           </button>
         </div>
       </li>
@@ -193,9 +215,22 @@ export default {
       type: String,
       default: null
     },
-    // The map is in its drawing mode now, waiting for the reader to drag out a
-    // rectangle. The menu then offers to leave the mode instead.
+    // The map is in its drawing mode now, waiting for the reader to draw. The
+    // menu then offers to leave the mode instead.
     drawing: {
+      type: Boolean,
+      default: false
+    },
+    // Which tool the map is armed with, so the menu offers to cancel the entry
+    // the reader actually picked rather than every entry at once.
+    drawingTool: {
+      type: String,
+      default: null
+    },
+    // The map is in its shape-editing mode now, with a handle on every corner
+    // of the held area. The menu then offers to finish instead. Not `editing`,
+    // which is this bar's own state: which chip's editor is open.
+    editingShape: {
       type: Boolean,
       default: false
     },
@@ -235,6 +270,12 @@ export default {
     // removed.
     heldGeometry() {
       return this.modelValue.find(condition => this.isSpatial(condition)) ?? null;
+    },
+    // There is an area with a shape to reshape. A chip the reader switched off
+    // still has one: reshaping it is a perfectly good way to pick it up again.
+    canEditShape() {
+      const held = this.heldGeometry;
+      return Boolean(held && this.isArea(held));
     },
     geometryAdderLabel() {
       return this.heldGeometry
@@ -295,7 +336,10 @@ export default {
         // once: it follows the map. "Current extent" would promise a snapshot.
         case CONDITION_EXTENT:
           return this.$t(this.live ? 'query.chips.mapExtent' : 'query.chips.currentExtent');
-        case CONDITION_AREA: return this.$t('query.chips.drawnArea');
+        // A boundary the place search found carries the place's own name, and
+        // "Bern" says what the filter is where "Drawn area" says only that
+        // there is one. Everything drawn by hand has no name but that.
+        case CONDITION_AREA: return condition.name || this.$t('query.chips.drawnArea');
         default: break;
       }
       const op = this.$t(`query.operators.${condition.op}`);
@@ -378,10 +422,15 @@ export default {
         this.toggle(condition);
         return;
       }
+      // A drawn area has no editor of its own — its value is a shape — so a
+      // click on it goes back to the map, which is where it was made. It opens
+      // the handles rather than the drawing tool: a polygon redrawn as a
+      // rectangle is the shape thrown away, and the handles are how a reader
+      // adjusts one without losing it.
       if (this.isArea(condition)) {
         this.adding = null;
         this.closeEditor();
-        this.$emit('draw-area', condition.id);
+        this.$emit('draw-area', { id: condition.id, tool: 'edit' });
         return;
       }
       this.openEditor(condition.id);
@@ -392,14 +441,34 @@ export default {
       this.adding = null;
       this.$emit('use-extent');
     },
-    // The reader asked to draw an area, or to stop drawing one. The map owns
-    // the drawing; this says that they asked, and for which chip. A held drawn
-    // area is redrawn in place, so the map can start from the rectangle it is;
-    // a null id means a new area, which replaces a held extent all the same.
-    drawArea() {
+    // Whether the map is armed with one particular tool. Before `drawingTool`
+    // existed there was one tool, so a bar told only that drawing was on still
+    // means its one entry.
+    drawingWith(tool) {
+      return this.drawing && (this.drawingTool === null || this.drawingTool === tool);
+    },
+    /**
+     * The reader asked to draw an area, or to stop drawing one. The map owns
+     * the drawing; this says that they asked, with which tool, and for which
+     * chip. A held drawn area is redrawn in place, so the map can start from
+     * the rectangle it is; a null id means a new area, which replaces a held
+     * extent all the same.
+     */
+    drawArea(tool = 'rectangle') {
       this.adding = null;
       const held = this.heldGeometry;
-      this.$emit('draw-area', held && this.isArea(held) ? held.id : null);
+      this.$emit('draw-area', {
+        id: held && this.isArea(held) ? held.id : null,
+        tool: this.drawingWith(tool) ? null : tool,
+      });
+    },
+    // The reader asked to reshape the held area, or to stop. The map owns the
+    // handles; this says that they asked, and for which chip.
+    editShape() {
+      this.adding = null;
+      const held = this.heldGeometry;
+      if (!held || !this.isArea(held)) {return;}
+      this.$emit('draw-area', { id: held.id, tool: 'edit' });
     },
     setOperator(condition, op) {
       const operators = this.operatorsFor(condition);

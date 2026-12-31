@@ -89,6 +89,13 @@ describe('ConditionChips', () => {
       const wrapper = chips({ modelValue: [extent(), area()] })
       expect(labels(wrapper)).toEqual(['Current extent', 'Drawn area'])
     })
+
+    // A boundary the place search found carries the place's own name, and a
+    // chip that says "Bern" says what the filter is.
+    it('calls an area by the name it came with', () => {
+      const wrapper = chips({ modelValue: [area({ name: 'Bern/Berne' })] })
+      expect(labels(wrapper)).toEqual(['Bern/Berne'])
+    })
   })
 
   describe('adding a filter', () => {
@@ -191,7 +198,7 @@ describe('ConditionChips', () => {
 
       await wrapper.find('.chip-draw-area').trigger('click')
 
-      expect(wrapper.emitted('draw-area')).toEqual([[null]])
+      expect(wrapper.emitted('draw-area')).toEqual([[{ id: null, tool: 'rectangle' }]])
       expect(wrapper.emitted('update:modelValue')).toBeUndefined()
       expect(wrapper.find('.chip-geometry-menu').exists()).toBe(false)
     })
@@ -203,6 +210,106 @@ describe('ConditionChips', () => {
       await openGeometry(wrapper)
 
       expect(wrapper.find('.chip-draw-area').text()).toBe('Stop drawing')
+    })
+
+    // A rectangle is one drag and a polygon is a click per corner, so the two
+    // are separate entries rather than a mode switch inside one.
+    it('offers a polygon beside the rectangle and names the tool it asks for', async () => {
+      const wrapper = chips({ showGeometry: true, canAddGeometry: true, canDrawArea: true })
+      await openGeometry(wrapper)
+
+      expect(wrapper.find('.chip-draw-polygon').text()).toContain('Draw a polygon')
+
+      await wrapper.find('.chip-draw-polygon').trigger('click')
+
+      expect(wrapper.emitted('draw-area')).toEqual([[{ id: null, tool: 'polygon' }]])
+    })
+
+    // Only the entry the reader picked offers to cancel. Both offering it at
+    // once would read as two drawings being on, which no map can be.
+    it('offers to leave only the mode the map is actually in', async () => {
+      const wrapper = chips({
+        showGeometry: true,
+        canAddGeometry: true,
+        canDrawArea: true,
+        drawing: true,
+        drawingTool: 'polygon',
+      })
+      await openGeometry(wrapper)
+
+      expect(wrapper.find('.chip-draw-polygon').text()).toBe('Stop drawing')
+      expect(wrapper.find('.chip-draw-area').text()).toContain('Draw an area')
+    })
+
+    // Only an area has a shape to take hold of. A captured extent is the
+    // camera's own box, and the reader takes another rather than drag it about.
+    it('offers to reshape a held area and not a held extent', async () => {
+      const wrapper = chips({
+        showGeometry: true, canAddGeometry: true, canDrawArea: true, modelValue: [area()],
+      })
+      await openGeometry(wrapper)
+
+      expect(wrapper.find('.chip-edit-shape').exists()).toBe(true)
+      expect(wrapper.find('.chip-edit-shape').text()).toContain('Edit shape')
+
+      await wrapper.setProps({ modelValue: [extent()] })
+      expect(wrapper.find('.chip-edit-shape').exists()).toBe(false)
+
+      await wrapper.setProps({ modelValue: [] })
+      expect(wrapper.find('.chip-edit-shape').exists()).toBe(false)
+    })
+
+    // The limitation is in the words, not in a surprise: a reader dragging the
+    // coast of the mainland should not have to discover that the islands did
+    // not follow.
+    it('says in the menu that only the largest part moves', async () => {
+      const wrapper = chips({
+        showGeometry: true, canAddGeometry: true, canDrawArea: true, modelValue: [area()],
+      })
+      await openGeometry(wrapper)
+
+      expect(wrapper.find('.chip-edit-shape').text()).toContain('largest part')
+    })
+
+    it('names the held area and asks for the handles', async () => {
+      const wrapper = chips({
+        showGeometry: true, canAddGeometry: true, canDrawArea: true, modelValue: [area()],
+      })
+      await openGeometry(wrapper)
+
+      await wrapper.find('.chip-edit-shape').trigger('click')
+
+      expect(wrapper.emitted('draw-area')).toEqual([[{ id: area().id, tool: 'edit' }]])
+    })
+
+    it('offers to finish while the handles are on', async () => {
+      const wrapper = chips({
+        showGeometry: true,
+        canAddGeometry: true,
+        canDrawArea: true,
+        modelValue: [area()],
+        editingShape: true,
+      })
+      await openGeometry(wrapper)
+
+      expect(wrapper.find('.chip-edit-shape').text()).toBe('Finish editing')
+    })
+
+    // Asking for the armed tool again is the reader cancelling, and the payload
+    // says so with a null tool rather than by the host guessing.
+    it('asks for no tool at all when it offers to cancel', async () => {
+      const wrapper = chips({
+        showGeometry: true,
+        canAddGeometry: true,
+        canDrawArea: true,
+        drawing: true,
+        drawingTool: 'polygon',
+      })
+      await openGeometry(wrapper)
+
+      await wrapper.find('.chip-draw-polygon').trigger('click')
+
+      expect(wrapper.emitted('draw-area')).toEqual([[{ id: null, tool: null }]])
     })
 
     // One geometry chip at most. While one stands, the adder offers to edit it,
@@ -239,7 +346,7 @@ describe('ConditionChips', () => {
 
       await wrapper.find('.chip-draw-area').trigger('click')
 
-      expect(wrapper.emitted('draw-area')).toEqual([[area().id]])
+      expect(wrapper.emitted('draw-area')).toEqual([[{ id: area().id, tool: 'rectangle' }]])
     })
 
     it('names no chip when the held geometry is a captured extent', async () => {
@@ -250,7 +357,7 @@ describe('ConditionChips', () => {
 
       await wrapper.find('.chip-draw-area').trigger('click')
 
-      expect(wrapper.emitted('draw-area')).toEqual([[null]])
+      expect(wrapper.emitted('draw-area')).toEqual([[{ id: null, tool: 'rectangle' }]])
     })
 
     // A CRS the browser cannot build a transform for. The adder says why rather
@@ -401,12 +508,14 @@ describe('ConditionChips', () => {
       expect(lastModel(wrapper)).toEqual([])
     })
 
+    // The handles and not the drawing tool: a polygon redrawn as a rectangle
+    // is the shape thrown away, and reshaping is how a reader adjusts one.
     it('sends a drawn area back to the map, which is where it was made', async () => {
       const wrapper = chips({ modelValue: [area()], canDrawArea: true })
 
       await wrapper.find('.chip-label').trigger('click')
 
-      expect(wrapper.emitted('draw-area')).toEqual([[area().id]])
+      expect(wrapper.emitted('draw-area')).toEqual([[{ id: area().id, tool: 'edit' }]])
       expect(wrapper.find('.chip-editor').exists()).toBe(false)
     })
   })

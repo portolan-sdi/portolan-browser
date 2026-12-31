@@ -25,9 +25,10 @@
 // `geometryColumnForQuery`, `mapApi` and `validationError`.
 
 import {
-  CONDITION_AREA, CONDITION_EXTENT, bboxFromRing, closedRing, completeConditions, conditionType,
-  conditionsKey, createAreaCondition, createExtentCondition, isEnabledCondition, normalizeBbox,
-  ringFromBbox, splitBbox, validateConditions,
+  CONDITION_AREA, CONDITION_EXTENT, areaShapeFields, bboxFromRing, completeConditions,
+  conditionGeometry, conditionRings, conditionType, conditionsKey, createAreaCondition,
+  createExtentCondition, isEnabledCondition, mergeBoxes, normalizeBbox,
+  ringBbox, ringFromBbox, splitBbox, validateConditions,
 } from '../utils/queryBuilder';
 
 const isExtent = condition => conditionType(condition) === CONDITION_EXTENT;
@@ -69,8 +70,14 @@ export default {
         .find(c => isSpatial(c) && isEnabledCondition(c));
       if (!condition) {return null;}
       if (isArea(condition)) {
-        const ring = closedRing(condition.ring);
-        return ring && { ring, origin: 'area' };
+        // Both fields through their one writer, so the ring here is the same
+        // ring the chip holds and the drawing tool reopens. `geometry` is the
+        // whole shape when the area is more than one ring — a boundary the
+        // place search returned — so the outline draws its islands and holes
+        // and not just the ring around its largest part.
+        const { ring, geometry } = areaShapeFields(conditionGeometry(condition));
+        if (!ring) {return null;}
+        return { ring, geometry, origin: 'area' };
       }
       const box = normalizeBbox(condition.bbox);
       if (!box) {return null;}
@@ -85,7 +92,7 @@ export default {
     activeAreaKey() {
       return this.activeArea === null
         ? null
-        : JSON.stringify([this.activeArea.origin, this.activeArea.ring]);
+        : JSON.stringify([this.activeArea.origin, this.activeArea.ring, this.activeArea.geometry]);
     },
   },
   watch: {
@@ -212,35 +219,71 @@ export default {
     },
 
     /**
-     * The reader drew a rectangle on the map. `id` names the chip they were
-     * editing, or null for a new one. The ring is already closed (see
-     * `ringFromBbox`).
+     * The reader settled on an area: a rectangle or a polygon they drew, or a
+     * boundary the place search found. `shape` is anything `areaShapeFields`
+     * reads — a closed ring, or a GeoJSON Polygon/MultiPolygon. `id` names the
+     * chip they were editing, or null for a new one.
+     *
+     * `name` is what to call the area: the place's own name for a boundary the
+     * search found, and null for a shape drawn by hand. Left out altogether, a
+     * name the chip already carries stands — which is what reshaping a boundary
+     * is, a reader adjusting the area they named, not a new area. A shape drawn
+     * over the chip passes null and the name goes with the shape it belonged to.
+     *
+     * Both shape fields of the chip are rewritten together, through the one
+     * writer that owns them: setting `ring` alone would leave the shape of a
+     * boundary the reader has replaced standing in `geometry`, and the table
+     * would answer for it.
      */
-    setDrawnArea(ring, id = null) {
+    setDrawnArea(shape, id = null, name) {
       const column = this.geometryColumnForQuery;
-      if (!ring || !column) {return false;}
+      const fields = areaShapeFields(shape ?? null);
+      if (!fields.ring || !column) {return false;}
       const conditions = this.query?.conditions ?? [];
       // One geometry chip: the named one, else whatever area stood. Drawing
       // over a captured extent replaces the extent chip, so the bar never
       // holds two areas that would both have to match.
       const held = (id !== null && conditions.find(c => c.id === id))
         || conditions.find(isSpatial);
+      // Undefined keeps what the chip is called; a name given, null included,
+      // replaces it. See the note above.
+      const named = name === undefined ? {} : { name: name ?? null };
       this.applyConditions(held
         ? conditions.map(c => {
           if (c.id !== held.id) {return c;}
           return isArea(c)
-            ? { ...c, column, ring, enabled: true }
-            : createAreaCondition(column, ring);
+            ? { ...c, column, ...fields, ...named, enabled: true }
+            : createAreaCondition(column, shape, name ?? null);
         })
-        : [...conditions, createAreaCondition(column, ring)]);
+        : [...conditions, createAreaCondition(column, shape, name ?? null)]);
       return true;
     },
 
     // The box around the area one chip holds, so re-entering the drawing mode
-    // can show the rectangle the reader drew rather than an empty map.
+    // can show the rectangle the reader drew rather than an empty map. Over
+    // every part of the shape, so the box round a boundary holds its islands.
     areaBbox(id) {
       const condition = (this.query?.conditions ?? []).find(c => c.id === id);
-      return condition && isArea(condition) ? bboxFromRing(condition.ring) : null;
+      if (!condition || !isArea(condition)) {return null;}
+      const rings = conditionRings(condition);
+      return rings.length === 1
+        ? bboxFromRing(rings[0])
+        : normalizeBbox(rings.map(ringBbox).reduce(mergeBoxes, null));
+    },
+
+    // The id of the area chip the bar holds, or null. One geometry chip at a
+    // time, so there is at most one — see `reconcileAreas`.
+    areaChipId() {
+      return (this.query?.conditions ?? []).find(isArea)?.id ?? null;
+    },
+
+    /**
+     * The area one chip holds, as the shape the editing tool takes: a GeoJSON
+     * Polygon or MultiPolygon in lon/lat, or null when the chip holds none.
+     */
+    areaGeometryFor(id) {
+      const condition = (this.query?.conditions ?? []).find(c => c.id === id);
+      return condition && isArea(condition) ? conditionGeometry(condition) : null;
     },
 
     // Which feature of the map a row is, and which row a feature is. A row

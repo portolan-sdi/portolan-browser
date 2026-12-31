@@ -56,10 +56,13 @@
           v-bind="mapData"
           @changed="dataChanged"
           popover hideFootprint externalStyleControl hoverCard
+          placeSearch
           @mosaic="hasMosaic = $event"
           @scene-hover="sceneHover = $event"
           @scene-click="onSceneFootprintClick"
           @area-drawn="onAreaDrawn" @draw-cancel="cancelDraw"
+          @area-edited="onAreaEdited" @edit-ended="onEditEnded"
+          @filter-area="filterToArea" @edit-area="editSearchArea"
           @feature-hover="onFeatureHover"
         />
       </template>
@@ -71,7 +74,10 @@
             :stac="data" :mapApi="sceneMapApi" :hasMosaic="hasMosaic"
             :columnDescriptions="columnDescriptions"
             :sceneClick="sceneClick" :sceneHover="sceneHover"
-            :drawing="drawing && drawingSource === 'parquet'" :hoveredFeature="hoveredFeatureFor('parquet')"
+            :drawing="drawing && drawingSource === 'parquet'"
+            :drawingTool="drawingSource === 'parquet' ? drawingTool : null"
+            :editing="editing && editingSource === 'parquet'"
+            :hoveredFeature="hoveredFeatureFor('parquet')"
             @zoom-to-bbox="zoomToBbox"
             @highlight-bbox="highlightBbox"
             @query-start="clearMapForQuery"
@@ -89,7 +95,10 @@
             ref="icebergViewer"
             v-model:showOnMap="showQueryOnMap" :showingQuery="mapShowsQuery" :assets="assets"
             :mapApi="sceneMapApi" :columnDescriptions="columnDescriptions"
-            :drawing="drawing && drawingSource === 'iceberg'" :hoveredFeature="hoveredFeatureFor('iceberg')"
+            :drawing="drawing && drawingSource === 'iceberg'"
+            :drawingTool="drawingSource === 'iceberg' ? drawingTool : null"
+            :editing="editing && editingSource === 'iceberg'"
+            :hoveredFeature="hoveredFeatureFor('iceberg')"
             @zoom-to-bbox="zoomToBbox"
             @highlight-bbox="highlightBbox" @query-start="clearMapForQuery" @query-failed="restoreMapAfterQuery"
             @rows-change="onRowsChange('iceberg', $event)"

@@ -776,10 +776,12 @@ describe('a crossing box narrower than a full turn', () => {
   })
 })
 
-describe('a reprojected condition of two rings', () => {
-  // A lon/lat box that crosses the antimeridian reprojects into two rings, one
-  // each side. They are one condition, because a row matches the shape when it
+describe('a condition built by hand from a list of rings', () => {
+  // `rings` is the fallback `conditionGeometry` keeps for a condition a caller
+  // assembled itself: the rings are parts, not holes, so a row matches when it
   // lies in either — as two conditions they would AND, and no row lies in both.
+  // Nothing in the app writes the field; `areaShapeFields` owns `ring` and
+  // `geometry` and writes no third one.
   const west = [[0, 0], [10, 0], [10, 10], [0, 10], [0, 0]]
   const east = [[90, 0], [100, 0], [100, 10], [90, 10], [90, 0]]
   const projected = area('geom', west, { rings: [west, east], projected: true })
@@ -790,10 +792,15 @@ describe('a reprojected condition of two rings', () => {
     expect(conditionRings({})).toEqual([])
   })
 
-  it('ORs the rings rather than ANDing them', () => {
+  it('compiles the rings as one shape of two parts, not two conditions', () => {
     const sql = conditionsToSql([projected])
-    expect(sql.match(/ST_GEOMFROMTEXT/g)).toHaveLength(2)
-    expect(sql).toContain(' OR ')
+    expect(sql.match(/ST_GEOMFROMTEXT/g)).toHaveLength(1)
+    expect(sql).toContain('MULTIPOLYGON')
+    // Both parts are in the one shape, and nothing ANDs them: a row that meets
+    // either matches, which is what the engine's own decompose does to a
+    // MultiPolygon. As two conditions no row would lie in both.
+    expect(sql).toContain('0 0, 10 0')
+    expect(sql).toContain('90 0, 100 0')
     expect(sql).not.toContain(' AND ')
   })
 

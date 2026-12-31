@@ -31,10 +31,56 @@
         </template>
       </MapLegend>
       <MapHoverCard v-if="hoverCard" :map="map" :stacLayer="stacLayer" />
+      <!-- Search for a place by name. Only on a page that holds a data
+           preview: the two things it offers are things to do to a table. -->
+      <PlaceSearch
+        v-if="placeSearch && map && placeSearchIndexUrl"
+        ref="placeSearch"
+        :map="map"
+        :indexUrl="placeSearchIndexUrl"
+        @filter-area="(shape, name) => $emit('filter-area', shape, name)"
+        @edit-area="(shape, name) => $emit('edit-area', shape, name)"
+      />
       <!-- The reader is drawing an area to filter by. The map says how, and
            the hint is also where Escape is named: nothing else on the page
            would tell them that there is a way out of the mode. -->
-      <div v-if="drawing" class="map-draw-hint" role="status">{{ $t('query.draw.hint') }}</div>
+      <!-- The polygon tool is fetched on demand, so on a cold cache the mode
+           is on before anything can be drawn on. A hint that named the corners
+           then invited clicks the tool is not there to receive: the reader
+           clicked, nothing appeared, and the map looked broken. -->
+      <div v-if="drawing" class="map-draw-hint" role="status">
+        {{ drawArming
+          ? $t('query.draw.arming')
+          : $t(drawingTool === 'polygon' ? 'query.draw.polygonHint' : 'query.draw.hint') }}
+      </div>
+      <!-- The editing mode has to say how to leave it. Live editing has
+           already put every drag into the chip, so "Done" takes the handles
+           off and changes nothing else; without it a reader who opened the
+           handles from the place search had no way out at all. -->
+      <div v-else-if="editing" class="map-draw-hint map-draw-hint-actions">
+        <span role="status">{{ $t('query.draw.editHint') }}</span>
+        <button
+          type="button" class="map-draw-done"
+          :title="$t('query.draw.editDoneHint')"
+          @click="stopAreaEdit()"
+        >
+          {{ $t('query.draw.editDone') }}
+        </button>
+      </div>
+      <!-- The drawing or editing tool did not load. The mode is over before it
+           began, and the reader pressed a menu entry that otherwise did nothing
+           at all: a warning in the console is for us, not for them. -->
+      <div v-if="areaToolError" class="map-draw-hint map-draw-hint-actions" role="alert">
+        <span>{{ $t('query.draw.toolUnavailable') }}</span>
+        <button
+          type="button" class="map-draw-done"
+          :title="$t('mapping.close')"
+          :aria-label="$t('mapping.close')"
+          @click="areaToolError = false"
+        >
+          &times;
+        </button>
+      </div>
       <!-- The rows of a query are on their way to the map. The table has them
            already, so without this the map looks stuck rather than busy. -->
       <div v-if="queryDrawing" class="map-query-spinner" role="status">
@@ -72,7 +118,17 @@ import StylePicker from './maps/StylePicker.vue';
 import StacMapLayer from './maps/StacMapLayer.js';
 import BboxDrawInteraction from './maps/BboxDrawInteraction.js';
 import QueryAreaOverlay from './maps/QueryAreaOverlay.js';
+import PlaceSearch from './maps/PlaceSearch.vue';
+import CONFIG from '../merged-config.js';
 import { normalizeBbox } from '../utils/queryBuilder.js';
+import { areaShape, loadAreaTools } from '../utils/areaTools.js';
+
+// How long the map waits before passing a reshaped area on. A reader dragging
+// one vertex after another produces an edit per release, and each one
+// re-filters the working copy and redraws the table under them; a quarter of a
+// second coalesces a flurry of them and is still short enough that the table
+// answers while the reader is still looking at the shape they just moved.
+const EDIT_DEBOUNCE_MS = 250;
 import { resolveStyles, loadStyleJson, extractLegend, extractStyleFields } from '../utils/portolanStyles.js';
 import {
   VECTOR_NOTICE_CRS_NONE, VECTOR_NOTICE_CRS_SRID,
@@ -109,6 +165,7 @@ export default {
     LayerControl,
     MapHoverCard: defineAsyncComponent(() => import('./maps/MapHoverCard.vue')),
     MapLegend: defineAsyncComponent(() => import('./maps/MapLegend.vue')),
+    PlaceSearch,
     TextControl,
     StylePicker,
   },
@@ -153,6 +210,12 @@ export default {
       type: Boolean,
       default: false
     },
+    // Offer the place search on this map. True on a page that holds a data
+    // preview, because what the search offers is to filter a table.
+    placeSearch: {
+      type: Boolean,
+      default: false
+    },
     // Show a small card with the attributes of the feature under the pointer.
     hoverCard: {
       type: Boolean,
@@ -161,13 +224,25 @@ export default {
   },
   emits: [
     'empty', 'changed', 'query-shown', 'mosaic', 'scene-hover', 'scene-click',
-    'area-drawn', 'draw-cancel', 'feature-hover',
+    'area-drawn', 'draw-cancel', 'area-edited', 'edit-ended', 'feature-hover',
+    'filter-area', 'edit-area',
   ],
   data() {
     return {
       selection: null,
       // The reader is drawing an area to filter a data preview by.
       drawing: false,
+      // Which tool they are drawing with: 'rectangle' or 'polygon'. The hint
+      // over the map says how to finish, and the two are finished differently.
+      drawingTool: null,
+      // The drawing tool is still being fetched, so the map cannot yet take
+      // the corners the hint would otherwise invite. See `_startPolygonDraw`.
+      drawArming: false,
+      // The drawing or editing tool failed to load, and the reader is owed
+      // that on the map rather than in the console.
+      areaToolError: false,
+      // The reader is reshaping the area a chip holds, vertex by vertex.
+      editing: false,
       // The map is reading the rows of a query the preview already shows.
       queryDrawing: false,
       stacLayer: null,
@@ -188,6 +263,12 @@ export default {
     };
   },
   computed: {
+    // The gazetteer the place search reads, as the deployment configured it.
+    // Null or empty takes the search box away and changes nothing else.
+    placeSearchIndexUrl() {
+      const url = CONFIG.areaSearchIndexUrl;
+      return typeof url === 'string' && url.trim() !== '' ? url : null;
+    },
     activeStyleTitle() {
       return this.availableStyles[this.activeStyleIndex]?.title || '';
     },
@@ -380,9 +461,29 @@ export default {
   created() {
     this.stacLayer = null;
     this._showingStacLayer = false;
+    // The shape editor, while one is on, and the edit it has not passed on
+    // yet. Not reactive, for the same reason the drawing interaction is not.
+    this._edit = null;
+    this._editFormat = null;
+    this._editShape = null;
+    this._editTimer = null;
+    this._pendingEdit = null;
+    // The document listener that lets Escape end the editing mode, while one
+    // is on. Not reactive: it is a plain function on the document.
+    this._editKeyHandler = null;
     // The drawing interaction, while one is on. Not reactive: it holds a
     // MapLibre map and DOM listeners.
     this._draw = null;
+    // The box the armed drawing was started from, so a style change can arm
+    // the tool again over the rectangle a chip seeded it with.
+    this._drawBbox = null;
+    // Which arming of a borrowed tool is the current one. Both tools load on
+    // demand, so a build is in flight for a tick or two; it reads this before
+    // it awaits and again after, and drops its tool when the number has moved
+    // on. The map object cannot stand in for the count: `setStyle` keeps the
+    // same map, so a tool rebuilt for a new style would look current to a
+    // build armed under the old one, and the map would end up with two.
+    this._areaToolGeneration = 0;
     this._hoveredFeature = null;
     this._lastFeatureHover = 0;
     // The view as it was when the camera last came to rest. See getBoundsArray.
@@ -405,6 +506,7 @@ export default {
   },
   beforeUnmount() {
     this.stopAreaDraw();
+    this.stopAreaEdit({ emitEnded: false });
     this.clearQueryAreas();
     if (this.stacLayer) {
       this.stacLayer.remove();
@@ -424,6 +526,7 @@ export default {
         // The map this draws on is about to be replaced, and a drawing mode
         // holds listeners on its canvas. So do the outlined areas.
         this.stopAreaDraw();
+        this.stopAreaEdit();
         this.clearQueryAreas();
         this.availableStyles = [];
         this.activeStyleIndex = 0;
@@ -675,8 +778,44 @@ export default {
         await this.stacLayer.readdAfterStyleChange();
       }
       // The new style carries no source of the old one's, and the chip that
-      // asked for the outline has not changed.
+      // asked for the outline has not changed. Nor has the place-search card,
+      // which is still open over the boundary it was drawn for.
       this.restoreQueryAreas();
+      this.$refs?.placeSearch?.restorePreview?.();
+      await this._rebuildAreaTools();
+    },
+
+    /**
+     * Build the drawing or editing mode again after a style change.
+     *
+     * `map.setStyle` drops every source and layer that was not in the new
+     * style, which is all of theirs, and neither borrowed tool watches for it.
+     * Without this a reader who changes the base map mid-gesture is left in a
+     * mode with nothing on the map to show for it.
+     *
+     * A shape being reshaped comes back as it stands, and so does the
+     * rectangle a chip seeded the drawing with: a reader who is adjusting an
+     * area they already have would otherwise watch it disappear. A half-drawn
+     * ring does not come back: resuming from half a ring whose drawn edges
+     * have gone is worse than starting the shape again.
+     */
+    async _rebuildAreaTools() {
+      // Nothing still loading belongs to the new style: its sources and layers
+      // would go onto the map the old style's tool was armed for.
+      this._areaToolGeneration += 1;
+      if (this.editing) {
+        const shape = this._editShape;
+        const format = this._editFormat;
+        this.stopAreaEdit({ emitEnded: false });
+        await this.startAreaEdit(shape, format);
+        return;
+      }
+      if (this.drawing) {
+        const tool = this.drawingTool;
+        const bbox = this._drawBbox;
+        this.stopAreaDraw();
+        this.startAreaDraw(bbox, tool);
+      }
     },
 
     _setupClickInteraction() {
@@ -1194,11 +1333,20 @@ export default {
      * which draws inset, or 'area' for a hand-drawn shape, which draws
      * exactly where it was drawn (see maps/QueryAreaOverlay). One overlay per
      * preview, so both previews can show their own.
+     *
+     * `geometry` is the whole shape when the area is more than one ring — the
+     * boundary of a place, with its islands and its holes — and null when the
+     * ring is the shape.
      */
-    setQueryArea(format, ring, origin = 'extent') {
-      if (ring) {this._areaRings.set(format, { ring, origin });}
+    setQueryArea(format, ring, origin = 'extent', geometry = null) {
+      if (ring) {this._areaRings.set(format, { ring, origin, geometry });}
       else {this._areaRings.delete(format);}
       if (!this.map) {return;}
+      // The editor draws this very area, with handles. Drawing it again
+      // underneath would put two outlines over one shape, and every edit would
+      // do it again. The chip keeps its area; `stopAreaEdit` puts the outline
+      // back from it.
+      if (this._editFormat === format) {return;}
       this._areaOverlays ??= new Map();
       let overlay = this._areaOverlays.get(format);
       if (!overlay) {
@@ -1206,7 +1354,7 @@ export default {
         overlay = new QueryAreaOverlay(this.map, { sourceId: `query-area-${format}` });
         this._areaOverlays.set(format, overlay);
       }
-      overlay.setRing(ring, origin);
+      overlay.setRing(ring, origin, geometry);
     },
 
     // The map this drew on is going away with its style.
@@ -1218,7 +1366,9 @@ export default {
     // A new map carries none of the old one's sources, and the chips that
     // asked for these outlines are still as they were.
     restoreQueryAreas() {
-      for (const [format, { ring, origin }] of this._areaRings) {this.setQueryArea(format, ring, origin);}
+      for (const [format, { ring, origin, geometry }] of this._areaRings) {
+        this.setQueryArea(format, ring, origin, geometry ?? null);
+      }
     },
 
     // The rows of a result are layers the map gained after the outlines, so
@@ -1226,20 +1376,37 @@ export default {
     // its own answer, or the reader cannot check the answer against it.
     raiseQueryAreas() {
       for (const overlay of this._areaOverlays?.values() ?? []) {overlay.raise();}
+      // The boundary of a place the reader is still deciding about is the same
+      // kind of thing, and the rows would cover it too.
+      this.$refs?.placeSearch?.raisePreview?.();
     },
 
     // --- Drawing an area to filter by -------------------------------------
 
     /**
-     * Put the map into the drawing mode of a data preview. `bbox` shows the
-     * rectangle a chip already holds, so editing one starts from what it is
-     * rather than from nothing. The drawn rectangle comes back as `area-drawn`
-     * and Escape as `draw-cancel`; either way the mode ends here.
+     * Put the map into the drawing mode of a data preview.
+     *
+     * `tool` is `'rectangle'` for a drag, which is a box the reader pulls out
+     * with one gesture, or `'polygon'` for a shape they click corner by corner.
+     * `bbox` shows the rectangle a chip already holds, so editing one starts
+     * from what it is rather than from nothing; a polygon starts empty, because
+     * a half-drawn ring is a worse place to resume from than a clean one.
+     *
+     * The shape comes back as `area-drawn` — a lon/lat box for the rectangle,
+     * and a GeoJSON Polygon for the polygon — and Escape as `draw-cancel`.
+     * Either way the mode ends here.
      */
-    startAreaDraw(bbox = null) {
+    startAreaDraw(bbox = null, tool = 'rectangle') {
       if (!this.map) {return;}
       this.stopAreaDraw();
       this.drawing = true;
+      this.drawingTool = tool;
+      // Kept so a style change can arm the tool again over the same rectangle.
+      this._drawBbox = bbox;
+      if (tool === 'polygon') {
+        this._startPolygonDraw();
+        return;
+      }
       this._draw = new BboxDrawInteraction(this.map, (extent) => {
         this.stopAreaDraw();
         // Normalized like the view, so a rectangle drawn across the
@@ -1255,8 +1422,254 @@ export default {
       if (bbox) {this._draw.setExtent(bbox);}
     },
 
+    /**
+     * The polygon tool, from cng-map-widgets: a click per corner, a
+     * double-click or Enter to close, Escape to give up.
+     *
+     * Loaded on demand (see utils/areaTools.js), so the arming is a tick or two
+     * behind the click that asked for it — on a cold cache, longer than that. A
+     * reader who changes their mind in that window has already left the mode,
+     * and `drawing` says so: the tool is taken straight down again rather than
+     * arming a map nobody is drawing on. `drawArming` is the other side of the
+     * same window: until the tool is armed the hint says the map is getting
+     * ready rather than inviting corners nothing is there to receive.
+     *
+     * The tool is kept out of Vue's reactivity. It holds MapLibre sources,
+     * layers and canvas listeners, and a proxy around those is both pointless
+     * and a way to have the renderer walk a live map on every change.
+     */
+    async _startPolygonDraw() {
+      const generation = this._areaToolGeneration;
+      const map = this.map;
+      let tools;
+      // Said on the map while the module is on its way: the mode is on, and
+      // the corners cannot be taken yet.
+      this.drawArming = true;
+      this.areaToolError = false;
+      try {
+        tools = await loadAreaTools();
+      } catch (e) {
+        // A failure that lands after the arming it belongs to has been
+        // replaced says nothing: the mode it would end is somebody else's.
+        if (this._areaToolGeneration !== generation) {return;}
+        console.warn('Failed to load the polygon drawing tool', e);
+        this.areaToolError = true;
+        this.stopAreaDraw();
+        this.$emit('draw-cancel');
+        return;
+      }
+      if (!this.drawing || this.map !== map
+        || this._areaToolGeneration !== generation) {return;}
+      this.drawArming = false;
+      const draw = markRaw(tools.createDrawTool(this.map, {
+        tools: ['polygon'],
+        id: 'query-area-draw',
+        names: { drawn: this.$t('query.chips.drawnArea') },
+      }));
+      this._draw = {
+        destroy: () => {
+          draw.disarm();
+          draw.remove();
+        },
+      };
+      draw.on('area', ({ area }) => {
+        this.stopAreaDraw();
+        this.$emit('area-drawn', areaShape(area));
+      });
+      // The tool disarms itself when the reader presses Escape, and says so
+      // either way. Both end the mode, so the chip bar stops offering to cancel
+      // a drawing that is over.
+      //
+      // The end of the mode waits a microtask, because the tool also disarms
+      // itself as it finishes a shape: `finishPolygon` in @cngeo/maplibre calls
+      // `disarm()` and emits the shape after it. Taking the tool down inside
+      // that disarm clears the listener the shape was about to reach, and the
+      // reader's polygon went nowhere — the page saw a cancel and no geometry.
+      // By the time this runs, a finished shape has already ended the mode
+      // itself, and there is nothing here to do.
+      const cancel = () => {
+        queueMicrotask(() => {
+          if (!this.drawing) {return;}
+          this.stopAreaDraw();
+          this.$emit('draw-cancel');
+        });
+      };
+      draw.on('cancel', cancel);
+      draw.on('disarmed', cancel);
+      draw.arm('polygon');
+    },
+
+    // --- Reshaping the area a chip already holds ---------------------------
+
+    /**
+     * Put the map into the editing mode: the area's outline gains a handle at
+     * every corner and a smaller one at every midpoint, so the reader drags a
+     * vertex, inserts one by dragging a midpoint, and deletes one by
+     * double-clicking it.
+     *
+     * `shape` is the GeoJSON Polygon or MultiPolygon the chip holds, and
+     * `format` names the preview that owns it, so its static outline comes off
+     * while the editor draws its own — two outlines over one area read as two
+     * areas.
+     *
+     * Every edit comes back as `area-edited` with the reshaped geometry, and
+     * `edit-ended` says the mode is over.
+     *
+     * The editor reshapes the exterior ring of one part of the shape alone.
+     * Holes and every other part are carried through untouched rather than
+     * dropped, which is the honest half of that limitation; the menu entry says
+     * so in words, because a reader dragging the coast of the mainland should
+     * not have to discover that the islands did not follow.
+     *
+     * Which part that is comes from `@cngeo/maplibre`, which takes the exterior
+     * ring of the most vertices. The chip's own `ring` — what the outline draws
+     * and `areaShapeFields` writes — is the ring of the greatest enclosed
+     * ground instead, so on a boundary whose biggest part is not its most
+     * detailed one the reader can be offered a different part from the one the
+     * outline emphasises. Both are parts of the shape they picked, so nothing
+     * is lost; aligning the two means a change in that library.
+     */
+    async startAreaEdit(shape, format = null) {
+      if (!this.map || !shape) {return;}
+      this.stopAreaDraw();
+      this.stopAreaEdit({ emitEnded: false });
+      this.editing = true;
+      this.areaToolError = false;
+      this._armEditEscape();
+      this._editFormat = format;
+      // Kept so a style change can build the handles again on the same shape.
+      this._editShape = shape;
+      // The chip's own outline comes off for as long as the editor's is on.
+      if (format !== null) {this._hideQueryArea(format);}
+      const generation = this._areaToolGeneration;
+      const map = this.map;
+      let tools;
+      try {
+        tools = await loadAreaTools();
+      } catch (e) {
+        // As in the drawing mode: a failure for an arming that has already
+        // been replaced must not end the mode that replaced it.
+        if (this._areaToolGeneration !== generation) {return;}
+        console.warn('Failed to load the shape editor', e);
+        this.areaToolError = true;
+        this.stopAreaEdit();
+        return;
+      }
+      if (!this.editing || this.map !== map
+        || this._areaToolGeneration !== generation) {return;}
+      // A name and a geometry are all the editor reads of an area; it builds
+      // the edited one itself, lineage and all.
+      const tool = markRaw(tools.createEditTool(
+        this.map,
+        { name: this.$t('query.chips.drawnArea'), geometry: shape },
+        { id: 'query-area-edit' },
+      ));
+      this._edit = tool;
+      tool.on('change', ({ area }) => {
+        const edited = areaShape(area);
+        if (edited) {this._editShape = edited;}
+        this._onEdited(edited);
+      });
+    },
+
+    /**
+     * One edit landed. Coalesced, because a reader reshaping a boundary drags
+     * one vertex after another and each edit re-filters the working copy and
+     * redraws the table under them. The last edit is never dropped: leaving the
+     * mode flushes whatever is still waiting.
+     */
+    _onEdited(shape) {
+      if (!shape) {return;}
+      this._pendingEdit = shape;
+      clearTimeout(this._editTimer);
+      this._editTimer = setTimeout(() => this._flushEdit(), EDIT_DEBOUNCE_MS);
+    },
+
+    _flushEdit() {
+      clearTimeout(this._editTimer);
+      this._editTimer = null;
+      const shape = this._pendingEdit;
+      this._pendingEdit = null;
+      if (shape) {this.$emit('area-edited', shape);}
+    },
+
+    /**
+     * Leave the editing mode. `emitEnded` is false where the caller is already
+     * tearing the map down and nothing is left to tell.
+     */
+    stopAreaEdit({ emitEnded = true } = {}) {
+      const wasEditing = this.editing;
+      this.editing = false;
+      this._disarmEditEscape();
+      // Any editor still loading was armed for the mode that ends here.
+      this._areaToolGeneration += 1;
+      this._flushEdit();
+      const tool = this._edit;
+      this._edit = null;
+      if (tool) {
+        try {
+          tool.remove();
+        } catch (e) {
+          console.warn('Failed to end the editing mode', e);
+        }
+      }
+      const format = this._editFormat;
+      this._editFormat = null;
+      this._editShape = null;
+      // The chip's outline goes back on, from the ring the chip now holds.
+      if (format !== null) {this.setQueryArea(format, ...this._queryAreaArgs(format));}
+      if (wasEditing && emitEnded) {this.$emit('edit-ended');}
+    },
+
+    /**
+     * Escape leaves the editing mode, as it leaves the drawing one.
+     *
+     * On the document, like BboxDrawInteraction's: the reader's focus may be on
+     * the canvas, on the chip bar, or on the table, and the way out of a mode
+     * must not depend on which. The handles themselves have no key handling of
+     * their own, so without this and the "Done" button the mode could only be
+     * ended from the chip's menu — which a reader who reached it from the place
+     * search has never seen.
+     *
+     * The ending is immediate: a keypress is nothing like the editor's own
+     * disarm-then-emit, which is why the drawing mode defers (see
+     * `_startPolygonDraw`). The last edit is flushed by `stopAreaEdit` either
+     * way, so the shape the reader just dragged still reaches the chip.
+     */
+    _armEditEscape() {
+      if (this._editKeyHandler) {return;}
+      this._editKeyHandler = (e) => {
+        if (e.key !== 'Escape' || !this.editing) {return;}
+        this.stopAreaEdit();
+      };
+      document.addEventListener('keydown', this._editKeyHandler);
+    },
+
+    _disarmEditEscape() {
+      if (!this._editKeyHandler) {return;}
+      document.removeEventListener('keydown', this._editKeyHandler);
+      this._editKeyHandler = null;
+    },
+
+    // The outline of one preview, taken off the map but not forgotten: the
+    // chip still holds the area, and `stopAreaEdit` puts it back.
+    _hideQueryArea(format) {
+      this._areaOverlays?.get(format)?.setRing(null);
+    },
+
+    // What `setQueryArea` would be called with for the area a preview holds now.
+    _queryAreaArgs(format) {
+      const held = this._areaRings.get(format);
+      return [held?.ring ?? null, held?.origin ?? 'extent', held?.geometry ?? null];
+    },
+
     stopAreaDraw() {
       this.drawing = false;
+      this.drawingTool = null;
+      this.drawArming = false;
+      this._drawBbox = null;
+      // Any tool still loading was armed for the mode that ends here.
+      this._areaToolGeneration += 1;
       if (!this._draw) {return;}
       const draw = this._draw;
       this._draw = null;
@@ -1350,6 +1763,37 @@ export default {
     text-align: center;
     background: rgba(0, 0, 0, 0.72);
     border-radius: 999px;
+  }
+
+  .map-draw-hint-actions {
+    display: flex;
+    gap: 0.5rem;
+    align-items: center;
+  }
+
+  // The only visible way out of the editing mode, so it is a target worth
+  // hitting: a 24px minimum, which is the smallest WCAG 2.2 accepts, and a
+  // focus ring, because a reader on the keyboard has to be able to see where
+  // the one way out is.
+  .map-draw-done {
+    flex: none;
+    min-width: 2.5rem;
+    min-height: 1.5rem;
+    padding: 2px 12px;
+    color: #000;
+    font-size: 0.75rem;
+    background: #fff;
+    border: 0;
+    border-radius: 999px;
+
+    &:hover {
+      background: #e9ecef;
+    }
+
+    &:focus-visible {
+      outline: 2px solid #fff;
+      outline-offset: 2px;
+    }
   }
 
   .map-query-spinner {

@@ -78,6 +78,7 @@ The override order for the configuration is:
   - [detectLocaleFromBrowser](#detectlocalefrombrowser)
   - [storeLocale](#storelocale)
 - [Mapping](#mapping)
+  - [areaSearchIndexUrl](#areasearchindexurl)
   - [buildTileUrlTemplate](#buildtileurltemplate)
   - [useTileLayerAsFallback](#usetilelayerasfallback)
   - [tileServerUrl](#tileserverurl)
@@ -462,6 +463,47 @@ If you want to avoid this, disable this setting.
 
 All the mapping-related options are passed through to [ol-stac](https://ol-stac.moregeo.it/).
 More information on these configuration options may be found in the [ol-stac documentation](https://ol-stac.moregeo.it/en/latest/apidoc/module-ol_layer_STAC-STACLayer.html).
+
+### areaSearchIndexUrl
+
+The gazetteer the map's place search reads, as the URL of its index manifest.
+
+The search box sits on the map of a collection or an item that holds a data preview.
+A reader types a place name, picks it from the list, and the map moves there.
+They are then offered two things: filter the table to the boundary, or reshape it first.
+Neither happens on its own, and plain navigation is untouched.
+
+The index is not an API and needs no key.
+It is a published parquet table read over ranged requests, so only the rows a search matches are ever fetched.
+Nothing is read from it until the reader types a search: a page nobody searches on makes no request to the gazetteer at all.
+
+The default is the [Overture](https://overturemaps.org/) division names mirror:
+
+```js
+areaSearchIndexUrl: "https://data.source.coop/portolan-mirrors/cn-gazetteer-overture/names/index.json",
+```
+
+It holds 5.6 million names over five levels, from countries down to localities, so a reader searching for a city finds one.
+Its data is ODbL, which is share-alike, and the search states that attribution under an information button on the map.
+
+The alternative is the geoBoundaries CGAZ names index, which is CC-BY:
+
+```js
+areaSearchIndexUrl: "https://data.source.coop/portolan-mirrors/geoboundaries-catalog/names/index.json",
+```
+
+It holds 52,000 administrative units and no settlements, so a search for a city finds the district that contains it.
+
+Set the option to `null` to take the search box away.
+The map, the drawing tools and the shape editor are unaffected.
+
+Filtering by an area selects the rows that *meet* it, not only the rows wholly inside it.
+A river that reaches into a region is a row of that region.
+
+A hand-drawn area of one ring that crosses the antimeridian is filtered as the two halves of its bounding box.
+Both the generated SQL and the in-browser filter degrade it that way.
+The rows it selects follow those two halves, not the drawn outline.
+A boundary from the place search is unaffected, because its parts already lie each side of the line.
 
 ### buildTileUrlTemplate
 

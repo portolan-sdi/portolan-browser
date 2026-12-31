@@ -24,6 +24,9 @@ importers:
       '@cngeo/extract-core':
         specifier: 0.5.0
         version: 0.5.0
+      '@cngeo/geocoder-core':
+        specifier: 0.5.0
+        version: 0.5.0
       '@cngeo/maplibre':
         specifier: 0.5.0
         version: 0.5.0(maplibre-gl@5.24.2)
@@ -320,6 +323,9 @@ packages:
 
   '@cngeo/extract-core@0.5.0':
     resolution: {integrity: sha512-xPUvjArnu414zLVhA6TPw7x/OylF/XP7pNI/6lNqQxjXaqYAFAf6GsTabw3RYWe1kjqodkW/aSGW666ST0kLKA==}
+
+  '@cngeo/geocoder-core@0.5.0':
+    resolution: {integrity: sha512-uMsiKnriQs3WFAkuyn3bj4n7dtqWv7CedSoeAKbrOfx2CaEg8qNgAwebopu/NiVndO6QKCFtBeOMwrKdlWAHUA==}
 
   '@cngeo/maplibre@0.5.0':
     resolution: {integrity: sha512-a4f/Q0+W/JUr83MMQTth6UyVWkqZK8wMpPxBOzbSo1anoGHgNsggiMYqE+i/g1+m4QG5ky+iPKZOCDtvjTqXvA==}
@@ -4335,6 +4341,10 @@ snapshots:
   '@chunkd/source@11.4.2': {}
 
   '@cngeo/extract-core@0.5.0':
+    dependencies:
+      '@cngeo/spec': 0.5.0
+
+  '@cngeo/geocoder-core@0.5.0':
     dependencies:
       '@cngeo/spec': 0.5.0
 

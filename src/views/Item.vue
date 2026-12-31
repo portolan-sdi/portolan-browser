@@ -28,9 +28,11 @@
       <template #stage>
         <MapView
           ref="mapView" :stac="data" :showQueries="showQueryOnMap" @query-shown="mapShowsQuery = $event"
-          :assets="selectedAssets" externalStyleControl hoverCard
+          :assets="selectedAssets" externalStyleControl hoverCard placeSearch
           @changed="dataChanged"
           @area-drawn="onAreaDrawn" @draw-cancel="cancelDraw"
+          @area-edited="onAreaEdited" @edit-ended="onEditEnded"
+          @filter-area="filterToArea" @edit-area="editSearchArea"
           @feature-hover="onFeatureHover"
         />
       </template>
@@ -40,7 +42,10 @@
             ref="parquetViewer"
             v-model:showOnMap="showQueryOnMap" :showingQuery="mapShowsQuery" :assets="assets"
             :mapApi="previewMapApi" :columnDescriptions="columnDescriptions"
-            :drawing="drawing && drawingSource === 'parquet'" :hoveredFeature="hoveredFeatureFor('parquet')"
+            :drawing="drawing && drawingSource === 'parquet'"
+            :drawingTool="drawingSource === 'parquet' ? drawingTool : null"
+            :editing="editing && editingSource === 'parquet'"
+            :hoveredFeature="hoveredFeatureFor('parquet')"
             @zoom-to-bbox="zoomToBbox"
             @highlight-bbox="highlightBbox"
             @query-start="clearMapForQuery"
@@ -58,7 +63,10 @@
             ref="icebergViewer"
             v-model:showOnMap="showQueryOnMap" :showingQuery="mapShowsQuery" :assets="assets"
             :mapApi="previewMapApi" :columnDescriptions="columnDescriptions"
-            :drawing="drawing && drawingSource === 'iceberg'" :hoveredFeature="hoveredFeatureFor('iceberg')"
+            :drawing="drawing && drawingSource === 'iceberg'"
+            :drawingTool="drawingSource === 'iceberg' ? drawingTool : null"
+            :editing="editing && editingSource === 'iceberg'"
+            :hoveredFeature="hoveredFeatureFor('iceberg')"
             @zoom-to-bbox="zoomToBbox"
             @highlight-bbox="highlightBbox" @query-start="clearMapForQuery" @query-failed="restoreMapAfterQuery"
             @rows-change="onRowsChange('iceberg', $event)"

@@ -4671,7 +4671,10 @@ describe('MapView footprint navigation', () => {
     }
     vm._areaRings = new Map()
     vm._areaOverlays = null
-    for (const name of ['setQueryArea', 'clearQueryAreas', 'restoreQueryAreas']) {
+    for (const name of [
+      'setQueryArea', 'clearQueryAreas', 'restoreQueryAreas', 'stopAreaEdit', '_flushEdit',
+      '_hideQueryArea', '_queryAreaArgs', '_disarmEditEscape',
+    ]) {
       vm[name] = MapView.methods[name].bind(vm)
     }
     vm._resetFootprintInteraction = MapView.methods._resetFootprintInteraction.bind(vm)
@@ -4692,7 +4695,7 @@ describe('MapView footprint navigation', () => {
     expect(vm._footprintClickBound).toBe(false)
     expect(vm._sceneInteractionBound).toBe(false)
     expect(vm._footprintCursorLayers.size).toBe(0)
-    expect(vm._areaRings.get('parquet')).toEqual({ ring, origin: 'extent' })
+    expect(vm._areaRings.get('parquet')).toEqual({ ring, origin: 'extent', geometry: null })
     expect(vm._areaOverlays.get('parquet')).not.toBe(firstOverlay)
     expect(vm._areaOverlays.get('parquet').map).toBe(maps[1])
     // Each map starts out knowing of no mosaic: whether one draws is a fact

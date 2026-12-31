@@ -41,6 +41,7 @@ import {
   definitionConditions,
   definitionIsEmpty,
   definitionRing,
+  definitionShape,
   estimateCopy,
   fetchWorkingCopy,
   queryCopy,
@@ -222,6 +223,47 @@ describe('the definition', () => {
     expect(conditions).toHaveLength(2)
     expect(conditions[0]).toMatchObject({ kind: 'area', column: 'geom' })
     expect(conditions[1]).toMatchObject({ column: 'name' })
+  })
+
+  /**
+   * A boundary of several parts is held whole.
+   *
+   * The definition used to keep one ring, so a country reached the copy as the
+   * largest part of itself: its islands were never fetched, the rows inside a
+   * hole were fetched and kept, and `coversRing` — asked about the whole shape
+   * — could never answer 'inside' over a boundary that held one part of it. The
+   * reader was then offered an Update that produced the same copy, for ever.
+   */
+  it('holds a boundary of several parts, whole', () => {
+    const mainland = [[0, 0], [10, 0], [10, 10], [0, 10], [0, 0]]
+    const island = [[20, 0], [22, 0], [22, 2], [20, 2], [20, 0]]
+    const shape = { type: 'MultiPolygon', coordinates: [[mainland], [island]] }
+    const definition = createCopyDefinition({ geometry: { kind: GEOMETRY_AREA, geometry: shape } })
+
+    expect(definitionShape(definition)).toEqual(shape)
+    // The ring stays the one ring a tool can reopen: the largest part of it.
+    expect(definitionRing(definition)).toEqual(mainland)
+
+    const conditions = definitionConditions(definition, 'geom')
+    expect(conditions[0]).toMatchObject({ kind: 'area', column: 'geom', ring: mainland, geometry: shape })
+  })
+
+  it('reads a definition that carries a ring alone as the polygon that ring is', () => {
+    const ring = [[0, 0], [2, 0], [2, 2], [0, 2], [0, 0]]
+    const definition = createCopyDefinition({ geometry: { kind: GEOMETRY_AREA, ring } })
+
+    expect(definitionShape(definition)).toEqual({ type: 'Polygon', coordinates: [ring] })
+    expect(definitionConditions(definition, 'geom')[0].geometry).toBeUndefined()
+  })
+
+  it('reads a box geometry as the rectangle it is, as a shape too', () => {
+    const definition = createCopyDefinition({ geometry: { kind: GEOMETRY_EXTENT, bbox: [0, 0, 2, 2] } })
+
+    expect(definitionShape(definition)).toEqual({
+      type: 'Polygon',
+      coordinates: [[[0, 0], [2, 0], [2, 2], [0, 2], [0, 0]]],
+    })
+    expect(definitionShape(createCopyDefinition())).toBeNull()
   })
 
   it('leaves the shape out when the file has no geometry column', () => {
@@ -468,6 +510,35 @@ describe('queryCopy', () => {
     { name: 'gamma', id: 3, geom: square(10, 10, 2) },
     { name: 'alpha', id: 4, geom: null },
   ]
+
+  /**
+   * A reprojected condition cannot be asked of the copy.
+   *
+   * `projectConditions` reprojects a shape for the remote read only, and the
+   * copy holds lon/lat, so such a condition never reaches here. If a future
+   * wiring mistake sends one, its eastings would be read as longitudes and the
+   * table would quietly answer about somewhere else: the guard says so once and
+   * drops the condition rather than answer wrongly.
+   */
+  it('refuses a reprojected condition rather than read its eastings as degrees', () => {
+    const warn = vi.spyOn(console, 'warn').mockImplementation(() => {})
+    const copy = copyOf(rows)
+    const projected = {
+      id: 1,
+      kind: 'area',
+      enabled: true,
+      column: 'geom',
+      projected: true,
+      // Metres in a projected CRS, which as degrees would be nowhere near the rows.
+      ring: [[500000, 5000000], [600000, 5000000], [600000, 5100000], [500000, 5000000]],
+    }
+
+    const result = queryCopy(copy, { filters: [projected, projected] })
+
+    expect(result.count).toBe(rows.length)
+    expect(warn).toHaveBeenCalledTimes(1)
+    warn.mockRestore()
+  })
 
   it('answers an attribute filter exactly and counts without a qualifier', () => {
     const copy = copyOf(rows)
@@ -834,6 +905,29 @@ describe('coversBbox and coversRing', () => {
    * and the rows behind it are missing. Partial is the truth, and it is what
    * puts the Update offer in front of the reader.
    */
+  /**
+   * A copy whose boundary is several parts answers for every one of them.
+   *
+   * Judged against the largest part alone, a question about the whole boundary
+   * was never 'inside', so the "update the copy" offer never went away however
+   * many times the reader took it.
+   */
+  it('judges a subset copy against every part of its boundary', () => {
+    const mainland = [[0, 0], [10, 0], [10, 10], [0, 10], [0, 0]]
+    const island = [[20, 0], [22, 0], [22, 2], [20, 2], [20, 0]]
+    const shape = { type: 'MultiPolygon', coordinates: [[mainland], [island]] }
+    const copy = copyOf([{ name: 'a', id: 1, geom: point(1, 1) }], {
+      definition: createCopyDefinition({ geometry: { kind: GEOMETRY_AREA, geometry: shape } }),
+      provenance: { scope: SCOPE_SUBSET, complete: true },
+    })
+
+    // The whole boundary, which is the question the preview asks of it.
+    expect(coversRing(copy, shape)).toBe(COVERS_INSIDE)
+    expect(coversRing(copy, island)).toBe(COVERS_INSIDE)
+    expect(coversBbox(copy, [50, 50, 60, 60])).toBe(COVERS_OUTSIDE)
+    expect(coversBbox(copy, [21, 1, 30, 5])).toBe(COVERS_PARTIAL)
+  })
+
   it('degrades a subset copy the read cut short to partial', () => {
     const copy = copyOf([{ name: 'a', id: 1, geom: point(1, 1) }], {
       definition: inside,

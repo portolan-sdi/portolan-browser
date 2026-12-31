@@ -9,7 +9,7 @@ import {
   projectConditions,
   projectRing,
 } from '../../src/utils/queryShape.js'
-import { conditionsToSql, ringBbox, ringFromBbox } from '../../src/utils/queryBuilder.js'
+import { conditionsToSql, geometryPolygons, ringBbox, ringFromBbox } from '../../src/utils/queryBuilder.js'
 import { createDomainGuard } from '../../src/utils/crs.js'
 
 // NAD83 UTM zone 11N in metres, which is what the Summerland cultural-assets
@@ -144,15 +144,21 @@ describe('projectConditions', () => {
     })
 
     expect(result.conditions).toHaveLength(1)
-    expect(result.conditions[0].rings).toHaveLength(2)
+    expect(geometryPolygons(result.conditions[0].geometry)).toHaveLength(2)
     expect(result.bbox).toBeNull()
 
+    // One shape of two parts, which is what a MultiPolygon is. The engine
+    // decomposes it and a row that meets either part matches, where two
+    // conditions would AND and no row would lie in both.
     const sql = conditionsToSql(result.conditions)
-    expect(sql).toContain(' OR ')
-    expect(sql.match(/ST_GEOMFROMTEXT/g)).toHaveLength(2)
+    expect(sql).not.toContain(' AND ')
+    expect(sql.match(/ST_GEOMFROMTEXT/g)).toHaveLength(1)
+    expect(sql).toContain('MULTIPOLYGON')
+    expect(result.conditions[0].geometry.type).toBe('MultiPolygon')
+    expect(result.conditions[0].geometry.coordinates).toHaveLength(2)
     // And each half of the shape covers its own side: a row east of the
     // antimeridian and one west of it each land inside one of the two rings.
-    const boxes = result.conditions[0].rings.map(ringBbox)
+    const boxes = geometryPolygons(result.conditions[0].geometry).map(rings => ringBbox(rings[0]))
     for (const [lon, lat] of [[175, 5], [-175, 5]]) {
       const [x, y] = utm1n().inverse([lon, lat])
       expect(boxes.some(box => x >= box[0] && x <= box[2] && y >= box[1] && y <= box[3])).toBe(true)
