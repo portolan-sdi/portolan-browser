@@ -4,10 +4,12 @@
          formats most people come here for, and the rest behind one more
          press — seven buttons would be most of the panel. -->
     <template v-if="small">
-      <button type="button" class="btn btn-sm btn-primary" :disabled="preparing" @click="open('geojson')">
+      <!-- Outlined, not filled: the Download above hands over the published
+           bytes and stays the primary answer. -->
+      <button type="button" class="btn btn-sm btn-outline-primary" :disabled="preparing" @click="open('geojson')">
         GeoJSON
       </button>
-      <button type="button" class="btn btn-sm btn-primary" :disabled="preparing" @click="open('gpkg')">
+      <button type="button" class="btn btn-sm btn-outline-primary" :disabled="preparing" @click="open('gpkg')">
         GeoPackage
       </button>
       <button type="button" class="btn btn-sm btn-link px-1" :disabled="preparing" @click="open(null)">
@@ -316,6 +318,7 @@ export default {
   flex-wrap: wrap;
   gap: 6px;
   align-items: center;
+  max-width: 100%;
 }
 
 .file-formats-error {

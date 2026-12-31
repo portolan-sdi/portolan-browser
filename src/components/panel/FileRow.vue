@@ -21,12 +21,14 @@
         v-if="hasAlternatives" v-model="activeAlternative" small :label="$t('assets.alternate.main')"
         :options="alternativeOptions"
       />
-      <AssetAlternative :asset="currentAsset" :shown="shown" @show="$emit('show', ...arguments)" />
-      <!-- Beside the plain Download the actions above already offer: the same
-           rows, written in another format by this browser. Absent unless the
-           asset is vector parquet, which is the only thing that reader can
-           read. -->
-      <FileFormats v-if="!definition" :asset="currentAsset" />
+      <AssetAlternative compact :asset="currentAsset" :shown="shown" @show="$emit('show', ...arguments)">
+        <!-- Beside the plain Download the actions offer: the same rows, written
+             in another format by this browser. Absent unless the asset is
+             vector parquet, which is the only thing that reader can read. -->
+        <template #formats>
+          <FileFormats v-if="!definition" :asset="currentAsset" />
+        </template>
+      </AssetAlternative>
     </div>
   </div>
 </template>
