@@ -188,10 +188,11 @@
       "note": "This would write about {size}, over the {limit} this deployment allows."
     },
     "code": {
-      "show": "Show this as code",
       "hide": "Hide the code",
-      "sql": "DuckDB SQL",
-      "request": "Download request"
+      "note": "This statement reads the published file. It can select more rows than the file you download, where a boundary has several parts or is shared with a neighbour.",
+      "request": "Download request",
+      "show": "Show this as code",
+      "sql": "DuckDB SQL"
     },
     "errors": {
       "areaInvalidCrs": "The area is in a coordinate system this reader cannot use.",

@@ -2107,18 +2107,34 @@ export default {
         const area = areaFromConditions(this.appliedConditions, {
           name: this.$t('query.chips.drawnArea'),
         });
-        const { filter, unexpressed } = filterFromConditions(this.appliedConditions);
+        const { filter } = filterFromConditions(this.appliedConditions);
         this.downloadEcho = markRaw({
           dataset: support.descriptor,
           area: area ? spec.toAreaDocument(area) : null,
           filter,
         });
-        // The streamed read is the same request, with the live Area rather
-        // than its wire form. Offered only when there is a shape to stream
-        // against: a filter with no area would read the whole file.
-        if (this.downloadBlocked && area) {
-          this.downloadStreamUnexpressed = unexpressed;
-          this.downloadStreamPlan = markRaw({ dataset: support.descriptor, area, filter });
+        /*
+         * The streamed read answers the LIVE question and not the copy's own.
+         *
+         * A read that bypasses the copy owes nothing to the boundary that copy
+         * was fetched under — and that boundary is carried as the exterior
+         * ring of its largest part, which is a safe superset for a fetch the
+         * copy then filters exactly and the wrong shape for a download that
+         * has no second pass. The live chip carries the whole geometry, holes
+         * and islands and all, so that is what filters this one.
+         *
+         * Offered only when there is a shape to stream against: a filter with
+         * no area at all would read the entire file.
+         */
+        const live = areaFromConditions(this.query.conditions, {
+          name: this.$t('query.chips.drawnArea'),
+        });
+        if (this.downloadBlocked && live) {
+          const compiled = filterFromConditions(this.query.conditions);
+          this.downloadStreamUnexpressed = compiled.unexpressed;
+          this.downloadStreamPlan = markRaw({
+            dataset: support.descriptor, area: live, filter: compiled.filter,
+          });
         }
       } catch (err) {
         console.error(err);

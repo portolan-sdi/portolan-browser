@@ -188,10 +188,11 @@
       "note": "Esto escribiría unos {size}, por encima de los {limit} que permite esta instalación."
     },
     "code": {
-      "show": "Ver esto como código",
       "hide": "Ocultar el código",
-      "sql": "SQL de DuckDB",
-      "request": "Petición de descarga"
+      "note": "Esta sentencia lee el archivo publicado. Puede seleccionar más filas que el archivo que descargas, cuando un límite tiene varias partes o se comparte con un vecino.",
+      "request": "Petición de descarga",
+      "show": "Ver esto como código",
+      "sql": "SQL de DuckDB"
     },
     "errors": {
       "areaInvalidCrs": "El área está en un sistema de coordenadas que este lector no puede usar.",

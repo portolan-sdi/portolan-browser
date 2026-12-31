@@ -147,6 +147,11 @@
           {{ showCode ? $t('download.code.hide') : $t('download.code.show') }}
         </button>
         <template v-if="showCode">
+          <!-- The statement reads the published file. A boundary of several
+               parts travels as the exterior ring of its largest, and a shared
+               boundary is an intersection either way, so the statement can
+               select rows the file itself does not hold. -->
+          <p class="download-note mb-1">{{ $t('download.code.note') }}</p>
           <template v-if="echoSql">
             <h6 class="download-code-title">{{ $t('download.code.sql') }}</h6>
             <pre class="download-code"><code>{{ echoSql }}</code></pre>
