@@ -17,7 +17,7 @@
 // See DownloadRequestGenerator.js for why this does not extend
 // CodeGenerator.
 
-import { isLonLatCrs } from '../utils/download/crs.js';
+import { isLonLatCrs, UNKNOWN_CRS } from '../utils/download/crs.js';
 
 /** Identifiers come from parquet schemas, so quote and escape them. */
 function ident(name) {
@@ -405,7 +405,16 @@ export default class DuckDbSqlGenerator {
     // conclude the dataset is empty. Said in the header rather than left to be
     // worked out from the numbers.
     const tableCrs = dataset.table?.crs;
-    if (!isLonLatCrs(tableCrs)) {
+    if (tableCrs === UNKNOWN_CRS) {
+      // `UNKNOWN` is this app's marker, not a name a reader could look up.
+      // Saying "coordinates are in UNKNOWN" would send them searching for a
+      // CRS called that; say what is actually known instead.
+      lines.push('-- The source does not declare its coordinate system.');
+      lines.push('-- The coordinates in this statement are whatever the file holds.');
+      if (area) {
+        lines.push('-- The area below is stated in those same coordinates, so the two compare directly.');
+      }
+    } else if (!isLonLatCrs(tableCrs)) {
       lines.push(`-- Coordinates are in ${tableCrs}, not lon/lat.`);
       if (area) {
         lines.push(`-- The area below is stated in ${tableCrs} as well, so the two compare directly.`);

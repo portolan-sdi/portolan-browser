@@ -157,6 +157,32 @@ describe('DuckDbSqlGenerator names a coordinate system that is not lon/lat', () 
   it('stays quiet for a lon/lat table', () => {
     expect(new DuckDbSqlGenerator().generate(request())).not.toContain('not lon/lat')
   })
+
+  // `UNKNOWN` is the app's marker for a source that declares a CRS it does
+  // not name, not a system a reader could look up -- so the header says what
+  // is actually known instead of naming the marker.
+  it('says the source declares no coordinate system, not "in UNKNOWN"', () => {
+    const base = request()
+    const sql = new DuckDbSqlGenerator().generate({
+      ...base,
+      dataset: { ...base.dataset, table: { ...base.dataset.table, crs: 'UNKNOWN' } },
+    })
+    expect(sql).not.toContain('UNKNOWN')
+    expect(sql).toContain('-- The source does not declare its coordinate system.')
+    expect(sql).toContain('-- The coordinates in this statement are whatever the file holds.')
+    expect(sql).toContain('-- The area below is stated in those same coordinates, so the two compare directly.')
+  })
+
+  it('skips the area line for an UNKNOWN table when the request has no area', () => {
+    const base = request()
+    const sql = new DuckDbSqlGenerator().generate({
+      ...base,
+      dataset: { ...base.dataset, table: { ...base.dataset.table, crs: 'UNKNOWN' } },
+      filter: { spec: 'cng-filter/1.0', spatial: { mode: 'bbox' } },
+    })
+    expect(sql).toContain('-- The source does not declare its coordinate system.')
+    expect(sql).not.toContain('The area below')
+  })
 })
 
 describe('DuckDbSqlGenerator', () => {
