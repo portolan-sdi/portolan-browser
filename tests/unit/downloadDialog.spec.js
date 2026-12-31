@@ -212,15 +212,18 @@ describe('DownloadDialog gates a copy that cannot honestly answer', () => {
     )
     expect(buttonNamed(wrapper, 'Download').attributes('disabled')).toBeDefined()
 
-    await buttonNamed(wrapper, 'Update working copy').trigger('click')
+    // One action, not two: the reader asked for a file, so the copy is fetched
+    // and the download goes on from the same selection.
+    await buttonNamed(wrapper, 'Update the working copy and download').trigger('click')
     expect(wrapper.emitted('update-copy')).toHaveLength(1)
+    expect(wrapper.text()).toContain('This dialog then comes back with that same selection')
   })
 
-  it('offers no stream escape when the host has none to offer', async () => {
+  it('offers no source choice at all when the host has no streamed read to offer', async () => {
     const { wrapper } = await mountDialog({
       scope: SCOPE_COPY, plan: planOf(), rowCount: 5, blocked: 'incomplete', streamPlan: null,
     })
-    expect(buttonNamed(wrapper, 'Read from the source file instead')).toBeUndefined()
+    expect(wrapper.find('.download-source').exists()).toBe(false)
   })
 })
 
@@ -236,7 +239,7 @@ describe('DownloadDialog lets the reader escape a blocked copy onto a streamed r
     })
     expect(wrapper.find('.alert-warning').exists()).toBe(true)
 
-    await buttonNamed(wrapper, 'Read from the source file instead').trigger('click')
+    await wrapper.find('#download-source-stream').trigger('change')
     await flushPromises()
 
     expect(wrapper.find('.alert-warning').exists()).toBe(false)
@@ -319,6 +322,100 @@ describe('DownloadDialog refuses every format over a source that is not lon/lat'
   })
 })
 
+// The source-file path offers fewer formats than the copy does, and a reader
+// who finds that out by taking a door that only opens one way has been told
+// nothing before they committed. So both sources are one control, both are
+// counted, and both are reversible.
+describe('DownloadDialog puts both sources in the same dialog', () => {
+  const bothSources = (overrides = {}) => ({
+    scope: SCOPE_COPY,
+    plan: planOf(),
+    streamPlan: planOf(),
+    rowCount: 5,
+    blocked: 'partial',
+    ...overrides,
+  })
+
+  it('counts the formats each source can write, before either is chosen', async () => {
+    const { wrapper } = await mountDialog(bothSources())
+
+    // Three formats on offer; the buffering one cannot be written as the rows
+    // arrive, so the source file has two of them.
+    expect(wrapper.find('label[for="download-source-copy"]').text()).toContain('3 of 3 formats')
+    expect(wrapper.find('label[for="download-source-stream"]').text()).toContain('2 of 3 formats')
+    expect(wrapper.find('#download-source-copy').element.checked).toBe(true)
+  })
+
+  it('narrows the picker on the way to the source file and restores it on the way back', async () => {
+    const { wrapper } = await mountDialog(bothSources())
+
+    // A buffering writer, chosen while the copy is the source.
+    await wrapper.find('#download-format-gpkg').setValue()
+    expect(wrapper.vm.chosen).toBe('gpkg')
+
+    await wrapper.find('#download-source-stream').trigger('change')
+    await flushPromises()
+    expect(wrapper.find('#download-format-gpkg').attributes('disabled')).toBeDefined()
+    // The run must never start on a format this source cannot write.
+    expect(wrapper.vm.chosen).not.toBe('gpkg')
+
+    await wrapper.find('#download-source-copy').trigger('change')
+    await flushPromises()
+    expect(wrapper.find('#download-format-gpkg').attributes('disabled')).toBeUndefined()
+    // Back to the format the reader had picked, not to the first on the list.
+    expect(wrapper.vm.chosen).toBe('gpkg')
+    expect(wrapper.find('.alert-warning').exists()).toBe(true)
+  })
+
+  it('runs the plan the chosen source names', async () => {
+    const copyPlan = planOf({ dataset: { source: { kind: 'memory' } } })
+    const streamPlan = planOf({ dataset: { source: { kind: 'parquet' } } })
+    const api = makeApi({ download: vi.fn(() => makeHandle()) })
+    const { wrapper } = await mountDialog(
+      bothSources({ plan: copyPlan, streamPlan }), { api },
+    )
+
+    await wrapper.find('#download-source-stream').trigger('change')
+    await flushPromises()
+    await buttonNamed(wrapper, 'Download').trigger('click')
+    await flushPromises()
+
+    expect(api.core.download.mock.calls[0][0]).toBe(streamPlan.dataset)
+  })
+
+  it('offers no source choice over a whole published file', async () => {
+    const { wrapper } = await mountDialog({ scope: SCOPE_WHOLE, plan: planOf(), rowCount: 5 })
+    expect(wrapper.find('.download-source').exists()).toBe(false)
+  })
+})
+
+describe('DownloadDialog says what a download is bounded by', () => {
+  // The map refits itself to a new working copy, so a reader watching it zoom
+  // out has every reason to think the file follows the camera.
+  it('says the file is the selection and not the view, and lists the selection', async () => {
+    const { wrapper } = await mountDialog({
+      scope: SCOPE_COPY,
+      plan: planOf(),
+      rowCount: 5,
+      areaFiltered: true,
+      filterLabels: ['Inside the area you selected', 'country is DE'],
+    })
+
+    expect(wrapper.find('.download-selection').text()).toBe(
+      'You get the selection listed below, not the part of it the map is showing. '
+      + 'Moving or zooming the map does not change it.',
+    )
+    expect(wrapper.findAll('.download-filters li').at(0).text()).toBe('Inside the area you selected')
+  })
+
+  // A whole published file is bounded by nothing, and there is no view to
+  // confuse it with.
+  it('says nothing of the kind for a whole file', async () => {
+    const { wrapper } = await mountDialog({ scope: SCOPE_WHOLE, plan: planOf(), rowCount: 5 })
+    expect(wrapper.find('.download-selection').exists()).toBe(false)
+  })
+})
+
 describe('DownloadDialog says why a blocked copy has no streamed read to fall back on', () => {
   it('puts the reason where the button would have been', async () => {
     const { wrapper } = await mountDialog({
@@ -330,8 +427,10 @@ describe('DownloadDialog says why a blocked copy has no streamed read to fall ba
       rowCount: 5,
       blocked: 'partial',
     })
-    expect(buttonNamed(wrapper, 'Read from the source file instead')).toBeUndefined()
-    expect(wrapper.text()).toContain(
+    // The option is there to be seen and refused, not hidden: a reader told
+    // nothing about the source file cannot tell it is off limits from a reason.
+    expect(wrapper.find('#download-source-stream').attributes('disabled')).toBeDefined()
+    expect(wrapper.find('label[for="download-source-stream"]').text()).toContain(
       'The source file is in EPSG:28992, and every format written here states WGS84 instead.',
     )
   })
@@ -759,7 +858,7 @@ describe('DownloadDialog lists the filters the run it is about to start applies'
     expect(wrapper.findAll('.download-filters li').map(item => item.text()))
       .toEqual(['country is DE', 'height greater than 2'])
 
-    await buttonNamed(wrapper, 'Read from the source file instead').trigger('click')
+    await wrapper.find('#download-source-stream').trigger('change')
     await flushPromises()
 
     expect(wrapper.findAll('.download-filters li').map(item => item.text()))

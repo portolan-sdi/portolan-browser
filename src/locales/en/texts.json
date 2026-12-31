@@ -137,18 +137,27 @@
       "copyFiltered": "{rows} of the {total} rows the table holds, as the filters below describe them.",
       "copyPlain": "The rows the table holds.",
       "stream": "Every feature of the source file that your area and filters select. The file is read again as it is written, so this can take a while.",
+      "selection": "You get the selection listed below, not the part of it the map is showing. Moving or zooming the map does not change it.",
       "intersects": "A feature that touches the area is included, shared boundaries and all. The data is not clipped to the boundary."
     },
     "selection": {
       "area": "Inside the area you selected",
       "extent": "Inside the map extent you captured"
     },
+    "source": {
+      "legend": "Where the rows come from",
+      "copy": "The working copy in this browser",
+      "copyHelp": "The rows the table holds, written straight from memory. Every format can be written this way.",
+      "stream": "The source file",
+      "streamHelp": "The file is read again as the output is written, so this can take a while. Only a format that can be written as the rows arrive is offered.",
+      "formatCount": "{count} of {total} formats"
+    },
     "update": {
-      "action": "Update working copy",
+      "action": "Update the working copy and download",
+      "actionNote": "The copy is fetched for the selection you made. This dialog then comes back with that same selection, ready to download.",
       "incomplete": "The working copy stopped before it held every row of its own definition, so this download would be missing rows without saying which.",
       "outside": "What you are filtering for is outside the working copy, so there is nothing here to write.",
       "partial": "Part of what you are filtering for is outside the working copy, so this download would be missing rows without saying which.",
-      "stream": "Read from the source file instead",
       "crsStream": "The source file is in {crs}, and every format written here states WGS84 instead. Update the working copy, which reprojects the rows as it reads them."
     },
     "unexpressed": {

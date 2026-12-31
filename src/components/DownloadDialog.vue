@@ -10,6 +10,14 @@
          number. A download that cannot say what is in it is a download
          nobody can check. -->
     <p class="download-scope" role="status">{{ scopeSentence }}</p>
+    <!-- What the download is bounded by is the selection the reader made, not
+         the part of it the map happens to be showing. Said here because the
+         map moves on its own — it refits to a new working copy — and a reader
+         who has just watched it zoom out has every reason to think the file
+         follows it. -->
+    <p v-if="showsSelection" class="download-note download-selection">
+      {{ $t('download.scope.selection') }}
+    </p>
     <ul v-if="activeFilterLabels.length > 0" class="download-filters">
       <li v-for="(label, at) in activeFilterLabels" :key="at">{{ label }}</li>
     </ul>
@@ -28,30 +36,67 @@
 
     <!-- The honesty gate. A copy that stopped short, or that never held the
          ground the filters now ask about, cannot be shipped as "what you see":
-         the reader is sent back to the one action that fixes it. -->
+         the reader is sent back to the one action that fixes it, which fetches
+         the copy and comes back here with the same selection. The other way
+         out — reading the source file — is the choice below, which is a choice
+         the reader can see and undo rather than a door that only opens one
+         way. -->
     <div v-if="showBlocked" class="alert alert-warning py-2" role="alert">
       <p class="mb-1">{{ $t(`download.update.${blocked}`) }}</p>
       <button type="button" class="btn btn-sm btn-warning" @click="$emit('update-copy')">
         {{ $t('download.update.action') }}
       </button>
-      <!-- Or do not hold it at all. A selection bigger than this browser will
-           keep is still downloadable: the source file is read again as the
-           output is written, which is slow and exact. -->
-      <button
-        v-if="streamPlan"
-        type="button"
-        class="btn btn-sm btn-outline-secondary ms-2"
-        @click="useStream"
-      >
-        {{ $t('download.update.stream') }}
-      </button>
-      <!-- There is no streamed read to offer, and the reason is not obvious
-           from anything else on screen. Without this the reader sees Update
-           working copy alone and no hint why the source file is off limits. -->
-      <p v-else-if="streamRefusal" class="download-note mb-0 mt-1">
-        {{ $t(`download.update.${streamRefusal}`, { crs: crsLabel }) }}
-      </p>
+      <p class="download-note mb-0 mt-1">{{ $t('download.update.actionNote') }}</p>
     </div>
+
+    <!-- Where the rows come from, as one reversible choice.
+         The two sources do not offer the same formats — a buffering writer
+         holds its whole output in memory, which is safe over a copy and not
+         over a streamed read of a file the browser never held — so the count
+         is stated on each option, BEFORE the reader commits to one. -->
+    <fieldset v-if="hasSourceChoice" class="download-source">
+      <legend class="download-legend">{{ $t('download.source.legend') }}</legend>
+      <div class="form-check">
+        <input
+          id="download-source-copy"
+          class="form-check-input"
+          type="radio"
+          name="download-source"
+          :checked="!streaming"
+          @change="chooseSource('copy')"
+        >
+        <label class="form-check-label" for="download-source-copy">
+          {{ $t('download.source.copy') }}
+          <span class="download-help">{{ $t('download.source.copyHelp') }}</span>
+          <span v-if="formatTotal > 0" class="download-help">
+            {{ $t('download.source.formatCount', { count: copyFormatCount, total: formatTotal }) }}
+          </span>
+        </label>
+      </div>
+      <div class="form-check">
+        <input
+          id="download-source-stream"
+          class="form-check-input"
+          type="radio"
+          name="download-source"
+          :checked="streaming"
+          :disabled="!streamPlan"
+          @change="chooseSource('stream')"
+        >
+        <label class="form-check-label" for="download-source-stream">
+          {{ $t('download.source.stream') }}
+          <span class="download-help">{{ $t('download.source.streamHelp') }}</span>
+          <span v-if="streamPlan && formatTotal > 0" class="download-help">
+            {{ $t('download.source.formatCount', { count: streamFormatCount, total: formatTotal }) }}
+          </span>
+          <!-- There is no streamed read to offer, and the reason is not
+               obvious from anything else on screen. -->
+          <span v-else-if="streamRefusal" class="download-help">
+            {{ $t(`download.update.${streamRefusal}`, { crs: crsLabel }) }}
+          </span>
+        </label>
+      </div>
+    </fieldset>
 
     <!-- A filter this app can state but the reader cannot send. Never dropped
          quietly: the download would then answer a different question from the
@@ -391,6 +436,11 @@ export default {
       unsubscribe: null,
       // The reader moved a blocked copy download onto the streamed read.
       streaming: false,
+      // The format each source was last left on, so moving between them is a
+      // move back and not a reset: the two offer different sets, and a reader
+      // who tries the source file and returns should find their GeoPackage
+      // still chosen.
+      heldChoice: { copy: null, stream: null },
       // Measured here and not read off `DownloadResult.elapsedMs`, which is
       // the *estimate's* elapsed time — on a one-minute read that is the one
       // number a reader would never mean.
@@ -438,6 +488,35 @@ export default {
     },
     spatialNote() {
       return this.activeScope === SCOPE_STREAM || this.areaFiltered;
+    },
+    /**
+     * Whether to say that the file is the selection and not the view.
+     *
+     * Only where a selection bounds the rows, and never for a whole published
+     * file, which is bounded by nothing and has no view to be confused with.
+     */
+    showsSelection() {
+      return this.areaFiltered && this.activeScope !== SCOPE_WHOLE;
+    },
+    /**
+     * Both sources are on the table, so the reader picks between them.
+     *
+     * Shown for a refusal too: a source-file option the reader can see is
+     * refused, with the reason beside it, says more than no option at all.
+     */
+    hasSourceChoice() {
+      return !this.explain && Boolean(this.streamPlan || this.streamRefusal);
+    },
+    copyFormatCount() {
+      return this.choicesFor(this.scope).filter(entry => !entry.refusal).length;
+    },
+    streamFormatCount() {
+      return this.choicesFor(SCOPE_STREAM).filter(entry => !entry.refusal).length;
+    },
+    // Every format the picker could list, offerable or not. Zero until the
+    // engine has loaded, which is when the counts mean nothing anyway.
+    formatTotal() {
+      return this.choicesFor(this.scope).length;
     },
     /**
      * The source is not in lon/lat, so every converted format is refused.
@@ -494,30 +573,7 @@ export default {
      * state; the registry itself is not reactive.
      */
     formatChoices() {
-      void this.formatsVersion;
-      if (!this.api) {return [];}
-      const buffering = new Set(this.api.formats.bufferingFormats?.() ?? []);
-      return this.api.formats.listFormats()
-        // The raw passthrough is a verbatim copy of the published file, which
-        // the Files panel's own Download button already is. Offering it here
-        // would be the same bytes under a second name.
-        .filter(entry => entry.id !== this.api.core.RAW_FORMAT_ID)
-        .map((entry) => {
-          const weight = this.api.formats.pluginWeight(entry);
-          // Two rules, and the CRS one is checked second because it is the
-          // narrower answer: a buffering format over a streamed read is
-          // refused for its size whatever the coordinates are, and telling a
-          // reader about a projection when the real obstacle is memory would
-          // send them off to fix the wrong thing.
-          const refusal = (buffering.has(entry.id) ? formatRefusal(this.activeScope, entry.id) : null)
-            ?? crsFormatRefusal(entry.id, this.sourceCrs);
-          return {
-            ...entry,
-            refusal,
-            weight: weight ? formatBytes(weight, this.$i18n.locale) : null,
-            outputSize: this.outputSizeOf(entry),
-          };
-        });
+      return this.choicesFor(this.activeScope);
     },
     /**
      * Whether the engine is at a point it can be paused at.
@@ -682,6 +738,7 @@ export default {
           // success box up would have the reader press Download under a
           // sentence that already says "Saved".
           this.streaming = false;
+          this.heldChoice = { copy: null, stream: null };
           this.reset();
           this.prepare();
           if (this.api) {this.chooseDefault();}
@@ -734,12 +791,59 @@ export default {
     refusalText(reason) {
       return this.$t(`download.format.${reason}`, { crs: this.crsLabel });
     },
-    // Answer from the source file instead of from the working copy. The
-    // picker narrows to the streaming formats, so a choice the reader made
-    // before pressing this may no longer be offerable.
-    useStream() {
-      this.streaming = true;
-      this.chooseDefault();
+    /**
+     * The formats one scope would offer, each with what it costs to load and
+     * roughly what it would write.
+     *
+     * Asked of a scope rather than of the live one, because the source control
+     * above the picker states how many formats the OTHER source has — which is
+     * the whole point of putting the two sources in one dialog.
+     *
+     * `formatsVersion` is read so Vue re-runs its callers when a lazy load
+     * changes state; the registry itself is not reactive.
+     */
+    choicesFor(scope) {
+      void this.formatsVersion;
+      if (!this.api) {return [];}
+      const buffering = new Set(this.api.formats.bufferingFormats?.() ?? []);
+      return this.api.formats.listFormats()
+        // The raw passthrough is a verbatim copy of the published file, which
+        // the Files panel's own Download button already is. Offering it here
+        // would be the same bytes under a second name.
+        .filter(entry => entry.id !== this.api.core.RAW_FORMAT_ID)
+        .map((entry) => {
+          const weight = this.api.formats.pluginWeight(entry);
+          // Two rules, and the CRS one is checked second because it is the
+          // narrower answer: a buffering format over a streamed read is
+          // refused for its size whatever the coordinates are, and telling a
+          // reader about a projection when the real obstacle is memory would
+          // send them off to fix the wrong thing.
+          const refusal = (buffering.has(entry.id) ? formatRefusal(scope, entry.id) : null)
+            ?? crsFormatRefusal(entry.id, this.sourceCrs);
+          return {
+            ...entry,
+            refusal,
+            weight: weight ? formatBytes(weight, this.$i18n.locale) : null,
+            outputSize: this.outputSizeOf(entry, scope),
+          };
+        });
+    },
+    /**
+     * Answer from the working copy, or from the source file.
+     *
+     * Both ways, and as often as the reader likes: the streamed read offers
+     * fewer formats, and a reader who finds that out by pressing the button
+     * has to be able to press it back.
+     */
+    chooseSource(source) {
+      const stream = source === 'stream';
+      if (stream === this.streaming || (stream && !this.streamPlan)) {return;}
+      this.heldChoice[this.streaming ? 'stream' : 'copy'] = this.chosen;
+      this.streaming = stream;
+      const held = this.heldChoice[stream ? 'stream' : 'copy'];
+      const offerable = this.formatChoices.find(entry => entry.id === held && !entry.refusal);
+      if (offerable) {this.chosen = offerable.id;}
+      else {this.chooseDefault();}
     },
     // The format the picker starts on: the one the reader already pressed a
     // button for, or the first that this scope can actually offer.
@@ -757,11 +861,11 @@ export default {
      * prior branch measured CSV modelled at 134 kB writing 618 kB). That is
      * why this is a quiet caption beside a button and not a promise.
      */
-    outputSizeOf(entry) {
+    outputSizeOf(entry, scope = this.activeScope) {
       // A streamed read has no row count to model from: how many features a
       // multi-gigabyte file holds inside an area is the thing the run is
       // about to find out. A caption here would be a guess wearing a suit.
-      if (this.activeScope === SCOPE_STREAM) {return null;}
+      if (scope === SCOPE_STREAM) {return null;}
       if (typeof entry.estimateBytes !== 'function' || this.rowCount === null) {
         return null;
       }
@@ -950,6 +1054,14 @@ export default {
 
 .download-unexpressed {
   color: var(--bs-warning-text-emphasis, inherit);
+}
+
+.download-selection {
+  margin-bottom: 0.5rem;
+}
+
+.download-source {
+  margin-bottom: 0.75rem;
 }
 
 .download-legend {

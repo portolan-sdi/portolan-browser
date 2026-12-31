@@ -137,18 +137,27 @@
       "copyFiltered": "{rows} de las {total} filas que tiene la tabla, según los filtros de abajo.",
       "copyPlain": "Las filas que tiene la tabla.",
       "stream": "Todos los elementos del archivo de origen que selecciona tu área y tus filtros. El archivo se vuelve a leer mientras se escribe, así que puede tardar.",
+      "selection": "Obtienes la selección que se indica abajo, no la parte de ella que muestra el mapa. Mover el mapa o cambiar el zoom no la cambia.",
       "intersects": "Se incluye todo elemento que toca el área, fronteras compartidas incluidas. Los datos no se recortan al límite."
     },
     "selection": {
       "area": "Dentro del área que seleccionaste",
       "extent": "Dentro de la extensión del mapa que capturaste"
     },
+    "source": {
+      "legend": "De dónde salen las filas",
+      "copy": "La copia de trabajo de este navegador",
+      "copyHelp": "Las filas que tiene la tabla, escritas desde la memoria. Todos los formatos se pueden escribir así.",
+      "stream": "El archivo de origen",
+      "streamHelp": "El archivo se vuelve a leer mientras se escribe la salida, así que puede tardar. Solo se ofrece un formato que se pueda escribir según llegan las filas.",
+      "formatCount": "{count} de {total} formatos"
+    },
     "update": {
-      "action": "Actualizar la copia de trabajo",
+      "action": "Actualizar la copia de trabajo y descargar",
+      "actionNote": "La copia se trae para la selección que hiciste. Después este diálogo vuelve con esa misma selección, lista para descargar.",
       "incomplete": "La copia de trabajo se detuvo antes de tener todas las filas de su propia definición, así que a esta descarga le faltarían filas sin decir cuáles.",
       "outside": "Lo que estás filtrando queda fuera de la copia de trabajo, así que aquí no hay nada que escribir.",
       "partial": "Parte de lo que estás filtrando queda fuera de la copia de trabajo, así que a esta descarga le faltarían filas sin decir cuáles.",
-      "stream": "Leer del archivo de origen",
       "crsStream": "El archivo de origen está en {crs}, y todos los formatos que se escriben aquí declaran WGS84 en su lugar. Actualiza la copia de trabajo, que reproyecta las filas al leerlas."
     },
     "unexpressed": {
