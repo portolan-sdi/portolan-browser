@@ -41,7 +41,14 @@ Portolan Browser 0.1.0 forked from upstream 5.1.0-dev.
 - A selection the browser cannot hold streams from the published file instead, as GeoParquet, GeoJSON or
   CSV, filtered to the area and the chips, and saved through the browser's file picker. A browser without a
   picker holds the whole file in memory, so the dialog caps that path and says so.
-- The download dialog can echo the run as a portable request document and as DuckDB SQL.
+- A collection whose geometry is not in lon/lat is refused every converted format, with the coordinate
+  system named and the reason said per writer. Nothing here reprojects, and every writer states WGS84 —
+  GeoParquet by leaving the coordinate system out — so a converted file would hold the source's eastings
+  and northings under a label that says degrees. The published file still downloads as it is, and a working
+  copy reprojects the rows as it reads them, which puts every format back on offer.
+- The download dialog can echo the run as a portable request document and as DuckDB SQL. Over a projected
+  source both state the file's own coordinate system, and the area they carry is in it, so the statement
+  selects the rows the table shows rather than none.
 - New options gate the format offers: `downloadFormats`, `downloadSmallBytes`, `downloadSmallPolygonBytes`,
   `downloadMaxOutputBytes` and `downloadBlobMaxBytes`, each documented in docs/options.md.
 - A GeoParquet preview holds a working copy: the rows the browser reads once over HTTP range requests, and

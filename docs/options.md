@@ -980,6 +980,17 @@ The browser can write a collection's vector data to other formats in the page it
 No server converts anything.
 The reader's own browser range-reads the published GeoParquet and writes GeoJSON, GeoPackage, FlatGeobuf, Shapefile, CSV or Esri JSON from it.
 
+A collection whose geometry is not in lon/lat gets none of this, and no option turns it on.
+The conversion never reprojects, and no writer here can say which coordinate system a file is in.
+Each one states WGS84 instead.
+The GeoParquet writer states it by leaving the coordinate system out, which the GeoParquet specification reads as WGS84.
+So a converted file would carry the source's eastings and northings under a label that says degrees.
+The browser therefore refuses every converted format for such a collection and says why.
+It names the coordinate system from the `proj:code`, `proj:epsg` or `geoparquet:metadata` the collection declares.
+The plain Download button still hands over the published file as it is.
+A reader who needs another format can open the table and take a working copy.
+That read reprojects the rows on the way in, so its own download is in lon/lat and every format is back on offer.
+
 These options bound that work.
 Their defaults are placeholders.
 The numbers that belong here are a measurement nobody has taken yet.
