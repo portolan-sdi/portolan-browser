@@ -824,10 +824,11 @@ export default {
       });
       return answer.ok ? null : answer.reason;
     },
-    // An area bounds the rows the download would write: a live area chip, or
-    // the copy's own boundary. Either way the selection is by intersection.
+    // An area bounds the rows the download would write: a live area or extent
+    // chip, or the copy's own boundary, whichever kind of shape that is. The
+    // selection is by intersection either way, which is what the dialog says.
     downloadAreaFiltered() {
-      return Boolean(this.liveAreaShape || this.liveExtentBbox || definitionRing(this.copy?.definition));
+      return Boolean(this.liveAreaShape || this.liveExtentBbox || this.copy?.definition?.geometry);
     },
     canDownloadCopy() {
       return Boolean(this.copy) && !this.copyFetching && this.downloadRowCount > 0;
