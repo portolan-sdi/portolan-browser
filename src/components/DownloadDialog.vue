@@ -387,9 +387,10 @@ export default {
     /**
      * Why no streamed read is offered, when the reason is worth saying.
      *
-     * A bare string the dialog maps to a sentence, in place of the "Read from
-     * the source file instead" button. Today the only one is a projected
-     * source, which no writer in the library can label honestly.
+     * A bare string the dialog maps to a sentence, said beside the source-file
+     * option, which the reader then sees refused rather than missing. Today
+     * the only one is a projected source, which no writer in the library can
+     * label honestly.
      */
     streamRefusal: { type: String, default: null },
     /**
@@ -434,7 +435,7 @@ export default {
       ceiling: null,
       showCode: false,
       unsubscribe: null,
-      // The reader moved a blocked copy download onto the streamed read.
+      // The reader has the source control on the streamed read.
       streaming: false,
       // The format each source was last left on, so moving between them is a
       // move back and not a reset: the two offer different sets, and a reader
@@ -455,9 +456,9 @@ export default {
     /**
      * Which of the three roles is live.
      *
-     * The host decides the first one; the reader can move a blocked copy
-     * download onto the streamed read, which answers the same question from
-     * the source file instead of from rows the browser does not hold.
+     * The host decides the first one; the source control moves the reader
+     * between the copy and the streamed read, which answers the same question
+     * from the source file instead of from rows the browser does not hold.
      */
     activeScope() {
       return this.streaming ? SCOPE_STREAM : this.scope;
