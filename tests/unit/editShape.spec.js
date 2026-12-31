@@ -53,6 +53,8 @@ function view() {
     drawing: false,
     drawingTool: null,
     editing: false,
+    drawArming: false,
+    areaToolError: false,
     _draw: null,
     _drawBbox: null,
     _areaToolGeneration: 0,
@@ -104,6 +106,19 @@ describe('the map’s shape-editing mode', () => {
     expect(map).toBe(vm.map)
     expect(area.geometry).toBe(SHAPE)
     expect(vm.editing).toBe(true)
+  })
+
+  // The editor is fetched on demand, and a reader who asked for the handles
+  // and got nothing is owed the reason on the map. A console warning is for us.
+  it('says on the map when the editor cannot be loaded', async () => {
+    const { vm } = view()
+    loadAreaTools.mockRejectedValueOnce(new Error('offline'))
+    vi.spyOn(console, 'warn').mockImplementation(() => {})
+
+    await vm.startAreaEdit(SHAPE, 'parquet')
+
+    expect(vm.areaToolError).toBe(true)
+    expect(vm.editing).toBe(false)
   })
 
   it('does nothing without a shape to reshape', async () => {

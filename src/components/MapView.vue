@@ -38,14 +38,20 @@
         ref="placeSearch"
         :map="map"
         :indexUrl="placeSearchIndexUrl"
-        @filter-area="shape => $emit('filter-area', shape)"
-        @edit-area="shape => $emit('edit-area', shape)"
+        @filter-area="(shape, name) => $emit('filter-area', shape, name)"
+        @edit-area="(shape, name) => $emit('edit-area', shape, name)"
       />
       <!-- The reader is drawing an area to filter by. The map says how, and
            the hint is also where Escape is named: nothing else on the page
            would tell them that there is a way out of the mode. -->
+      <!-- The polygon tool is fetched on demand, so on a cold cache the mode
+           is on before anything can be drawn on. A hint that named the corners
+           then invited clicks the tool is not there to receive: the reader
+           clicked, nothing appeared, and the map looked broken. -->
       <div v-if="drawing" class="map-draw-hint" role="status">
-        {{ $t(drawingTool === 'polygon' ? 'query.draw.polygonHint' : 'query.draw.hint') }}
+        {{ drawArming
+          ? $t('query.draw.arming')
+          : $t(drawingTool === 'polygon' ? 'query.draw.polygonHint' : 'query.draw.hint') }}
       </div>
       <!-- The editing mode has to say how to leave it. Live editing has
            already put every drag into the chip, so "Done" takes the handles
@@ -59,6 +65,20 @@
           @click="stopAreaEdit()"
         >
           {{ $t('query.draw.editDone') }}
+        </button>
+      </div>
+      <!-- The drawing or editing tool did not load. The mode is over before it
+           began, and the reader pressed a menu entry that otherwise did nothing
+           at all: a warning in the console is for us, not for them. -->
+      <div v-if="areaToolError" class="map-draw-hint map-draw-hint-actions" role="alert">
+        <span>{{ $t('query.draw.toolUnavailable') }}</span>
+        <button
+          type="button" class="map-draw-done"
+          :title="$t('mapping.close')"
+          :aria-label="$t('mapping.close')"
+          @click="areaToolError = false"
+        >
+          &times;
         </button>
       </div>
       <!-- The rows of a query are on their way to the map. The table has them
@@ -215,6 +235,12 @@ export default {
       // Which tool they are drawing with: 'rectangle' or 'polygon'. The hint
       // over the map says how to finish, and the two are finished differently.
       drawingTool: null,
+      // The drawing tool is still being fetched, so the map cannot yet take
+      // the corners the hint would otherwise invite. See `_startPolygonDraw`.
+      drawArming: false,
+      // The drawing or editing tool failed to load, and the reader is owed
+      // that on the map rather than in the console.
+      areaToolError: false,
       // The reader is reshaping the area a chip holds, vertex by vertex.
       editing: false,
       // The map is reading the rows of a query the preview already shows.
@@ -1401,9 +1427,12 @@ export default {
      * double-click or Enter to close, Escape to give up.
      *
      * Loaded on demand (see utils/areaTools.js), so the arming is a tick or two
-     * behind the click that asked for it. A reader who changes their mind in
-     * that window has already left the mode, and `drawing` says so: the tool is
-     * taken straight down again rather than arming a map nobody is drawing on.
+     * behind the click that asked for it — on a cold cache, longer than that. A
+     * reader who changes their mind in that window has already left the mode,
+     * and `drawing` says so: the tool is taken straight down again rather than
+     * arming a map nobody is drawing on. `drawArming` is the other side of the
+     * same window: until the tool is armed the hint says the map is getting
+     * ready rather than inviting corners nothing is there to receive.
      *
      * The tool is kept out of Vue's reactivity. It holds MapLibre sources,
      * layers and canvas listeners, and a proxy around those is both pointless
@@ -1413,6 +1442,10 @@ export default {
       const generation = this._areaToolGeneration;
       const map = this.map;
       let tools;
+      // Said on the map while the module is on its way: the mode is on, and
+      // the corners cannot be taken yet.
+      this.drawArming = true;
+      this.areaToolError = false;
       try {
         tools = await loadAreaTools();
       } catch (e) {
@@ -1420,12 +1453,14 @@ export default {
         // replaced says nothing: the mode it would end is somebody else's.
         if (this._areaToolGeneration !== generation) {return;}
         console.warn('Failed to load the polygon drawing tool', e);
+        this.areaToolError = true;
         this.stopAreaDraw();
         this.$emit('draw-cancel');
         return;
       }
       if (!this.drawing || this.map !== map
         || this._areaToolGeneration !== generation) {return;}
+      this.drawArming = false;
       const draw = markRaw(tools.createDrawTool(this.map, {
         tools: ['polygon'],
         id: 'query-area-draw',
@@ -1499,6 +1534,7 @@ export default {
       this.stopAreaDraw();
       this.stopAreaEdit({ emitEnded: false });
       this.editing = true;
+      this.areaToolError = false;
       this._armEditEscape();
       this._editFormat = format;
       // Kept so a style change can build the handles again on the same shape.
@@ -1515,6 +1551,7 @@ export default {
         // been replaced must not end the mode that replaced it.
         if (this._areaToolGeneration !== generation) {return;}
         console.warn('Failed to load the shape editor', e);
+        this.areaToolError = true;
         this.stopAreaEdit();
         return;
       }
@@ -1629,6 +1666,7 @@ export default {
     stopAreaDraw() {
       this.drawing = false;
       this.drawingTool = null;
+      this.drawArming = false;
       this._drawBbox = null;
       // Any tool still loading was armed for the mode that ends here.
       this._areaToolGeneration += 1;
@@ -1733,14 +1771,29 @@ export default {
     align-items: center;
   }
 
+  // The only visible way out of the editing mode, so it is a target worth
+  // hitting: a 24px minimum, which is the smallest WCAG 2.2 accepts, and a
+  // focus ring, because a reader on the keyboard has to be able to see where
+  // the one way out is.
   .map-draw-done {
     flex: none;
-    padding: 1px 10px;
+    min-width: 2.5rem;
+    min-height: 1.5rem;
+    padding: 2px 12px;
     color: #000;
     font-size: 0.75rem;
     background: #fff;
     border: 0;
     border-radius: 999px;
+
+    &:hover {
+      background: #e9ecef;
+    }
+
+    &:focus-visible {
+      outline: 2px solid #fff;
+      outline-offset: 2px;
+    }
   }
 
   .map-query-spinner {

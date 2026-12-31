@@ -648,11 +648,13 @@
     },
     "datePlaceholder": "2024-01-31",
     "draw": {
+      "arming": "Preparando la herramienta de dibujo…",
       "editDone": "Listo",
       "editDoneHint": "Termina de editar la forma. Pulsar Escape hace lo mismo.",
       "editHint": "Arrastre un vértice para moverlo, arrastre un punto medio para añadir uno, haga doble clic en un vértice para quitarlo.",
       "hint": "Arrastra un rectángulo en el mapa. Pulsa Escape para parar.",
-      "polygonHint": "Haga clic en cada vértice en el mapa. Haga doble clic o pulse Intro para cerrar la forma. Pulse Escape para parar."
+      "polygonHint": "Haga clic en cada vértice en el mapa. Haga doble clic o pulse Intro para cerrar la forma. Pulse Escape para parar.",
+      "toolUnavailable": "No se pudieron cargar las herramientas de área. Revise su conexión e inténtelo de nuevo."
     },
     "errors": {
       "invalidArea": "La condición {row} necesita un área de al menos tres puntos.",
@@ -687,6 +689,8 @@
     "search": {
       "failed": "La búsqueda de lugares falló: {message}",
       "filterToArea": "Filtrar la tabla por esta área",
+      "noMatchesHelp": "El nomenclátor nombra lugares completos: países, regiones, ciudades y pueblos. Un barrio, una calle o una dirección no están en él.",
+      "pending": "Cargando el límite completo. Se aplicará en cuanto llegue.",
       "placeholder": "Buscar un lugar…",
       "unavailable": "La búsqueda de lugares no está disponible."
     },

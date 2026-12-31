@@ -48,6 +48,8 @@ function view() {
     map: { id: 'map' },
     drawing: false,
     drawingTool: null,
+    drawArming: false,
+    areaToolError: false,
     _draw: null,
     _drawBbox: null,
     _areaToolGeneration: 0,
@@ -209,6 +211,28 @@ describe('the polygon drawing mode', () => {
 
     expect(emitted).toEqual([['draw-cancel']])
     expect(vm.drawing).toBe(false)
+    // On the map, and not in the console alone: the reader pressed a menu
+    // entry and the mode was over before it began.
+    expect(vm.areaToolError).toBe(true)
+  })
+
+  // The mode is on before the tool is, and on a cold cache that window is long
+  // enough to click in. A hint naming the corners then invites clicks nothing
+  // is there to receive.
+  it('says the map is still getting ready until the tool is armed', async () => {
+    const { vm } = view()
+    let release
+    loadAreaTools.mockImplementationOnce(() => new Promise(resolve => {release = resolve;}))
+
+    const started = vm.startAreaDraw(null, 'polygon')
+    expect(vm.drawing).toBe(true)
+    expect(vm.drawArming).toBe(true)
+
+    release({ createDrawTool })
+    await started
+
+    expect(vm.drawArming).toBe(false)
+    expect(tool.armed).toBe('polygon')
   })
 
   // The rectangle tool is unchanged, and the polygon tool must not be loaded

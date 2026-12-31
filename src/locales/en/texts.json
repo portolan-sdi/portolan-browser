@@ -648,11 +648,13 @@
     },
     "datePlaceholder": "2024-01-31",
     "draw": {
+      "arming": "Getting the drawing tool ready…",
       "editDone": "Done",
       "editDoneHint": "Finish editing the shape. Pressing Escape does the same.",
       "editHint": "Drag a corner to move it, drag a midpoint to add one, double-click a corner to remove it.",
       "hint": "Drag a rectangle on the map. Press Escape to stop.",
-      "polygonHint": "Click each corner on the map. Double-click or press Enter to close the shape. Press Escape to stop."
+      "polygonHint": "Click each corner on the map. Double-click or press Enter to close the shape. Press Escape to stop.",
+      "toolUnavailable": "The area tools could not be loaded. Check your connection and try again."
     },
     "errors": {
       "invalidArea": "Condition {row} needs an area of at least three points.",
@@ -687,6 +689,8 @@
     "search": {
       "failed": "The place search failed: {message}",
       "filterToArea": "Filter table to this area",
+      "noMatchesHelp": "The gazetteer names whole places: countries, regions, cities and towns. A district, a street or an address is not in it.",
+      "pending": "Loading the full boundary. This applies as soon as it lands.",
       "placeholder": "Search for a place…",
       "unavailable": "The place search is unavailable."
     },
