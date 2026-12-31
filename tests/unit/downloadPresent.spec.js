@@ -3,7 +3,9 @@
 import { describe, expect, it } from 'vitest'
 
 import en from '../../src/locales/en/texts.json'
-import { camelCode, describeError, formatCount, mergeProgress, ERROR_CODES } from '../../src/utils/download/present.js'
+import {
+  camelCode, describeError, formatCount, isDismissal, mergeProgress, ERROR_CODES,
+} from '../../src/utils/download/present.js'
 
 describe('formatCount', () => {
   it('groups in the locale it is given, as the byte formatter beside it does', () => {
@@ -71,5 +73,26 @@ describe('describeError', () => {
   it('has an English sentence for every code it claims to know', () => {
     const missing = ERROR_CODES.filter(code => !en.download.errors[camelCode(code)])
     expect(missing).toEqual([])
+  })
+})
+
+describe('isDismissal', () => {
+  // The reader pressing Cancel in the OS save dialog, by either of the two
+  // names it arrives under. Neither is a failure to report back to them.
+  it.each([
+    { code: 'SINK_PERMISSION_DENIED' },
+    { name: 'AbortError', message: 'The user aborted a request.' },
+  ])('calls %o the reader saying no', (error) => {
+    expect(isDismissal(error)).toBe(true)
+  })
+
+  it.each([
+    { code: 'SINK_QUOTA_EXCEEDED' },
+    { code: 'NETWORK' },
+    new Error('boom'),
+    null,
+    undefined,
+  ])('calls %o something else', (error) => {
+    expect(isDismissal(error)).toBe(false)
   })
 })

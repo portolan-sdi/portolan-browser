@@ -101,6 +101,22 @@ export const ERROR_CODES = [
 const KNOWN = new Set(ERROR_CODES);
 
 /**
+ * Whether this error is the reader having said no.
+ *
+ * `showSaveFilePicker` rejects with a DOMException named `AbortError` when the
+ * OS save dialog is dismissed, and the sink layer turns a refused handle into
+ * `SINK_PERMISSION_DENIED`. Neither is a failure: nobody needs a yellow box
+ * telling them the save they just cancelled was not permitted. The caller
+ * routes these to the cancelled state instead, which says "Stopped. Nothing
+ * was kept." — which is exactly what happened, and what they asked for.
+ *
+ * @param {unknown} error
+ */
+export function isDismissal(error) {
+  return error?.code === 'SINK_PERMISSION_DENIED' || error?.name === 'AbortError';
+}
+
+/**
  * How to say an error: the i18n key for a code in the taxonomy, or null
  * when the thrown message is all there is.
  * @param {unknown} error

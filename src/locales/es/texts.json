@@ -128,9 +128,13 @@
     "cancelled": "Detenido. No se guardó nada.",
     "subsetButton": "Descargar {count} fila|Descargar {count} filas",
     "subsetHelp": "Escribe en un archivo las filas que tiene esta tabla.",
+    "subsetEmpty": "Tus filtros no seleccionan ninguna fila, así que no hay nada que escribir. Amplía el área o los filtros.",
+    "subsetFetching": "La copia de trabajo todavía se está descargando. La descarga espera a que termine.",
     "moreFormats": "Más formatos…",
     "otherFormats": "Otros formatos…",
     "readingFile": "Leyendo el archivo…",
+    "opening": "Preparando la descarga…",
+    "warningsMore": "y {count} cambio más como estos.|y {count} cambios más como estos.",
     "scope": {
       "whole": "Este archivo, entero: {rows} fila.|Este archivo, entero: {rows} filas.",
       "wholePlain": "Este archivo, entero.",

@@ -4,6 +4,7 @@
     :model-value="modelValue"
     class="download-dialog"
     :no-close-on-backdrop="running"
+    :no-close-on-esc="running"
     @update:model-value="close($event)"
   >
     <!-- What the reader is about to get, in words, before any format or
@@ -125,7 +126,13 @@
     </template>
 
     <template v-else>
-      <fieldset v-if="state === 'idle'" class="download-formats">
+      <!-- Kept mounted through the run, and locked rather than removed.
+           Unmounting it collapsed the modal the moment Download was pressed,
+           which dropped the footer up the page and put Stop under the pointer
+           that had just pressed Download. The native `disabled` on the
+           fieldset cascades to every radio inside it, so the picker goes on
+           saying which format is being written without being changeable. -->
+      <fieldset class="download-formats" :disabled="state !== 'idle'">
         <legend class="download-legend">{{ $t('download.format.legend') }}</legend>
         <p v-if="loadingEngine" class="download-note">{{ $t('download.format.preparing') }}</p>
         <p v-else-if="engineError" class="alert alert-warning py-2 mb-0" role="alert">
@@ -164,7 +171,7 @@
 
       <!-- The run. Rows and bytes, not only a bar: with no bbox covering the
            bar sits still for a long time while the numbers move. -->
-      <div v-if="running || state === 'blocked'" class="download-progress" role="status" aria-live="polite">
+      <div v-if="running || state === 'blocked'" class="download-progress">
         <!-- No spinner over a run that is not running: a spinner above
              "Paused" or above a ceiling the reader has to answer is the one
              thing that would make either look like a hang. -->
@@ -172,7 +179,12 @@
           v-if="running && !paused" class="spinner-border spinner-border-sm text-primary"
           aria-hidden="true"
         />
-        <span class="download-phase">{{ phaseText }}</span>
+        <!-- The live region is the phase line alone. The counters beside it
+             tick several times a second, and a region that wrapped both had a
+             screen reader narrating every frame of the download. The phase
+             changes a handful of times in a whole run, which is the part worth
+             hearing. -->
+        <span class="download-phase" role="status">{{ phaseText }}</span>
         <span v-if="progressText" class="download-counters">{{ progressText }}</span>
       </div>
 
@@ -190,6 +202,12 @@
         <ul v-if="formatWarnings.length > 0" class="download-warnings mb-0">
           <li v-for="(warning, at) in formatWarnings" :key="`w${at}`">
             {{ warning.message || warning.code }}
+          </li>
+          <!-- The list is capped, so the cap is stated. A download that says
+               what it had to change to the data cannot drop the tail of that
+               list without saying it has one. -->
+          <li v-if="moreWarnings > 0" class="download-warnings-more">
+            {{ $t('download.warningsMore', { count: moreWarnings }, moreWarnings) }}
           </li>
         </ul>
       </div>
@@ -273,7 +291,9 @@ import { defineAsyncComponent, markRaw } from 'vue';
 import { BButton, BModal } from 'bootstrap-vue-next';
 import DuckDbSqlGenerator from '../codegen/DuckDbSqlGenerator.js';
 import { formatBytes } from '../utils/format';
-import { describeError, formatCount, mergeProgress } from '../utils/download/present.js';
+import {
+  describeError, formatCount, isDismissal, mergeProgress,
+} from '../utils/download/present.js';
 import { downloadLimits } from '../utils/download/limits.js';
 import {
   canStreamToDisk, createSink, downloadCeiling, ensureParquetWriter,
@@ -282,6 +302,11 @@ import {
 import { downloadFilename, PART_SUBSET, PART_WHOLE } from '../utils/download/filename.js';
 import { formatRefusal, SCOPE_STREAM, SCOPE_WHOLE } from '../utils/download/scope.js';
 import { crsFormatRefusal, isLonLatCrs, UNKNOWN_CRS } from '../utils/download/crs.js';
+
+// How many of a writer's own warnings the success box lists before it says
+// how many more there were. Four fills the box; a Shapefile of a wide table
+// can report one per truncated field name.
+const WARNING_LIMIT = 4;
 
 /**
  * One download, from the choice of format to the file on disk.
@@ -687,7 +712,11 @@ export default {
     },
     /** Shapefile's field-name truncation and the like, as the writer reports it. */
     formatWarnings() {
-      return (this.result?.formatWarnings ?? []).slice(0, 4);
+      return (this.result?.formatWarnings ?? []).slice(0, WARNING_LIMIT);
+    },
+    /** How many warnings the cap above dropped, so the list can own its tail. */
+    moreWarnings() {
+      return Math.max(0, (this.result?.formatWarnings?.length ?? 0) - WARNING_LIMIT);
     },
     /**
      * Each filter the FilterSpec could not carry, said in words.
@@ -1031,6 +1060,15 @@ export default {
       this.handle = null;
     },
     fail(err) {
+      // Dismissing the OS save dialog came through here and surfaced as a
+      // yellow "The save was not permitted…". The reader did that on purpose,
+      // so it ends the same way pressing Stop does. See `isDismissal`.
+      if (isDismissal(err)) {
+        this.error = null;
+        this.state = 'cancelled';
+        this.handle = null;
+        return;
+      }
       this.error = markRaw(err ?? new Error('unknown'));
       this.state = 'failed';
       this.handle = null;
@@ -1090,6 +1128,13 @@ export default {
   margin-bottom: 0.75rem;
 }
 
+// The picker stays on screen through the run so the footer does not move, so
+// it has to look as locked as it is: without this the radios dim and the
+// labels beside them do not.
+.download-formats:disabled .form-check-label {
+  opacity: 0.65;
+}
+
 .download-legend {
   font-size: 0.8125rem;
   font-weight: 600;
@@ -1126,6 +1171,10 @@ export default {
   margin-top: 0.375rem;
   padding-left: 1.25rem;
   font-size: 0.78rem;
+}
+
+.download-warnings-more {
+  color: var(--pb-ink-2);
 }
 
 .download-code-title {

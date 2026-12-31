@@ -128,9 +128,13 @@
     "cancelled": "Stopped. Nothing was kept.",
     "subsetButton": "Download {count} row | Download {count} rows",
     "subsetHelp": "Write the rows this table holds to a file.",
+    "subsetEmpty": "Your filters select no rows, so there is nothing to write. Widen the area or the filters.",
+    "subsetFetching": "The working copy is still being fetched. The download waits for it to finish.",
     "moreFormats": "More formats…",
     "otherFormats": "Other formats…",
     "readingFile": "Reading the file…",
+    "opening": "Preparing the download…",
+    "warningsMore": "and {count} more change like these.|and {count} more changes like these.",
     "scope": {
       "whole": "This file, whole: {rows} row.|This file, whole: {rows} rows.",
       "wholePlain": "This file, whole.",

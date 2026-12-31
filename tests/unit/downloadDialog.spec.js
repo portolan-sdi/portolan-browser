@@ -953,3 +953,115 @@ describe('DownloadDialog tears down a live run on unmount', () => {
     expect(api.unsubscribe).toHaveBeenCalled()
   })
 })
+
+describe('DownloadDialog holds its own footer still while it runs', () => {
+  // The picker used to be `v-if`'d on the idle state, so pressing Download
+  // unmounted it, the modal collapsed by the height of seven radios, and Stop
+  // arrived under the pointer that had just pressed Download.
+  it('keeps the format picker mounted and locks it instead of removing it', async () => {
+    const { wrapper, handle } = await startRun()
+    handle.begin()
+    await wrapper.vm.$nextTick()
+
+    const picker = wrapper.find('.download-formats')
+    expect(picker.exists()).toBe(true)
+    expect(picker.attributes('disabled')).toBeDefined()
+    // The chosen format is still on screen and still says which one it is.
+    expect(wrapper.find('#download-format-geojson').exists()).toBe(true)
+  })
+
+  it('unlocks the picker again once the run is over and the reader resets it', async () => {
+    const { wrapper, handle } = await startRun()
+    handle.begin()
+    handle.first.resolve({ filename: 'a.geojson', rows: 1, bytes: 10 })
+    await flushPromises()
+    expect(wrapper.find('.download-formats').attributes('disabled')).toBeDefined()
+
+    await buttonNamed(wrapper, 'Download something else').trigger('click')
+    await flushPromises()
+
+    expect(wrapper.find('.download-formats').attributes('disabled')).toBeUndefined()
+  })
+})
+
+describe('DownloadDialog guards a live run against Escape', () => {
+  // The backdrop was already guarded. Escape went around it and silently
+  // stopped a streamed read that had been going for minutes.
+  it('refuses Escape while running and allows it again once idle', async () => {
+    const { wrapper, handle } = await startRun()
+    expect(wrapper.find('div').attributes('no-close-on-esc')).toBe('true')
+
+    handle.begin()
+    handle.first.resolve({ filename: 'a.geojson', rows: 1, bytes: 10 })
+    await flushPromises()
+
+    expect(wrapper.find('div').attributes('no-close-on-esc')).toBe('false')
+  })
+})
+
+describe('DownloadDialog treats a dismissed save dialog as a stop', () => {
+  // `showSaveFilePicker` rejects with AbortError when the reader presses
+  // Cancel in the OS dialog, and the sink layer reports a refused handle as
+  // SINK_PERMISSION_DENIED. Reporting either as a yellow "The save was not
+  // permitted…" tells the reader off for the thing they just chose.
+  it.each([
+    ['SINK_PERMISSION_DENIED', Object.assign(new Error('denied'), { code: 'SINK_PERMISSION_DENIED' })],
+    ['AbortError', Object.assign(new Error('aborted'), { name: 'AbortError' })],
+  ])('says "Stopped" and not a failure for %s', async (_name, err) => {
+    createSink.mockRejectedValueOnce(err)
+
+    const { wrapper } = await mountDialog({ scope: SCOPE_WHOLE, plan: planOf(), rowCount: 5 })
+    await buttonNamed(wrapper, 'Download').trigger('click')
+    await flushPromises()
+
+    expect(wrapper.find('.alert-secondary').text()).toBe('Stopped. Nothing was kept.')
+    expect(wrapper.find('.alert-warning').exists()).toBe(false)
+  })
+})
+
+describe('DownloadDialog owns the tail of a writer\'s warnings', () => {
+  const warningsOf = count => Array.from({ length: count }, (_, at) => ({ message: `change ${at + 1}` }))
+
+  it('lists four and says how many more there were', async () => {
+    const { wrapper, handle } = await startRun()
+    handle.begin()
+    handle.first.resolve({
+      filename: 'a.shp', rows: 1, bytes: 10, formatWarnings: warningsOf(7),
+    })
+    await flushPromises()
+
+    const items = wrapper.findAll('.download-warnings li').map(item => item.text())
+    expect(items).toHaveLength(5)
+    expect(items.slice(0, 4)).toEqual(['change 1', 'change 2', 'change 3', 'change 4'])
+    expect(items[4]).toBe('and 3 more changes like these.')
+  })
+
+  it('says nothing extra when the whole list fits', async () => {
+    const { wrapper, handle } = await startRun()
+    handle.begin()
+    handle.first.resolve({
+      filename: 'a.shp', rows: 1, bytes: 10, formatWarnings: warningsOf(2),
+    })
+    await flushPromises()
+
+    expect(wrapper.findAll('.download-warnings li').map(item => item.text()))
+      .toEqual(['change 1', 'change 2'])
+    expect(wrapper.find('.download-warnings-more').exists()).toBe(false)
+  })
+})
+
+describe('DownloadDialog narrates the phase and not every counter frame', () => {
+  // The counters tick several times a second. A live region around both had a
+  // screen reader reading the whole download out loud.
+  it('puts the live region on the phase line alone', async () => {
+    const { wrapper, handle } = await startRun()
+    handle.begin()
+    handle.emit('progress', { phase: 'reading', rowsMatched: 10, bytesRead: 1024 })
+    await wrapper.vm.$nextTick()
+
+    expect(wrapper.find('.download-progress').attributes('aria-live')).toBeUndefined()
+    expect(wrapper.find('.download-progress').attributes('role')).toBeUndefined()
+    expect(wrapper.find('.download-phase').attributes('role')).toBe('status')
+    expect(wrapper.find('.download-counters').attributes('role')).toBeUndefined()
+  })
+})
