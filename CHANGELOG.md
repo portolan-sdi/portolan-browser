@@ -36,11 +36,16 @@ Portolan Browser 0.1.0 forked from upstream 5.1.0-dev.
   asset keeps GeoParquet first, and its dialog explains that converted formats come from a subset the map
   and the table select.
 - The table's working copy can be downloaded in any offered format, in the table's own sort order. The
-  dialog says in words what it writes: the area, each filter, and the row count. A copy that does not cover
-  the current filters blocks the download and offers to update the copy first.
+  dialog says in words what it writes: the area, each filter, and the row count. It names the selection the
+  file is bounded by and says that the map's own view does not change it, and the selection is held still
+  while the dialog is open, so a map that refits itself does not move what the reader asked for. A copy that
+  does not cover that selection blocks the download and offers one action: update the working copy and
+  download, which fetches the copy for the selection and comes back on it.
 - A selection the browser cannot hold streams from the published file instead, as GeoParquet, GeoJSON or
-  CSV, filtered to the area and the chips, and saved through the browser's file picker. A browser without a
-  picker holds the whole file in memory, so the dialog caps that path and says so.
+  CSV, filtered to the area and the chips, and saved through the browser's file picker. The two sources are
+  one choice in the dialog, each stating how many formats it can write, so the narrower path is visible
+  before it is taken and reversible after. A browser without a picker holds the whole file in memory, so the
+  dialog caps that path and says so.
 - A collection whose geometry is not in lon/lat is refused every converted format, with the coordinate
   system named and the reason said per writer. Nothing here reprojects, and every writer states WGS84 —
   GeoParquet by leaving the coordinate system out — so a converted file would hold the source's eastings
