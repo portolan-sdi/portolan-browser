@@ -4,8 +4,16 @@
       <dt>{{ fact.label }}</dt>
       <dd>
         <a v-if="safeHref(fact.href)" :href="safeHref(fact.href)" target="_blank" rel="noopener noreferrer">{{ fact.value }}</a>
-        <span v-else-if="fact.html" v-html="fact.html" />
-        <template v-else>{{ fact.value }}</template>
+        <template v-else-if="linked(fact).length > 0">
+          <template v-for="(link, i) in linked(fact)" :key="link.href">
+            <span v-if="i > 0">, </span>
+            <a :href="link.href" target="_blank" rel="noopener noreferrer">{{ link.text }}</a>
+          </template>
+        </template>
+        <ol v-else-if="fact.list" class="fact-list">
+          <li v-for="(item, i) in fact.list" :key="i">{{ item }}</li>
+        </ol>
+        <span v-else>{{ fact.value }}</span>
       </dd>
     </div>
   </dl>
@@ -16,15 +24,24 @@ import { safeHref } from '../../utils/safeHref';
 
 // A short list of facts, label on the left and value on the right. A fact
 // href comes from catalog JSON, so a value whose href is not a plain http(s)
-// URL renders as text.
+// URL renders as text. A fact carries a href, or several in `links`, and never
+// markup: the list renders no HTML a catalog supplies.
 export default {
   name: 'FactList',
   props: {
-    // [{ key, label, value?, html?, href? }]
+    // [{ key, label, value?, href?, links?: [{ href, text }], list?: [string] }]
     facts: { type: Array, default: () => [] }
   },
   methods: {
-    safeHref
+    safeHref,
+
+    // The links of a fact whose href the allowlist accepts. A refused href
+    // drops its link rather than the whole fact, so the reader still reads the
+    // value as text.
+    linked(fact) {
+      return (Array.isArray(fact.links) ? fact.links : [])
+        .filter(link => link && safeHref(link.href));
+    }
   }
 };
 </script>

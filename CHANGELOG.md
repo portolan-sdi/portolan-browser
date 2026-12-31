@@ -221,6 +221,14 @@ Portolan Browser 0.1.0 forked from upstream 5.1.0-dev.
   now only a PMTiles asset reached the map, and the specification makes that asset
   optional, so a conformant collection fell through to reading its GeoParquet instead.
 
+### Security
+
+- The collection panel checks a license link against the same allowlist as every other href it draws, so a
+  license registered with a `data:` URL, a `file:` URL or any other scheme renders as text. The panel took the
+  license as ready-made markup from stac-fields and rendered it with `v-html`, which trusted that library's
+  denylist of `javascript:` and `vbscript:`. The panel now builds the fact itself and renders no HTML a catalog
+  supplies. The data preview and the metadata tables still format their values through stac-fields.
+
 ## [0.3.0][] - 2026-12-23
 
 Third release of the Portolan fork, and the reference implementation for

@@ -66,7 +66,7 @@
 <script>
 import { defineAsyncComponent } from 'vue';
 import { mapGetters, mapState } from 'vuex';
-import { formatLicense, formatTemporalExtents, formatTimestamp } from '@radiantearth/stac-fields/formatters';
+import { formatTemporalExtents, formatTimestamp } from '@radiantearth/stac-fields/formatters';
 import { isObject } from 'stac-js/src/utils.js';
 import Description from '../Description.vue';
 import DeprecationMixin from '../DeprecationMixin.js';
@@ -84,6 +84,7 @@ import { byLineParts, byLineText, formatDay, formatVersion, providerRoles } from
 import { getIgnoredFields } from '../../ignored-metadata.js';
 import { getDisplayTitle } from '../../models/stac';
 import { formatCount } from '../../utils/format';
+import { licenseFact } from '../../utils/license';
 import { featureCount } from '../../utils/stacInfo';
 
 // The text panel of a collection or an item: the title, a by-line and the
@@ -109,7 +110,7 @@ export default {
   },
   mixins: [
     DeprecationMixin,
-    StacFieldsMixin({ formatLicense, formatTemporalExtents, formatTimestamp })
+    StacFieldsMixin({ formatTemporalExtents, formatTimestamp })
   ],
   props: {
     data: { type: Object, required: true },
@@ -269,9 +270,22 @@ export default {
         if (extents.length > 1) {
           extents = extents.slice(1);
         }
-        const html = this.formatTemporalExtents(extents);
-        if (html) {
-          facts.push({ key: 'temporal', label: this.$t('catalog.temporalExtent'), html });
+        // Each interval is formatted on its own, so the list is text the
+        // template lays out rather than the markup the formatter returns for
+        // more than one. The wording of a single interval is unchanged.
+        const intervals = extents
+          .map(interval => this.formatTemporalExtents([interval]))
+          .filter(Boolean);
+        if (intervals.length === 1) {
+          facts.push({ key: 'temporal', label: this.$t('catalog.temporalExtent'), value: intervals[0] });
+        }
+        else if (intervals.length > 1) {
+          facts.push({
+            key: 'temporal',
+            label: this.$t('catalog.temporalExtent'),
+            value: intervals.join(', '),
+            list: intervals,
+          });
         }
       }
       const version = this.meta('version');
@@ -284,7 +298,10 @@ export default {
       }
       const license = this.meta('license');
       if (license) {
-        facts.push({ key: 'license', label: this.$t('catalog.license'), html: this.formatLicense(license, null, null, this.data) });
+        const fact = licenseFact(license, this.data?.links);
+        if (fact) {
+          facts.push({ key: 'license', label: this.$t('catalog.license'), ...fact });
+        }
       }
       const via = sourceLink(this.data.links);
       if (via) {
