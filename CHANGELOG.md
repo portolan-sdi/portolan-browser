@@ -128,6 +128,10 @@ Portolan Browser 0.1.0 forked from upstream 5.1.0-dev.
 
 ### Changed
 
+- The size gate on the format offers is calibrated against live registry data. `downloadSmallBytes` rises
+  to 80 MiB and `downloadSmallPolygonBytes` to 48 MiB: a 76 MB line table converted whole in under nine
+  seconds, and a 44 MB polygon table well inside the browser's budget, so the old defaults refused files
+  the browser handles with room to spare. A smoke suite in `tests/smoke/` holds the measurements.
 - A data preview asks for nothing before it answers. It opens on a working copy of its first rows, with no
   filters, and the footer counts the rows the copy holds. Conditions are chips rather than a form behind a
   **Query** button: each chip reads "field op value", a click reopens it, and a checkbox switches it off
