@@ -177,7 +177,6 @@
     "format": {
       "legend": "Formato",
       "preparing": "Preparando los formatos…",
-      "weight": "+{size} por cargar",
       "about": "unos {size}",
       "loadFailed": "No se pudo cargar este escritor. GeoJSON y GeoParquet no necesitan nada.",
       "bufferingNeedsCopy": "Este escritor guarda el archivo entero en memoria, así que se ofrece para las filas que tiene la tabla y no para una lectura en continuo. GeoParquet y GeoJSON sí van en continuo.",
@@ -211,7 +210,6 @@
     "code": {
       "hide": "Ocultar el código",
       "note": "Esta sentencia lee el archivo publicado. Puede seleccionar más filas que el archivo que descargas, cuando un límite tiene varias partes o se comparte con un vecino.",
-      "request": "Petición de descarga",
       "show": "Ver esto como código",
       "sql": "SQL de DuckDB"
     },

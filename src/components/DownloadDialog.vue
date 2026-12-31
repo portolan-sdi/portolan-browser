@@ -136,12 +136,6 @@
           >
           <label class="form-check-label" :for="`download-format-${entry.id}`">
             {{ entry.label }}
-            <!-- The weight is said BEFORE the plugin is fetched, which is the
-                 whole point of the lazy registry: a reader who wants
-                 GeoParquet never downloads a GeoPackage writer. -->
-            <span v-if="entry.weight" class="download-weight">
-              {{ $t('download.format.weight', { size: entry.weight }) }}
-            </span>
             <span v-if="entry.outputSize" class="download-weight">· {{ entry.outputSize }}</span>
             <span v-if="entry.refusal" class="download-help">
               {{ refusalText(entry.refusal) }}
@@ -217,13 +211,6 @@
               {{ $t('query.sql.copy') }}
             </CopyButton>
           </template>
-          <template v-if="requestJson">
-            <h6 class="download-code-title">{{ $t('download.code.request') }}</h6>
-            <pre class="download-code"><code>{{ requestJson }}</code></pre>
-            <CopyButton :copyText="requestJson" size="sm" variant="outline-secondary">
-              {{ $t('query.sql.copy') }}
-            </CopyButton>
-          </template>
         </template>
       </template>
     </template>
@@ -270,7 +257,6 @@
 <script>
 import { defineAsyncComponent, markRaw } from 'vue';
 import { BButton, BModal } from 'bootstrap-vue-next';
-import DownloadRequestGenerator from '../codegen/DownloadRequestGenerator.js';
 import DuckDbSqlGenerator from '../codegen/DuckDbSqlGenerator.js';
 import { formatBytes } from '../utils/format';
 import { describeError, formatCount, mergeProgress } from '../utils/download/present.js';
@@ -567,8 +553,7 @@ export default {
       return this.$t('download.scope.copy', { rows: count }, this.rowCount);
     },
     /**
-     * The formats on offer, each with what it costs to load and roughly what
-     * it would write.
+     * The formats on offer, each with roughly what it would write.
      *
      * `formatsVersion` is read so Vue re-runs this when a lazy load changes
      * state; the registry itself is not reactive.
@@ -716,10 +701,6 @@ export default {
         output: { format: this.chosen ?? 'geoparquet', filename: this.suggestedFilename },
       };
     },
-    requestJson() {
-      const request = this.echoRequest;
-      return request ? new DownloadRequestGenerator().generate(request) : null;
-    },
     echoSql() {
       const request = this.echoRequest;
       if (!request) {return null;}
@@ -793,8 +774,8 @@ export default {
       return this.$t(`download.format.${reason}`, { crs: this.crsLabel });
     },
     /**
-     * The formats one scope would offer, each with what it costs to load and
-     * roughly what it would write.
+     * The formats one scope would offer, each with roughly what it would
+     * write.
      *
      * Asked of a scope rather than of the live one, because the source control
      * above the picker states how many formats the OTHER source has — which is
@@ -813,7 +794,6 @@ export default {
         // would be the same bytes under a second name.
         .filter(entry => entry.id !== this.api.core.RAW_FORMAT_ID)
         .map((entry) => {
-          const weight = this.api.formats.pluginWeight(entry);
           // Two rules, and the CRS one is checked second because it is the
           // narrower answer: a buffering format over a streamed read is
           // refused for its size whatever the coordinates are, and telling a
@@ -824,7 +804,6 @@ export default {
           return {
             ...entry,
             refusal,
-            weight: weight ? formatBytes(weight, this.$i18n.locale) : null,
             outputSize: this.outputSizeOf(entry, scope),
           };
         });

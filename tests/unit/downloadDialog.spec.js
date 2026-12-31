@@ -436,11 +436,11 @@ describe('DownloadDialog says why a blocked copy has no streamed read to fall ba
   })
 })
 
-describe('DownloadDialog states what a lazy format costs before it loads', () => {
-  it('shows the weight caption for an unloaded format and none for a loaded one', async () => {
+describe('DownloadDialog keeps plugin plumbing out of the format list', () => {
+  it('never states what a lazy writer costs to load', async () => {
     const { wrapper } = await mountDialog({ scope: SCOPE_WHOLE, plan: planOf(), rowCount: 5 })
 
-    expect(wrapper.find('label[for="download-format-gpkg"]').text()).toContain('+348 KB to load')
+    expect(wrapper.find('label[for="download-format-gpkg"]').text()).not.toContain('to load')
     expect(wrapper.find('label[for="download-format-geojson"]').text()).not.toContain('to load')
   })
 
@@ -627,10 +627,12 @@ describe('DownloadDialog echoes the request the app actually builds', () => {
     return wrapper
   }
 
+  // The request itself is no longer rendered — only its SQL is — but it is
+  // still what the SQL generator is handed, so its shape is asserted here.
   it('inlines the area document in filter.area and keeps no top-level area', async () => {
     const wrapper = await showCode({ scope: SCOPE_COPY, plan: planOf(), rowCount: 5, echo: echoOf() })
 
-    const json = JSON.parse(wrapper.findAll('.download-code').at(-1).text())
+    const json = wrapper.vm.echoRequest
     expect(json.area).toBeUndefined()
     expect(json.filter.area.type).toBe('Feature')
     expect(json.filter.area.properties['area:filter_geometry']).toBeTruthy()
@@ -652,7 +654,7 @@ describe('DownloadDialog echoes the request the app actually builds', () => {
       scope: SCOPE_COPY, plan: planOf(), rowCount: 5, echo: echoOf(), preferFormat: 'geoparquet', title: 'ADM0',
     })
 
-    const json = JSON.parse(wrapper.findAll('.download-code').at(-1).text())
+    const json = wrapper.vm.echoRequest
     expect(json.spec).toBe('cng-request/1.0')
     expect(json.output.format).toBe('geoparquet')
     expect(json.output.filename).toMatch(/\.geoparquet$/)
@@ -679,7 +681,7 @@ describe('DownloadDialog echoes the request the app actually builds', () => {
       },
     })
 
-    const json = JSON.parse(wrapper.findAll('.download-code').at(-1).text())
+    const json = wrapper.vm.echoRequest
     expect(json.filter.area).toBeUndefined()
   })
 

@@ -177,7 +177,6 @@
     "format": {
       "legend": "Format",
       "preparing": "Preparing the formats…",
-      "weight": "+{size} to load",
       "about": "about {size}",
       "loadFailed": "This writer could not be loaded. GeoJSON and GeoParquet need nothing.",
       "bufferingNeedsCopy": "This writer holds the whole file in memory, so it is offered for the rows the table holds rather than for a streamed read. GeoParquet and GeoJSON stream.",
@@ -211,7 +210,6 @@
     "code": {
       "hide": "Hide the code",
       "note": "This statement reads the published file. It can select more rows than the file you download, where a boundary has several parts or is shared with a neighbour.",
-      "request": "Download request",
       "show": "Show this as code",
       "sql": "DuckDB SQL"
     },
