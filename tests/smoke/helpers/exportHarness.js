@@ -252,6 +252,34 @@ export async function runExport(descriptor, { format, area = null, filter = WHOL
   };
 }
 
+/**
+ * Run one download expected to be refused, and account for the refusal.
+ *
+ * The sink is created here and handed in exactly as `runExport` does it, so
+ * the one thing a refusal must prove — that it fired before the sink saw a
+ * byte — is observable: `sinkChunkCount` stays 0 when the gate worked.
+ *
+ * @returns `{ error, wallMs, sinkChunkCount }` — `error` is the rejection,
+ *   or null if the download unexpectedly succeeded.
+ */
+export async function runRefusal(descriptor, { format, area = null, filter = WHOLE_FILE } = {}) {
+  await setupEngine();
+  const sink = core.memorySink();
+  const started = Date.now();
+  const handle = core.download(descriptor, area, filter, { format, filename: `refused.${format}` }, { sink });
+  let error = null;
+  try {
+    await handle.result;
+  } catch (err) {
+    error = err;
+  }
+  return {
+    error,
+    wallMs: Date.now() - started,
+    sinkChunkCount: sink.chunks.length,
+  };
+}
+
 /** The sink's chunks as one Uint8Array. */
 export function joinChunks(chunks) {
   const total = chunks.reduce((sum, chunk) => sum + chunk.byteLength, 0);
