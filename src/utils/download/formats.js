@@ -144,20 +144,6 @@ export function bufferingFormats() {
 }
 
 /**
- * Whether a given format id streams its output rather than buffering it.
- *
- * An id that is not registered at all is treated as non-streaming: the
- * dialog's question is "can a big streamed subset safely use this format",
- * and a format this page has never heard of cannot answer yes to that.
- * @param {string} id
- * @returns {boolean}
- */
-export function isStreamingFormat(id) {
-  const entry = listFormats().find(candidate => candidate.id === id);
-  return Boolean(entry?.streaming);
-}
-
-/**
  * The weight to show beside a format that is not loaded yet, in bytes, or
  * null when there is nothing to fetch or it is already here.
  *
@@ -172,14 +158,4 @@ export function pluginWeight(entry) {
   }
   const bytes = entry.approxBytes?.estimate ?? entry.approxBytes?.max;
   return typeof bytes === 'number' && bytes >= 1024 ? bytes : null;
-}
-
-/**
- * The file extension a `showSaveFilePicker` `accept` entry can carry.
- * Shapefile's extension is `shp.zip`, and the picker rejects an extension
- * with more than one dot in it.
- * @param {string} extension
- */
-export function pickerExtension(extension) {
-  return `.${String(extension || 'bin').split('.').pop()}`;
 }

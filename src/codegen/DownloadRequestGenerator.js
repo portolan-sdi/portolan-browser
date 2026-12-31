@@ -3,9 +3,9 @@
 //
 // WHY THIS DOES NOT EXTEND CodeGenerator
 //
-// The design doc puts the download widget's reproducibility seam in
-// `codeGenerators.config.js`, and that is where these are registered -- but
-// the existing `CodeGenerator` base class models one specific thing: a STAC
+// The design doc puts the download widget's reproducibility seam beside the
+// app's other code generators -- but the existing `CodeGenerator` base class
+// models one specific thing: a STAC
 // API *item search*, taken as `new Gen(catalogHref, searchLink)` and
 // rendered from `generate(searchFilters)` into a per-language tab in the
 // search view's "Example code" modal. A download request is not a search
@@ -18,7 +18,10 @@
 // (`language`, `outputFile`, `highlightLanguage`, and a one-argument
 // `generate`) so the existing CodeBox/CodeHighlighted components can render
 // them unchanged, but they take a DownloadRequest instead of search filters
-// and are registered under a separate export.
+// and stay out of `codeGenerators.config.js` entirely: that array feeds the
+// search view's "Example code" modal, whose tabs render from a
+// `(catalogHref, searchLink)` search generator and have no DownloadRequest to
+// render from. `DownloadDialog.vue` imports these two directly.
 
 export default class DownloadRequestGenerator {
   get language() {

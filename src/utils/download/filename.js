@@ -35,8 +35,9 @@ function slug(text) {
  *
  * @param options.title The collection's or asset's own title, or its id.
  * @param options.extension The format's extension, as the plugin declares it
- *   (`geojson`, `gpkg`, `shp.zip` — more than one dot is allowed here, which
- *   is why the save picker needs `pickerExtension` and not this).
+ *   (`geojson`, `gpkg`, `shp.zip` — more than one dot is allowed here; a save
+ *   picker's own `accept` entry is not, so a caller that builds one has to cut
+ *   the name back to its last dot itself).
  * @param options.part PART_WHOLE or PART_SUBSET, or null for no suffix.
  * @returns A filename with no path in it.
  *

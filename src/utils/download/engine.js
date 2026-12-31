@@ -108,21 +108,34 @@ export const PARQUET_OUTPUT_FORMATS = ['geoparquet'];
  *   part way through it.
  */
 export async function createSink({ suggestedName, blobMaxBytes } = {}) {
-  const { core } = await loadDownloadEngine();
+  // The picker is opened FIRST, before the engine is awaited. The comment
+  // above says one `await` loses the gesture, and loading the engine is one:
+  // on a cold cache it is a network fetch of the whole extract chunk, after
+  // which Chrome refuses the picker outright. So the only thing between the
+  // caller's click and `showSaveFilePicker` is a synchronous feature test.
   const canPick = typeof globalThis.showSaveFilePicker === 'function' && !automated();
-  if (!canPick) {
-    return core.blobSink({ maxBytes: blobMaxBytes });
+  let handle = null;
+  let pickerError = null;
+  if (canPick) {
+    try {
+      handle = await globalThis.showSaveFilePicker({ suggestedName });
+    } catch (err) {
+      pickerError = err;
+    }
   }
+  // Only now: the engine is what `blobSink`, `fileSystemSink` and `CngError`
+  // come from, and nothing above needed any of them.
+  const { core } = await loadDownloadEngine();
   // Not `autoSink`: it falls back to a `blobSink` with the package's own
   // 256 MiB default rather than this deployment's `downloadBlobMaxBytes`, and
   // it has no reason to know about `navigator.webdriver`.
-  let handle;
-  try {
-    handle = await globalThis.showSaveFilePicker({ suggestedName });
-  } catch (err) {
-    if (err?.name === 'AbortError') {
-      throw new core.CngError('Save dialog was dismissed.', 'SINK_PERMISSION_DENIED', { cause: err });
+  if (pickerError) {
+    if (pickerError?.name === 'AbortError') {
+      throw new core.CngError('Save dialog was dismissed.', 'SINK_PERMISSION_DENIED', { cause: pickerError });
     }
+    return core.blobSink({ maxBytes: blobMaxBytes });
+  }
+  if (!handle) {
     return core.blobSink({ maxBytes: blobMaxBytes });
   }
   return core.fileSystemSink({ handle, suggestedName });

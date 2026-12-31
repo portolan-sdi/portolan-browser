@@ -49,9 +49,13 @@ describe('downloadFilename suffixes a subset and nothing else', () => {
 })
 
 describe('downloadFilename keeps the extension as the format plugin declares it', () => {
-  // The picker's own `accept` entry cannot carry more than one dot, which is
-  // why that concern lives in `pickerExtension` and not here: this function's
-  // job is to keep the writer's real extension whole.
+  // A save picker's own `accept` entry cannot carry more than one dot. That is
+  // the picker's problem and not this function's: its job is to keep the
+  // writer's real extension whole.
+  //
+  // `createSink` passes `suggestedName` and no `accept`, so nothing in the app
+  // needs that cut today -- which is why the helper that used to make it has
+  // been removed rather than kept warm.
   it('keeps a multi-dot extension like shapefile\'s whole', () => {
     expect(downloadFilename({ title: 'Streets', extension: 'shp.zip' }))
       .toBe('streets.shp.zip')
