@@ -31,6 +31,19 @@ Portolan Browser 0.1.0 forked from upstream 5.1.0-dev.
   nothing is fetched until the reader focuses the box. Picking a place fits the map to its boundary and
   offers "Filter table to this area" and "Edit shape". The default index is Overture divisions (ODbL), the
   `areaSearchIndexUrl` option names another index, and `null` removes the control.
+- A data file offers downloads in more formats. A small GeoParquet asset shows GeoJSON and GeoPackage
+  beside its Download action, and "More formats…" adds FlatGeobuf, Shapefile, CSV and Esri JSON. A large
+  asset keeps GeoParquet first, and its dialog explains that converted formats come from a subset the map
+  and the table select.
+- The table's working copy can be downloaded in any offered format, in the table's own sort order. The
+  dialog says in words what it writes: the area, each filter, and the row count. A copy that does not cover
+  the current filters blocks the download and offers to update the copy first.
+- A selection the browser cannot hold streams from the published file instead, as GeoParquet, GeoJSON or
+  CSV, filtered to the area and the chips, and saved through the browser's file picker. A browser without a
+  picker holds the whole file in memory, so the dialog caps that path and says so.
+- The download dialog can echo the run as a portable request document and as DuckDB SQL.
+- New options gate the format offers: `downloadFormats`, `downloadSmallBytes`, `downloadSmallPolygonBytes`,
+  `downloadMaxOutputBytes` and `downloadBlobMaxBytes`, each documented in docs/options.md.
 - A GeoParquet preview holds a working copy: the rows the browser reads once over HTTP range requests, and
   the only network action in the preview. A control above the chips says what the copy is. It states "entire
   dataset", "this area" or "sample", by what the read covered. The line then names each attribute filter the
