@@ -209,7 +209,7 @@
       v-if="downloadMounted"
       v-model="downloadOpen"
       :scope="SCOPE_COPY"
-      :title="previewTitle"
+      :title="downloadTitle"
       :plan="downloadPlan"
       :rowCount="downloadRowCount"
       :totalRows="copy?.rows?.length ?? null"
@@ -621,6 +621,20 @@ export default {
       // First, so the default selection previews the collection's data rather
       // than a side asset such as its item mirror.
       return this.partitionPlaceholder ? [this.partitionPlaceholder, ...assets] : assets;
+    },
+    // The saved file is named after the file its rows came from: a reader who
+    // downloads from stops.parquet gets stops-subset.gpkg, not a name built
+    // from the panel's own label. The panel label is the fallback for the rare
+    // asset whose URL names no file at all.
+    downloadTitle() {
+      let base = String(this.fileUrl ?? '').split(/[?#]/)[0].split('/').pop() ?? '';
+      try {
+        base = decodeURIComponent(base);
+      } catch {
+        // A malformed escape keeps the raw name; the slug strips it anyway.
+      }
+      const stem = base.replace(/\.[^.]*$/, '');
+      return stem || this.selectedAsset?.title || this.previewTitle;
     },
     // Names the format when an Iceberg preview sits beside this one, so the two
     // can be told apart. Alone, the preview keeps the plain title.

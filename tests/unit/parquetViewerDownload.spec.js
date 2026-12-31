@@ -187,6 +187,16 @@ describe('ParquetViewer offers the copy download', () => {
     wrapper.unmount()
   })
 
+  // The saved file is named for the file its rows came from, so the picker
+  // suggests `a-subset.gpkg` and not a name built from the panel's label.
+  it('titles the dialog after the source file', async () => {
+    const wrapper = await openViewer()
+    await wrapper.find('.working-copy-download').trigger('click')
+    await flushPromises()
+    expect(dialogOf(wrapper).props('title')).toBe('a')
+    wrapper.unmount()
+  })
+
   // `downloadFormats: false` turns the feature off. The Files panel honoured
   // the switch and this entry point did not, so a deployment that said no kept
   // a working Download button here.
