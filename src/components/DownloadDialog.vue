@@ -524,14 +524,32 @@ export default {
      * Built here and not handed over whole, because `output.format` is the one
      * field only the picker knows — and a request echoing a format the reader
      * did not pick is worse than no echo.
+     *
+     * The area is **inlined into `filter.area`**, and there is no top-level
+     * `area` field. `cng-request/1.0` has none (see `DownloadRequest` in
+     * @cngeo/extract-core's types.js): a serialized request either inlines the
+     * `AreaDocument` in the filter or carries `{ ref: 'area' }`, and a ref
+     * resolves only against the live `Area` that `downloadRequest()` is handed
+     * beside it. Nothing reading this echo has one. Left as a ref, the SQL
+     * generator reads "no area" and emits a statement with no spatial WHERE at
+     * all, and the JSON carries a pointer at nothing — so the echo would select
+     * the whole file while the download selects an area.
      */
     echoRequest() {
       if (!this.echo?.dataset) {return null;}
+      const filter = { ...(this.echo.filter ?? { spec: 'cng-filter/1.0' }) };
+      if (this.echo.area) {
+        filter.area = this.echo.area;
+      } else {
+        // `filterFromConditions` states the ref whenever a spatial chip is
+        // live. With no document to inline, an unresolvable ref is worse than
+        // silence: the generators read it as an area and cannot draw it.
+        delete filter.area;
+      }
       return {
         spec: 'cng-request/1.0',
         dataset: this.echo.dataset,
-        area: this.echo.area ?? null,
-        filter: this.echo.filter ?? { spec: 'cng-filter/1.0' },
+        filter,
         output: { format: this.chosen ?? 'geoparquet', filename: this.suggestedFilename },
       };
     },

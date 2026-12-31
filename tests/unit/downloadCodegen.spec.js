@@ -6,6 +6,12 @@
 // bbox-draw and polygon-draw interactions) is dropped, since those are not
 // what this file is about.
 //
+// The requests below are hand-built, which is right for a generator spec --
+// each one states a wire shape and asks what SQL it compiles to. It is also
+// why they could not catch a dialog that echoed a DIFFERENT shape from the one
+// the app builds: that is what downloadDialog.spec.js's "echoes the request the
+// app actually builds" covers, through the real filter builders.
+//
 // Fixtures are trimmed from real Portolan catalogs: geoboundaries-catalog's
 // adm0 collection (single GeoParquet, relative hrefs, bbox covering) and
 // firms-catalog's hive-partitioned detections collection (no parquet asset

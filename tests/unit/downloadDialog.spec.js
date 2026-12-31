@@ -6,6 +6,9 @@ import DownloadDialog from '../../src/components/DownloadDialog.vue'
 import en from '../../src/locales/en/texts.json'
 import { SCOPE_COPY, SCOPE_STREAM, SCOPE_WHOLE } from '../../src/utils/download/scope.js'
 import { createSink, loadDownloadEngine } from '../../src/utils/download/engine.js'
+import { areaFromConditions, filterFromConditions } from '../../src/utils/download/filter.js'
+import { CONDITION_AREA, CONDITION_ATTRIBUTE, OPERATORS } from '../../src/utils/queryBuilder.js'
+import { toAreaDocument } from '@cngeo/spec'
 
 // The real engine is `@cngeo/extract-core` behind two layers of dynamic
 // import, which this spec never wants to load. `loadDownloadEngine` is the
@@ -304,6 +307,111 @@ describe('DownloadDialog in explain mode', () => {
 
     await buttonNamed(wrapper, 'Choose an area or filters in the table below').trigger('click')
     expect(wrapper.emitted('focus-table')).toHaveLength(1)
+  })
+})
+
+// The echo is the one place the dialog talks to something outside this tab,
+// so it is tested through the REAL filter builders and the REAL generators:
+// a hand-built filter shape proves nothing about the shape the app constructs.
+// `filterFromConditions` states `area: { ref: 'area' }`, and a ref resolves
+// only against a live `Area` handed over beside the request -- which nobody
+// reading a copied statement has. The dialog therefore has to inline the
+// document, and a request that leaves the ref in place emits SQL with no
+// spatial WHERE at all while the download it claims to echo filters by area.
+describe('DownloadDialog echoes the request the app actually builds', () => {
+  const liechtenstein = [
+    [9.47, 47.04], [9.64, 47.04], [9.64, 47.27], [9.47, 47.27], [9.47, 47.04],
+  ]
+
+  const echoOf = () => {
+    const conditions = [
+      {
+        id: 'a1', kind: CONDITION_AREA, enabled: true, column: 'geometry',
+        geometry: { type: 'Polygon', coordinates: [liechtenstein] },
+      },
+      {
+        id: 'a2', kind: CONDITION_ATTRIBUTE, enabled: true, column: 'area_km2',
+        valueKind: 'number', op: OPERATORS.gte, value: '10',
+      },
+    ]
+    const area = areaFromConditions(conditions, { name: 'Liechtenstein' })
+    const { filter } = filterFromConditions(conditions)
+    return {
+      dataset: {
+        source: { kind: 'parquet', url: 'https://data.example.org/adm0.parquet' },
+        table: { geometryColumn: 'geometry', bbox: { kind: 'none' } },
+      },
+      area: toAreaDocument(area),
+      filter,
+    }
+  }
+
+  async function showCode(props) {
+    const { wrapper } = await mountDialog(props)
+    await buttonNamed(wrapper, 'Show this as code').trigger('click')
+    await flushPromises()
+    return wrapper
+  }
+
+  it('inlines the area document in filter.area and keeps no top-level area', async () => {
+    const wrapper = await showCode({ scope: SCOPE_COPY, plan: planOf(), rowCount: 5, echo: echoOf() })
+
+    const json = JSON.parse(wrapper.findAll('.download-code').at(-1).text())
+    expect(json.area).toBeUndefined()
+    expect(json.filter.area.type).toBe('Feature')
+    expect(json.filter.area.properties['area:filter_geometry']).toBeTruthy()
+    // A ref nothing can resolve must never survive into the echo.
+    expect(JSON.stringify(json)).not.toContain('"ref"')
+  })
+
+  it('emits SQL with a spatial WHERE over that area, not a whole-file scan', async () => {
+    const wrapper = await showCode({ scope: SCOPE_COPY, plan: planOf(), rowCount: 5, echo: echoOf() })
+
+    const sql = wrapper.findAll('.download-code').at(0).text()
+    expect(sql).toContain('ST_Intersects(ST_GeomFromWKB("geometry"), ST_GeomFromGeoJSON(')
+    expect(sql).toContain('9.64')
+    expect(sql).toContain('"area_km2" >= 10')
+  })
+
+  it('states the format the reader picked, and the filename it would save', async () => {
+    const wrapper = await showCode({
+      scope: SCOPE_COPY, plan: planOf(), rowCount: 5, echo: echoOf(), preferFormat: 'geoparquet', title: 'ADM0',
+    })
+
+    const json = JSON.parse(wrapper.findAll('.download-code').at(-1).text())
+    expect(json.spec).toBe('cng-request/1.0')
+    expect(json.output.format).toBe('geoparquet')
+    expect(json.output.filename).toMatch(/\.geoparquet$/)
+  })
+
+  it('leaves out filter.area entirely when the chips name no area', async () => {
+    const { filter } = filterFromConditions([
+      {
+        id: 'a2', kind: CONDITION_ATTRIBUTE, enabled: true, column: 'area_km2',
+        valueKind: 'number', op: OPERATORS.gte, value: '10',
+      },
+    ])
+    const wrapper = await showCode({
+      scope: SCOPE_COPY,
+      plan: planOf(),
+      rowCount: 5,
+      echo: {
+        dataset: {
+          source: { kind: 'parquet', url: 'https://data.example.org/adm0.parquet' },
+          table: { geometryColumn: 'geometry', bbox: { kind: 'none' } },
+        },
+        area: null,
+        filter,
+      },
+    })
+
+    const json = JSON.parse(wrapper.findAll('.download-code').at(-1).text())
+    expect(json.filter.area).toBeUndefined()
+  })
+
+  it('shows no code at all when the host could not build an echo', async () => {
+    const { wrapper } = await mountDialog({ scope: SCOPE_COPY, plan: planOf(), rowCount: 5, echo: null })
+    expect(buttonNamed(wrapper, 'Show this as code')).toBeUndefined()
   })
 })
 
