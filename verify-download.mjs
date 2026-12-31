@@ -11,7 +11,9 @@
 // Two things this script holds the branch to, which no e2e test can:
 //
 //   * The bytes are real. The e2e suite converts a 692-byte fixture; this is
-//     the live trimet stops collection (5,947 rows), read over the network and
+//     the live us-ntad transit-routes collection (76,687 rows; lon/lat, so
+//     the CRS gate offers every format — trimet stops, the old target, is
+//     Oregon ft and the dialog now rightly refuses it), read over the network and
 //     written whole. The historical bug class is a receipt over an empty file,
 //     so every output is re-opened: the GeoJSON parsed and counted, the
 //     GeoPackage opened with sql.js and its feature table counted.
@@ -30,8 +32,8 @@ import { join } from 'node:path';
 import { chromium } from '@playwright/test';
 
 const APP = process.env.APP_BASE || 'http://localhost:8080';
-const COLLECTION = 'https://data.source.coop/cholmes/trimet/stops/collection.json';
-const EXPECTED_ROWS = 5947;
+const COLLECTION = 'https://data.source.coop/portolan-mirrors/us-ntad/transit-routes/collection.json';
+const EXPECTED_ROWS = 76687;
 // Files and screenshot evidence land here, outside the repo on purpose.
 const OUT_DIR = process.env.OUT_DIR || join(tmpdir(), 'verify-download');
 mkdirSync(OUT_DIR, { recursive: true });
@@ -128,7 +130,7 @@ try {
     await page.screenshot({ path: `${OUT_DIR}/2-dialog-running-${radioId}.png`, fullPage: false });
 
     const download = await downloadEvent;
-    const path = `${OUT_DIR}/stops${suffix}`;
+    const path = `${OUT_DIR}/transit-routes${suffix}`;
     await download.saveAs(path);
     const success = dialog.locator('.alert-success');
     await success.waitFor({ timeout: 120000 });
