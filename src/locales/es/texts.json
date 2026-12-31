@@ -144,7 +144,8 @@
       "incomplete": "La copia de trabajo se detuvo antes de tener todas las filas de su propia definición, así que a esta descarga le faltarían filas sin decir cuáles.",
       "outside": "Lo que estás filtrando queda fuera de la copia de trabajo, así que aquí no hay nada que escribir.",
       "partial": "Parte de lo que estás filtrando queda fuera de la copia de trabajo, así que a esta descarga le faltarían filas sin decir cuáles.",
-      "stream": "Leer del archivo de origen"
+      "stream": "Leer del archivo de origen",
+      "crsStream": "El archivo de origen está en {crs}, y todos los formatos que se escriben aquí declaran WGS84 en su lugar. Actualiza la copia de trabajo, que reproyecta las filas al leerlas."
     },
     "unexpressed": {
       "areaSecond": "Solo se puede enviar un área al lector, así que solo la primera filtra esta descarga. Esta descarga puede tener más filas de las que muestra la tabla.",
@@ -153,7 +154,8 @@
       "likeWildcard": "El filtro sobre {column} contiene un % o un _, que el lector interpreta como comodín. Esta descarga puede tener más filas de las que muestra la tabla.",
       "numberPrecision": "El número del filtro sobre {column} es demasiado grande para enviarlo con exactitud, así que esta descarga puede no coincidir con la tabla.",
       "operatorUnmapped": "El filtro sobre {column} no se puede enviar al lector, así que esta descarga no coincidiría con la tabla.",
-      "unsupported": "Uno de tus filtros no se puede enviar al lector, así que esta descarga no coincidiría con la tabla."
+      "unsupported": "Uno de tus filtros no se puede enviar al lector, así que esta descarga no coincidiría con la tabla.",
+      "areaCrs": "Tu área no cae dentro del terreno que cubre {crs}, así que la petición de abajo lleva los filtros sin ella. Respondería sobre la colección entera."
     },
     "explain": {
       "body": "GeoParquet es este conjunto tal como se publica: entero, leído directamente del archivo y sin convertir nada. Los demás formatos se escriben en tu navegador, de modo que sirven para una parte de los datos y no para todos.",
@@ -165,7 +167,10 @@
       "weight": "+{size} por cargar",
       "about": "unos {size}",
       "loadFailed": "No se pudo cargar este escritor. GeoJSON y GeoParquet no necesitan nada.",
-      "bufferingNeedsCopy": "Este escritor guarda el archivo entero en memoria, así que se ofrece para las filas que tiene la tabla y no para una lectura en continuo. GeoParquet y GeoJSON sí van en continuo."
+      "bufferingNeedsCopy": "Este escritor guarda el archivo entero en memoria, así que se ofrece para las filas que tiene la tabla y no para una lectura en continuo. GeoParquet y GeoJSON sí van en continuo.",
+      "crsWgs84Only": "GeoJSON está definido sobre longitud y latitud WGS84, y este archivo está en {crs}. Sus coordenadas se escribirían sin cambios bajo una etiqueta que dice grados.",
+      "crsMislabelled": "Este escritor declara WGS84 en el archivo que escribe, y este archivo está en {crs}. Las coordenadas saldrían sin cambios con la etiqueta equivocada.",
+      "crsUnstated": "Un CSV no tiene dónde decir en qué sistema de coordenadas está, y este archivo está en {crs}. La geometría saldría como números sueltos."
     },
     "phase": {
       "planning": "Planificando la lectura…",
@@ -230,6 +235,9 @@
       "cancelled": "Detenido. No se guardó nada.",
       "internal": "Algo falló dentro del lector.",
       "geocoderNotLoaded": "La búsqueda de lugares todavía no está lista."
+    },
+    "crs": {
+      "blocked": "Este archivo está en {crs}, no en longitud y latitud. Nada de lo que se convierte aquí puede decirlo: todos los formatos que se escriben en tu navegador declaran WGS84, y el GeoParquet que se escribe aquí omite el sistema de coordenadas, lo que también significa WGS84. Así que el archivo convertido tendría estas coordenadas con la etiqueta equivocada. Descarga el archivo publicado tal cual, o abre la tabla y toma una copia de trabajo, que reproyecta las filas al leerlas."
     }
   },
   "errors": {

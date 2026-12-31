@@ -208,6 +208,40 @@ test.describe('Other formats, from the Files panel', () => {
     await expect(geojson).toBeVisible();
     await expect(geojson).toBeChecked();
   });
+
+  // A whole-file conversion reads the published parquet and writes the output
+  // as it goes, and that path never reprojects and never carries the source's
+  // CRS — so a GeoJSON of an EPSG:28992 file would hold RD New metres under a
+  // label that says degrees. Every format is refused, from declared metadata
+  // alone, and the dialog says what to do instead. Only a browser can show
+  // that the gate survives the real lazy format registry: the refusal has to
+  // hold for a writer whose plugin has not loaded yet.
+  test('a projected file refuses every converted format', async ({ page, worker }) => {
+    await configureBrowser(page, { downloadSmallBytes: 52428800, downloadSmallPolygonBytes: 20971520 });
+
+    const { catalog, collection } = catalogWithParquet();
+    collection.data.assets.data['proj:code'] = 'EPSG:28992';
+    await catalog.createServer(worker);
+    await serveParquet(worker, PARQUET_URL);
+
+    await page.goto(collection.getBrowserPath());
+    await waitForBrowserReady(page);
+
+    const formats = await openFileFormats(page);
+    await formats.getByRole('button', { name: 'GeoJSON' }).click();
+
+    const dialog = downloadDialog(page);
+    await expect(dialog).toBeVisible();
+    await expect(dialog).toContainText('This file is in EPSG:28992, not lon/lat.');
+
+    // Every writer disabled, and nothing selected to start.
+    const geojson = dialog.locator('#download-format-geojson');
+    await expect(geojson).toBeVisible();
+    await expect(geojson).toBeDisabled();
+    await expect(dialog.locator('#download-format-geoparquet')).toBeDisabled();
+    await expect(dialog.locator('input[name="download-format"]:checked')).toHaveCount(0);
+    await expect(dialog.getByRole('button', { name: 'Download', exact: true })).toBeDisabled();
+  });
 });
 
 test.describe('Downloading the rows the table holds', () => {

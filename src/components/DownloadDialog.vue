@@ -19,6 +19,13 @@
          cheaper than a reader discovering it in QGIS. -->
     <p v-if="spatialNote" class="download-note">{{ $t('download.scope.intersects') }}</p>
 
+    <!-- The file is not in lon/lat, and nothing here can write a file that
+         says so. Said once, above the picker, because otherwise the reader
+         reads seven identical refusals and no explanation of what to do. -->
+    <div v-if="crsBlocked" class="alert alert-warning py-2" role="alert">
+      <p class="mb-0">{{ $t('download.crs.blocked', { crs: sourceCrs }) }}</p>
+    </div>
+
     <!-- The honesty gate. A copy that stopped short, or that never held the
          ground the filters now ask about, cannot be shipped as "what you see":
          the reader is sent back to the one action that fixes it. -->
@@ -38,6 +45,12 @@
       >
         {{ $t('download.update.stream') }}
       </button>
+      <!-- There is no streamed read to offer, and the reason is not obvious
+           from anything else on screen. Without this the reader sees Update
+           working copy alone and no hint why the source file is off limits. -->
+      <p v-else-if="streamRefusal" class="download-note mb-0 mt-1">
+        {{ $t(`download.update.${streamRefusal}`, { crs: sourceCrs ?? '' }) }}
+      </p>
     </div>
 
     <!-- A filter this app can state but the reader cannot send. Never dropped
@@ -86,7 +99,7 @@
             </span>
             <span v-if="entry.outputSize" class="download-weight">· {{ entry.outputSize }}</span>
             <span v-if="entry.refusal" class="download-help">
-              {{ $t(`download.format.${entry.refusal}`) }}
+              {{ refusalText(entry.refusal) }}
             </span>
             <span v-else-if="entry.loadState === 'failed'" class="download-help download-failed">
               {{ $t('download.format.loadFailed') }}
@@ -223,6 +236,7 @@ import {
 } from '../utils/download/engine.js';
 import { downloadFilename, PART_SUBSET, PART_WHOLE } from '../utils/download/filename.js';
 import { formatRefusal, SCOPE_STREAM, SCOPE_WHOLE } from '../utils/download/scope.js';
+import { crsFormatRefusal, isLonLatCrs } from '../utils/download/crs.js';
 
 /**
  * One download, from the choice of format to the file on disk.
@@ -326,6 +340,24 @@ export default {
     /** `{ kind, reason }` entries the streamed filter could not carry. */
     streamUnexpressed: { type: Array, default: () => [] },
     /**
+     * Why no streamed read is offered, when the reason is worth saying.
+     *
+     * A bare string the dialog maps to a sentence, in place of the "Read from
+     * the source file instead" button. Today the only one is a projected
+     * source, which no writer in the library can label honestly.
+     */
+    streamRefusal: { type: String, default: null },
+    /**
+     * The CRS the file this plan READS declares, or null for lon/lat.
+     *
+     * Only for a plan that reads the remote file. A working copy's rows are
+     * reprojected to lon/lat on the way in, so a memory dataset writes lon/lat
+     * whatever its source file holds — passing the source's CRS for one of
+     * those would refuse every format over a projection the rows are no longer
+     * in. See `crsFormatRefusal`.
+     */
+    sourceCrs: { type: String, default: null },
+    /**
      * The format to start on.
      *
      * The Files panel offers GeoJSON and GeoPackage as buttons of their own,
@@ -407,6 +439,16 @@ export default {
     spatialNote() {
       return this.activeScope === SCOPE_STREAM || this.areaFiltered;
     },
+    /**
+     * The source is not in lon/lat, so every converted format is refused.
+     *
+     * Not shown in explain mode, which offers no formats to refuse and already
+     * points at the published GeoParquet — the one file of a projected dataset
+     * that is right by definition, since it is the dataset.
+     */
+    crsBlocked() {
+      return !this.explain && !isLonLatCrs(this.sourceCrs);
+    },
     part() {
       return this.activeScope === SCOPE_WHOLE ? PART_WHOLE : PART_SUBSET;
     },
@@ -449,7 +491,13 @@ export default {
         .filter(entry => entry.id !== this.api.core.RAW_FORMAT_ID)
         .map((entry) => {
           const weight = this.api.formats.pluginWeight(entry);
-          const refusal = buffering.has(entry.id) ? formatRefusal(this.activeScope, entry.id) : null;
+          // Two rules, and the CRS one is checked second because it is the
+          // narrower answer: a buffering format over a streamed read is
+          // refused for its size whatever the coordinates are, and telling a
+          // reader about a projection when the real obstacle is memory would
+          // send them off to fix the wrong thing.
+          const refusal = (buffering.has(entry.id) ? formatRefusal(this.activeScope, entry.id) : null)
+            ?? crsFormatRefusal(entry.id, this.sourceCrs);
           return {
             ...entry,
             refusal,
@@ -554,7 +602,9 @@ export default {
     unexpressedText() {
       return (this.activeUnexpressed ?? []).map((item) => {
         const key = `download.unexpressed.${item.reason}`;
-        const args = { column: item.column ?? item.kind, kind: item.kind, op: item.op ?? '' };
+        const args = {
+          column: item.column ?? item.kind, kind: item.kind, op: item.op ?? '', crs: item.crs ?? '',
+        };
         return this.$te(key) ? this.$t(key, args) : this.$t('download.unexpressed.unsupported', args);
       });
     },
@@ -660,6 +710,16 @@ export default {
       } finally {
         this.loadingEngine = false;
       }
+    },
+    /**
+     * Why one format is not on offer, in words.
+     *
+     * The CRS refusals name the coordinate system, because "this writer states
+     * WGS84" means nothing without the system it would be overwriting, and the
+     * reader has to be able to look it up.
+     */
+    refusalText(reason) {
+      return this.$t(`download.format.${reason}`, { crs: this.sourceCrs ?? '' });
     },
     // Answer from the source file instead of from the working copy. The
     // picker narrows to the streaming formats, so a choice the reader made

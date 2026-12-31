@@ -144,7 +144,8 @@
       "incomplete": "The working copy stopped before it held every row of its own definition, so this download would be missing rows without saying which.",
       "outside": "What you are filtering for is outside the working copy, so there is nothing here to write.",
       "partial": "Part of what you are filtering for is outside the working copy, so this download would be missing rows without saying which.",
-      "stream": "Read from the source file instead"
+      "stream": "Read from the source file instead",
+      "crsStream": "The source file is in {crs}, and every format written here states WGS84 instead. Update the working copy, which reprojects the rows as it reads them."
     },
     "unexpressed": {
       "areaSecond": "Only one area can be sent to the reader, so the first one alone filters this download. This download may hold more rows than the table shows.",
@@ -153,7 +154,8 @@
       "likeWildcard": "The filter on {column} holds a % or an _, which the reader reads as a wildcard. This download may hold more rows than the table shows.",
       "numberPrecision": "The number in the filter on {column} is too large to send exactly, so this download may not match the table.",
       "operatorUnmapped": "The filter on {column} cannot be sent to the reader, so this download would not match the table.",
-      "unsupported": "One of your filters cannot be sent to the reader, so this download would not match the table."
+      "unsupported": "One of your filters cannot be sent to the reader, so this download would not match the table.",
+      "areaCrs": "Your area does not fall inside the ground {crs} covers, so the request below carries the filters without it. It would answer over the whole collection."
     },
     "explain": {
       "body": "GeoParquet is this dataset as published: the whole of it, read straight from the file, with nothing converted. The other formats are written in your browser, which means they are for a part of the data rather than all of it.",
@@ -165,7 +167,10 @@
       "weight": "+{size} to load",
       "about": "about {size}",
       "loadFailed": "This writer could not be loaded. GeoJSON and GeoParquet need nothing.",
-      "bufferingNeedsCopy": "This writer holds the whole file in memory, so it is offered for the rows the table holds rather than for a streamed read. GeoParquet and GeoJSON stream."
+      "bufferingNeedsCopy": "This writer holds the whole file in memory, so it is offered for the rows the table holds rather than for a streamed read. GeoParquet and GeoJSON stream.",
+      "crsWgs84Only": "GeoJSON is defined over WGS84 lon/lat, and this file is in {crs}. Its coordinates would be written unchanged under a label that says degrees.",
+      "crsMislabelled": "This writer states WGS84 in the file it writes, and this file is in {crs}. The coordinates would go out unchanged under the wrong label.",
+      "crsUnstated": "A CSV has nowhere to say which coordinate system it is in, and this file is in {crs}. The geometry would go out as bare numbers."
     },
     "phase": {
       "planning": "Planning the read…",
@@ -230,6 +235,9 @@
       "cancelled": "Stopped. Nothing was kept.",
       "internal": "Something went wrong inside the reader.",
       "geocoderNotLoaded": "The place search is not ready yet."
+    },
+    "crs": {
+      "blocked": "This file is in {crs}, not lon/lat. Nothing converted here can say so: every format written in your browser states WGS84, and GeoParquet written here omits the coordinate system, which means WGS84 too. So the converted file would hold these coordinates under the wrong label. Download the published file as it is, or open the table and take a working copy, which reprojects the rows as it reads them."
     }
   },
   "errors": {

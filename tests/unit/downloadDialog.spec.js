@@ -257,6 +257,86 @@ describe('DownloadDialog lets the reader escape a blocked copy onto a streamed r
   })
 })
 
+describe('DownloadDialog refuses every format over a source that is not lon/lat', () => {
+  // The library never reprojects and never carries the source's CRS, so a
+  // converted file would hold eastings and northings under a WGS84 label. There
+  // is no format that escapes it, which is why the explanation is said once
+  // above the picker rather than seven times inside it.
+  it('says why once, and disables every writer', async () => {
+    const { wrapper } = await mountDialog({
+      scope: SCOPE_WHOLE, plan: planOf(), rowCount: 5, sourceCrs: 'EPSG:28992',
+    })
+    expect(wrapper.find('.alert-warning').text()).toContain('This file is in EPSG:28992, not lon/lat.')
+    for (const id of ['geojson', 'geoparquet', 'gpkg']) {
+      expect(wrapper.find(`#download-format-${id}`).attributes('disabled')).toBeDefined()
+    }
+    // Nothing is offerable, so there is nothing to start.
+    expect(wrapper.vm.chosen).toBeNull()
+    expect(buttonNamed(wrapper, 'Download').attributes('disabled')).toBeDefined()
+  })
+
+  // The reason has to name the coordinate system: "this writer states WGS84"
+  // means nothing without the system it would be overwriting.
+  it('names the CRS in each writer\'s own reason', async () => {
+    const { wrapper } = await mountDialog({
+      scope: SCOPE_WHOLE, plan: planOf(), rowCount: 5, sourceCrs: 'EPSG:28992',
+    })
+    expect(wrapper.find('label[for="download-format-geojson"]').text()).toContain(
+      'GeoJSON is defined over WGS84 lon/lat, and this file is in EPSG:28992.',
+    )
+    expect(wrapper.find('label[for="download-format-geoparquet"]').text()).toContain(
+      'This writer states WGS84 in the file it writes, and this file is in EPSG:28992.',
+    )
+  })
+
+  // A buffering writer over a streamed read is refused for its size whatever
+  // the coordinates are. Telling the reader about a projection there would send
+  // them to fix the wrong thing.
+  it('keeps the size refusal ahead of the CRS one', async () => {
+    const { wrapper } = await mountDialog({
+      scope: SCOPE_STREAM, plan: planOf(), streamPlan: planOf(), sourceCrs: 'EPSG:28992',
+    })
+    expect(wrapper.find('label[for="download-format-gpkg"]').text()).toContain(
+      'This writer holds the whole file in memory',
+    )
+  })
+
+  // A working copy's rows are reprojected on the way in, so a memory dataset
+  // writes lon/lat whatever its source file holds. The host passes no CRS for
+  // one of those, and nothing here may invent one.
+  it('refuses nothing when the host states no CRS', async () => {
+    const { wrapper } = await mountDialog({ scope: SCOPE_COPY, plan: planOf(), rowCount: 5 })
+    expect(wrapper.find('.alert-warning').exists()).toBe(false)
+    expect(wrapper.find('#download-format-geojson').attributes('disabled')).toBeUndefined()
+  })
+
+  // Explain mode offers no formats to refuse and already points at the
+  // published GeoParquet, which is the one file of a projected dataset that is
+  // right by definition.
+  it('says nothing in explain mode', async () => {
+    const { wrapper } = await mountDialog({ explain: true, sourceCrs: 'EPSG:28992' })
+    expect(wrapper.text()).not.toContain('not lon/lat')
+  })
+})
+
+describe('DownloadDialog says why a blocked copy has no streamed read to fall back on', () => {
+  it('puts the reason where the button would have been', async () => {
+    const { wrapper } = await mountDialog({
+      scope: SCOPE_COPY,
+      plan: planOf(),
+      streamPlan: null,
+      streamRefusal: 'crsStream',
+      sourceCrs: 'EPSG:28992',
+      rowCount: 5,
+      blocked: 'partial',
+    })
+    expect(buttonNamed(wrapper, 'Read from the source file instead')).toBeUndefined()
+    expect(wrapper.text()).toContain(
+      'The source file is in EPSG:28992, and every format written here states WGS84 instead.',
+    )
+  })
+})
+
 describe('DownloadDialog states what a lazy format costs before it loads', () => {
   it('shows the weight caption for an unloaded format and none for a loaded one', async () => {
     const { wrapper } = await mountDialog({ scope: SCOPE_WHOLE, plan: planOf(), rowCount: 5 })

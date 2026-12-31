@@ -29,6 +29,7 @@
       :rowCount="rowCount"
       :schema="schema"
       :preferFormat="preferFormat"
+      :sourceCrs="sourceCrs"
       :echo="echo"
       @focus-table="focusTable"
     />
@@ -42,6 +43,7 @@ import { isParquetAsset } from '../../utils/parquetShared.js';
 import { downloadFormatsEnabled, downloadLimits } from '../../utils/download/limits.js';
 import { downloadSizeClass } from '../../utils/download/support.js';
 import { SCOPE_WHOLE } from '../../utils/download/scope.js';
+import { descriptorInCrs, stacSourceCrs } from '../../utils/download/crs.js';
 
 /**
  * The formats a published file can be had in, in the Files panel.
@@ -126,6 +128,27 @@ export default {
       const value = Number(own ?? this.data?.['table:row_count']);
       return Number.isFinite(value) && value > 0 ? value : null;
     },
+    /**
+     * The CRS the file declares, or null for lon/lat.
+     *
+     * A whole-file conversion here reads the published parquet and writes the
+     * output as it goes — the same remote path the table's streamed read uses,
+     * and the same one that never reprojects and never carries a CRS. So a
+     * projected file's conversions are refused, and the dialog says so. The
+     * plain Download button beside this one still hands over the published
+     * bytes, which are right whatever projection they are in.
+     *
+     * Read from declared metadata alone, like the size gate above it: the whole
+     * point of that gate is that the panel decides what to offer without
+     * fetching anything.
+     */
+    sourceCrs() {
+      const asset = this.asset;
+      const plain = typeof asset.toJSON === 'function' ? asset.toJSON() : asset;
+      const entity = this.data;
+      const entityJson = typeof entity?.toJSON === 'function' ? entity.toJSON() : entity;
+      return stacSourceCrs(entityJson, plain);
+    },
     schema() {
       const columns = this.asset['table:columns']
         ?? this.asset.getMetadata?.('table:columns')
@@ -186,7 +209,14 @@ export default {
       // keeps one rule: a dataset never enters reactivity.
       const filter = { spec: 'cng-filter/1.0' };
       this.plan = markRaw({ dataset: support.descriptor, area: null, filter });
-      this.echo = markRaw({ dataset: support.descriptor, area: null, filter });
+      // The echo names the CRS the file is really in. `collectionDownloadSupport`
+      // writes `table.crs: 'OGC:CRS84'` whatever the collection declared, so the
+      // descriptor the engine runs on says lon/lat for every projected source —
+      // only the echo's copy is corrected, because correcting the plan's would
+      // be claiming the download does something it does not do.
+      this.echo = markRaw({
+        dataset: descriptorInCrs(support.descriptor, this.sourceCrs), area: null, filter,
+      });
     },
     // Explain mode points at the table, which lives in another part of the
     // layout. Scrolling to it is the whole affordance: the reader's next move
