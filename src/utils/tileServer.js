@@ -340,6 +340,54 @@ export const RASTER_NOTICE_ZOOM_IN = 'raster-zoom-in';
 // so the fallback has to be stated rather than left out.
 const DEFAULT_RASTER_TILE_SIZE = 256;
 
+// The half-extent of Web Mercator in metres, which is the x of 180 degrees.
+const MERCATOR_EXTENT = 20037508.342789244;
+
+const EARTH_RADIUS = 6378137;
+
+// MapLibre reads a raster source's `bounds` as WGS84 degrees and clamps each
+// value into range before testing tiles against it. Bounds in any other unit
+// therefore clamp to an empty box, every tile falls outside it, and the map
+// requests nothing and draws nothing — with no error on the console, in the
+// network log or on the map. That is the worst failure this module can pass
+// on, so a bounds it cannot read is dropped rather than forwarded: without
+// one the map requests tiles everywhere and the service answers a miss
+// outside its coverage, which it does by design.
+function degreeBounds(bounds) {
+  const [west, south, east, north] = bounds;
+  if (west >= east || south >= north) {
+    return null;
+  }
+  if (Math.abs(west) <= 180 && Math.abs(east) <= 180
+    && Math.abs(south) <= 90 && Math.abs(north) <= 90) {
+    return bounds;
+  }
+  return null;
+}
+
+// The same box read as EPSG:3857 metres, which is what the tile server's own
+// projection gives a publisher who forwards it unconverted. Degrees are tried
+// first, so a sub-kilometre box near null island stays degrees; nothing else
+// is ambiguous.
+function mercatorBounds(bounds) {
+  if (bounds.some(n => Math.abs(n) > MERCATOR_EXTENT)) {
+    return null;
+  }
+  const lon = x => (x / EARTH_RADIUS) * (180 / Math.PI);
+  const lat = y => (2 * Math.atan(Math.exp(y / EARTH_RADIUS)) - Math.PI / 2) * (180 / Math.PI);
+  return degreeBounds([lon(bounds[0]), lat(bounds[1]), lon(bounds[2]), lat(bounds[3])]);
+}
+
+// The bounds a MapLibre raster source can use, or null for a document whose
+// bounds this client cannot place.
+export function readableBounds(bounds) {
+  if (!Array.isArray(bounds) || bounds.length !== 4
+    || !bounds.every(n => typeof n === 'number' && Number.isFinite(n))) {
+    return null;
+  }
+  return degreeBounds(bounds) ?? mercatorBounds(bounds);
+}
+
 // The fields a MapLibre raster source needs, read out of a raster TileJSON, or
 // null for a document that cannot back one.
 //
@@ -372,9 +420,15 @@ export function rasterTilejsonFields(doc) {
   };
   if (typeof doc.minzoom === 'number') {fields.minzoom = doc.minzoom;}
   if (typeof doc.maxzoom === 'number') {fields.maxzoom = doc.maxzoom;}
-  if (Array.isArray(doc.bounds) && doc.bounds.length === 4
-    && doc.bounds.every(n => typeof n === 'number')) {
-    fields.bounds = doc.bounds;
+  if (doc.bounds !== undefined) {
+    const bounds = readableBounds(doc.bounds);
+    if (bounds) {
+      fields.bounds = bounds;
+    }
+    else {
+      console.warn('Tile server raster TileJSON has bounds this client cannot '
+        + 'place; drawing the layer without them', doc.bounds);
+    }
   }
   if (typeof doc.attribution === 'string') {fields.attribution = doc.attribution;}
   if (typeof doc['portolan:source'] === 'string') {fields.source = doc['portolan:source'];}

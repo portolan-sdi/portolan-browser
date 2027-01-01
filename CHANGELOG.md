@@ -139,6 +139,11 @@ Portolan Browser 0.1.0 forked from upstream 5.1.0-dev.
 
 ### Fixed
 
+- A server-rendered raster layer draws where its TileJSON states bounds in a unit other than WGS84 degrees.
+  MapLibre clamps a raster source's bounds into the degree range, so bounds in projected metres clamped to
+  an empty box, every tile fell outside it, and the map requested no tile and drew nothing, with no error
+  anywhere. The browser now reads such bounds as Web Mercator metres where they fit that extent, and leaves
+  the field out otherwise, which draws the layer over the whole world rather than nowhere.
 - The area a reader draws is clipped to the ground the data's own coordinate system covers before it is
   reprojected. A map view clamped to the pole used to reach proj4 as it was: Web Mercator answered with NaN
   and the area was silently dropped, so the rows answered for the whole collection, and a UTM zone answered
