@@ -178,7 +178,25 @@ function abfsHttpPrefix(rest) {
   return `https://${account}.blob.core.windows.net/${path ? `${container}/${path}` : container}`;
 }
 
-// The https prefix a declared container's chunks are actually fetched from.
+function withTrailingSlash(prefix) {
+  return prefix.endsWith('/') ? prefix : `${prefix}/`;
+}
+
+// The bucket and the key prefix of a `<scheme>://bucket/key...` location, with
+// the key as a path that a URL pathname can be tested against.
+function bucketAndKeyPath(rest) {
+  const cut = rest.indexOf('/');
+  const bucket = cut === -1 ? rest : rest.slice(0, cut);
+  const key = cut === -1 ? '' : rest.slice(cut + 1);
+  return { bucket, keyPath: key ? `/${withTrailingSlash(key)}` : '/' };
+}
+
+// The one https prefix a declared container's chunks are fetched from, for a
+// container that states enough to name it: an http(s) prefix, an `abfs://` one
+// (which carries its own account), or an `s3://` one that states a region or
+// an endpoint of its own. A bucket named without either is not in this
+// position — see containerMatcher, which handles that case and never calls
+// this with one.
 //
 // This mirrors icechunk-js's own `translateToHttpUrl`, `buildS3HttpUrl` and
 // the abfs branch (icechunk-js@0.7.1, `dist/index.js:3995-4068`), which are
@@ -188,40 +206,127 @@ function abfsHttpPrefix(rest) {
 // `az://` and `azure://` are the one scheme left out, and deliberately: they
 // carry only the container name, so icechunk needs an `azureAccount` to build
 // a host, the browser never passes one, and icechunk throws on such a
-// location before the gate would see it. `abfs://` is not in that position —
-// it spells the account into its own host, so it translates with no
-// configuration at all.
+// location before the gate would see it.
 //
 // @returns The https prefix, or null when the scheme does not translate.
 function httpPrefixOf({ urlPrefix, s3 }) {
   if (urlPrefix.startsWith('https://') || urlPrefix.startsWith('http://')) {return urlPrefix;}
-  for (const [scheme, length] of [['gs://', 5], ['gcs://', 6]]) {
-    if (urlPrefix.startsWith(scheme)) {
-      return `https://storage.googleapis.com/${urlPrefix.slice(length)}`;
-    }
-  }
   if (urlPrefix.startsWith('abfs://')) {return abfsHttpPrefix(urlPrefix.slice(7));}
   if (!urlPrefix.startsWith('s3://')) {return null;}
-  const rest = urlPrefix.slice(5);
-  const cut = rest.indexOf('/');
-  const bucket = cut === -1 ? rest : rest.slice(0, cut);
-  const key = cut === -1 ? '' : rest.slice(cut + 1);
+  const { bucket, keyPath } = bucketAndKeyPath(urlPrefix.slice(5));
+  const key = keyPath.slice(1);
   if (s3?.endpointUrl) {return `${s3.endpointUrl.replace(/\/+$/, '')}/${bucket}/${key}`;}
   // A region outside the default partition has its own endpoint suffix, and a
   // bucket whose name holds a dot cannot be a subdomain of a wildcard
   // certificate, so it is addressed path-style.
-  const suffix = s3?.region?.startsWith('cn-') ? 'amazonaws.com.cn' : 'amazonaws.com';
-  const pathStyle = s3?.forcePathStyle === true || bucket.includes('.');
-  if (pathStyle) {
-    const host = s3?.region ? `s3.${s3.region}.${suffix}` : 's3.amazonaws.com';
-    return `https://${host}/${bucket}/${key}`;
+  const suffix = s3.region.startsWith('cn-') ? 'amazonaws.com.cn' : 'amazonaws.com';
+  if (s3.forcePathStyle === true || bucket.includes('.')) {
+    return `https://s3.${s3.region}.${suffix}/${bucket}/${key}`;
   }
-  const host = s3?.region ? `${bucket}.s3.${s3.region}.${suffix}` : `${bucket}.s3.amazonaws.com`;
-  return `https://${host}/${key}`;
+  return `https://${bucket}.s3.${s3.region}.${suffix}/${key}`;
 }
 
-function withTrailingSlash(prefix) {
-  return prefix.endsWith('/') ? prefix : `${prefix}/`;
+// --- A bucket declared without a region --------------------------------------
+//
+// `s3://noaa-gfs-bdp-pds/` names a bucket and says nothing about which of S3's
+// endpoints to reach it at. The region is in the *repository's* config, which
+// the gate never sees — only the catalog's containers — so there is no way to
+// predict the host: icechunk fetches from
+// `noaa-gfs-bdp-pds.s3.us-east-1.amazonaws.com` while the obvious reading of
+// the prefix gives `noaa-gfs-bdp-pds.s3.amazonaws.com`. Comparing against one
+// host refused every GRIB chunk of the NOAA stores.
+//
+// So a region-less prefix is matched at bucket and key level, across the
+// endpoint forms S3 legitimately serves that bucket from. What the catalog
+// declared is *which objects* may be read, and that is what stays enforced;
+// which endpoint they arrive through is transport. A prefix that does name a
+// region, or an endpoint of its own, says where the data is, so it keeps the
+// exact match — nothing has to be inferred for it.
+//
+// The forms are enumerated rather than pattern-matched loosely, and compared
+// against the parsed host and path rather than as substrings, so a name that
+// merely begins with a real endpoint — `bucket.s3.us-east-1.amazonaws.com.evil.example`
+// — is a different host and is refused.
+
+// A region as it appears in an endpoint host: `us-east-1`, `eu-central-1`,
+// `cn-north-1`, `us-gov-west-1`. A token, not a wildcard.
+const AWS_REGION = /^[a-z]{2}(?:-[a-z]+)+-\d+$/;
+
+// The region of an S3 endpoint host, `''` when it names none, or null when the
+// host is not an S3 endpoint at all.
+function s3EndpointRegion(host) {
+  if (host === 's3.amazonaws.com') {return '';}
+  for (const suffix of ['.amazonaws.com.cn', '.amazonaws.com']) {
+    if (!host.endsWith(suffix)) {continue;}
+    const middle = host.slice(0, -suffix.length);
+    if (!middle.startsWith('s3.')) {return null;}
+    const region = middle.slice(3);
+    if (!AWS_REGION.test(region)) {return null;}
+    // The China partition has its own suffix, and only its regions use it.
+    if (region.startsWith('cn-') !== (suffix === '.amazonaws.com.cn')) {return null;}
+    return region;
+  }
+  return null;
+}
+
+function parsedHttpUrl(location) {
+  try {
+    const url = new URL(location);
+    return url.protocol === 'https:' || url.protocol === 'http:' ? url : null;
+  } catch {
+    return null;
+  }
+}
+
+/** Whether a URL reads an object under `bucket`/`keyPath` at any S3 endpoint. */
+function matchesS3Bucket(location, bucket, keyPath) {
+  const url = parsedHttpUrl(location);
+  if (!url) {return false;}
+  // Virtual-host: `<bucket>.s3[.<region>].amazonaws.com[.cn]/<key>`
+  if (url.host.startsWith(`${bucket}.`)
+    && s3EndpointRegion(url.host.slice(bucket.length + 1)) !== null) {
+    return url.pathname.startsWith(keyPath);
+  }
+  // Path-style: `s3[.<region>].amazonaws.com[.cn]/<bucket>/<key>`
+  if (s3EndpointRegion(url.host) !== null) {
+    return url.pathname.startsWith(`/${bucket}${keyPath}`);
+  }
+  return false;
+}
+
+/** The same for Cloud Storage, which serves a bucket at two hosts. */
+function matchesGcsBucket(location, bucket, keyPath) {
+  const url = parsedHttpUrl(location);
+  if (!url) {return false;}
+  if (url.host === 'storage.googleapis.com') {
+    return url.pathname.startsWith(`/${bucket}${keyPath}`);
+  }
+  if (url.host === `${bucket}.storage.googleapis.com`) {
+    return url.pathname.startsWith(keyPath);
+  }
+  return false;
+}
+
+// What one declared container admits, or null when the browser cannot work it
+// out. `describe` names the container in the refusal message.
+function containerMatcher(container) {
+  const { urlPrefix, s3 } = container;
+  const located = Boolean(s3?.region || s3?.endpointUrl);
+  if (urlPrefix.startsWith('s3://') && !located) {
+    const { bucket, keyPath } = bucketAndKeyPath(urlPrefix.slice(5));
+    if (!bucket) {return null;}
+    return { describe: urlPrefix, test: at => matchesS3Bucket(at, bucket, keyPath) };
+  }
+  for (const [scheme, length] of [['gs://', 5], ['gcs://', 6]]) {
+    if (!urlPrefix.startsWith(scheme)) {continue;}
+    const { bucket, keyPath } = bucketAndKeyPath(urlPrefix.slice(length));
+    if (!bucket) {return null;}
+    return { describe: urlPrefix, test: at => matchesGcsBucket(at, bucket, keyPath) };
+  }
+  const prefix = httpPrefixOf(container);
+  if (!prefix) {return null;}
+  const anchored = withTrailingSlash(prefix);
+  return { describe: prefix, test: at => at.startsWith(anchored) };
 }
 
 /**
@@ -253,10 +358,8 @@ function withTrailingSlash(prefix) {
  * @param containers The containers from virtualChunkContainers.
  */
 export function virtualChunkFetchClient(containers) {
-  const translated = containers.map(container => [container, httpPrefixOf(container)]);
-  const prefixes = translated
-    .filter(([, prefix]) => prefix)
-    .map(([, prefix]) => withTrailingSlash(prefix));
+  const translated = containers.map(container => [container, containerMatcher(container)]);
+  const matchers = translated.filter(([, matcher]) => matcher).map(([, matcher]) => matcher);
   // A prefix with no https form is one the gate cannot represent, and
   // narrowing the allowlist to the rest would refuse chunks the catalog
   // declared properly — a store declared over one scheme this does not mirror
@@ -266,7 +369,7 @@ export function virtualChunkFetchClient(containers) {
   // before; failing closed is a blank map, and the reason would be a
   // translation table copied out of another package. It is said out loud
   // rather than done quietly.
-  const untranslatable = translated.filter(([, prefix]) => !prefix);
+  const untranslatable = translated.filter(([, matcher]) => !matcher);
   if (untranslatable.length > 0) {
     console.warn(
       'Not holding virtual chunk reads to the declared containers: no https form for '
@@ -278,12 +381,13 @@ export function virtualChunkFetchClient(containers) {
     fetch(url, init) {
       const location = String(url);
       const allowed = declared
-        ? prefixes.some(prefix => location.startsWith(prefix))
+        ? matchers.some(matcher => matcher.test(location))
         : location.startsWith('https://') || location.startsWith('http://');
       if (!allowed) {
+        const named = matchers.map(matcher => matcher.describe).join(', ');
         return Promise.reject(new Error(
           `Refusing to read a virtual chunk from ${location}: ${declared
-            ? `the collection declares no virtual chunk container for it (${prefixes.join(', ') || 'none'})`
+            ? `the collection declares no virtual chunk container for it (${named || 'none'})`
             : 'only an http(s) location can be fetched'}`,
         ));
       }

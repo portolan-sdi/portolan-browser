@@ -49,6 +49,16 @@ fails one tile at a time. An `s3://`, `gs://` or `abfs://` prefix counts: the
 browser compares it in the https form icechunk translates it to before
 fetching, which is the URL that actually reaches the network.
 
+A bucket declared without a region — `s3://noaa-gfs-bdp-pds/`, which is what
+dynamical's NOAA stores declare — is matched by bucket and key prefix instead
+of by host. Nothing in the catalog says which of S3's endpoints the reader
+will use: the region lives in the repository's own config, so the chunks
+arrive from `noaa-gfs-bdp-pds.s3.us-east-1.amazonaws.com` while the prefix
+reads as `noaa-gfs-bdp-pds.s3.amazonaws.com`. The declared bucket and key
+prefix stay the boundary; the endpoint form is transport. Naming a `region`
+or an `endpointUrl` on the container says where the data is, and pins the
+match to that one endpoint.
+
 When the asset declares nothing, there is no list to check a host against, so
 the reader's own resolution stands and the store draws from wherever its
 config points. One rule still holds: the location has to be an http(s) one. A

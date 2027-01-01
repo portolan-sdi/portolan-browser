@@ -1,4 +1,4 @@
-import { describe, it, expect, vi, afterEach } from 'vitest'
+import { describe, it, expect, vi, afterEach, beforeEach } from 'vitest'
 import * as zarr from 'zarrita'
 import { parseGeoZarrMetadata } from '@developmentseed/geozarr'
 import {
@@ -669,6 +669,77 @@ describe('virtualChunkFetchClient', () => {
     await expect(client.fetch('https://storage.googleapis.com/bucket/chunks/0'))
       .resolves.toBeDefined()
     await expect(client.fetch('https://storage.googleapis.com/other/0')).rejects.toThrow()
+  })
+
+  // --- a bucket declared without a region -----------------------------------
+  //
+  // The case that refused every GRIB chunk of the NOAA stores: the catalog
+  // declares `s3://noaa-gfs-bdp-pds/`, the repository's own config names the
+  // region, and the gate never sees that config. So icechunk fetched from
+  // `...s3.us-east-1.amazonaws.com` while the gate only admitted
+  // `...s3.amazonaws.com`.
+
+  describe('a bucket declared without a region', () => {
+    const client = () => virtualChunkFetchClient([
+      { name: null, urlPrefix: 's3://noaa-gfs-bdp-pds/gfs.2024/' },
+    ])
+
+    beforeEach(() => { vi.stubGlobal('fetch', async () => new Response('ok')) })
+
+    it('admits the regional virtual-host endpoint the reader actually uses', async () => {
+      await expect(client().fetch('https://noaa-gfs-bdp-pds.s3.us-east-1.amazonaws.com/gfs.2024/a.grib2'))
+        .resolves.toBeDefined()
+    })
+
+    it('admits the region-less virtual-host endpoint', async () => {
+      await expect(client().fetch('https://noaa-gfs-bdp-pds.s3.amazonaws.com/gfs.2024/a.grib2'))
+        .resolves.toBeDefined()
+    })
+
+    it('admits the path-style endpoint, with and without a region', async () => {
+      await expect(client().fetch('https://s3.amazonaws.com/noaa-gfs-bdp-pds/gfs.2024/a.grib2'))
+        .resolves.toBeDefined()
+      await expect(client().fetch('https://s3.us-east-1.amazonaws.com/noaa-gfs-bdp-pds/gfs.2024/a.grib2'))
+        .resolves.toBeDefined()
+    })
+
+    it('admits the China partition only for a China region', async () => {
+      const cn = virtualChunkFetchClient([{ name: null, urlPrefix: 's3://b/k/' }])
+      await expect(cn.fetch('https://b.s3.cn-north-1.amazonaws.com.cn/k/0')).resolves.toBeDefined()
+      // A China region on the ordinary suffix, or the reverse, is neither
+      // endpoint S3 serves.
+      await expect(cn.fetch('https://b.s3.cn-north-1.amazonaws.com/k/0')).rejects.toThrow()
+      await expect(cn.fetch('https://b.s3.us-east-1.amazonaws.com.cn/k/0')).rejects.toThrow()
+    })
+
+    it('still refuses another bucket, another key prefix, and a lookalike host', async () => {
+      // The bucket and the key prefix are the boundary the catalog declared.
+      // Only the endpoint form is free.
+      await expect(client().fetch('https://other-bucket.s3.us-east-1.amazonaws.com/gfs.2024/a.grib2'))
+        .rejects.toThrow()
+      await expect(client().fetch('https://s3.us-east-1.amazonaws.com/other-bucket/gfs.2024/a.grib2'))
+        .rejects.toThrow()
+      await expect(client().fetch('https://noaa-gfs-bdp-pds.s3.us-east-1.amazonaws.com/gfs.2023/a.grib2'))
+        .rejects.toThrow()
+      // Anchored on the parsed host, so a name that merely begins with the
+      // real endpoint is a different host.
+      await expect(client().fetch('https://noaa-gfs-bdp-pds.s3.us-east-1.amazonaws.com.evil.example/gfs.2024/a.grib2'))
+        .rejects.toThrow()
+      // And the region has to look like a region, not like anything at all.
+      await expect(client().fetch('https://noaa-gfs-bdp-pds.s3.evil.example/gfs.2024/a.grib2'))
+        .rejects.toThrow()
+    })
+
+    it('holds a prefix declared with an explicit region to that endpoint alone', async () => {
+      // Stating the region is stating where the data is, so the gate keeps
+      // its exact match: nothing has to be inferred.
+      const exact = virtualChunkFetchClient([
+        { name: null, urlPrefix: 's3://bucket/c/', s3: { region: 'eu-central-1' } },
+      ])
+      await expect(exact.fetch('https://bucket.s3.eu-central-1.amazonaws.com/c/0'))
+        .resolves.toBeDefined()
+      await expect(exact.fetch('https://bucket.s3.us-east-1.amazonaws.com/c/0')).rejects.toThrow()
+    })
   })
 
   it('admits the https form of a declared abfs:// prefix', async () => {
