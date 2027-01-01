@@ -225,13 +225,42 @@ the GOES-R ABI fixed grid, so that store declares WKT2 alone.
 ### Check the codecs have JavaScript implementations
 
 zarrita decodes blosc, lz4, zstd, gzip, zlib, shuffle, delta, sharding and the
-other codecs in its registry. It has no GRIB decoder.
+other codecs in its registry. A store that names a codec outside that registry
+is refused before a chunk is fetched, with the reason, rather than drawing a
+map of failed tiles.
 
 This decides whether a virtual Zarr store can be drawn. The GOES store's
 chunks are byte ranges inside NOAA's netCDF files, compressed with zlib, and
-they read fine. dynamical.org's virtual repositories reference GRIB messages
-decoded by a `gribberish` codec that exists only in Python and Rust, so the
-browser cannot read one chunk of them.
+they read fine.
+
+#### GRIB-backed stores (gribberish)
+
+dynamical.org's virtual repositories reference GRIB messages, decoded by a
+`gribberish` codec that zarrita does not ship. The browser supplies it:
+`utils/zarrSource.js` keeps a short list of codecs it can fetch a decoder for,
+and a store that names `gribberish` gets
+[`@mattnucc/gribberish`](https://www.npmjs.com/package/@mattnucc/gribberish)
+imported and registered into zarrita's registry while the codec check runs.
+The store then passes the check, and every later chunk decodes.
+
+The decoder is a 600 kB WebAssembly module, so it is loaded on demand and only
+then. It sits in its own build chunk behind a dynamic `import()`, which a page
+that opens no GRIB-backed store never requests — the entry chunk carries the
+codec's name and nothing else. The import is made once per page and shared by
+every store that needs it; when it fails, offline or under a content policy
+that blocks it, the store is refused with the same codec notice as any other
+undecodable one.
+
+Two limits are worth knowing. The decoder is read-only, which is all a viewer
+needs. And it reports a projection of its own for the GRIB grid, which is not
+to be trusted — a store's own Zarr attributes say what its grid is, and a
+Lambert-grid store is still refused by the projection guard.
+
+This is ahead of the Portolan Zarr profile. PORTO-ZARR-026 lists the codecs a
+conforming store may use, `gribberish` is not among them, and a virtual store
+is outside the incubating profile's scope altogether. So a GRIB-backed store
+is not a conforming Portolan store; the browser draws it because the data is
+worth seeing, not because the profile says it must.
 
 ### Serve the store with CORS
 

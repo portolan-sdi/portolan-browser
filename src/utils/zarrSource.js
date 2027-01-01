@@ -693,10 +693,11 @@ export async function unusableCrs(crs) {
 //
 // The case this exists for is virtual Zarr over GRIB. dynamical.org publishes
 // an Icechunk repository whose chunks point into NOAA's GRIB files and are
-// decoded by a `gribberish` codec, which has no JavaScript implementation. The
-// store opens, the metadata parses, and every tile read then fails with
-// "Unknown codec: gribberish". Checked up front, that becomes one message
-// about the store instead of a map of failed tiles.
+// decoded by a `gribberish` codec, which zarrita does not ship. The store
+// opens, the metadata parses, and every tile read then fails with "Unknown
+// codec: gribberish". Checked up front, that becomes one message about the
+// store instead of a map of failed tiles — or, for a codec the browser can
+// fetch a decoder for, the fetch. See LAZY_CODECS.
 //
 // Codecs are not on zarrita's public `Array` — the metadata is a private field
 // and the normalised codec list sits behind an internal symbol — so the
@@ -841,8 +842,58 @@ export async function unreadableArrayOrder(array) {
 // would refuse the stores this feature exists to draw.
 const BUILT_IN_CODECS = new Set(['sharding_indexed']);
 
+// Codecs the browser can decode, but only after fetching a decoder that is too
+// large to ship to every page.
+//
+// `gribberish` is the one: a virtual Icechunk store over GRIB names it, and
+// the decoder is a 600 kB WebAssembly module. Importing it here rather than at
+// the top of the file keeps it in its own chunk, which a page that opens no
+// GRIB-backed store never requests. Each entry registers the codec into
+// zarrita's registry, which is where the chunk pipeline looks a codec up while
+// decoding a tile — after the chunk has been fetched, so registering it here,
+// before any layer is built, is early enough.
+//
+// The browser is ahead of the Portolan Zarr profile here; see docs/zarr.md.
+const LAZY_CODECS = new Map([
+  ['gribberish', async () => {
+    const { registerGribberishCodec } = await import('@mattnucc/gribberish/zarr');
+    registerGribberishCodec(zarr.registry);
+  }],
+]);
+
+// One load per codec per page, shared by every array that asks for it. The
+// promise is cached rather than its result, so two arrays checked at once wait
+// on one import. A load that failed is dropped, so a store opened later — back
+// online, say — tries again rather than inheriting the first refusal.
+const lazyCodecLoads = new Map();
+
+/**
+ * Fetch and register a codec the browser loads on demand.
+ *
+ * @param name The codec name from the array's metadata.
+ * @returns A promise for whether the codec is now registered; false both when
+ *   the codec has no on-demand decoder and when fetching it failed.
+ */
+function loadLazyCodec(name) {
+  const load = LAZY_CODECS.get(name);
+  if (!load) {return Promise.resolve(false);}
+  let pending = lazyCodecLoads.get(name);
+  if (!pending) {
+    pending = load().then(() => true, (error) => {
+      lazyCodecLoads.delete(name);
+      console.warn(`Could not load the "${name}" Zarr codec:`, error);
+      return false;
+    });
+    lazyCodecLoads.set(name, pending);
+  }
+  return pending;
+}
+
 /**
  * The codec names an array uses that zarrita cannot decode.
+ *
+ * A codec with an on-demand decoder is fetched here, so a store that names one
+ * is reported readable and every later tile decode finds the codec registered.
  *
  * @param array The opened array.
  * @returns The unsupported codec names, empty when every one is available.
@@ -856,7 +907,10 @@ export async function unsupportedCodecs(array) {
     // than refusing a store that may be fine.
     return [];
   }
-  return names.filter(name => !zarr.registry.has(name) && !BUILT_IN_CODECS.has(name));
+  const missing = names.filter(name => !zarr.registry.has(name) && !BUILT_IN_CODECS.has(name));
+  if (missing.length === 0) {return [];}
+  const loaded = await Promise.all(missing.map(name => loadLazyCodec(name)));
+  return missing.filter((_, i) => !loaded[i]);
 }
 
 // --- Multiscale spellings ----------------------------------------------------

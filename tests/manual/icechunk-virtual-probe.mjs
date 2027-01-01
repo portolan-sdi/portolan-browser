@@ -25,10 +25,36 @@
 // `CONTAINERS` takes the asset's `icechunk:virtual_chunk_containers` as JSON,
 // to check a store whose containers the catalog declares and the repository
 // config does not.
+//
+// A GRIB-backed store, whose chunks are GRIB messages inside NOAA's public
+// files and need the `gribberish` codec that unsupportedCodecs fetches:
+//
+//   STORE=https://dynamical-noaa-gfs.s3.us-west-2.amazonaws.com/noaa-gfs-analysis-virtual/v0.1.0.icechunk \
+//   CONTAINERS='[{"url_prefix":"s3://noaa-gfs-bdp-pds/","s3":{"region":"us-east-1"}}]' \
+//     node tests/manual/icechunk-virtual-probe.mjs
+//
+// The region is in that declaration and not in the collection's: icechunk
+// resolves the bucket to its regional host, and the gate compares the whole
+// host, so the collection's region-less prefix is refused. That is a fault in
+// the gate, not in this store; see the report for task 2.
+//
+// In Node the codec decodes through gribberish's native addon. `WASM=1`, with
+// Node resolving the browser build, decodes through the same WebAssembly
+// module a page would load:
+//
+//   WASM=1 STORE=... CONTAINERS=... \
+//     node --conditions=browser tests/manual/icechunk-virtual-probe.mjs
+//
+// (Node's fetch cannot read the `file:` URL wasm-bindgen derives for the
+// module, so the bytes are read from disk and handed to it here. A page
+// fetches them over http, which needs nothing.)
+
+import { readFile } from 'node:fs/promises';
+import { createRequire } from 'node:module';
 
 import * as zarr from 'zarrita';
 
-import { openZarrRoot, virtualChunkContainers } from '../../src/utils/zarrSource.js';
+import { openZarrRoot, unsupportedCodecs, virtualChunkContainers } from '../../src/utils/zarrSource.js';
 
 // dynamical.org's Google WeatherNext 2 forecast, whose chunks live in
 // `https://wn.dynamical.org/chunks/` and whose repository is on R2.
@@ -101,9 +127,22 @@ function summarise(values) {
   return { min, max, finite, total: values.length };
 }
 
+// Load the browser build's WebAssembly decoder from disk, so that the decode
+// below runs through it rather than through the native addon. See the header.
+async function preloadWasmCodec() {
+  const { loadGribberishCodec } = await import('@mattnucc/gribberish/zarr');
+  const path = createRequire(import.meta.url).resolve('@mattnucc/gribberish/wasm/gribberish_bg.wasm');
+  const bytes = await readFile(path);
+  await loadGribberishCodec({
+    wasmUrl: bytes.buffer.slice(bytes.byteOffset, bytes.byteOffset + bytes.byteLength),
+  });
+  console.log(`wasm     ${bytes.byteLength} bytes from ${path}`);
+}
+
 async function main() {
   console.log(`store    ${STORE}`);
   console.log(`variable ${VARIABLE}`);
+  if (process.env.WASM) {await preloadWasmCodec();}
   const containers = virtualChunkContainers(ASSET);
   console.log(`containers ${JSON.stringify(containers)}`);
 
@@ -115,6 +154,12 @@ async function main() {
     const array = await zarr.open(root.resolve(`/${VARIABLE}`), { kind: 'array' });
     console.log(`shape    [${array.shape}]  chunks [${array.chunks}]  dtype ${array.dtype}`);
     console.log(`dims     [${array.dimensionNames ?? []}]`);
+    // The guard the layer builder runs, and the only thing that registers a
+    // codec the browser fetches on demand. Without this call a GRIB-backed
+    // store decodes nothing, however well its chunks were fetched.
+    const missing = await unsupportedCodecs(array);
+    console.log(`codecs   ${missing.length === 0 ? 'all decodable' : `missing ${missing.join(', ')}`}`);
+    if (missing.length > 0) {throw new Error(`the store needs codecs the browser cannot decode: ${missing.join(', ')}`);}
     const selection = newestSliceSelection(array.shape);
     console.log(`reading  [${selection.map(s => (s === null ? ':' : s))}]`);
     const started = Date.now();
@@ -132,9 +177,16 @@ async function main() {
     console.log(`  ${host.padEnd(44)} ${String(entry.requests).padStart(4)} req  ${mb.padStart(8)} MB  ${entry.failures} failed`);
   }
 
-  const chunkHosts = containers
-    .map((container) => { try { return new URL(container.urlPrefix).host; } catch { return null; } })
-    .filter(Boolean);
+  // A virtual chunk lives outside the repository by definition, so a request
+  // to any host but the repository's own is one. Matching the declared
+  // prefixes instead would have to translate them the way icechunk does — an
+  // `s3://bucket/` prefix is fetched from a regional AWS host, not from a host
+  // named `bucket` — and that translation is the thing under test.
+  let storeHost = '';
+  try {
+    storeHost = new URL(STORE).host;
+  } catch { /* leave it empty, so every host counts */ }
+  const chunkHosts = [...byHost.keys()].filter(host => host !== storeHost);
   const chunkRequests = chunkHosts.reduce((sum, host) => sum + (byHost.get(host)?.requests ?? 0), 0);
 
   if (failure) {
@@ -148,7 +200,9 @@ async function main() {
 
   const plausible = PLAUSIBLE.find(({ min, max }) => report.min >= min && report.max <= max);
   const verdicts = [
-    [chunkRequests > 0, `${chunkRequests} virtual chunk request(s) to ${chunkHosts.join(', ')}`],
+    [chunkRequests > 0, chunkRequests > 0
+      ? `${chunkRequests} virtual chunk request(s) to ${chunkHosts.join(', ')}`
+      : `no request left ${storeHost}, so no virtual chunk was read`],
     [report.finite > 0, `${report.finite} finite values decoded`],
     [Boolean(plausible), plausible
       ? `values are plausible in ${plausible.unit}`

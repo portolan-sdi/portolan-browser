@@ -66,6 +66,9 @@ importers:
       '@developmentseed/geozarr':
         specifier: ^0.10.0
         version: 0.10.0
+      '@mattnucc/gribberish':
+        specifier: 1.13.1
+        version: 1.13.1
       '@musement/iso-duration':
         specifier: ^1.0.0
         version: 1.0.0
@@ -1050,6 +1053,29 @@ packages:
 
   '@math.gl/web-mercator@4.1.1':
     resolution: {integrity: sha512-hQ2wDN2aso9qqG3q2QJLRr3262EHxg+DtSiFQRfVnqIC3wPsVxDHboKtthC2tRBO6iOZRCu/1vnfQr/4hdLYHA==}
+
+  '@mattnucc/gribberish-darwin-arm64@1.13.1':
+    resolution: {integrity: sha512-wkCpyoKcQ2BllLnDLOIrdLBfPMRX7inwP9HWZ6g/h4cW3de+ZywZzMmRUhGdXEHvDBcPPgv/i7z48hjrzIqTHA==}
+    engines: {node: '>= 12.22.0 < 13 || >= 14.17.0 < 15 || >= 15.12.0 < 16 || >= 16.0.0'}
+    cpu: [arm64]
+    os: [darwin]
+
+  '@mattnucc/gribberish-linux-x64-gnu@1.13.1':
+    resolution: {integrity: sha512-h9HQGEvzIovrIpTNhQEeBDhksNl6+HcOO240EpmGEiiPC34zuwVm64Gbf2lPYZW2m5a7rqKMqn4SBmGFkQlKpA==}
+    engines: {node: '>= 12.22.0 < 13 || >= 14.17.0 < 15 || >= 15.12.0 < 16 || >= 16.0.0'}
+    cpu: [x64]
+    os: [linux]
+    libc: [glibc]
+
+  '@mattnucc/gribberish-win32-x64-msvc@1.13.1':
+    resolution: {integrity: sha512-+RaHvmcahmlF+Bma5EqdNojht323bpXTQo6Q5E8Guw73FEOndNw8I1dUpsmHA+kDqgaUxR5rhAEAJKl1F/maQg==}
+    engines: {node: '>= 12.22.0 < 13 || >= 14.17.0 < 15 || >= 15.12.0 < 16 || >= 16.0.0'}
+    cpu: [x64]
+    os: [win32]
+
+  '@mattnucc/gribberish@1.13.1':
+    resolution: {integrity: sha512-0/wvpH3bOcf7C3N2Eo23YZ2x97VlCD4kdoVM1x64omeLAQULhSg6exedKsnE9VT5JwangBiDq/MG26dxuNuU1g==}
+    engines: {node: '>= 12.22.0 < 13 || >= 14.17.0 < 15 || >= 15.12.0 < 16 || >= 16.0.0'}
 
   '@msgpack/msgpack@3.1.3':
     resolution: {integrity: sha512-47XIizs9XZXvuJgoaJUIE2lFoID8ugvc0jzSHP+Ptfk8nTbnR8g788wv48N03Kx0UkAv559HWRQ3yzOgzlRNUA==}
@@ -5260,6 +5286,21 @@ snapshots:
   '@math.gl/web-mercator@4.1.1':
     dependencies:
       '@math.gl/core': 4.1.1
+
+  '@mattnucc/gribberish-darwin-arm64@1.13.1':
+    optional: true
+
+  '@mattnucc/gribberish-linux-x64-gnu@1.13.1':
+    optional: true
+
+  '@mattnucc/gribberish-win32-x64-msvc@1.13.1':
+    optional: true
+
+  '@mattnucc/gribberish@1.13.1':
+    optionalDependencies:
+      '@mattnucc/gribberish-darwin-arm64': 1.13.1
+      '@mattnucc/gribberish-linux-x64-gnu': 1.13.1
+      '@mattnucc/gribberish-win32-x64-msvc': 1.13.1
 
   '@msgpack/msgpack@3.1.3': {}
 

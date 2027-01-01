@@ -906,13 +906,16 @@ describe('unsupportedCodecs', () => {
           chunk_key_encoding: { name: 'default' },
           fill_value: 0,
           attributes: {},
-          codecs: [{ name: 'bytes' }, { name: 'gribberish' }],
+          // `zfpy` has no JavaScript decoder at all, which is what makes it
+          // the codec to name here: a store is refused for it outright, where
+          // `gribberish` is fetched on demand (see below).
+          codecs: [{ name: 'bytes' }, { name: 'zfpy' }],
         })],
       ]).get(key),
     }
     const array = await zarr.open(zarr.root(backing).resolve('/rgb').resolve(''), { kind: 'array' })
     expect(array.path).toBe('/rgb/')
-    expect(await unsupportedCodecs(array)).toEqual(['gribberish'])
+    expect(await unsupportedCodecs(array)).toEqual(['zfpy'])
   })
 
   it('reports nothing when neither metadata document can be read', async () => {
@@ -934,6 +937,90 @@ describe('unsupportedCodecs', () => {
     const backing = v2Array({ compressor: { id: 'numcodecs.gribberish' } })
     const array = await zarr.open(zarr.root(backing).resolve('/tas'), { kind: 'array' })
     expect(await unsupportedCodecs(array)).toEqual(['numcodecs.gribberish'])
+  })
+
+  // The `gribberish` codec is not in zarrita's registry and is not bundled.
+  // A store that names it gets the decoder fetched on demand, so a page that
+  // never opens a GRIB-backed store downloads none of it. These tests stand in
+  // for the fetch: the real decoder is a WebAssembly module, which a unit test
+  // has no business downloading.
+  describe('a gribberish store, whose codec is fetched on demand', () => {
+    // A v3 array compressed with one named codec. Icechunk writes Zarr v3
+    // only, so the v3 spelling is the one a virtual GRIB store uses.
+    async function arrayWithCodec(name) {
+      const backing = {
+        get: async key => new Map([
+          ['/zarr.json', encode({ zarr_format: 3, node_type: 'group', attributes: {} })],
+          ['/tas/zarr.json', encode({
+            zarr_format: 3,
+            node_type: 'array',
+            shape: [4, 4],
+            data_type: 'float64',
+            chunk_grid: { name: 'regular', configuration: { chunk_shape: [4, 4] } },
+            chunk_key_encoding: { name: 'default' },
+            fill_value: 0,
+            attributes: {},
+            codecs: [{ name }],
+          })],
+        ]).get(key),
+      }
+      return zarr.open(zarr.root(backing).resolve('/tas'), { kind: 'array' })
+    }
+
+    // The load is cached for the life of the module, so each test gets its own
+    // copy of the module, with the decoder's package mocked in place of the
+    // real WebAssembly one.
+    async function freshModule(factory) {
+      vi.resetModules()
+      vi.doMock('@mattnucc/gribberish/zarr', factory)
+      return import('../../src/utils/zarrSource.js')
+    }
+
+    afterEach(() => {
+      vi.doUnmock('@mattnucc/gribberish/zarr')
+      vi.resetModules()
+      // Every copy of this module shares one zarrita, so a codec registered
+      // by one test would otherwise be registered for the rest of the file.
+      zarr.registry.delete('gribberish')
+    })
+
+    it('reports the store readable once the codec is registered', async () => {
+      const registerGribberishCodec = vi.fn(registry => registry.set('gribberish', () => {}))
+      const { unsupportedCodecs: fresh } = await freshModule(() => ({ registerGribberishCodec }))
+      expect(await fresh(await arrayWithCodec('gribberish'))).toEqual([])
+      expect(registerGribberishCodec).toHaveBeenCalledTimes(1)
+      // Registered into zarrita's registry, which is where the chunk pipeline
+      // looks the codec up when a tile is decoded.
+      expect(registerGribberishCodec.mock.calls[0][0].has('gribberish')).toBe(true)
+    })
+
+    it('fetches the codec once however many arrays name it', async () => {
+      const registerGribberishCodec = vi.fn(registry => registry.set('gribberish', () => {}))
+      const { unsupportedCodecs: fresh } = await freshModule(() => ({ registerGribberishCodec }))
+      expect(await fresh(await arrayWithCodec('gribberish'))).toEqual([])
+      expect(await fresh(await arrayWithCodec('gribberish'))).toEqual([])
+      expect(registerGribberishCodec).toHaveBeenCalledTimes(1)
+    })
+
+    it('refuses the store when the codec cannot be fetched', async () => {
+      // Offline, or a content policy that blocks the chunk. The store is
+      // refused with the same notice as any other undecodable codec, rather
+      // than failing later as an unhandled rejection.
+      const warn = vi.spyOn(console, 'warn').mockImplementation(() => {})
+      const { unsupportedCodecs: fresh } = await freshModule(() => {
+        throw new Error('failed to fetch')
+      })
+      expect(await fresh(await arrayWithCodec('gribberish'))).toEqual(['gribberish'])
+      expect(warn).toHaveBeenCalled()
+      warn.mockRestore()
+    })
+
+    it('refuses another unknown codec without fetching anything', async () => {
+      const registerGribberishCodec = vi.fn()
+      const { unsupportedCodecs: fresh } = await freshModule(() => ({ registerGribberishCodec }))
+      expect(await fresh(await arrayWithCodec('zfpy'))).toEqual(['zfpy'])
+      expect(registerGribberishCodec).not.toHaveBeenCalled()
+    })
   })
 
   describe('unreadableArrayOrder', () => {
