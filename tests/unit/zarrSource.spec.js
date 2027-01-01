@@ -671,6 +671,53 @@ describe('virtualChunkFetchClient', () => {
     await expect(client.fetch('https://storage.googleapis.com/other/0')).rejects.toThrow()
   })
 
+  it('admits the https form of a declared abfs:// prefix', async () => {
+    // abfs carries the storage account in its own host, so icechunk
+    // translates it without being told one.
+    vi.stubGlobal('fetch', async () => new Response('ok'))
+    const client = virtualChunkFetchClient([
+      { name: null, urlPrefix: 'https://ok.example/c/' },
+      { name: null, urlPrefix: 'abfs://chunks@acct.dfs.core.windows.net/data/' },
+    ])
+    await expect(client.fetch('https://acct.blob.core.windows.net/chunks/data/0'))
+      .resolves.toBeDefined()
+    await expect(client.fetch('https://ok.example/c/0')).resolves.toBeDefined()
+    await expect(client.fetch('https://other.blob.core.windows.net/chunks/data/0'))
+      .rejects.toThrow()
+  })
+
+  it('does not refuse everything for a store declared only over abfs://', async () => {
+    // Dropping a prefix the gate could not translate used to leave a declared
+    // asset with an empty allowlist, which refused every tile of a store that
+    // drew perfectly well before the gate existed.
+    vi.stubGlobal('fetch', async () => new Response('ok'))
+    const client = virtualChunkFetchClient([
+      { name: null, urlPrefix: 'abfs://chunks@acct.dfs.core.windows.net/data/' },
+    ])
+    await expect(client.fetch('https://acct.blob.core.windows.net/chunks/data/0'))
+      .resolves.toBeDefined()
+  })
+
+  it('stops holding a store to a host when a declared prefix will not translate', async () => {
+    // `az://` needs a storage account the browser never passes, so it has no
+    // https form here. Rather than quietly narrowing the allowlist to the
+    // prefixes that did translate, the gate gives up on the host check and
+    // falls back to allowing http(s) — the same as declaring nothing.
+    const warn = vi.spyOn(console, 'warn').mockImplementation(() => {})
+    vi.stubGlobal('fetch', async () => new Response('ok'))
+    const client = virtualChunkFetchClient([
+      { name: null, urlPrefix: 'https://ok.example/c/' },
+      { name: null, urlPrefix: 'az://container/data/' },
+    ])
+    await expect(client.fetch('https://ok.example/c/0')).resolves.toBeDefined()
+    await expect(client.fetch('https://elsewhere.example/0')).resolves.toBeDefined()
+    // The http(s) rule still holds, so a literal vcc:// is still refused.
+    await expect(client.fetch('vcc://other/0')).rejects.toThrow(/vcc:/)
+    // And it says so, rather than widening the gate in silence.
+    expect(warn).toHaveBeenCalledWith(expect.stringContaining('az://container/data/'))
+    warn.mockRestore()
+  })
+
   // --- nothing declared ------------------------------------------------------
 
   it('lets any http(s) chunk through when the catalog declares no container', async () => {

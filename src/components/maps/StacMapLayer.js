@@ -3216,10 +3216,13 @@ export default class StacMapLayer {
       //
       // The opened GeoTIFF is then wrapped in a `COGSource` here rather than
       // left to the layer, for the same reason the Zarr path opens its own
-      // source: an open that fails inside the layer is a blank map with
-      // nothing said, while one that fails here is the notice `_syncCogLayers`
-      // posts. The layer takes the opened source as `source`; it has taken no
-      // `geotiff` prop since deck.gl-geotiff 0.10.
+      // source: an open that fails inside the layer fails where nothing is
+      // watching, while one that fails here is caught by `_syncCogLayers` —
+      // which logs it, drops the cache entry so a retry re-opens, and
+      // withholds the asset signature so that retry is not treated as a
+      // no-op. (The on-screen notice is the Zarr path's; a COG failure is
+      // quiet.) The layer takes the opened source as `source`; it has taken
+      // no `geotiff` prop since deck.gl-geotiff 0.10.
       source: await COGSource.open(await openCog(GeoTIFF, url)),
       // Off-main-thread codec decode via a first-party worker pool (see
       // getDecoderPool). The CPU colormap loop in makeRenderTileLoader still runs

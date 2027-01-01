@@ -45,15 +45,22 @@ chunk read is held to those `url_prefix` entries, whatever the repository's
 config resolved the location to, so a repository whose config named another
 host cannot make the browser fetch from it. A store whose chunks live
 somewhere the collection does not name opens, reads its metadata, and then
-fails one tile at a time. An `s3://` or `gs://` prefix counts: the browser
-compares it in the https form icechunk translates it to before fetching, which
-is the URL that actually reaches the network.
+fails one tile at a time. An `s3://`, `gs://` or `abfs://` prefix counts: the
+browser compares it in the https form icechunk translates it to before
+fetching, which is the URL that actually reaches the network.
 
 When the asset declares nothing, there is no list to check a host against, so
 the reader's own resolution stands and the store draws from wherever its
 config points. One rule still holds: the location has to be an http(s) one. A
 `vcc://` reference that resolves to nothing is refused rather than fetched as
 a literal URL.
+
+A declared prefix the browser cannot put in https form — `az://`, which names
+no storage account — is treated the same way, for the whole asset, with a
+console warning saying so. Holding the store to the prefixes that did
+translate would refuse chunks the publisher declared correctly, on the
+strength of a translation table copied from another package; a blank map is
+the worse failure.
 
 So declaring the containers is what buys a publisher the guarantee. Without
 them a virtual store still draws, and is still held to http(s), but nothing

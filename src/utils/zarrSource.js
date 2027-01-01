@@ -153,21 +153,44 @@ export function virtualChunkContainers(asset) {
       name: typeof container.name === 'string' ? container.name : null,
       urlPrefix: container.url_prefix,
       // The endpoint, region and addressing style an `s3://` prefix resolves
-      // through, under the key icechunk-js reads it from.
+      // through. These containers never reach icechunk — they only feed the
+      // gate — but the field is named as icechunk-js names it, because
+      // httpPrefixOf has to resolve the prefix the way icechunk would.
       ...(container.s3 && typeof container.s3 === 'object' ? { s3: container.s3 } : {}),
     }))
     .sort((a, b) => b.urlPrefix.length - a.urlPrefix.length);
 }
 
+// `abfs://container@account.dfs.core.windows.net/path` names its own storage
+// account, so it resolves to `https://account.blob.core.windows.net/container/path`
+// with nothing supplied. A form without the `@` names no account; icechunk
+// leaves that one as it is, so it has no https prefix here either.
+function abfsHttpPrefix(rest) {
+  const at = rest.indexOf('@');
+  if (at === -1) {return null;}
+  const container = rest.slice(0, at);
+  const hostAndPath = rest.slice(at + 1);
+  const cut = hostAndPath.indexOf('/');
+  const host = cut === -1 ? hostAndPath : hostAndPath.slice(0, cut);
+  const path = cut === -1 ? '' : hostAndPath.slice(cut + 1);
+  const dot = host.indexOf('.');
+  const account = dot === -1 ? host : host.slice(0, dot);
+  return `https://${account}.blob.core.windows.net/${path ? `${container}/${path}` : container}`;
+}
+
 // The https prefix a declared container's chunks are actually fetched from.
 //
-// This mirrors icechunk-js's own `translateToHttpUrl` and `buildS3HttpUrl`
-// (icechunk-js@0.7.1, `dist/index.js:3995-4052`), which are not exported. It
-// has to agree with them, because what the gate compares against is the URL
-// they produced. Only the schemes that translate without configuration the
-// browser has not got are covered: `az://` and `abfs://` need an
-// `azureAccount`, which is never passed, so icechunk rejects those locations
-// before the gate would see them.
+// This mirrors icechunk-js's own `translateToHttpUrl`, `buildS3HttpUrl` and
+// the abfs branch (icechunk-js@0.7.1, `dist/index.js:3995-4068`), which are
+// not exported. It has to agree with them, because what the gate compares
+// against is the URL they produced.
+//
+// `az://` and `azure://` are the one scheme left out, and deliberately: they
+// carry only the container name, so icechunk needs an `azureAccount` to build
+// a host, the browser never passes one, and icechunk throws on such a
+// location before the gate would see it. `abfs://` is not in that position —
+// it spells the account into its own host, so it translates with no
+// configuration at all.
 //
 // @returns The https prefix, or null when the scheme does not translate.
 function httpPrefixOf({ urlPrefix, s3 }) {
@@ -177,6 +200,7 @@ function httpPrefixOf({ urlPrefix, s3 }) {
       return `https://storage.googleapis.com/${urlPrefix.slice(length)}`;
     }
   }
+  if (urlPrefix.startsWith('abfs://')) {return abfsHttpPrefix(urlPrefix.slice(7));}
   if (!urlPrefix.startsWith('s3://')) {return null;}
   const rest = urlPrefix.slice(5);
   const cut = rest.indexOf('/');
@@ -210,12 +234,12 @@ function withTrailingSlash(prefix) {
  * - With containers declared, a chunk is fetched only from a URL under one of
  *   their prefixes. That covers a repository config naming a host the catalog
  *   does not.
- * - With none declared, the reader's own resolution stands — a prefix cannot
- *   be checked against a list that does not exist — but the location still has
- *   to be an http(s) one. That covers a `vcc://` reference the reader could not
- *   resolve: icechunk-js passes the literal `vcc://name/...` string through to
- *   `fetch` when the container list it read is empty, and a URL with that
- *   scheme is not one to hand to the network.
+ * - With none declared, or with one declared that has no https form, the
+ *   reader's own resolution stands — there is no list to check a host against
+ *   — but the location still has to be an http(s) one. That covers a `vcc://`
+ *   reference the reader could not resolve: icechunk-js passes the literal
+ *   `vcc://name/...` string through to `fetch` when the container list it read
+ *   is empty, and a URL with that scheme is not one to hand to the network.
  *
  * Every prefix is compared in its http form, because icechunk resolves and
  * translates a location before it fetches it, so the translated URL is all the
@@ -229,11 +253,27 @@ function withTrailingSlash(prefix) {
  * @param containers The containers from virtualChunkContainers.
  */
 export function virtualChunkFetchClient(containers) {
-  const prefixes = containers
-    .map(container => httpPrefixOf(container))
-    .filter(Boolean)
-    .map(withTrailingSlash);
-  const declared = containers.length > 0;
+  const translated = containers.map(container => [container, httpPrefixOf(container)]);
+  const prefixes = translated
+    .filter(([, prefix]) => prefix)
+    .map(([, prefix]) => withTrailingSlash(prefix));
+  // A prefix with no https form is one the gate cannot represent, and
+  // narrowing the allowlist to the rest would refuse chunks the catalog
+  // declared properly — a store declared over one scheme this does not mirror
+  // would lose every tile. So the host check is dropped altogether instead,
+  // leaving the http(s) rule that stops a literal `vcc://`. Failing open is
+  // never worse than the gate not existing, which is where such a store was
+  // before; failing closed is a blank map, and the reason would be a
+  // translation table copied out of another package. It is said out loud
+  // rather than done quietly.
+  const untranslatable = translated.filter(([, prefix]) => !prefix);
+  if (untranslatable.length > 0) {
+    console.warn(
+      'Not holding virtual chunk reads to the declared containers: no https form for '
+      + `${untranslatable.map(([container]) => container.urlPrefix).join(', ')}`,
+    );
+  }
+  const declared = containers.length > 0 && untranslatable.length === 0;
   return {
     fetch(url, init) {
       const location = String(url);
