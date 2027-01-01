@@ -74,10 +74,10 @@ const CASES = [
     name: 'dynamical-virtual',
     title: 'NOAA GFS analysis, virtual (GRIB codec)',
     path: '/zarr/dynamical-gfs-analysis-virtual/collection.json',
-    // The GRIB codec is fetched on demand and no longer refuses this store.
-    // Its chunks are, by the virtual chunk gate: see the note in
-    // tests/fixtures/catalogs/zarr/build.mjs.
-    expect: 'draws nothing, and says nothing: every chunk read is refused',
+    // The decoder for its `gribberish` codec is fetched when the store is
+    // opened. A decoder that will not load refuses the store with the codec
+    // notice, so this case is also the one that shows that failure.
+    expect: 'draws a global 2 m temperature field in the declared magma ramp',
   },
 ];
 

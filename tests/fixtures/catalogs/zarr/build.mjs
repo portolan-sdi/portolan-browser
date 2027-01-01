@@ -69,14 +69,11 @@ const SOURCES = [
     dir: 'dynamical-gfs-analysis-virtual',
     source: 'https://stac.dynamical.org/noaa-gfs-analysis-virtual/collection.json',
     title: 'NOAA GFS analysis, virtual (GRIB codec)',
-    // Expected outcome: the codec check passes — the browser fetches a
-    // `gribberish` decoder on demand, and a chunk of this store decodes in
-    // Node (tests/manual/icechunk-virtual-probe.mjs). In the browser the
-    // chunks are still refused, because the collection declares the container
-    // as `s3://noaa-gfs-bdp-pds/` with no region while icechunk fetches it
-    // from the bucket's regional host, and the virtual chunk gate compares
-    // whole hosts.
-    expect: 'refused: virtual chunk container, no longer codec',
+    // Expected outcome: draws. The chunks are GRIB messages inside NOAA's
+    // public files, and the browser fetches a `gribberish` decoder when the
+    // store is opened. Verified in a real browser, dev server and production
+    // build alike, on 2027-01-02.
+    expect: 'draws: a global 2 m temperature field, GRIB chunks decoded on demand',
     variables: ['temperature_2m'],
     render: {
       temperature: {
