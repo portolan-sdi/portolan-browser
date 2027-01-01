@@ -478,6 +478,41 @@ describe('tileServer', () => {
       expect(rasterTilejsonFields({ tiles: doc.tiles, bounds: ['a', 'b', 'c', 'd'] }).bounds).toBeUndefined();
     });
 
+    // MapLibre clamps a raster source's bounds into the WGS84 range and then
+    // asks every tile whether it falls inside. Metre bounds clamp to an empty
+    // box, so the map requests no tile at all and draws nothing, with no
+    // error anywhere. Observed on the AGEA Zarr mosaic, whose TileJSON
+    // carries its bounds in EPSG:3857.
+    it('converts bounds the service published in Web Mercator metres', () => {
+      const fields = rasterTilejsonFields({
+        tiles: doc.tiles,
+        bounds: [732113.8597653955, 4227273.410113395, 2072513.5879580292, 5959030.723179791],
+      });
+
+      // The collection's own bbox is [6.62, 35.49, 18.54, 47.09].
+      expect(fields.bounds[0]).toBeCloseTo(6.5767, 3);
+      expect(fields.bounds[1]).toBeCloseTo(35.4651, 3);
+      expect(fields.bounds[2]).toBeCloseTo(18.6177, 3);
+      expect(fields.bounds[3]).toBeCloseTo(47.1038, 3);
+    });
+
+    it('leaves out bounds it cannot read as degrees or as metres', () => {
+      // Past the Web Mercator extent, so neither reading holds.
+      expect(rasterTilejsonFields({
+        tiles: doc.tiles,
+        bounds: [-1e9, -1e9, 1e9, 1e9],
+      }).bounds).toBeUndefined();
+      // Degrees in range, and the box is empty.
+      expect(rasterTilejsonFields({
+        tiles: doc.tiles,
+        bounds: [-89, 39, -91, 38],
+      }).bounds).toBeUndefined();
+      expect(rasterTilejsonFields({
+        tiles: doc.tiles,
+        bounds: [Number.NaN, 38, -89, 39],
+      }).bounds).toBeUndefined();
+    });
+
     it('refuses a document with no tile templates', () => {
       expect(rasterTilejsonFields({ minzoom: 0 })).toBeNull();
       expect(rasterTilejsonFields({ tiles: [] })).toBeNull();
