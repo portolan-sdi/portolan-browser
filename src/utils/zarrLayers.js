@@ -446,14 +446,36 @@ function renderFromStatistics(variable) {
   return { colormap_name: 'viridis', rescale: [[min, max]], nodata };
 }
 
+/**
+ * The data types a display range is read from the data for, when nothing
+ * declares one.
+ *
+ * A float variable is a measurement in physical units: Kelvin, pascals,
+ * millimetres. Its percentiles describe the field, and a range read from them
+ * beats the default 0 to 1 span, which flattens a 250 to 300 Kelvin field to
+ * one colour.
+ *
+ * An integer variable is as often a class mask or a packed code as a
+ * measurement, and the percentiles of a mask collapse to one value as soon as
+ * one class covers most of the grid. So an integer variable keeps the default
+ * range and the warning that says the collection should state a real one.
+ * `uint8` is left out for the same reason it is left out of the warning: its
+ * samples are display values already.
+ */
+const DERIVED_RANGE_DTYPES = new Set(['float32', 'float64']);
+
 // Nothing says how to colour this variable and nothing says what range it
-// spans. It still draws, because a saturated image is more use than a blank
-// map, but the reason is said out loud: the fix belongs in the collection.
+// spans. It still draws, because a range read from the data is more use than
+// a blank map and a saturated one more use than nothing, but the reason is
+// said out loud: the fix belongs in the collection.
 function reportMissingRender(descriptor, array) {
   if (array?.dtype !== 'uint8') {
     console.warn(
       `The Zarr variable "${descriptor.variable?.name ?? descriptor.title}" has no render `
-      + 'and no band statistics, so the colour ramp spans 0 to 1 and the image may saturate. '
+      + 'and no band statistics, so the colour ramp '
+      + (DERIVED_RANGE_DTYPES.has(array?.dtype)
+        ? 'is stretched to a range read from the first chunk of data. '
+        : 'spans 0 to 1 and the image may saturate. ')
       + 'Declare a `renders` entry on the collection, or statistics on the variable.'
     );
   }
@@ -1006,7 +1028,12 @@ export async function makeZarrLayerProps(descriptor, { zarr, bbox, deps = null }
       ?? fitted);
   const effective = withAssetEmptiness(base, asset)
     ?? reportMissingRender(descriptor, probe);
-  const { getTileData, renderTile } = makeZarrRenderTileLoader(effective, { zarr });
+  // Whether this variable is one to read a display range from, where the
+  // render, the statistics and the synthesized true-colour stretch have all
+  // left the ramp on its default span. The loader reads one only then: a
+  // declared range keeps absolute priority. See derivedDisplayRange.
+  const autoRange = DERIVED_RANGE_DTYPES.has(probe.dtype);
+  const { getTileData, renderTile } = makeZarrRenderTileLoader(effective, { zarr, autoRange });
   props.getTileData = getTileData;
   props.renderTile = renderTile;
 

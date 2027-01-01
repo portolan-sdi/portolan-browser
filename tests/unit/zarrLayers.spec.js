@@ -80,13 +80,14 @@ vi.mock('zarrita', () => {
 // The render the tile loader was built with. It is the one thing that says how
 // a variable will be coloured, and it is otherwise closed over inside the
 // loader, so the loader is stubbed and the render recorded.
-const tileRenders = vi.hoisted(() => ({ calls: [] }))
+const tileRenders = vi.hoisted(() => ({ calls: [], options: [] }))
 vi.mock('../../src/utils/renders.js', async (importOriginal) => {
   const actual = await importOriginal()
   return {
     ...actual,
-    makeZarrRenderTileLoader: (render) => {
+    makeZarrRenderTileLoader: (render, options) => {
       tileRenders.calls.push(render)
+      tileRenders.options.push(options)
       return { getTileData: () => null, renderTile: () => null }
     },
   }
@@ -532,6 +533,7 @@ describe('makeZarrLayerProps', () => {
 
   beforeEach(() => {
     tileRenders.calls = []
+    tileRenders.options = []
     fake.nodes = {}
     fake.documents = {}
     // Only a document that carries a transform parses, which is what makes the
@@ -673,6 +675,30 @@ describe('makeZarrLayerProps', () => {
       await open(descriptor)
       expect(tileRenders.calls.at(-1)).toEqual({})
       expect(warn).toHaveBeenCalledWith(expect.stringContaining('no render'))
+    })
+
+    it('lets the loader read a range from the data for a float variable', async () => {
+      // Every dynamical.org variable. Kelvin temperatures against the default
+      // 0 to 1 span draw as one flat colour, so the range comes from the
+      // first chunk the layer decodes. The loader reads one only where the
+      // render states no range of its own. See derivedDisplayRange.
+      fake.nodes = goesNodes()
+      const [descriptor] = zarrDescriptors(fireAsset({}), null, null)
+      await open(descriptor)
+      expect(tileRenders.options.at(-1)).toMatchObject({ autoRange: true })
+      expect(warn).toHaveBeenCalledWith(expect.stringContaining('read from the first chunk'))
+    })
+
+
+    it('keeps the default range for an integer variable', async () => {
+      // A class mask is not a measurement, and its percentiles can collapse to
+      // one value.
+      fake.nodes = goesNodes()
+      fake.nodes['/Power'].dtype = 'int16'
+      const [descriptor] = zarrDescriptors(fireAsset({}), null, null)
+      await open(descriptor)
+      expect(tileRenders.options.at(-1)).toMatchObject({ autoRange: false })
+      expect(warn).toHaveBeenCalledWith(expect.stringContaining('spans 0 to 1'))
     })
 
     it('narrows a render that names more bands than the variable carries', async () => {

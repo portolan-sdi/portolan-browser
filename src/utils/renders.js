@@ -414,6 +414,65 @@ function rescalePair(pair, fallback) {
 }
 
 /**
+ * The most samples a derived range reads from one chunk.
+ *
+ * A global GFS grid is 721 by 1440, which is 1.04 million samples, and sorting
+ * that costs more than colouring it. Every nth sample instead describes the
+ * same distribution closely enough for a colour ramp, and 100,000 of them
+ * sort in a few milliseconds.
+ */
+const MAX_RANGE_SAMPLES = 100000;
+
+/**
+ * A display range read from a variable's own samples, for a variable whose
+ * collection declares neither a render nor statistics.
+ *
+ * The range is the 2nd to 98th percentile rather than the minimum and
+ * maximum, because one cold pixel in a Kelvin field, or one spike in a
+ * precipitation field, would otherwise own the whole ramp and flatten
+ * everything else. No-data sentinels, NaN and infinities are dropped first:
+ * they are not measurements, and a -9999 fill would stretch the ramp over a
+ * range no real pixel occupies.
+ *
+ * Sampling is by a fixed stride, never at random, so the same chunk always
+ * gives the same range. The caller derives once per variable and keeps the
+ * answer, so a variable is coloured one way across every tile of a session.
+ *
+ * @param values The samples of one plane, as a typed array.
+ * @param nodata The variable's no-data values, as a Set or an array.
+ * @param maxSamples The most samples to read.
+ * @returns A `[min, max]` pair, or null when the samples state no usable
+ *   range: nothing survived the filter, or the survivors are all one value.
+ *   A null answer leaves the ramp on whatever range it already had, which is
+ *   the right answer for an all-fill chunk — the next chunk may carry data.
+ */
+export function derivedDisplayRange(
+  values, { nodata = null, maxSamples = MAX_RANGE_SAMPLES } = {},
+) {
+  const length = values?.length ?? 0;
+  if (length === 0) {return null;}
+  const fill = nodata instanceof Set ? nodata : new Set(Array.isArray(nodata) ? nodata : []);
+  const step = Math.max(1, Math.ceil(length / maxSamples));
+  const kept = new Float64Array(Math.ceil(length / step));
+  let n = 0;
+  for (let i = 0; i < length; i += step) {
+    const v = values[i];
+    // A bigint sample fails this too, and that is the right answer: the
+    // caller keeps an integer variable on its default range anyway.
+    if (!Number.isFinite(v) || fill.has(v)) {continue;}
+    kept[n++] = v;
+  }
+  // One surviving sample is a constant field as far as a ramp is concerned.
+  if (n < 2) {return null;}
+  const sorted = kept.subarray(0, n).sort();
+  const min = sorted[Math.floor(0.02 * (n - 1))];
+  const max = sorted[Math.ceil(0.98 * (n - 1))];
+  // A constant field, or one whose middle 96% is constant. A [v, v] range
+  // would divide by zero in the stretch, so the ramp keeps its own range.
+  return max > min ? [min, max] : null;
+}
+
+/**
  * Per-band [min, span] stretches for an RGB render, in band order. A single
  * pair applies to every band; otherwise each band takes its own entry, and a
  * band with no entry is left unstretched rather than borrowing another's.
@@ -907,12 +966,39 @@ export function discreteLegend(render, classes = []) {
  *   of a static import of it and tests can supply a double.
  * @param options.bandAxis The index of the band axis in the result, or null
  *   when the selection pins the band and the result is two-dimensional.
+ * @param options.autoRange Whether to read the ramp's range from the data
+ *   when the render states none of its own. See below.
  */
-export function makeZarrRenderTileLoader(render, { zarr, bandAxis = null } = {}) {
+export function makeZarrRenderTileLoader(
+  render, { zarr, bandAxis = null, autoRange = false } = {},
+) {
   const rgb = rgbBands(render);
   const band = rgb ? null : singleBand(render);
   // Built once per layer, like the COG loader does. See makeRenderTileLoader.
-  const writer = rgb ? null : bandPixelWriter(render);
+  let writer = rgb ? null : bandPixelWriter(render);
+
+  // Where a derived range is read, and why here.
+  //
+  // The ramp needs a range before it can colour a pixel, and only the data
+  // says what that range is for a variable whose collection declares nothing.
+  // `ZarrLayer` leaves the decode to its caller — `getTileData` and
+  // `renderTile` are this module's — so the chunk passes through here on its
+  // way to the colour table, and the range is read off it with no extra
+  // fetch, no pre-read and no change to the layer. There is no rescale
+  // callback on the 0.10 layer to hook instead, and none is needed: the
+  // writer is this module's to rebuild.
+  //
+  // The rebuild happens once per variable. Every tile decoded after it is
+  // coloured against the same range, so a variable reads one way across a
+  // session rather than per tile.
+  //
+  // A declared range keeps absolute priority. The caller decides whether the
+  // variable is one to read a range from at all — see DERIVED_RANGE_DTYPES in
+  // utils/zarrLayers — and this decides whether one is wanted, which is only
+  // where the render states none.
+  // `bandPixelWriter` reads the range from `rescale[0]`, so that is what
+  // counts as declared.
+  let ranged = rgb || !autoRange || render.rescale?.[0] != null;
 
   const getTileData = async (arr, opts) => {
     // A chunk larger than the per-tile budget is read every nth sample, so a
@@ -935,6 +1021,20 @@ export function makeZarrRenderTileLoader(render, { zarr, bandAxis = null } = {})
     // band index of the render is already spent and reads as plane 0.
     const plane = samples.planeStride ? band : 0;
     if (!withinPlanes([plane], samples.planes)) {return null;}
+    if (!ranged) {
+      // `planarSamples` indexes a plane as `plane * planeStride + i`, so the
+      // plane's own samples are that many values in. A single-plane chunk
+      // reports a stride of 0, which starts the slice at 0.
+      const start = plane * samples.planeStride;
+      const range = derivedDisplayRange(
+        samples.data.subarray(start, start + samples.npix),
+        { nodata: writer.nodataSet },
+      );
+      if (range) {
+        writer = bandPixelWriter({ ...render, rescale: [range] });
+        ranged = true;
+      }
+    }
     return colormapBand(render, writer, plane, planarSamples(samples));
   };
 
