@@ -269,6 +269,48 @@ function cogKey(asset) {
   return asset.getKey?.() ?? asset.key;
 }
 
+// Whether an asset's own metadata names its variables: `cube:variables` (the
+// datacube extension) or `bands`/`raster:bands` (see assetBands). Used only to
+// rank the two sides of a duplicate pair in dedupeZarrAssets — not a general
+// richness score.
+function hasZarrVariableMetadata(asset) {
+  const cubeVars = asset?.['cube:variables'] ?? asset?.getMetadata?.('cube:variables');
+  if (cubeVars && typeof cubeVars === 'object' && Object.keys(cubeVars).length > 0) {return true;}
+  return assetBands(asset).length > 0;
+}
+
+// Strips a trailing slash so a store root and the same root written with one
+// compare equal.
+function normalizeStoreHref(url) {
+  return url.endsWith('/') ? url.slice(0, -1) : url;
+}
+
+// dynamical.org (and other Icechunk publishers) list the same store twice:
+// once as `icechunk` — an `s3://` href with an https `alternate` — and once as
+// `icechunk-https` — the same store, written as a plain https href. Both
+// resolve to the same fetchable URL through fetchableAssetHref, so without
+// this a 19-variable store showed 38 layer rows (task 4).
+//
+// Callers pass only assets already filtered to a resolvable http(s) href (see
+// _collectZarrAssets) — fetchableAssetHref is not re-checked for null here.
+//
+// Kept: the asset whose resolved href carries the richer metadata — see
+// hasZarrVariableMetadata — so the surviving descriptors have titles/units/
+// nodata rather than a bare variable name. A tie (including neither side
+// having any) keeps the first one in asset order.
+function dedupeZarrAssets(assets) {
+  const bestByHref = new Map();
+  for (const asset of assets) {
+    const key = normalizeStoreHref(fetchableAssetHref(asset));
+    const current = bestByHref.get(key);
+    if (!current || (!hasZarrVariableMetadata(current) && hasZarrVariableMetadata(asset))) {
+      bestByHref.set(key, asset);
+    }
+  }
+  const kept = new Set(bestByHref.values());
+  return assets.filter(a => kept.has(a));
+}
+
 // The layer picker lists at most this many COG overlays. "Show on map" for a
 // COG beyond the cap swaps it in, evicting the last (non-active) listed entry.
 // Listing is cheap (a descriptor decodes only once it is switched on), so the
@@ -2813,17 +2855,23 @@ export default class StacMapLayer {
   // read it, so it is left out rather than listed as a layer that fails —
   // unless the asset names a readable URL in its `alternate`, which is then
   // the one the store opens at (see makeZarrLayerProps).
+  //
+  // A publisher that lists the *readable* form of a store twice — dynamical.org's
+  // `icechunk` + `icechunk-https` pair — is deduped here too, before any
+  // descriptor is built and before the shared COG/Zarr cap sees the list. See
+  // dedupeZarrAssets.
   _collectZarrAssets() {
     const all = typeof this.stac?.getAssets === 'function'
       ? this.stac.getAssets()
       : (this.assets || []);
-    return all.filter(a => {
+    const readable = all.filter(a => {
       const url = fetchableAssetHref(a);
       // A store the tile server renders is left out for the reason a rendered
       // COG is: the tiles already show it. See _collectCogAssets.
       return isZarrAsset(a) && url !== null && isHttpZarrHref(url)
         && !hasServerRaster(a, this._serverRasters);
     });
+    return dedupeZarrAssets(readable);
   }
 
   async _addCogAssets(assets, epoch) {
