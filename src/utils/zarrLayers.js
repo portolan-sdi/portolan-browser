@@ -23,7 +23,7 @@
 import {
   declaresMultiscales, geoZarrAttrsFromCoordinates, geoZarrAttrsFromLevelCoordinates,
   isIcechunkAsset, openZarrRoot, resolveLevelPaths, spatialAxisFault, unreadableArrayOrder,
-  unsupportedCodecs, unusableCrs, withMultiscalesLayout, zarrZoomGuard,
+  unsupportedCodecs, unusableCrs, virtualChunkContainers, withMultiscalesLayout, zarrZoomGuard,
 } from './zarrSource.js';
 import { assetBands, makeZarrRenderTileLoader, withAssetEmptiness } from './renders.js';
 import { fetchableAssetHref } from './fetchableHref.js';
@@ -608,8 +608,11 @@ function openLevelArray(zarr, group, path) {
  * notice reason, which the caller turns into a message, rather than failing
  * silently or drawing something wrong.
  *
+ * The store is opened as a `ZarrSource` here rather than left to the layer,
+ * because the layer opens a bare node with the defaults and cannot pass on the
+ * GeoZarr attributes this module derived for a store that declares none.
+ *
  * @param descriptor A descriptor from zarrDescriptors.
- * @param options.ZarrLayer The layer class, for reading its defaults.
  * @param options.zarr The zarrita module.
  * @param options.bbox The item's bounding box in EPSG:4326.
  * @param options.deps Injected loaders, for tests.
@@ -624,7 +627,14 @@ export async function makeZarrLayerProps(descriptor, { zarr, bbox, deps = null }
   const url = fetchableAssetHref(asset) || asset.getAbsoluteUrl?.() || asset.href;
   const root = await orZarrError(
     `Could not open the Zarr store at ${url}`,
-    () => openZarrRoot(url, { icechunk: isIcechunkAsset(asset), deps }),
+    () => openZarrRoot(url, {
+      icechunk: isIcechunkAsset(asset),
+      // A virtual repository's chunks are byte ranges in somebody else's
+      // files, and the catalog states which hosts those may be on. See
+      // virtualChunkContainers.
+      virtualChunkContainers: virtualChunkContainers(asset),
+      deps,
+    }),
   );
 
   const parseGeoZarrMetadata = deps?.parseGeoZarrMetadata
@@ -873,19 +883,33 @@ export async function makeZarrLayerProps(descriptor, { zarr, bbox, deps = null }
   // A single-level store whose data sits in a child array is the case the
   // level paths cannot express: there is no `multiscales` layout to correct,
   // so the layer would resolve the level as `.` and try to open the group
-  // itself as an array. `ZarrLayer` takes a pre-opened array for exactly this,
-  // and then never resolves a path — but it reads the GeoZarr attributes off
-  // whatever node it is given, and the spatial conventions live on the parent
-  // group, so they are passed explicitly. The FTW global store is this shape.
+  // itself as an array. `ZarrSource.open` takes a pre-opened array for exactly
+  // this, and then never resolves a path — but it reads the GeoZarr attributes
+  // off whatever node it is given, and the spatial conventions live on the
+  // parent group, so they are passed explicitly. The FTW global store is this
+  // shape.
   const singleLevelChild = meta.levels.length === 1 && !('shape' in group) && probe !== group;
   const node = singleLevelChild ? probe : group;
   const metadataOverride = singleLevelChild
     ? (metadata ?? attrs)
     : correctedMetadata;
 
+  // The layer draws an opened `ZarrSource`, and the source is opened here
+  // rather than left to the layer because the layer cannot pass the
+  // attributes on. `ZarrLayer` opens a bare node with the defaults of
+  // `ZarrSource.open` and nothing else, so a store described from its
+  // coordinate arrays — every CF-style store, which is most of what xarray
+  // writes — would be opened against attributes that describe no grid.
+  const ZarrSource = deps?.ZarrSource
+    ?? (await import('@developmentseed/deck.gl-zarr')).ZarrSource;
+  const source = await orZarrError(
+    'The Zarr store describes a grid the layer cannot open',
+    () => ZarrSource.open(node, metadataOverride ? { geoZarrMetadata: metadataOverride } : {}),
+  );
+
   const props = {
     id: `stac-zarr-${descriptor.id}`,
-    node,
+    source,
     selection,
     opacity: 0.9,
     // Keep the coarser tiles on the map until the finer level decodes.
@@ -912,7 +936,6 @@ export async function makeZarrLayerProps(descriptor, { zarr, bbox, deps = null }
     // chunk of its coarsest level. See zarrMinZoom.
     minZoom,
   };
-  if (metadataOverride) {props.metadata = metadataOverride;}
 
   // What to colour the variable with, when the collection declares nothing.
   //

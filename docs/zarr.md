@@ -29,6 +29,26 @@ Zarr v2 and v3 both work. A plain store and an Icechunk repository both work,
 and the browser tries the other reader when the first one fails, because
 catalogs label Icechunk repositories both ways.
 
+### Virtual chunk containers
+
+A virtual Icechunk repository holds no chunk bytes of its own. Its manifests
+name a byte range inside somebody else's file, and a virtual chunk container
+says where that file may be read from. dynamical.org's WeatherNext stores are
+this shape: the repository is on R2 and the chunks are GRIB files on
+`wn.dynamical.org`.
+
+The repository carries its own container list in its config. The browser does
+not trust it. Every virtual chunk read is held to the `url_prefix` entries of
+the asset's own `icechunk:virtual_chunk_containers`, whatever the repository's
+config resolved the location to, so a repository whose config named another
+host cannot make the browser fetch from it. An `s3://` or `gs://` prefix is
+dropped, since the browser has no credentials for one. A `vcc://` reference
+that resolves to nothing is refused rather than fetched as a literal URL.
+
+So a publisher who wants a virtual store drawn has to declare its containers on
+the asset. A store whose chunks live somewhere the collection does not name
+opens, reads its metadata, and then fails one tile at a time.
+
 ## One layer per variable
 
 A COG asset is one picture, so it is one map layer. Every variable in a Zarr
@@ -349,3 +369,13 @@ BROWSER_URL=http://localhost:8095 CATALOG_URL=http://localhost:8096 \
 ```
 
 Pass collection directory names to check only those.
+
+`tests/manual/icechunk-virtual-probe.mjs` reads one chunk of a virtual
+Icechunk store through `openZarrRoot` in plain Node, with `fetch` instrumented,
+and reports the requests by host and whether the decoded values are physically
+plausible — which is how to tell a store that never fetched its chunks from one
+that fetched and decoded them wrongly.
+
+```sh
+node tests/manual/icechunk-virtual-probe.mjs
+```

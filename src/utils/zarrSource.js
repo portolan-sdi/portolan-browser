@@ -101,6 +101,105 @@ export function isHttpZarrHref(url) {
   }
 }
 
+// --- Virtual chunk containers ------------------------------------------------
+//
+// A virtual Icechunk repository holds no chunk bytes of its own. Its manifests
+// name a byte range inside somebody else's file, and a container declares
+// where that file may be read from: `url_prefix` matches an absolute location,
+// and `name` resolves a `vcc://name/...` one.
+//
+// The repository carries its own container list in its config, and icechunk-js
+// reads that list by default. The browser does not trust it. A repository is
+// remote data like any other, so a store whose config the publisher lost
+// control of could point a chunk read at any host the reader can reach — an
+// intranet address, a signed URL endpoint — and the reader would fetch it.
+// What the catalog declares is the claim the reader came for, so that is what
+// the fetches are held to: every virtual chunk URL has to fall under one of
+// the asset's own `icechunk:virtual_chunk_containers` prefixes, whatever the
+// repository's config resolved it to.
+//
+// The gate sits on `fetchClient`, which icechunk-js calls for virtual chunk
+// reads and nothing else, because that is the only place the public API lets a
+// caller reach: `virtualChunkContainers` is an option of `ReadSession.open`,
+// and resolving the snapshot a session needs is private to the library. The
+// gate is the stronger half anyway — it checks the URL the reader actually
+// resolved, rather than the list it resolved it from.
+
+/** Whether a URL is one the browser may fetch a chunk from. */
+function isHttpsResolvable(prefix) {
+  try {
+    const protocol = new URL(prefix).protocol;
+    return protocol === 'http:' || protocol === 'https:';
+  } catch {
+    return false;
+  }
+}
+
+/**
+ * The virtual chunk containers a STAC asset declares, in the shape icechunk-js
+ * names them.
+ *
+ * Only an http(s) prefix is kept. A container over `s3://` or `gs://` names a
+ * location the browser cannot read without credentials it has not got, and
+ * keeping it would widen the allowlist without widening what can be drawn.
+ *
+ * The longest prefix comes first, which is the order a match is looked up in:
+ * a container nested inside another must win over the one that contains it.
+ *
+ * @param asset The STAC asset for the Icechunk repository.
+ * @returns The containers, empty when the asset declares none.
+ */
+export function virtualChunkContainers(asset) {
+  const declared = asset?.['icechunk:virtual_chunk_containers'];
+  if (!Array.isArray(declared)) {return [];}
+  return declared
+    .filter(container => typeof container?.url_prefix === 'string'
+      && isHttpsResolvable(container.url_prefix))
+    .map(container => ({
+      name: typeof container.name === 'string' ? container.name : null,
+      urlPrefix: container.url_prefix,
+    }))
+    .sort((a, b) => b.urlPrefix.length - a.urlPrefix.length);
+}
+
+function withTrailingSlash(prefix) {
+  return prefix.endsWith('/') ? prefix : `${prefix}/`;
+}
+
+/**
+ * An icechunk-js `FetchClient` that fetches a virtual chunk only from the
+ * containers the catalog declared.
+ *
+ * A location that matches none of them is refused rather than fetched, which
+ * covers the two ways a read escapes the declaration. The first is a
+ * repository config naming a host the catalog does not. The second is a
+ * `vcc://` reference the reader could not resolve: icechunk-js passes the
+ * literal `vcc://name/...` string to `fetch` when the container list it read
+ * is empty, and a URL with that scheme is not one to hand to the network.
+ *
+ * The refusal throws from inside a chunk read, so it surfaces as a tile that
+ * failed to load rather than as a notice on the map. Nothing earlier can see
+ * it: a chunk's location is in the manifest, which is not read until the tile
+ * that needs it is.
+ *
+ * @param containers The containers from virtualChunkContainers.
+ */
+export function virtualChunkFetchClient(containers) {
+  const prefixes = containers.map(container => withTrailingSlash(container.urlPrefix));
+  return {
+    fetch(url, init) {
+      const location = String(url);
+      if (!prefixes.some(prefix => location.startsWith(prefix))) {
+        return Promise.reject(new Error(
+          `Refusing to read a virtual chunk from ${location}: the collection declares no `
+          + `virtual chunk container for it (${prefixes.join(', ') || 'none'})`,
+        ));
+      }
+      return globalThis.fetch(location, init);
+    },
+  };
+}
+
 /**
  * Open a Zarr store for the map and return its root node.
  *
@@ -123,13 +222,22 @@ export function isHttpZarrHref(url) {
  *
  * @param url The store root.
  * @param options.icechunk Try the Icechunk reader first.
+ * @param options.virtualChunkContainers The containers the catalog declared,
+ *   from virtualChunkContainers. Given any, virtual chunk reads are held to
+ *   them. See virtualChunkFetchClient.
  * @param options.deps Injected module loaders, for tests.
  * @returns The opened root `zarr.Group` or `zarr.Array`.
  */
-export async function openZarrRoot(url, { icechunk = false, deps = null } = {}) {
+export async function openZarrRoot(
+  url,
+  { icechunk = false, virtualChunkContainers: containers = [], deps = null } = {},
+) {
   const openIcechunk = async () => {
     const { IcechunkStore } = deps?.icechunk ?? await import('icechunk-js');
-    return zarr.open(await IcechunkStore.open(url));
+    const options = containers.length > 0
+      ? { fetchClient: virtualChunkFetchClient(containers) }
+      : undefined;
+    return zarr.open(await IcechunkStore.open(url, options));
   };
   const openPlain = async () => {
     const store = await zarr.withMaybeConsolidatedMetadata(

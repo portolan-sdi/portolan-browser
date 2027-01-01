@@ -14,6 +14,8 @@ import {
   unreadableArrayOrder,
   unsupportedCodecs,
   unusableCrs,
+  virtualChunkContainers,
+  virtualChunkFetchClient,
   withMultiscalesLayout,
   zarrMinZoom,
   zarrZoomGuard,
@@ -535,6 +537,83 @@ describe('resolveLevelPaths', () => {
   })
 })
 
+describe('virtualChunkContainers', () => {
+  const asset = containers => ({ 'icechunk:virtual_chunk_containers': containers })
+
+  it('reads the declared containers in the shape icechunk-js takes', () => {
+    expect(virtualChunkContainers(asset([
+      { url_prefix: 'https://wn.dynamical.org/chunks/', credentials: { type: 'http' } },
+    ]))).toEqual([{ name: null, urlPrefix: 'https://wn.dynamical.org/chunks/' }])
+  })
+
+  it('keeps the container name a vcc:// reference resolves through', () => {
+    expect(virtualChunkContainers(asset([
+      { name: 'chunks', url_prefix: 'https://example.com/c/' },
+    ]))).toEqual([{ name: 'chunks', urlPrefix: 'https://example.com/c/' }])
+  })
+
+  it('drops a prefix the browser cannot fetch', () => {
+    expect(virtualChunkContainers(asset([
+      { url_prefix: 's3://bucket/chunks/' },
+      { url_prefix: 'https://ok.example/c/' },
+    ]))).toEqual([{ name: null, urlPrefix: 'https://ok.example/c/' }])
+  })
+
+  it('orders the longest prefix first, which is the one that wins a match', () => {
+    expect(virtualChunkContainers(asset([
+      { url_prefix: 'https://h.example/' },
+      { url_prefix: 'https://h.example/deep/chunks/' },
+    ])).map(c => c.urlPrefix)).toEqual([
+      'https://h.example/deep/chunks/', 'https://h.example/',
+    ])
+  })
+
+  it('declares nothing for an asset that states nothing', () => {
+    expect(virtualChunkContainers({})).toEqual([])
+    expect(virtualChunkContainers(null)).toEqual([])
+    expect(virtualChunkContainers(asset('not a list'))).toEqual([])
+  })
+})
+
+describe('virtualChunkFetchClient', () => {
+  const containers = [{ name: 'chunks', urlPrefix: 'https://wn.dynamical.org/chunks/' }]
+
+  it('fetches a chunk under a declared prefix', async () => {
+    const seen = []
+    vi.stubGlobal('fetch', async (url) => { seen.push(url); return new Response('ok') })
+    const client = virtualChunkFetchClient(containers)
+    const response = await client.fetch('https://wn.dynamical.org/chunks/a/0.grib2')
+    expect(await response.text()).toBe('ok')
+    expect(seen).toEqual(['https://wn.dynamical.org/chunks/a/0.grib2'])
+  })
+
+  it('refuses a chunk the catalog declared no container for', async () => {
+    const seen = []
+    vi.stubGlobal('fetch', async (url) => { seen.push(url); return new Response('ok') })
+    const client = virtualChunkFetchClient(containers)
+    await expect(client.fetch('https://elsewhere.example/chunks/a/0.grib2'))
+      .rejects.toThrow(/elsewhere\.example/)
+    expect(seen).toEqual([])
+  })
+
+  it('refuses an unresolved vcc:// location rather than fetching it literally', async () => {
+    const seen = []
+    vi.stubGlobal('fetch', async (url) => { seen.push(url); return new Response('ok') })
+    const client = virtualChunkFetchClient(containers)
+    await expect(client.fetch('vcc://other/a/0.grib2')).rejects.toThrow(/vcc:/)
+    expect(seen).toEqual([])
+  })
+
+  it('matches a prefix that the catalog wrote without its trailing slash', async () => {
+    vi.stubGlobal('fetch', async () => new Response('ok'))
+    const client = virtualChunkFetchClient([{ name: null, urlPrefix: 'https://h.example/c' }])
+    await expect(client.fetch('https://h.example/c/0.grib2')).resolves.toBeDefined()
+    // A sibling path that merely starts with the same characters is not under
+    // the container, so the separator has to be there.
+    await expect(client.fetch('https://h.example/chunks-elsewhere/0')).rejects.toThrow()
+  })
+})
+
 describe('openZarrRoot', () => {
   afterEach(() => { vi.unstubAllGlobals() })
 
@@ -565,6 +644,47 @@ describe('openZarrRoot', () => {
     const deps = { icechunk: { IcechunkStore: { open: async () => { throw new Error('no repo') } } } }
     const root = await openZarrRoot('https://example.com/repo.icechunk', { icechunk: true, deps })
     expect(root.attrs.marker).toBe('plain')
+  })
+
+  it('limits virtual chunk reads to the containers the catalog declared', async () => {
+    const opened = []
+    const deps = {
+      icechunk: {
+        IcechunkStore: {
+          open: async (url, options) => {
+            opened.push({ url, options })
+            throw new Error('opened far enough')
+          },
+        },
+      },
+    }
+    vi.stubGlobal('fetch', async () => new Response(null, { status: 404 }))
+    await expect(openZarrRoot('https://example.com/repo.icechunk', {
+      icechunk: true,
+      deps,
+      virtualChunkContainers: [{ name: null, urlPrefix: 'https://wn.example/chunks/' }],
+    })).rejects.toThrow()
+    expect(opened).toHaveLength(1)
+    const { fetchClient } = opened[0].options
+    await expect(fetchClient.fetch('https://elsewhere.example/0')).rejects.toThrow()
+  })
+
+  it('leaves the reader to its own fetching when the catalog declares no container', async () => {
+    const opened = []
+    const deps = {
+      icechunk: {
+        IcechunkStore: {
+          open: async (url, options) => {
+            opened.push({ url, options })
+            throw new Error('opened far enough')
+          },
+        },
+      },
+    }
+    vi.stubGlobal('fetch', async () => new Response(null, { status: 404 }))
+    await expect(openZarrRoot('https://example.com/repo.icechunk', { icechunk: true, deps }))
+      .rejects.toThrow()
+    expect(opened[0].options?.fetchClient).toBeUndefined()
   })
 })
 
