@@ -3025,7 +3025,7 @@ export default class StacMapLayer {
   // out as an overridable seam so unit tests can inject a test double and
   // exercise the reconciliation below without WebGL.
   async _loadDeckDeps() {
-    const [{ MapboxOverlay }, { COGLayer }, { DecoderPool, GeoTIFF }, { default: proj4 }] =
+    const [{ MapboxOverlay }, { COGLayer, COGSource }, { DecoderPool, GeoTIFF }, { default: proj4 }] =
       await Promise.all([
         import('@deck.gl/mapbox'),
         import('@developmentseed/deck.gl-geotiff'),
@@ -3039,7 +3039,7 @@ export default class StacMapLayer {
     // COGLayer reads the EPSG:3857 definition when it opens a COG. See
     // utils/cogProjection for the grids west of -180 that need this.
     allowWebMercatorOverflow();
-    return { MapboxOverlay, COGLayer, DecoderPool, GeoTIFF };
+    return { MapboxOverlay, COGLayer, COGSource, DecoderPool, GeoTIFF };
   }
 
   // The Zarr backend, loaded only when a Zarr layer is actually switched on.
@@ -3108,7 +3108,7 @@ export default class StacMapLayer {
     }
 
     try {
-      const { MapboxOverlay, COGLayer, DecoderPool, GeoTIFF } = await this._loadDeckDeps();
+      const { MapboxOverlay, COGLayer, COGSource, DecoderPool, GeoTIFF } = await this._loadDeckDeps();
       if (stale()) {return SYNC_SUPERSEDED;}
 
       // Drop cached props no longer listed (e.g. evicted by the cap).
@@ -3132,13 +3132,13 @@ export default class StacMapLayer {
       const built = await Promise.all(visible.map(async d => {
         // The entry goes in before the await, so a sync that starts while this
         // open is in flight joins it. Two opens of one COG would read the
-        // header twice and give deck a second `geotiff` object, which makes it
+        // header twice and give deck a second `source` object, which makes it
         // discard the layer's decoded tiles.
         let pending = this._cogLayerCache.get(d.id);
         if (!pending) {
           pending = d.kind === 'zarr'
             ? this._makeZarrLayerProps(d)
-            : this._makeCogLayerProps(d, DecoderPool, GeoTIFF)
+            : this._makeCogLayerProps(d, DecoderPool, GeoTIFF, COGSource)
               .then(props => ({ Layer: COGLayer, props }));
           this._cogLayerCache.set(d.id, pending);
         }
@@ -3204,16 +3204,23 @@ export default class StacMapLayer {
     }
   }
 
-  async _makeCogLayerProps(descriptor, DecoderPool, GeoTIFF) {
+  async _makeCogLayerProps(descriptor, DecoderPool, GeoTIFF, COGSource) {
     const { asset, render } = descriptor;
     const url = asset.getAbsoluteUrl?.() || asset.href;
     const props = {
       id: `stac-cog-${descriptor.id}`,
       // Opened here rather than handed to COGLayer as a URL, so tile reads go
-      // through a source that merges a tile with its adjacent mask tile into
+      // through a GeoTIFF that merges a tile with its adjacent mask tile into
       // one range request. A URL would have COGLayer open it with the raw HTTP
       // source, which costs two requests per masked tile. See utils/cogSource.
-      geotiff: await openCog(GeoTIFF, url),
+      //
+      // The opened GeoTIFF is then wrapped in a `COGSource` here rather than
+      // left to the layer, for the same reason the Zarr path opens its own
+      // source: an open that fails inside the layer is a blank map with
+      // nothing said, while one that fails here is the notice `_syncCogLayers`
+      // posts. The layer takes the opened source as `source`; it has taken no
+      // `geotiff` prop since deck.gl-geotiff 0.10.
+      source: await COGSource.open(await openCog(GeoTIFF, url)),
       // Off-main-thread codec decode via a first-party worker pool (see
       // getDecoderPool). The CPU colormap loop in makeRenderTileLoader still runs
       // on the main thread, so it stays bounded there (see renders.js).

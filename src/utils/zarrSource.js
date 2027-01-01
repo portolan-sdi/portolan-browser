@@ -116,7 +116,9 @@ export function isHttpZarrHref(url) {
 // What the catalog declares is the claim the reader came for, so that is what
 // the fetches are held to: every virtual chunk URL has to fall under one of
 // the asset's own `icechunk:virtual_chunk_containers` prefixes, whatever the
-// repository's config resolved it to.
+// repository's config resolved it to. An asset that declares no container
+// cannot be held to a host — there is no list to check against — but the
+// location it resolved still has to be an http(s) one.
 //
 // The gate sits on `fetchClient`, which icechunk-js calls for virtual chunk
 // reads and nothing else, because that is the only place the public API lets a
@@ -125,23 +127,16 @@ export function isHttpZarrHref(url) {
 // gate is the stronger half anyway — it checks the URL the reader actually
 // resolved, rather than the list it resolved it from.
 
-/** Whether a URL is one the browser may fetch a chunk from. */
-function isHttpsResolvable(prefix) {
-  try {
-    const protocol = new URL(prefix).protocol;
-    return protocol === 'http:' || protocol === 'https:';
-  } catch {
-    return false;
-  }
-}
-
 /**
  * The virtual chunk containers a STAC asset declares, in the shape icechunk-js
  * names them.
  *
- * Only an http(s) prefix is kept. A container over `s3://` or `gs://` names a
- * location the browser cannot read without credentials it has not got, and
- * keeping it would widen the allowlist without widening what can be drawn.
+ * A container over `s3://` or `gs://` is kept, not dropped. The browser never
+ * fetches such a URL, but it is not the URL that reaches the network either:
+ * icechunk translates a chunk location to https before it fetches one, so a
+ * dropped container would install a gate that then refused the very chunks the
+ * catalog declared. The translation is applied to the prefix instead. See
+ * virtualChunkFetchClient.
  *
  * The longest prefix comes first, which is the order a match is looked up in:
  * a container nested inside another must win over the one that contains it.
@@ -153,13 +148,52 @@ export function virtualChunkContainers(asset) {
   const declared = asset?.['icechunk:virtual_chunk_containers'];
   if (!Array.isArray(declared)) {return [];}
   return declared
-    .filter(container => typeof container?.url_prefix === 'string'
-      && isHttpsResolvable(container.url_prefix))
+    .filter(container => typeof container?.url_prefix === 'string' && container.url_prefix !== '')
     .map(container => ({
       name: typeof container.name === 'string' ? container.name : null,
       urlPrefix: container.url_prefix,
+      // The endpoint, region and addressing style an `s3://` prefix resolves
+      // through, under the key icechunk-js reads it from.
+      ...(container.s3 && typeof container.s3 === 'object' ? { s3: container.s3 } : {}),
     }))
     .sort((a, b) => b.urlPrefix.length - a.urlPrefix.length);
+}
+
+// The https prefix a declared container's chunks are actually fetched from.
+//
+// This mirrors icechunk-js's own `translateToHttpUrl` and `buildS3HttpUrl`
+// (icechunk-js@0.7.1, `dist/index.js:3995-4052`), which are not exported. It
+// has to agree with them, because what the gate compares against is the URL
+// they produced. Only the schemes that translate without configuration the
+// browser has not got are covered: `az://` and `abfs://` need an
+// `azureAccount`, which is never passed, so icechunk rejects those locations
+// before the gate would see them.
+//
+// @returns The https prefix, or null when the scheme does not translate.
+function httpPrefixOf({ urlPrefix, s3 }) {
+  if (urlPrefix.startsWith('https://') || urlPrefix.startsWith('http://')) {return urlPrefix;}
+  for (const [scheme, length] of [['gs://', 5], ['gcs://', 6]]) {
+    if (urlPrefix.startsWith(scheme)) {
+      return `https://storage.googleapis.com/${urlPrefix.slice(length)}`;
+    }
+  }
+  if (!urlPrefix.startsWith('s3://')) {return null;}
+  const rest = urlPrefix.slice(5);
+  const cut = rest.indexOf('/');
+  const bucket = cut === -1 ? rest : rest.slice(0, cut);
+  const key = cut === -1 ? '' : rest.slice(cut + 1);
+  if (s3?.endpointUrl) {return `${s3.endpointUrl.replace(/\/+$/, '')}/${bucket}/${key}`;}
+  // A region outside the default partition has its own endpoint suffix, and a
+  // bucket whose name holds a dot cannot be a subdomain of a wildcard
+  // certificate, so it is addressed path-style.
+  const suffix = s3?.region?.startsWith('cn-') ? 'amazonaws.com.cn' : 'amazonaws.com';
+  const pathStyle = s3?.forcePathStyle === true || bucket.includes('.');
+  if (pathStyle) {
+    const host = s3?.region ? `s3.${s3.region}.${suffix}` : 's3.amazonaws.com';
+    return `https://${host}/${bucket}/${key}`;
+  }
+  const host = s3?.region ? `${bucket}.s3.${s3.region}.${suffix}` : `${bucket}.s3.amazonaws.com`;
+  return `https://${host}/${key}`;
 }
 
 function withTrailingSlash(prefix) {
@@ -167,15 +201,25 @@ function withTrailingSlash(prefix) {
 }
 
 /**
- * An icechunk-js `FetchClient` that fetches a virtual chunk only from the
- * containers the catalog declared.
+ * An icechunk-js `FetchClient` that holds virtual chunk reads to what the
+ * catalog declared.
  *
- * A location that matches none of them is refused rather than fetched, which
- * covers the two ways a read escapes the declaration. The first is a
- * repository config naming a host the catalog does not. The second is a
- * `vcc://` reference the reader could not resolve: icechunk-js passes the
- * literal `vcc://name/...` string to `fetch` when the container list it read
- * is empty, and a URL with that scheme is not one to hand to the network.
+ * It is installed on every Icechunk open, because it has something to enforce
+ * either way:
+ *
+ * - With containers declared, a chunk is fetched only from a URL under one of
+ *   their prefixes. That covers a repository config naming a host the catalog
+ *   does not.
+ * - With none declared, the reader's own resolution stands — a prefix cannot
+ *   be checked against a list that does not exist — but the location still has
+ *   to be an http(s) one. That covers a `vcc://` reference the reader could not
+ *   resolve: icechunk-js passes the literal `vcc://name/...` string through to
+ *   `fetch` when the container list it read is empty, and a URL with that
+ *   scheme is not one to hand to the network.
+ *
+ * Every prefix is compared in its http form, because icechunk resolves and
+ * translates a location before it fetches it, so the translated URL is all the
+ * gate ever sees. See httpPrefixOf.
  *
  * The refusal throws from inside a chunk read, so it surfaces as a tile that
  * failed to load rather than as a notice on the map. Nothing earlier can see
@@ -185,14 +229,22 @@ function withTrailingSlash(prefix) {
  * @param containers The containers from virtualChunkContainers.
  */
 export function virtualChunkFetchClient(containers) {
-  const prefixes = containers.map(container => withTrailingSlash(container.urlPrefix));
+  const prefixes = containers
+    .map(container => httpPrefixOf(container))
+    .filter(Boolean)
+    .map(withTrailingSlash);
+  const declared = containers.length > 0;
   return {
     fetch(url, init) {
       const location = String(url);
-      if (!prefixes.some(prefix => location.startsWith(prefix))) {
+      const allowed = declared
+        ? prefixes.some(prefix => location.startsWith(prefix))
+        : location.startsWith('https://') || location.startsWith('http://');
+      if (!allowed) {
         return Promise.reject(new Error(
-          `Refusing to read a virtual chunk from ${location}: the collection declares no `
-          + `virtual chunk container for it (${prefixes.join(', ') || 'none'})`,
+          `Refusing to read a virtual chunk from ${location}: ${declared
+            ? `the collection declares no virtual chunk container for it (${prefixes.join(', ') || 'none'})`
+            : 'only an http(s) location can be fetched'}`,
         ));
       }
       return globalThis.fetch(location, init);
@@ -234,10 +286,9 @@ export async function openZarrRoot(
 ) {
   const openIcechunk = async () => {
     const { IcechunkStore } = deps?.icechunk ?? await import('icechunk-js');
-    const options = containers.length > 0
-      ? { fetchClient: virtualChunkFetchClient(containers) }
-      : undefined;
-    return zarr.open(await IcechunkStore.open(url, options));
+    return zarr.open(await IcechunkStore.open(url, {
+      fetchClient: virtualChunkFetchClient(containers),
+    }));
   };
   const openPlain = async () => {
     const store = await zarr.withMaybeConsolidatedMetadata(

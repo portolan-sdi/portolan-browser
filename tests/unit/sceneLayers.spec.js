@@ -89,9 +89,17 @@ function fakeDeckDeps({ fail = [] } = {}) {
     }
     static async fromTiff(tiff) { return new FakeGeoTIFF(tiff.url) }
   }
+  // The real `COGSource` wraps the opened GeoTIFF and exposes it as `geotiff`.
+  // COGLayer has taken the opened source as `source` since deck.gl-geotiff
+  // 0.10, so this is what `props.source` carries.
+  class FakeCOGSource {
+    constructor(geotiff) { this.geotiff = geotiff }
+    static async open(geotiff) { return new FakeCOGSource(geotiff) }
+  }
   const load = async () => ({
     MapboxOverlay: FakeOverlay,
     COGLayer: FakeCOGLayer,
+    COGSource: FakeCOGSource,
     DecoderPool: FakeDecoderPool,
     GeoTIFF: FakeGeoTIFF,
   })
@@ -141,7 +149,7 @@ describe('scene layers on the map', () => {
     expect(layer.getSceneLayerIds()).toEqual(['a'])
     expect(map.controls).toHaveLength(1)
     expect(map.controls[0].props.layers).toHaveLength(1)
-    expect(map.controls[0].props.layers[0].props.geotiff.url).toBe('https://example.com/a.tif')
+    expect(map.controls[0].props.layers[0].props.source.geotiff.url).toBe('https://example.com/a.tif')
   })
 
   it('takes a scene off again', async () => {
@@ -224,7 +232,7 @@ describe('scene layers on the map', () => {
     layer.setStac(fakeStac(assets))
     await layer.setAssets(assets)
     await layer.addSceneLayer(scene('a'))
-    const drawn = map.controls[0].props.layers.map(l => l.props.geotiff.url)
+    const drawn = map.controls[0].props.layers.map(l => l.props.source.geotiff.url)
     expect(drawn).toEqual(['https://example.com/overview.tif', 'https://example.com/a.tif'])
   })
 

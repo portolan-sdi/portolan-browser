@@ -206,9 +206,17 @@ function fakeDeckDeps() {
     static async fromUrl(url) { return new FakeGeoTIFF(url) }
     static async fromTiff(tiff) { return new FakeGeoTIFF(tiff.url) }
   }
+  // The real `COGSource` wraps the opened GeoTIFF and exposes it as `geotiff`.
+  // COGLayer has taken the opened source as `source` since deck.gl-geotiff
+  // 0.10, so this is what `props.source` carries.
+  class FakeCOGSource {
+    constructor(geotiff) { this.geotiff = geotiff }
+    static async open(geotiff) { return new FakeCOGSource(geotiff) }
+  }
   return async () => ({
     MapboxOverlay: FakeOverlay,
     COGLayer: FakeCOGLayer,
+    COGSource: FakeCOGSource,
     DecoderPool: FakeDecoderPool,
     GeoTIFF: FakeGeoTIFF,
   })
@@ -246,9 +254,17 @@ function gatedDeckDeps() {
     }
     static async fromTiff(tiff) { return new FakeGeoTIFF(tiff.url) }
   }
+  // The real `COGSource` wraps the opened GeoTIFF and exposes it as `geotiff`.
+  // COGLayer has taken the opened source as `source` since deck.gl-geotiff
+  // 0.10, so this is what `props.source` carries.
+  class FakeCOGSource {
+    constructor(geotiff) { this.geotiff = geotiff }
+    static async open(geotiff) { return new FakeCOGSource(geotiff) }
+  }
   const load = async () => ({
     MapboxOverlay: FakeOverlay,
     COGLayer: FakeCOGLayer,
+    COGSource: FakeCOGSource,
     DecoderPool: FakeDecoderPool,
     GeoTIFF: FakeGeoTIFF,
   })
@@ -706,6 +722,23 @@ describe('StacMapLayer', () => {
       await dlayer.setAssets([assets[1]])
       expect(overlayLayerIds(dlayer)).toEqual(['stac-cog-b'])
       expect(dmap.controls).toHaveLength(1)
+    })
+
+    it('hands the layer an opened source rather than a bare GeoTIFF', async () => {
+      // COGLayer took the opened GeoTIFF as `geotiff` until deck.gl-geotiff
+      // 0.10 replaced the prop with `source`, an opened `COGSource`. Passing
+      // the old name left `source` undefined, and a RasterTileLayer with no
+      // source never opens one, never gets a `getTileData` callback and never
+      // asks for a tile: blank map, no error. The Zarr layer broke the same
+      // way in the same bump.
+      const assets = [cogAsset('a')]
+      dlayer.setStac(fakeStac(assets))
+      await dlayer.setAssets(assets)
+      const { props } = dlayer._deckOverlay.props.layers[0]
+      // The source wraps the GeoTIFF that utils/cogSource opened, which is
+      // the one that coalesces a tile with its mask tile.
+      expect(props.source.geotiff.url).toBe('https://example.com/a.tif')
+      expect(props.geotiff).toBeUndefined()
     })
 
     it('reuses the cached COGLayer props when toggling another COG on', async () => {

@@ -38,16 +38,26 @@ this shape: the repository is on R2 and the chunks are GRIB files on
 `wn.dynamical.org`.
 
 The repository carries its own container list in its config. The browser does
-not trust it. Every virtual chunk read is held to the `url_prefix` entries of
-the asset's own `icechunk:virtual_chunk_containers`, whatever the repository's
-config resolved the location to, so a repository whose config named another
-host cannot make the browser fetch from it. An `s3://` or `gs://` prefix is
-dropped, since the browser has no credentials for one. A `vcc://` reference
-that resolves to nothing is refused rather than fetched as a literal URL.
+not trust it.
 
-So a publisher who wants a virtual store drawn has to declare its containers on
-the asset. A store whose chunks live somewhere the collection does not name
-opens, reads its metadata, and then fails one tile at a time.
+When the asset declares `icechunk:virtual_chunk_containers`, every virtual
+chunk read is held to those `url_prefix` entries, whatever the repository's
+config resolved the location to, so a repository whose config named another
+host cannot make the browser fetch from it. A store whose chunks live
+somewhere the collection does not name opens, reads its metadata, and then
+fails one tile at a time. An `s3://` or `gs://` prefix counts: the browser
+compares it in the https form icechunk translates it to before fetching, which
+is the URL that actually reaches the network.
+
+When the asset declares nothing, there is no list to check a host against, so
+the reader's own resolution stands and the store draws from wherever its
+config points. One rule still holds: the location has to be an http(s) one. A
+`vcc://` reference that resolves to nothing is refused rather than fetched as
+a literal URL.
+
+So declaring the containers is what buys a publisher the guarantee. Without
+them a virtual store still draws, and is still held to http(s), but nothing
+pins it to a host.
 
 ## One layer per variable
 

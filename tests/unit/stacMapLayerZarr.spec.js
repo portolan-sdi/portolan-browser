@@ -86,9 +86,17 @@ function fakeDeckDeps() {
   }
   class FakeDecoderPool {}
   class FakeGeoTIFF {}
+  // The real `COGSource` wraps the opened GeoTIFF and exposes it as `geotiff`.
+  // COGLayer has taken the opened source as `source` since deck.gl-geotiff
+  // 0.10, so this is what `props.source` carries.
+  class FakeCOGSource {
+    constructor(geotiff) { this.geotiff = geotiff }
+    static async open(geotiff) { return new FakeCOGSource(geotiff) }
+  }
   return async () => ({
     MapboxOverlay: FakeOverlay,
     COGLayer: FakeZarrLayer,
+    COGSource: FakeCOGSource,
     DecoderPool: FakeDecoderPool,
     GeoTIFF: FakeGeoTIFF,
   })

@@ -552,11 +552,26 @@ describe('virtualChunkContainers', () => {
     ]))).toEqual([{ name: 'chunks', urlPrefix: 'https://example.com/c/' }])
   })
 
-  it('drops a prefix the browser cannot fetch', () => {
+  it('keeps a prefix the reader will translate before it fetches it', () => {
+    // An `s3://` prefix is not a URL the browser fetches, but icechunk turns
+    // the chunk locations under it into https ones that it does. Dropping the
+    // container here would install a gate that then refused exactly those
+    // chunks. See virtualChunkFetchClient.
     expect(virtualChunkContainers(asset([
       { url_prefix: 's3://bucket/chunks/' },
       { url_prefix: 'https://ok.example/c/' },
-    ]))).toEqual([{ name: null, urlPrefix: 'https://ok.example/c/' }])
+    ]))).toEqual([
+      { name: null, urlPrefix: 'https://ok.example/c/' },
+      { name: null, urlPrefix: 's3://bucket/chunks/' },
+    ])
+  })
+
+  it('carries the s3 endpoint configuration of a container through', () => {
+    expect(virtualChunkContainers(asset([
+      { url_prefix: 's3://bucket/c/', s3: { region: 'eu-central-1' } },
+    ]))).toEqual([
+      { name: null, urlPrefix: 's3://bucket/c/', s3: { region: 'eu-central-1' } },
+    ])
   })
 
   it('orders the longest prefix first, which is the one that wins a match', () => {
@@ -611,6 +626,73 @@ describe('virtualChunkFetchClient', () => {
     // A sibling path that merely starts with the same characters is not under
     // the container, so the separator has to be there.
     await expect(client.fetch('https://h.example/chunks-elsewhere/0')).rejects.toThrow()
+  })
+
+  // --- a declared prefix the reader translates before it fetches -------------
+
+  it('admits the https form of a declared s3:// prefix', async () => {
+    // icechunk resolves a chunk location and translates it to https before the
+    // fetch, so the gate only ever sees the translated URL. A container
+    // declared as `s3://` has to admit that URL or its chunks are refused.
+    vi.stubGlobal('fetch', async () => new Response('ok'))
+    const client = virtualChunkFetchClient([
+      { name: null, urlPrefix: 'https://ok.example/c/' },
+      { name: null, urlPrefix: 's3://bucket/chunks/' },
+    ])
+    await expect(client.fetch('https://bucket.s3.amazonaws.com/chunks/0')).resolves.toBeDefined()
+    await expect(client.fetch('https://ok.example/c/0')).resolves.toBeDefined()
+    await expect(client.fetch('https://other.s3.amazonaws.com/chunks/0')).rejects.toThrow()
+  })
+
+  it('admits a declared s3:// prefix at the region and endpoint it states', async () => {
+    vi.stubGlobal('fetch', async () => new Response('ok'))
+    const regional = virtualChunkFetchClient([
+      { name: null, urlPrefix: 's3://bucket/c/', s3: { region: 'eu-central-1' } },
+    ])
+    await expect(regional.fetch('https://bucket.s3.eu-central-1.amazonaws.com/c/0'))
+      .resolves.toBeDefined()
+
+    const custom = virtualChunkFetchClient([
+      { name: null, urlPrefix: 's3://bucket/c/', s3: { endpointUrl: 'https://minio.example' } },
+    ])
+    await expect(custom.fetch('https://minio.example/bucket/c/0')).resolves.toBeDefined()
+
+    // A dotted bucket name cannot be a subdomain of an https certificate, so
+    // icechunk addresses it path-style.
+    const dotted = virtualChunkFetchClient([{ name: null, urlPrefix: 's3://my.bucket/c/' }])
+    await expect(dotted.fetch('https://s3.amazonaws.com/my.bucket/c/0')).resolves.toBeDefined()
+  })
+
+  it('admits the https form of a declared gs:// prefix', async () => {
+    vi.stubGlobal('fetch', async () => new Response('ok'))
+    const client = virtualChunkFetchClient([{ name: null, urlPrefix: 'gs://bucket/chunks/' }])
+    await expect(client.fetch('https://storage.googleapis.com/bucket/chunks/0'))
+      .resolves.toBeDefined()
+    await expect(client.fetch('https://storage.googleapis.com/other/0')).rejects.toThrow()
+  })
+
+  // --- nothing declared ------------------------------------------------------
+
+  it('lets any http(s) chunk through when the catalog declares no container', async () => {
+    const seen = []
+    vi.stubGlobal('fetch', async (url) => { seen.push(url); return new Response('ok') })
+    const client = virtualChunkFetchClient([])
+    await expect(client.fetch('https://anywhere.example/0')).resolves.toBeDefined()
+    await expect(client.fetch('http://anywhere.example/0')).resolves.toBeDefined()
+    expect(seen).toHaveLength(2)
+  })
+
+  it('still refuses a non-http location when the catalog declares no container', async () => {
+    // The case the gate exists for even with nothing declared: icechunk hands
+    // `fetch` the literal `vcc://name/path` when the container list it read is
+    // empty, and that is not a URL to put on the network.
+    const seen = []
+    vi.stubGlobal('fetch', async (url) => { seen.push(url); return new Response('ok') })
+    const client = virtualChunkFetchClient([])
+    await expect(client.fetch('vcc://other/a/0.grib2')).rejects.toThrow(/vcc:/)
+    await expect(client.fetch('file:///etc/passwd')).rejects.toThrow(/file:/)
+    await expect(client.fetch('data:text/plain,hi')).rejects.toThrow(/data:/)
+    expect(seen).toEqual([])
   })
 })
 
@@ -669,7 +751,9 @@ describe('openZarrRoot', () => {
     await expect(fetchClient.fetch('https://elsewhere.example/0')).rejects.toThrow()
   })
 
-  it('leaves the reader to its own fetching when the catalog declares no container', async () => {
+  it('gates virtual chunk reads even when the catalog declares no container', async () => {
+    // The gate is installed either way. With nothing declared it cannot hold
+    // reads to a host, but it still keeps a literal `vcc://` off the network.
     const opened = []
     const deps = {
       icechunk: {
@@ -684,7 +768,9 @@ describe('openZarrRoot', () => {
     vi.stubGlobal('fetch', async () => new Response(null, { status: 404 }))
     await expect(openZarrRoot('https://example.com/repo.icechunk', { icechunk: true, deps }))
       .rejects.toThrow()
-    expect(opened[0].options?.fetchClient).toBeUndefined()
+    const { fetchClient } = opened[0].options
+    await expect(fetchClient.fetch('vcc://name/0')).rejects.toThrow(/vcc:/)
+    await expect(fetchClient.fetch('https://anywhere.example/0')).resolves.toBeDefined()
   })
 })
 
