@@ -283,28 +283,30 @@ describe('derivedDisplayRange', () => {
 
   it('ignores the variable no-data value', () => {
     const values = Float32Array.from([-9999, -9999, 10, 20, 30, 40, -9999])
-    const [lo, hi] = derivedDisplayRange(values, { nodata: [-9999] })
+    const [lo, hi] = derivedDisplayRange(values, { nodata: [-9999], minSamples: 2 })
     expect(lo).toBeGreaterThanOrEqual(10)
     expect(hi).toBeLessThanOrEqual(40)
   })
 
   it('ignores NaN and infinity, which is how a float store writes a gap', () => {
     const values = Float32Array.from([NaN, Infinity, -Infinity, 10, 20, 30, 40])
-    expect(derivedDisplayRange(values)).toEqual([10, 40])
+    expect(derivedDisplayRange(values, { minSamples: 2 })).toEqual([10, 40])
   })
 
   it('gives no range for constant data, rather than a degenerate one', () => {
-    expect(derivedDisplayRange(Float32Array.from([5, 5, 5, 5]))).toBeNull()
+    expect(derivedDisplayRange(Float32Array.from([5, 5, 5, 5]), { minSamples: 2 })).toBeNull()
   })
 
   it('gives no range when nothing survives the filter', () => {
-    expect(derivedDisplayRange(Float32Array.from([NaN, NaN]))).toBeNull()
-    expect(derivedDisplayRange(Float32Array.from([7]), { nodata: [7] })).toBeNull()
-    expect(derivedDisplayRange(Float32Array.from([]))).toBeNull()
+    const floor = { minSamples: 2 }
+    expect(derivedDisplayRange(Float32Array.from([NaN, NaN]), floor)).toBeNull()
+    expect(derivedDisplayRange(Float32Array.from([7]), { ...floor, nodata: [7] })).toBeNull()
+    expect(derivedDisplayRange(Float32Array.from([]), floor)).toBeNull()
   })
 
   it('gives a range from two values, which is the smallest usable one', () => {
-    expect(derivedDisplayRange(Float32Array.from([10, 20]))).toEqual([10, 20])
+    expect(derivedDisplayRange(Float32Array.from([10, 20]), { minSamples: 2 }))
+      .toEqual([10, 20])
   })
 
   it('samples a large array deterministically, and twice over gives one answer', () => {
@@ -321,77 +323,155 @@ describe('derivedDisplayRange', () => {
     expect(first[1]).toBeLessThan(300)
   })
 
+  it('refuses a handful of survivors, which would pin a degenerate window', () => {
+    // A coastal chunk: 4 valid pixels in 128, spanning one degree. Accepting
+    // it would clamp every later chunk to the ends of a 1 K ramp, which is
+    // worse than the flat image this derivation exists to replace.
+    const values = new Float32Array(128).fill(NaN)
+    values.set([285, 285.4, 285.7, 286], 0)
+    expect(derivedDisplayRange(values)).toBeNull()
+  })
+
+  it('refuses a survivor count below the absolute floor', () => {
+    // Dense, so the fraction passes; there are simply too few of them for a
+    // percentile to mean anything.
+    expect(derivedDisplayRange(Float32Array.from({ length: 40 }, (_, i) => i))).toBeNull()
+  })
+
+  it('accepts a chunk that clears both floors', () => {
+    const values = Float32Array.from({ length: 200 }, (_, i) => i)
+    expect(derivedDisplayRange(values)).toEqual([3, 196])
+  })
+
   it('reads no more than the sample cap', () => {
     const values = Float32Array.from({ length: 1000 }, (_, i) => i)
     // A cap of 10 reads every 100th value: 0, 100, ... 900.
-    expect(derivedDisplayRange(values, { maxSamples: 10 })).toEqual([0, 900])
+    expect(derivedDisplayRange(values, { maxSamples: 10, minSamples: 2 })).toEqual([0, 900])
   })
 })
 
 describe('makeZarrRenderTileLoader, a range read from the data', () => {
   // Kelvin temperatures over a ramp left on its default 0 to 1 span: every
   // pixel saturates to the top of the colormap. This is every dynamical.org
-  // variable, which declares neither a render nor statistics.
+  // variable, which declares neither a render nor statistics. 128 samples
+  // clear the survivor floors that derivedDisplayRange applies.
+  const W = 16, H = 8, N = W * H
   const kelvin = () => ({
-    data: Float32Array.from([250, 262.5, 275, 287.5, 300, 300]),
-    shape: [2, 3],
+    data: Float32Array.from({ length: N }, (_, i) => 250 + (i / (N - 1)) * 50),
+    shape: [H, W],
   })
-  const opts = { sliceSpec: [0, null, null], width: 3, height: 2 }
+  // 124 of 128 samples are one value, so the 2nd and 98th percentile meet and
+  // the chunk states no usable range. An all-ocean precipitation tile.
+  const flat = () => {
+    const data = new Float32Array(N).fill(300)
+    data.set([250, 251, 349, 350], 0)
+    return { data, shape: [H, W] }
+  }
+  const opts = { sliceSpec: [0, null, null], width: W, height: H }
+  // A tile whose range was not settled when it decoded carries its samples
+  // instead of an image, and is coloured at paint time. See the loader.
+  const paint = (loader, tile) => loader.renderTile(tile).image
 
   it('stretches the ramp to the first chunk when nothing declares a range', async () => {
-    const { getTileData } = makeZarrRenderTileLoader({}, {
-      zarr: fakeZarr(kelvin()), autoRange: true,
-    })
-    const result = await getTileData({}, opts)
+    const loader = makeZarrRenderTileLoader({}, { zarr: fakeZarr(kelvin()), autoRange: true })
+    const result = await loader.getTileData({}, opts)
     // The chunk now spans the ramp rather than sitting at one end of it.
-    expect(pixel(result, 0)).not.toEqual(pixel(result, 4))
-    expect(pixel(result, 0)[0]).toBeLessThan(pixel(result, 4)[0])
+    expect(pixel(result, 0)).not.toEqual(pixel(result, N - 1))
+    expect(pixel(result, 0)[0]).toBeLessThan(pixel(result, N - 1)[0])
     expect(pixel(result, 0)[3]).toBe(255)
   })
 
   it('keeps the first chunk range for every later chunk', async () => {
     const zarr = fakeZarr(kelvin())
-    const { getTileData } = makeZarrRenderTileLoader({}, { zarr, autoRange: true })
-    const first = await getTileData({}, opts)
-    // A second chunk of the same values must colour identically: the range is
-    // the variable's, not the tile's.
+    const loader = makeZarrRenderTileLoader({}, { zarr, autoRange: true })
+    const first = await loader.getTileData({}, opts)
     zarr.get.mockResolvedValue(kelvin())
-    const second = await getTileData({}, opts)
+    const second = await loader.getTileData({}, opts)
     expect(second.colorImage.data).toEqual(first.colorImage.data)
-    // And a colder chunk reads as the low end of that same range, not as its
-    // own full span.
-    zarr.get.mockResolvedValue({ data: Float32Array.from([250, 250]), shape: [1, 2] })
-    const cold = await getTileData({}, { ...opts, width: 2, height: 1 })
-    expect(pixel(cold, 0)).toEqual(pixel(first, 0))
+    // A colder chunk reads as the low end of that same range, not as its own
+    // full span.
+    const cold = new Float32Array(N).fill(250)
+    zarr.get.mockResolvedValue({ data: cold, shape: [H, W] })
+    const result = await loader.getTileData({}, opts)
+    expect(pixel(result, 0)).toEqual(pixel(first, 0))
   })
 
   it('leaves a declared range alone', async () => {
     const declared = { colormap_name: 'viridis', rescale: [[0, 1000]] }
-    const { getTileData } = makeZarrRenderTileLoader(declared, {
+    const loader = makeZarrRenderTileLoader(declared, {
       zarr: fakeZarr(kelvin()), autoRange: true,
     })
-    const result = await getTileData({}, opts)
-    // 250 and 300 of 1000 are both in the lower quarter of the ramp, so they
+    const result = await loader.getTileData({}, opts)
+    // 250 and 300 of 1000 both sit in the lower third of the ramp, so they
     // stay close together; a derived range would have pushed them apart.
-    expect(pixel(result, 0)[2]).toBeGreaterThan(100)
-    expect(pixel(result, 4)[2]).toBeGreaterThan(100)
-  })
-
-  it('tries the next chunk when the first one is all no-data', async () => {
-    const zarr = fakeZarr({ data: Float32Array.from([-9999, -9999]), shape: [1, 2] })
-    const { getTileData } = makeZarrRenderTileLoader({ nodata: [-9999] }, {
-      zarr, autoRange: true,
-    })
-    const blank = await getTileData({}, { ...opts, width: 2, height: 1 })
-    expect(pixel(blank, 0)).toEqual([0, 0, 0, 0])
-    zarr.get.mockResolvedValue(kelvin())
-    const result = await getTileData({}, opts)
-    expect(pixel(result, 0)[0]).toBeLessThan(pixel(result, 4)[0])
+    expect(pixel(result, 0)[2]).toBeGreaterThan(120)
+    expect(pixel(result, N - 1)[2]).toBeGreaterThan(120)
   })
 
   it('derives nothing when the caller did not ask for it', async () => {
-    const { getTileData } = makeZarrRenderTileLoader({}, { zarr: fakeZarr(kelvin()) })
-    const result = await getTileData({}, opts)
-    expect(pixel(result, 0)).toEqual(pixel(result, 4))
+    const loader = makeZarrRenderTileLoader({}, { zarr: fakeZarr(kelvin()) })
+    const result = await loader.getTileData({}, opts)
+    expect(pixel(result, 0)).toEqual(pixel(result, N - 1))
+  })
+
+  describe('before the range settles', () => {
+    it('holds a tile uncoloured rather than freezing it on 0 to 1', async () => {
+      // The review case: a chunk whose middle 96% is one value states no
+      // range. Colouring it against the default span and caching that would
+      // leave it on screen under a different ramp from its neighbours.
+      const loader = makeZarrRenderTileLoader({}, { zarr: fakeZarr(flat()), autoRange: true })
+      const tile = await loader.getTileData({}, opts)
+      expect(tile.colorImage).toBeUndefined()
+      expect(tile).toMatchObject({ width: W, height: H })
+    })
+
+    it('repaints that tile once a later chunk settles the range', async () => {
+      const zarr = fakeZarr(flat())
+      const onRangeDerived = vi.fn()
+      const loader = makeZarrRenderTileLoader({}, { zarr, autoRange: true, onRangeDerived })
+      const held = await loader.getTileData({}, opts)
+      expect(onRangeDerived).not.toHaveBeenCalled()
+      const before = paint(loader, held).data.slice()
+
+      zarr.get.mockResolvedValue(kelvin())
+      const settled = await loader.getTileData({}, opts)
+      // The later chunk both settles the range and asks for a repaint.
+      expect(onRangeDerived).toHaveBeenCalledOnce()
+      expect(pixel(settled, 0)[0]).toBeLessThan(pixel(settled, N - 1)[0])
+
+      // Painting the held tile again now reads the settled range, and the
+      // two tiles agree: 300 K is the same colour in both.
+      const after = paint(loader, held)
+      expect(after.data).not.toEqual(before)
+      const heldAt300 = [...after.data.slice(4 * 64, 4 * 64 + 4)]
+      const i300 = Math.round(((300 - 250) / 50) * (N - 1))
+      expect(heldAt300).toEqual(pixel(settled, i300))
+    })
+
+    it('lets a full chunk win over a sparse one', async () => {
+      const sparse = new Float32Array(N).fill(NaN)
+      sparse.set([285, 285.4, 285.7, 286], 0)
+      const zarr = fakeZarr({ data: sparse, shape: [H, W] })
+      const loader = makeZarrRenderTileLoader({}, { zarr, autoRange: true })
+      const held = await loader.getTileData({}, opts)
+      expect(held.colorImage).toBeUndefined()
+
+      zarr.get.mockResolvedValue(kelvin())
+      const settled = await loader.getTileData({}, opts)
+      // The 285 K pixels of the sparse tile now read against 250 to 300, not
+      // against the 285 to 286 window they would have pinned.
+      const painted = paint(loader, held)
+      const i285 = Math.round(((285 - 250) / 50) * (N - 1))
+      expect([...painted.data.slice(0, 4)]).toEqual(pixel(settled, i285))
+    })
+
+    it('asks for no repaint when the first chunk settles the range', async () => {
+      const onRangeDerived = vi.fn()
+      const loader = makeZarrRenderTileLoader({}, {
+        zarr: fakeZarr(kelvin()), autoRange: true, onRangeDerived,
+      })
+      await loader.getTileData({}, opts)
+      expect(onRangeDerived).not.toHaveBeenCalled()
+    })
   })
 })

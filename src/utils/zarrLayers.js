@@ -641,7 +641,7 @@ function openLevelArray(zarr, group, path) {
  * @param options.deps Injected loaders, for tests.
  * @returns The props for a `ZarrLayer`.
  */
-export async function makeZarrLayerProps(descriptor, { zarr, bbox, deps = null }) {
+export async function makeZarrLayerProps(descriptor, { zarr, bbox, deps = null, onRepaint = null }) {
   const { asset, variable, render } = descriptor;
   // The store opens at the URL the browser can fetch: the asset's own href, or
   // the https alternate of an `s3://` one (Portolan v0.3). A store with
@@ -1033,7 +1033,28 @@ export async function makeZarrLayerProps(descriptor, { zarr, bbox, deps = null }
   // left the ramp on its default span. The loader reads one only then: a
   // declared range keeps absolute priority. See derivedDisplayRange.
   const autoRange = DERIVED_RANGE_DTYPES.has(probe.dtype);
-  const { getTileData, renderTile } = makeZarrRenderTileLoader(effective, { zarr, autoRange });
+  // How a tile drawn before the range settled gets repainted once it does.
+  //
+  // A chunk that states no usable range leaves the range pending, and the
+  // loader hands that tile back uncoloured rather than freezing it on the
+  // default span (see makeZarrRenderTileLoader). deck caches the tile and
+  // the sub-layer it rendered, so the recolour needs an update trigger:
+  // `RasterTileLayer` passes `updateTriggers.renderTile` down as the tile
+  // layer's `renderSubLayers` trigger, and deck drops every tile's cached
+  // sub-layer when it changes. `renderTile` then runs again, over the
+  // samples the tiles already hold — no chunk is fetched twice.
+  //
+  // The props object is the one the map caches per descriptor, so replacing
+  // `updateTriggers` on it is what the next layer instance is built from.
+  props.updateTriggers = { renderTile: 0 };
+  const { getTileData, renderTile } = makeZarrRenderTileLoader(effective, {
+    zarr,
+    autoRange,
+    onRangeDerived: () => {
+      props.updateTriggers = { renderTile: props.updateTriggers.renderTile + 1 };
+      onRepaint?.();
+    },
+  });
   props.getTileData = getTileData;
   props.renderTile = renderTile;
 

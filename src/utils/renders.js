@@ -424,6 +424,20 @@ function rescalePair(pair, fallback) {
 const MAX_RANGE_SAMPLES = 100000;
 
 /**
+ * The fewest surviving samples a display range may be read from, and the
+ * least of the sampled values they may be.
+ *
+ * Both floors have to clear. The count alone would accept 64 valid pixels in
+ * a million-sample chunk, which describes one cloud and not the field; the
+ * fraction alone would accept 3 valid pixels in a 50-sample tile. 64 is the
+ * point where a 2nd percentile stops meaning "the second smallest value",
+ * and 5% is low enough to admit a partly masked chunk — a coastline, a swath
+ * edge — while refusing one that is mostly gap.
+ */
+const MIN_RANGE_SURVIVORS = 64;
+const MIN_RANGE_FRACTION = 0.05;
+
+/**
  * A display range read from a variable's own samples, for a variable whose
  * collection declares neither a render nor statistics.
  *
@@ -436,24 +450,43 @@ const MAX_RANGE_SAMPLES = 100000;
  *
  * Sampling is by a fixed stride, never at random, so the same chunk always
  * gives the same range. The caller derives once per variable and keeps the
- * answer, so a variable is coloured one way across every tile of a session.
+ * answer, so a variable is coloured one way across every tile it draws.
+ *
+ * A chunk has to carry enough measurements to be worth believing. Two
+ * surviving samples are enough to compute a percentile and not nearly enough
+ * to describe a field: a coastal chunk holding four valid pixels between 285
+ * and 286 K would pin the ramp to a one-degree window, and every later chunk
+ * would clamp to its ends — worse than the flat image this exists to replace.
+ * So a chunk states a range only when its survivors clear both floors below,
+ * and a chunk that does not is left for the next one.
+ *
+ * The cost is that a genuinely sparse float variable — fire radiative power,
+ * say, which holds a value only at a fire pixel — may never clear the
+ * fraction floor and keeps the default ramp. That is the conservative
+ * answer, and the same one it got before any of this existed.
  *
  * @param values The samples of one plane, as a typed array.
  * @param nodata The variable's no-data values, as a Set or an array.
  * @param maxSamples The most samples to read.
+ * @param minSamples The fewest survivors a range may be read from.
+ * @param minFraction The least of the sampled values the survivors may be.
  * @returns A `[min, max]` pair, or null when the samples state no usable
- *   range: nothing survived the filter, or the survivors are all one value.
- *   A null answer leaves the ramp on whatever range it already had, which is
- *   the right answer for an all-fill chunk — the next chunk may carry data.
+ *   range: too few survived the filter, or the survivors are all one value.
+ *   A null answer is not an answer — the caller must leave the range unset
+ *   and try the next chunk, never cache the default as the verdict.
  */
-export function derivedDisplayRange(
-  values, { nodata = null, maxSamples = MAX_RANGE_SAMPLES } = {},
-) {
+export function derivedDisplayRange(values, {
+  nodata = null,
+  maxSamples = MAX_RANGE_SAMPLES,
+  minSamples = MIN_RANGE_SURVIVORS,
+  minFraction = MIN_RANGE_FRACTION,
+} = {}) {
   const length = values?.length ?? 0;
   if (length === 0) {return null;}
   const fill = nodata instanceof Set ? nodata : new Set(Array.isArray(nodata) ? nodata : []);
   const step = Math.max(1, Math.ceil(length / maxSamples));
-  const kept = new Float64Array(Math.ceil(length / step));
+  const read = Math.ceil(length / step);
+  const kept = new Float64Array(read);
   let n = 0;
   for (let i = 0; i < length; i += step) {
     const v = values[i];
@@ -462,8 +495,7 @@ export function derivedDisplayRange(
     if (!Number.isFinite(v) || fill.has(v)) {continue;}
     kept[n++] = v;
   }
-  // One surviving sample is a constant field as far as a ramp is concerned.
-  if (n < 2) {return null;}
+  if (n < Math.max(2, minSamples) || n < read * minFraction) {return null;}
   const sorted = kept.subarray(0, n).sort();
   const min = sorted[Math.floor(0.02 * (n - 1))];
   const max = sorted[Math.ceil(0.98 * (n - 1))];
@@ -968,9 +1000,12 @@ export function discreteLegend(render, classes = []) {
  *   when the selection pins the band and the result is two-dimensional.
  * @param options.autoRange Whether to read the ramp's range from the data
  *   when the render states none of its own. See below.
+ * @param options.onRangeDerived Called once, when a range is read from the
+ *   data after a tile has already been handed back uncoloured. The caller
+ *   repaints: see the `updateTriggers` note in utils/zarrLayers.
  */
 export function makeZarrRenderTileLoader(
-  render, { zarr, bandAxis = null, autoRange = false } = {},
+  render, { zarr, bandAxis = null, autoRange = false, onRangeDerived = null } = {},
 ) {
   const rgb = rgbBands(render);
   const band = rgb ? null : singleBand(render);
@@ -988,17 +1023,32 @@ export function makeZarrRenderTileLoader(
   // callback on the 0.10 layer to hook instead, and none is needed: the
   // writer is this module's to rebuild.
   //
-  // The rebuild happens once per variable. Every tile decoded after it is
-  // coloured against the same range, so a variable reads one way across a
-  // session rather than per tile.
-  //
   // A declared range keeps absolute priority. The caller decides whether the
   // variable is one to read a range from at all — see DERIVED_RANGE_DTYPES in
   // utils/zarrLayers — and this decides whether one is wanted, which is only
-  // where the render states none.
-  // `bandPixelWriter` reads the range from `rescale[0]`, so that is what
-  // counts as declared.
-  let ranged = rgb || !autoRange || render.rescale?.[0] != null;
+  // where the render states none. `bandPixelWriter` reads the range from
+  // `rescale[0]`, so that is what counts as declared.
+  //
+  // The range is either settled or still pending; it is never provisionally
+  // settled. A chunk that states no usable range — all fill, or a middle 96%
+  // that is one value — leaves it pending for the next chunk, because the
+  // default 0 to 1 span is the thing being fixed and must never become the
+  // verdict by default.
+  //
+  // That leaves the tiles decoded while it is pending. Colouring one against
+  // the default span and caching it would leave it on screen under a
+  // different ramp from its neighbours once a later chunk settles the range.
+  // So a pending tile is handed back with its samples and no image, and is
+  // coloured in `renderTile` instead — at paint time, against whatever the
+  // writer is then. When the range finally settles, `onRangeDerived` asks the
+  // caller to repaint, and those tiles are recoloured from the samples they
+  // already hold: no refetch, and no two ramps on one map.
+  let pending = !rgb && autoRange && render.rescale?.[0] == null;
+  // Whether any tile was handed back uncoloured, so a repaint is owed.
+  let held = false;
+
+  // Colour one plane of a chunk's samples with the writer as it stands.
+  const colour = (plane, samples) => colormapBand(render, writer, plane, samples);
 
   const getTileData = async (arr, opts) => {
     // A chunk larger than the per-tile budget is read every nth sample, so a
@@ -1021,7 +1071,8 @@ export function makeZarrRenderTileLoader(
     // band index of the render is already spent and reads as plane 0.
     const plane = samples.planeStride ? band : 0;
     if (!withinPlanes([plane], samples.planes)) {return null;}
-    if (!ranged) {
+    const planar = planarSamples(samples);
+    if (pending) {
       // `planarSamples` indexes a plane as `plane * planeStride + i`, so the
       // plane's own samples are that many values in. A single-plane chunk
       // reports a stride of 0, which starts the slice at 0.
@@ -1032,12 +1083,35 @@ export function makeZarrRenderTileLoader(
       );
       if (range) {
         writer = bandPixelWriter({ ...render, rescale: [range] });
-        ranged = true;
+        pending = false;
+        if (held) {
+          held = false;
+          onRangeDerived?.();
+        }
       }
     }
-    return colormapBand(render, writer, plane, planarSamples(samples));
+    if (pending) {
+      held = true;
+      // MinimalTileData wants width, height and a byte length; the rest is
+      // what `renderTile` needs to colour it later. The byte length is the
+      // samples', which is what this tile actually holds on to.
+      return {
+        plane,
+        samples: planar,
+        width: samples.w,
+        height: samples.h,
+        byteLength: samples.data.byteLength,
+      };
+    }
+    return colour(plane, planar);
   };
 
-  const renderTile = (data) => (data ? { image: data.colorImage } : null);
+  const renderTile = (data) => {
+    if (!data) {return null;}
+    // A tile coloured at decode time carries its image. One held back while
+    // the range was pending carries its samples, and is coloured now.
+    if (data.colorImage) {return { image: data.colorImage };}
+    return { image: colour(data.plane, data.samples).colorImage };
+  };
   return { getTileData, renderTile };
 }

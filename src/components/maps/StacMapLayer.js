@@ -3258,7 +3258,16 @@ export default class StacMapLayer {
     // guard from the item's own extent to the whole world. See issue #73.
     const bbox = this.stac?.getBoundingBox?.();
     const { ZarrLayer, zarr } = await this._loadZarrDeps();
-    const { props, minZoom, hasOverviews } = await makeZarrLayerProps(descriptor, { zarr, bbox });
+    // A Zarr variable with no declared range reads one from the first chunk
+    // that carries enough data to state one. Tiles drawn before that are held
+    // uncoloured, so settling the range asks for a redraw: the props object is
+    // cached here, its update trigger has already been bumped, and a sync
+    // rebuilds the layer from it without reopening the store.
+    const { props, minZoom, hasOverviews } = await makeZarrLayerProps(descriptor, {
+      zarr,
+      bbox,
+      onRepaint: () => { this._syncCogLayers(); },
+    });
     return { Layer: ZarrLayer, props, minZoom, hasOverviews };
   }
 

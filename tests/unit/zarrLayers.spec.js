@@ -690,6 +690,23 @@ describe('makeZarrLayerProps', () => {
     })
 
 
+    it('bumps the renderTile trigger and asks for a redraw once the range settles', async () => {
+      // A tile drawn before the range settled is held uncoloured, so settling
+      // it has to repaint. deck drops a tile's cached sub-layer when the
+      // renderTile trigger changes, which re-runs the colouring.
+      fake.nodes = goesNodes()
+      const onRepaint = vi.fn()
+      const [descriptor] = zarrDescriptors(fireAsset({}), null, null)
+      const { props } = await makeZarrLayerProps(descriptor, {
+        zarr: fakeZarr, bbox, deps: deps(), onRepaint,
+      })
+      expect(props.updateTriggers).toEqual({ renderTile: 0 })
+
+      tileRenders.options.at(-1).onRangeDerived()
+      expect(props.updateTriggers).toEqual({ renderTile: 1 })
+      expect(onRepaint).toHaveBeenCalledOnce()
+    })
+
     it('keeps the default range for an integer variable', async () => {
       // A class mask is not a measurement, and its percentiles can collapse to
       // one value.
