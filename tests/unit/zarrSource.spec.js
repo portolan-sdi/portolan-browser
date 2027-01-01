@@ -1012,9 +1012,10 @@ describe('unsupportedCodecs', () => {
 
   // The `gribberish` codec is not in zarrita's registry and is not bundled.
   // A store that names it gets the decoder fetched on demand, so a page that
-  // never opens a GRIB-backed store downloads none of it. These tests stand in
-  // for the fetch: the real decoder is a WebAssembly module, which a unit test
-  // has no business downloading.
+  // never opens a GRIB-backed store downloads none of it. The check says so
+  // without fetching anything; loadCodecDecoders does the fetch, later. These
+  // tests stand in for it: the real decoder is a WebAssembly module, which a
+  // unit test has no business downloading.
   describe('a gribberish store, whose codec is fetched on demand', () => {
     // A v3 array compressed with one named codec. Icechunk writes Zarr v3
     // only, so the v3 spelling is the one a virtual GRIB store uses.
@@ -1055,42 +1056,105 @@ describe('unsupportedCodecs', () => {
       zarr.registry.delete('gribberish')
     })
 
-    it('reports the store readable once the codec is registered', async () => {
+    // A stand-in for `@mattnucc/gribberish/zarr`. `load` is what the real
+    // `loadGribberishCodec` does: fetch and instantiate the WebAssembly
+    // module, which is the step that can fail long after the import did not.
+    function packageMock({ load } = {}) {
       const registerGribberishCodec = vi.fn(registry => registry.set('gribberish', () => {}))
-      const { unsupportedCodecs: fresh } = await freshModule(() => ({ registerGribberishCodec }))
+      const loadGribberishCodec = vi.fn(load ?? (async () => {}))
+      return { registerGribberishCodec, loadGribberishCodec }
+    }
+
+    it('does not call the codec unsupported, and fetches nothing to say so', async () => {
+      const pkg = packageMock()
+      const { unsupportedCodecs: fresh } = await freshModule(() => pkg)
       expect(await fresh(await arrayWithCodec('gribberish'))).toEqual([])
-      expect(registerGribberishCodec).toHaveBeenCalledTimes(1)
+      // The check reads metadata only. Every other guard in the layer builder
+      // relies on that, and the decoder is hundreds of kilobytes.
+      expect(pkg.registerGribberishCodec).not.toHaveBeenCalled()
+      expect(pkg.loadGribberishCodec).not.toHaveBeenCalled()
+    })
+
+    it('registers the codec and readies its decoder when the decoders are loaded', async () => {
+      const pkg = packageMock()
+      const { loadCodecDecoders: fresh } = await freshModule(() => pkg)
+      expect(await fresh(await arrayWithCodec('gribberish'))).toEqual([])
+      expect(pkg.registerGribberishCodec).toHaveBeenCalledTimes(1)
       // Registered into zarrita's registry, which is where the chunk pipeline
       // looks the codec up when a tile is decoded.
-      expect(registerGribberishCodec.mock.calls[0][0].has('gribberish')).toBe(true)
+      expect(pkg.registerGribberishCodec.mock.calls[0][0].has('gribberish')).toBe(true)
+      // And made ready to decode, rather than left to load inside the first
+      // tile decode, where a failure could not be reported.
+      expect(pkg.loadGribberishCodec).toHaveBeenCalledTimes(1)
     })
 
-    it('fetches the codec once however many arrays name it', async () => {
-      const registerGribberishCodec = vi.fn(registry => registry.set('gribberish', () => {}))
-      const { unsupportedCodecs: fresh } = await freshModule(() => ({ registerGribberishCodec }))
+    it('loads the decoder once however many arrays name the codec', async () => {
+      const pkg = packageMock()
+      const { loadCodecDecoders: fresh } = await freshModule(() => pkg)
+      const [first, second] = await Promise.all([
+        fresh(await arrayWithCodec('gribberish')),
+        fresh(await arrayWithCodec('gribberish')),
+      ])
+      expect([first, second]).toEqual([[], []])
       expect(await fresh(await arrayWithCodec('gribberish'))).toEqual([])
-      expect(await fresh(await arrayWithCodec('gribberish'))).toEqual([])
-      expect(registerGribberishCodec).toHaveBeenCalledTimes(1)
+      expect(pkg.registerGribberishCodec).toHaveBeenCalledTimes(1)
+      expect(pkg.loadGribberishCodec).toHaveBeenCalledTimes(1)
     })
 
-    it('refuses the store when the codec cannot be fetched', async () => {
-      // Offline, or a content policy that blocks the chunk. The store is
-      // refused with the same notice as any other undecodable codec, rather
-      // than failing later as an unhandled rejection.
+    it('reports the codec when its package cannot be imported', async () => {
+      // Offline, or a content policy that blocks the chunk. The name comes
+      // back so the layer builder refuses the store with the codec notice,
+      // rather than the import failing as an unhandled rejection.
       const warn = vi.spyOn(console, 'warn').mockImplementation(() => {})
-      const { unsupportedCodecs: fresh } = await freshModule(() => {
-        throw new Error('failed to fetch')
+      const { loadCodecDecoders: fresh } = await freshModule(() => {
+        throw new Error('failed to fetch dynamically imported module')
       })
       expect(await fresh(await arrayWithCodec('gribberish'))).toEqual(['gribberish'])
       expect(warn).toHaveBeenCalled()
       warn.mockRestore()
     })
 
-    it('refuses another unknown codec without fetching anything', async () => {
-      const registerGribberishCodec = vi.fn()
-      const { unsupportedCodecs: fresh } = await freshModule(() => ({ registerGribberishCodec }))
-      expect(await fresh(await arrayWithCodec('zfpy'))).toEqual(['zfpy'])
-      expect(registerGribberishCodec).not.toHaveBeenCalled()
+    it('reports the codec when the WebAssembly module will not load', async () => {
+      // The failure this split exists for: the import succeeds and the wasm
+      // fetch or compile does not. Left to the first tile decode it would be a
+      // blank map with nothing said, because a decode has no route to the
+      // map's notice. Reported here, it is the codec refusal.
+      const warn = vi.spyOn(console, 'warn').mockImplementation(() => {})
+      const pkg = packageMock({
+        load: async () => { throw new Error('CompileError: WebAssembly.instantiate()') },
+      })
+      const { loadCodecDecoders: fresh } = await freshModule(() => pkg)
+      expect(await fresh(await arrayWithCodec('gribberish'))).toEqual(['gribberish'])
+      expect(pkg.registerGribberishCodec).toHaveBeenCalledTimes(1)
+      expect(warn).toHaveBeenCalled()
+      warn.mockRestore()
+    })
+
+    it('asks again after a failed load rather than inheriting the refusal', async () => {
+      let attempts = 0
+      const warn = vi.spyOn(console, 'warn').mockImplementation(() => {})
+      const pkg = packageMock({
+        load: async () => {
+          attempts += 1
+          if (attempts === 1) {throw new Error('offline')}
+        },
+      })
+      const { loadCodecDecoders: fresh } = await freshModule(() => pkg)
+      expect(await fresh(await arrayWithCodec('gribberish'))).toEqual(['gribberish'])
+      expect(await fresh(await arrayWithCodec('gribberish'))).toEqual([])
+      expect(attempts).toBe(2)
+      warn.mockRestore()
+    })
+
+    it('refuses another unknown codec, and loads no decoder for it', async () => {
+      const pkg = packageMock()
+      const { unsupportedCodecs: unsupported, loadCodecDecoders: load } =
+        await freshModule(() => pkg)
+      const array = await arrayWithCodec('zfpy')
+      expect(await unsupported(array)).toEqual(['zfpy'])
+      expect(await load(array)).toEqual([])
+      expect(pkg.registerGribberishCodec).not.toHaveBeenCalled()
+      expect(pkg.loadGribberishCodec).not.toHaveBeenCalled()
     })
   })
 

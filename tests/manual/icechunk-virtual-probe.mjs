@@ -30,13 +30,8 @@
 // files and need the `gribberish` codec that unsupportedCodecs fetches:
 //
 //   STORE=https://dynamical-noaa-gfs.s3.us-west-2.amazonaws.com/noaa-gfs-analysis-virtual/v0.1.0.icechunk \
-//   CONTAINERS='[{"url_prefix":"s3://noaa-gfs-bdp-pds/","s3":{"region":"us-east-1"}}]' \
+//   CONTAINERS='[{"url_prefix":"s3://noaa-gfs-bdp-pds/"}]' \
 //     node tests/manual/icechunk-virtual-probe.mjs
-//
-// The region is in that declaration and not in the collection's: icechunk
-// resolves the bucket to its regional host, and the gate compares the whole
-// host, so the collection's region-less prefix is refused. That is a fault in
-// the gate, not in this store; see the report for task 2.
 //
 // In Node the codec decodes through gribberish's native addon. `WASM=1`, with
 // Node resolving the browser build, decodes through the same WebAssembly
@@ -54,7 +49,9 @@ import { createRequire } from 'node:module';
 
 import * as zarr from 'zarrita';
 
-import { openZarrRoot, unsupportedCodecs, virtualChunkContainers } from '../../src/utils/zarrSource.js';
+import {
+  loadCodecDecoders, openZarrRoot, unsupportedCodecs, virtualChunkContainers,
+} from '../../src/utils/zarrSource.js';
 
 // dynamical.org's Google WeatherNext 2 forecast, whose chunks live in
 // `https://wn.dynamical.org/chunks/` and whose repository is on R2.
@@ -154,12 +151,15 @@ async function main() {
     const array = await zarr.open(root.resolve(`/${VARIABLE}`), { kind: 'array' });
     console.log(`shape    [${array.shape}]  chunks [${array.chunks}]  dtype ${array.dtype}`);
     console.log(`dims     [${array.dimensionNames ?? []}]`);
-    // The guard the layer builder runs, and the only thing that registers a
-    // codec the browser fetches on demand. Without this call a GRIB-backed
+    // What the layer builder does, in its order: refuse a codec with no
+    // decoder, then fetch the decoders for the codecs that have one. The
+    // second call is what registers `gribberish`; without it a GRIB-backed
     // store decodes nothing, however well its chunks were fetched.
     const missing = await unsupportedCodecs(array);
-    console.log(`codecs   ${missing.length === 0 ? 'all decodable' : `missing ${missing.join(', ')}`}`);
     if (missing.length > 0) {throw new Error(`the store needs codecs the browser cannot decode: ${missing.join(', ')}`);}
+    const unloadable = await loadCodecDecoders(array);
+    if (unloadable.length > 0) {throw new Error(`the decoder for ${unloadable.join(', ')} would not load`);}
+    console.log('codecs   all decodable');
     const selection = newestSliceSelection(array.shape);
     console.log(`reading  [${selection.map(s => (s === null ? ':' : s))}]`);
     const started = Date.now();

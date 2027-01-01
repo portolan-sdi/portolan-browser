@@ -9,7 +9,17 @@ import { describe, it, expect, beforeEach, afterEach, vi } from 'vitest'
 //
 // `storeNodes` is the store: a path per node, groups and arrays together. A
 // test sets it to the layout it is about, and no request is made for anything.
-const fake = vi.hoisted(() => ({ nodes: {} }))
+const fake = vi.hoisted(() => ({ nodes: {}, documents: {} }))
+
+// The on-demand GRIB decoder. Only its failure is exercised here: that the
+// layer builder turns a decoder it cannot load into the codec notice, rather
+// than leaving it to a tile decode that has no way to report one. What the
+// loader does when it works is zarrSource.spec.js's business.
+const gribberish = vi.hoisted(() => ({
+  registerGribberishCodec: () => {},
+  loadGribberishCodec: async () => { throw new Error('CompileError: WebAssembly.instantiate()') },
+}))
+vi.mock('@mattnucc/gribberish/zarr', () => gribberish)
 
 vi.mock('zarrita', () => {
   // zarrita resolves a path the way a URL does, so a bare name is relative to
@@ -24,9 +34,13 @@ vi.mock('zarrita', () => {
     return fake.nodes[key] ?? null
   }
   const backing = {
-    // No codec metadata, so every store counts as decodable. A store that
-    // needs to fail that check has its own test in zarrSource.spec.js.
-    get: async () => undefined,
+    // The array's own metadata document, which the codec and array-order
+    // guards read back through the store. `documents` is empty by default, so
+    // every store counts as decodable unless a test writes one; the guards'
+    // own cases live in zarrSource.spec.js.
+    get: async key => (key in fake.documents
+      ? new TextEncoder().encode(JSON.stringify(fake.documents[key]))
+      : undefined),
     contents: () => Object.entries(fake.nodes).map(([path, spec]) => ({ path, kind: spec.kind })),
   }
   const handle = path => ({ path, store: backing, resolve: p => handle(join(path, p)) })
@@ -89,6 +103,7 @@ import {
   zarrDimensionFault,
   zarrSelection,
   zarrVariables,
+  ZARR_NOTICE_CODEC,
   ZARR_NOTICE_ERROR,
   ZARR_NOTICE_NO_GEO,
   ZARR_NOTICE_ORDER,
@@ -518,6 +533,7 @@ describe('makeZarrLayerProps', () => {
   beforeEach(() => {
     tileRenders.calls = []
     fake.nodes = {}
+    fake.documents = {}
     // Only a document that carries a transform parses, which is what makes the
     // root's description win over the child array's empty attributes.
     parse = (attrs) => {
@@ -827,6 +843,43 @@ describe('makeZarrLayerProps', () => {
       fake.nodes = selfDescribed(['time', 'y', 'x'])
       const { props } = await open(descriptor)
       expect(props.selection).toEqual({ time: 2 })
+    })
+  })
+
+  describe('a codec whose decoder is fetched on demand', () => {
+    const descriptor = {
+      kind: 'zarr',
+      id: 'zarr:data:data',
+      asset: { key: 'data', getKey: () => 'data', href: url, getAbsoluteUrl: () => url },
+      variable: { name: 'data' },
+      title: 'GRIB messages',
+      render: null,
+    }
+
+    it('refuses the store when the decoder will not load', async () => {
+      fake.nodes = {
+        '/': { kind: 'group', attrs: gridAttrs },
+        '/data': {
+          kind: 'array',
+          attrs: {},
+          shape: [512, 512],
+          chunks: [256, 256],
+          dtype: 'float64',
+          dimensionNames: ['y', 'x'],
+        },
+      }
+      fake.documents = {
+        '/data/zarr.json': { zarr_format: 3, node_type: 'array', codecs: [{ name: 'gribberish' }] },
+      }
+      // The codec check passes it — the browser has a decoder for `gribberish`
+      // — and the load then fails, so the refusal carries the same reason and
+      // names the codec.
+      await expect(open(descriptor)).rejects.toMatchObject({
+        name: 'ZarrUnsuitableError',
+        reason: ZARR_NOTICE_CODEC,
+        detail: { codecs: 'gribberish' },
+      })
+      await expect(open(descriptor)).rejects.toThrow(/gribberish/)
     })
   })
 

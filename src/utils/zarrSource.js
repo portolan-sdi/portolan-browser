@@ -950,43 +950,46 @@ const BUILT_IN_CODECS = new Set(['sharding_indexed']);
 // large to ship to every page.
 //
 // `gribberish` is the one: a virtual Icechunk store over GRIB names it, and
-// the decoder is a 600 kB WebAssembly module. Importing it here rather than at
-// the top of the file keeps it in its own chunk, which a page that opens no
-// GRIB-backed store never requests. Each entry registers the codec into
-// zarrita's registry, which is where the chunk pipeline looks a codec up while
-// decoding a tile — after the chunk has been fetched, so registering it here,
-// before any layer is built, is early enough.
+// the decoder is a 600 kB WebAssembly module. Importing it behind a dynamic
+// `import()` rather than at the top of the file keeps it in its own build
+// chunk, which a page that opens no GRIB-backed store never requests.
+//
+// Each entry both registers the codec into zarrita's registry — where the
+// chunk pipeline looks a codec up while decoding a tile — and makes it ready
+// to decode. Readiness is not a formality: zarrita resolves a codec lazily, so
+// registering alone would leave the WebAssembly module to be fetched by the
+// first decode, inside a tile load, from where a failure (a blocked asset, a
+// content policy that forbids compiling WebAssembly) has no route to the map's
+// notice. It would be a blank map with nothing said. Fetched here, it is still
+// one load per page, and a failure is something the map can state.
+//
+// The key is the Zarr v3 spelling. A v2 store names the same codec
+// `numcodecs.gribberish` and is deliberately not covered: Icechunk writes
+// Zarr v3 only, so there is no such store to have tested against.
 //
 // The browser is ahead of the Portolan Zarr profile here; see docs/zarr.md.
 const LAZY_CODECS = new Map([
   ['gribberish', async () => {
-    const { registerGribberishCodec } = await import('@mattnucc/gribberish/zarr');
+    const { loadGribberishCodec, registerGribberishCodec } = await import('@mattnucc/gribberish/zarr');
     registerGribberishCodec(zarr.registry);
+    await loadGribberishCodec();
   }],
 ]);
 
 // One load per codec per page, shared by every array that asks for it. The
-// promise is cached rather than its result, so two arrays checked at once wait
-// on one import. A load that failed is dropped, so a store opened later — back
-// online, say — tries again rather than inheriting the first refusal.
+// promise is cached rather than its result, so two arrays that ask at once
+// wait on one load. A load that failed is dropped from the cache, so a store
+// opened later asks again rather than inheriting the first refusal — though a
+// browser caches a failed module fetch itself, so the second ask usually
+// re-rejects from its module map.
 const lazyCodecLoads = new Map();
 
-/**
- * Fetch and register a codec the browser loads on demand.
- *
- * @param name The codec name from the array's metadata.
- * @returns A promise for whether the codec is now registered; false both when
- *   the codec has no on-demand decoder and when fetching it failed.
- */
 function loadLazyCodec(name) {
-  const load = LAZY_CODECS.get(name);
-  if (!load) {return Promise.resolve(false);}
   let pending = lazyCodecLoads.get(name);
   if (!pending) {
-    pending = load().then(() => true, (error) => {
+    pending = LAZY_CODECS.get(name)().catch((error) => {
       lazyCodecLoads.delete(name);
-      console.warn(`Could not load the "${name}" Zarr codec:`, error);
-      return false;
+      throw error;
     });
     lazyCodecLoads.set(name, pending);
   }
@@ -996,8 +999,10 @@ function loadLazyCodec(name) {
 /**
  * The codec names an array uses that zarrita cannot decode.
  *
- * A codec with an on-demand decoder is fetched here, so a store that names one
- * is reported readable and every later tile decode finds the codec registered.
+ * A codec the browser can fetch a decoder for is not among them. It is
+ * supported pending a load, and loadCodecDecoders does the load — later, once
+ * the guards that read metadata only have all passed, so that a GRIB store
+ * refused for its grid has not paid for a decoder first.
  *
  * @param array The opened array.
  * @returns The unsupported codec names, empty when every one is available.
@@ -1011,10 +1016,40 @@ export async function unsupportedCodecs(array) {
     // than refusing a store that may be fine.
     return [];
   }
-  const missing = names.filter(name => !zarr.registry.has(name) && !BUILT_IN_CODECS.has(name));
-  if (missing.length === 0) {return [];}
-  const loaded = await Promise.all(missing.map(name => loadLazyCodec(name)));
-  return missing.filter((_, i) => !loaded[i]);
+  return names.filter(name => !zarr.registry.has(name)
+    && !BUILT_IN_CODECS.has(name)
+    && !LAZY_CODECS.has(name));
+}
+
+/**
+ * Fetch and ready the on-demand decoders this array's codecs need.
+ *
+ * Call it after the metadata guards have passed and before the layer is built.
+ * A codec with no on-demand decoder is not its business: unsupportedCodecs has
+ * already refused the store for that.
+ *
+ * @param array The opened array.
+ * @returns The codec names whose decoder could not be loaded, empty when every
+ *   one is ready to decode.
+ */
+export async function loadCodecDecoders(array) {
+  let names;
+  try {
+    names = await codecNames(array);
+  } catch {
+    // As above: a store whose metadata will not read back is left to its tile
+    // reads rather than refused here.
+    return [];
+  }
+  const lazy = [...new Set(names.filter(name => LAZY_CODECS.has(name)))];
+  const loaded = await Promise.all(lazy.map(name => loadLazyCodec(name).then(
+    () => true,
+    (error) => {
+      console.warn(`Could not load the "${name}" Zarr codec:`, error);
+      return false;
+    },
+  )));
+  return lazy.filter((_, i) => !loaded[i]);
 }
 
 // --- Multiscale spellings ----------------------------------------------------

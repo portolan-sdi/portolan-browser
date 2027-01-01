@@ -22,8 +22,9 @@
 
 import {
   declaresMultiscales, geoZarrAttrsFromCoordinates, geoZarrAttrsFromLevelCoordinates,
-  isIcechunkAsset, openZarrRoot, resolveLevelPaths, spatialAxisFault, unreadableArrayOrder,
-  unsupportedCodecs, unusableCrs, virtualChunkContainers, withMultiscalesLayout, zarrZoomGuard,
+  isIcechunkAsset, loadCodecDecoders, openZarrRoot, resolveLevelPaths, spatialAxisFault,
+  unreadableArrayOrder, unsupportedCodecs, unusableCrs, virtualChunkContainers,
+  withMultiscalesLayout, zarrZoomGuard,
 } from './zarrSource.js';
 import { assetBands, makeZarrRenderTileLoader, withAssetEmptiness } from './renders.js';
 import { fetchableAssetHref } from './fetchableHref.js';
@@ -794,14 +795,15 @@ export async function makeZarrLayerProps(descriptor, { zarr, bbox, deps = null }
 
   // Every guard below reads metadata only, so an unsuitable store is refused
   // before a single chunk is fetched.
-  const missing = await unsupportedCodecs(probe);
-  if (missing.length > 0) {
+  const refuseCodecs = (names) => {
     throw new ZarrUnsuitableError(
       ZARR_NOTICE_CODEC,
-      `The Zarr store uses codecs this browser cannot decode: ${missing.join(', ')}`,
-      { codecs: missing.join(', ') },
+      `The Zarr store uses codecs this browser cannot decode: ${names.join(', ')}`,
+      { codecs: names.join(', ') },
     );
-  }
+  };
+  const missing = await unsupportedCodecs(probe);
+  if (missing.length > 0) {refuseCodecs(missing);}
 
   // A column-major array decodes correctly and draws wrongly: the colormap
   // loop walks the trailing two axes as rows of pixels. The stride guard in
@@ -837,6 +839,16 @@ export async function makeZarrLayerProps(descriptor, { zarr, bbox, deps = null }
       { amplification: Math.round(amplification), max: MAX_CHUNK_AMPLIFICATION },
     );
   }
+
+  // The last of the metadata-only guards has passed, so this store is worth a
+  // decoder. A codec the browser fetches on demand is loaded here rather than
+  // in the check above, because the load costs hundreds of kilobytes and the
+  // guards above refuse GRIB stores often — a Lambert grid, a chunking written
+  // for time series. A decoder that will not load is a refusal with the same
+  // notice the check gives, which is the whole reason it is loaded from here
+  // and not from inside a tile decode. See loadCodecDecoders.
+  const unloadable = await loadCodecDecoders(probe);
+  if (unloadable.length > 0) {refuseCodecs(unloadable);}
 
   // A pyramid's levels may be groups holding the array, so the paths parsed
   // from the metadata are corrected before the layer opens them.
