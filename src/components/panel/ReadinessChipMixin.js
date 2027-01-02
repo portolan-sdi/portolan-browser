@@ -16,14 +16,24 @@ import { zarrDisplayReadiness } from '../../utils/displayReadiness.js';
  *
  * The host component must supply a `data` computed: the loaded child document,
  * or something that is not a STAC object while it is still a link.
+ *
+ * A listing that groups its children by this same classification (Catalogs.vue)
+ * has already called `zarrDisplayReadiness` once per child to decide which
+ * group a row or tile falls in. The `readiness` prop lets it thread that
+ * result down, so the chip reuses it instead of classifying the child a
+ * second time. A host that does no such grouping leaves the prop unset, and
+ * the chip falls back to computing it here, exactly as before.
  */
 export default {
+  props: {
+    readiness: { type: Object, default: null }
+  },
   computed: {
     readinessChip() {
       if (!(this.data instanceof STAC)) {
         return null;
       }
-      const { state } = zarrDisplayReadiness(this.data);
+      const { state } = this.readiness || zarrDisplayReadiness(this.data);
       if (state === 'ready') {
         return this.$t('readiness.mapReady');
       }

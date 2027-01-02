@@ -6,6 +6,7 @@ import Catalogs from '../../src/components/Catalogs.vue'
 import Catalog from '../../src/components/Catalog.vue'
 import CatalogRow from '../../src/components/panel/CatalogRow.vue'
 import ChildTile from '../../src/components/panel/ChildTile.vue'
+import * as displayReadiness from '../../src/utils/displayReadiness.js'
 
 vi.mock('../../src/components/maps/StacMapLayer.js', () => ({ default: class {} }))
 
@@ -104,6 +105,35 @@ describe('Catalogs children-panel readiness grouping (rows)', () => {
 
     expect(wrapper.findAll('.child-group-head')).toHaveLength(0)
     expect(ids(wrapper.findAllComponents(CatalogRow))).toEqual(['a-heavy', 'b-plain', 'c-link'])
+  })
+
+  it('renders one flat, unheaded list when every child is map ready', () => {
+    const catalogs = [collection('a-ready', READY), collection('b-ready', READY)]
+    const wrapper = mount(Catalogs, { props: { catalogs, rows: true }, global: listingGlobal })
+
+    expect(wrapper.findAll('.child-group-head')).toHaveLength(0)
+    expect(ids(wrapper.findAllComponents(CatalogRow))).toEqual(['a-ready', 'b-ready'])
+  })
+
+  it('classifies each loaded child once, threading it to the row instead of the chip reclassifying it', () => {
+    const spy = vi.spyOn(displayReadiness, 'zarrDisplayReadiness')
+    const a = collection('a-rest', HEAVY)
+    const b = collection('b-ready', READY)
+    const catalogs = [a, b, pendingLink('c-rest-link')]
+    const wrapper = mount(Catalogs, { props: { catalogs, rows: true }, global: listingGlobal })
+
+    // One call per loaded (STAC) child — not one for grouping plus one more
+    // per row's own chip. The shallow link is never a STAC instance, so it is
+    // never classified at all, by either the grouping or the chip.
+    expect(spy).toHaveBeenCalledTimes(2)
+    expect(spy.mock.calls.map(call => call[0])).toEqual([a, b])
+
+    const rowFor = id => wrapper.findAllComponents(CatalogRow).find(w => w.props('catalog').id === id)
+    expect(rowFor('a-rest').props('readiness')).toEqual({ state: 'heavy', factor: expect.any(Number) })
+    expect(rowFor('b-ready').props('readiness').state).toBe('ready')
+    expect(rowFor('c-rest-link').props('readiness')).toBeNull()
+
+    spy.mockRestore()
   })
 })
 

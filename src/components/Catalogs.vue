@@ -48,7 +48,7 @@
           <h3 v-if="group.label" class="child-group-head">{{ group.label }}</h3>
           <CatalogRow
             v-for="catalog in group.rows" :key="hrefOf(catalog)" :catalog="catalog"
-            :showThumbs="!allCatalogsAreCatalogs"
+            :showThumbs="!allCatalogsAreCatalogs" :readiness="readinessByChild.get(catalog)"
           />
         </template>
         <Pager v-if="pageRows" v-model:page="rowPage" :pageSize="rowPageSize" :total="catalogView.length" class="row-pager" />
@@ -59,7 +59,7 @@
             <h3 v-if="group.label" class="child-group-head">{{ group.label }}</h3>
             <ChildTile
               v-for="catalog in group.rows" :key="hrefOf(catalog)" :catalog="catalog"
-              :fullSummary="tileDensity === 'one'"
+              :fullSummary="tileDensity === 'one'" :readiness="readinessByChild.get(catalog)"
             />
           </template>
         </div>
@@ -313,6 +313,24 @@ export default defineComponent({
       const start = (this.rowPage - 1) * this.rowPageSize;
       return this.catalogView.slice(start, start + this.rowPageSize);
     },
+    // The page's loaded children, classified once each. CatalogRow and
+    // ChildTile mix in ReadinessChipMixin for their own chip, which reads the
+    // same classification — threading it down through their `readiness` prop
+    // (see the row-list and tile-grid loops below) means the page's children
+    // are classified here and nowhere else, not once for grouping and again
+    // per row or tile.
+    readinessByChild() {
+      const map = new Map();
+      if (!this.compact) {
+        return map;
+      }
+      for (const catalog of this.pagedRows) {
+        if (catalog instanceof STAC) {
+          map.set(catalog, zarrDisplayReadiness(catalog));
+        }
+      }
+      return map;
+    },
     // The page's rows, grouped by map readiness for the children panel (the
     // compact rows/tiles listing of a catalog or collection page) only. A
     // card view — search results, favorites, featured widgets — keeps
@@ -333,7 +351,7 @@ export default defineComponent({
       const ready = [];
       const rest = [];
       for (const catalog of this.pagedRows) {
-        const isReady = catalog instanceof STAC && zarrDisplayReadiness(catalog).state === 'ready';
+        const isReady = this.readinessByChild.get(catalog)?.state === 'ready';
         (isReady ? ready : rest).push(catalog);
       }
       if (ready.length === 0 || rest.length === 0) {
