@@ -752,6 +752,17 @@ describe('virtualChunkFetchClient', () => {
     await expect(client.fetch('https://h.example/chunks-elsewhere/0')).rejects.toThrow()
   })
 
+  it('refuses a chunk whose dot segments escape the declared prefix', async () => {
+    const seen = []
+    vi.stubGlobal('fetch', async (url) => { seen.push(url); return new Response('ok') })
+    const client = virtualChunkFetchClient(containers)
+    // `fetch` resolves the dot segments, so the URL that reaches the network is
+    // a different path on the host — not the declared one it begins with.
+    await expect(client.fetch('https://wn.dynamical.org/chunks/../../elsewhere/0.grib2'))
+      .rejects.toThrow(/Refusing to read a virtual chunk/)
+    expect(seen).toEqual([])
+  })
+
   // --- a declared prefix the reader translates before it fetches -------------
 
   it('admits the https form of a declared s3:// prefix', async () => {

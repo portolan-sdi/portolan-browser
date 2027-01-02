@@ -278,6 +278,12 @@ function parsedHttpUrl(location) {
   }
 }
 
+// An http(s) location with its dot segments resolved, the form `fetch` reads
+// it as, or null when it is not an http(s) URL.
+function normalizedHttpHref(location) {
+  return parsedHttpUrl(location)?.href ?? null;
+}
+
 /** Whether a URL reads an object under `bucket`/`keyPath` at any S3 endpoint. */
 function matchesS3Bucket(location, bucket, keyPath) {
   const url = parsedHttpUrl(location);
@@ -325,8 +331,14 @@ function containerMatcher(container) {
   }
   const prefix = httpPrefixOf(container);
   if (!prefix) {return null;}
-  const anchored = withTrailingSlash(prefix);
-  return { describe: prefix, test: at => at.startsWith(anchored) };
+  // Compared in resolved form, because `fetch` resolves dot segments before it
+  // reaches the network: `https://host/chunks/../../elsewhere/0` begins with a
+  // declared prefix as a string while fetching a path the catalog never
+  // declared. The s3 and gcs matchers already compare a parsed `pathname`, so
+  // only this branch needed it. A prefix that does not parse keeps the raw
+  // comparison rather than losing its gate.
+  const anchored = normalizedHttpHref(withTrailingSlash(prefix)) ?? withTrailingSlash(prefix);
+  return { describe: prefix, test: at => (normalizedHttpHref(at) ?? at).startsWith(anchored) };
 }
 
 /**
