@@ -311,6 +311,82 @@ describe('ZarrViewer variable browser', () => {
   })
 })
 
+// A collection may publish several genuinely distinct stores — dynamical.org
+// keeps an analysis archive beside a forecast one — and the drawer describes
+// one at a time. The select is what switches between them, and the store it
+// lands on has to reach the map with the rows it drew.
+describe('ZarrViewer store select', () => {
+  const FORECAST_STORE = zarrAsset({
+    getKey: () => 'forecast',
+    getAbsoluteUrl: () => 'https://example.com/forecast.zarr',
+    href: 'https://example.com/forecast.zarr',
+    title: 'Forecast',
+    'cube:dimensions': FORECAST_DIMENSIONS,
+    'cube:variables': { temperature_2m: forecastVariable({ long_name: '2 metre temperature' }) },
+  })
+
+  const ANALYSIS_STORE = zarrAsset({
+    getKey: () => 'analysis',
+    getAbsoluteUrl: () => 'https://example.com/analysis.zarr',
+    href: 'https://example.com/analysis.zarr',
+    title: 'Analysis',
+    'cube:dimensions': {
+      time: { type: 'temporal', size: 40 },
+      latitude: { type: 'spatial', axis: 'y', size: 721 },
+      longitude: { type: 'spatial', axis: 'x', size: 1440 },
+    },
+    'cube:variables': {
+      precipitation_surface: {
+        dimensions: ['time', 'latitude', 'longitude'],
+        type: 'data',
+        chunks: [1, 721, 1440],
+        long_name: 'Surface precipitation',
+      },
+    },
+  })
+
+  const mountBoth = () => mountViewer({
+    assets: [FORECAST_STORE, ANALYSIS_STORE],
+    stac: collection({}),
+  })
+
+  it('offers both stores', () => {
+    const wrapper = mountBoth()
+    expect(wrapper.find('.zarr-asset-select').findAll('option').map(o => o.text()))
+      .toEqual(['Forecast', 'Analysis'])
+  })
+
+  it('switches the rows to the store the reader picked', async () => {
+    const wrapper = mountBoth()
+    expect(rowTexts(wrapper).join(' ')).toContain('2 metre temperature')
+
+    await wrapper.find('.zarr-asset-select').setValue('analysis')
+    const rows = rowTexts(wrapper).join(' ')
+    expect(rows).toContain('Surface precipitation')
+    expect(rows).not.toContain('2 metre temperature')
+  })
+
+  // The variable name alone would not say which store it came out of, and the
+  // map resolves the layer by the store's key. A switch that emitted the old
+  // key would point the map at the wrong store, silently.
+  it('emits the new store\'s key with a variable of that store', async () => {
+    const wrapper = mountBoth()
+    await nextTick()
+    expect(wrapper.emitted('selection-change').at(-1)[0]).toMatchObject({
+      asset: 'forecast', variable: 'temperature_2m',
+    })
+
+    await wrapper.find('.zarr-asset-select').setValue('analysis')
+    await nextTick()
+    expect(wrapper.emitted('selection-change').at(-1)[0]).toMatchObject({
+      asset: 'analysis',
+      variable: 'precipitation_surface',
+      // The axes of the new store, not the ones the old store pinned.
+      pins: { time: { index: 39 } },
+    })
+  })
+})
+
 describe('ZarrViewer readiness', () => {
   // dynamical.org's GFS analysis: one chunk holds all 1440 time steps of a
   // 50x50 tile, so a tile read fetches 1440 times what it draws.
@@ -550,6 +626,17 @@ describe('ZarrViewer dimension pins', () => {
       statistic: { index: 1, value: 'max' },
       lead_time: { index: 59 },
     })
+  })
+
+  // One mount, one emit. The selection watcher used to fire before the
+  // variables watcher had picked a row, so every mount emitted a null-variable
+  // selection first — and each emit costs the map a layer rebuild.
+  it('emits once on mount, with the variable already settled', async () => {
+    const wrapper = mountViewer({ stac: ENSEMBLE })
+    await nextTick()
+    const emitted = wrapper.emitted('selection-change')
+    expect(emitted).toHaveLength(1)
+    expect(emitted[0][0].variable).toBe('temperature_2m')
   })
 
   it('emits the selection once the variable and its pins are settled', async () => {

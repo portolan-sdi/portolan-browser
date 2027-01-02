@@ -778,6 +778,18 @@ describe('StacMapLayer Zarr layers', () => {
       expect(zarrProps.calls.map(c => c.pins)).toEqual([{ init_time: { index: 5 } }])
     })
 
+    // The drawer's first emit on mount describes what the map already draws:
+    // every pin a default, no slice named. Purging the store's cached props
+    // for it re-opens the store for a selection that changed nothing.
+    it('rebuilds nothing for a first selection that names no slice', async () => {
+      layer._makeZarrLayerProps = StacMapLayer.prototype._makeZarrLayerProps.bind(layer)
+      zarrProps.calls = []
+      await layer.setZarrSelection({
+        asset: 'zarr', variable: 'A', pins: { time: { index: 3 } },
+      })
+      expect(zarrProps.calls).toEqual([])
+    })
+
     it('rebuilds nothing for a selection that says what the last one said', async () => {
       await select()
       layer._makeZarrLayerProps = StacMapLayer.prototype._makeZarrLayerProps.bind(layer)
@@ -1034,9 +1046,24 @@ describe('StacMapLayer Zarr layers', () => {
     })
 
     it('forgets the walk when the reader changes the selection', async () => {
+      // The drawer's mount emit first, so what follows is a real change.
+      await layer.setZarrSelection({ asset: 'zarr', variable: 'A', pins: {} })
+      await reportEmpty(11)
+      await layer.setZarrSelection({
+        asset: 'zarr', variable: 'A', pins: { init_time: { index: 4, moved: true } },
+      })
+      expect(layer._zarrStepBack.size).toBe(0)
+    })
+
+    // The walk is in flight or already spent when the drawer mounts. An
+    // all-default first selection says nothing the walk has not already
+    // accounted for, so killing it would restart the bounded search from the
+    // head for nothing.
+    it('keeps the walk through a first selection that names no slice', async () => {
       await reportEmpty(11)
       await layer.setZarrSelection({ asset: 'zarr', variable: 'A', pins: {} })
-      expect(layer._zarrStepBack.size).toBe(0)
+      expect(layer._zarrStepBack.get('zarr:zarr:A')).toBe(1)
+      expect(layer._cogLayerCache.has('zarr:zarr:A')).toBe(true)
     })
 
     // The one message explaining the blank. Nothing refused the layer — it

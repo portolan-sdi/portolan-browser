@@ -161,11 +161,11 @@
 //    is the default for that axis, reported so the panel and the map agree
 //    about every axis rather than only the touched ones. Asking for "the
 //    latest" — which is what clearing the index box does — is not naming a
-//    slice, so it carries no mark. A consumer that ignores the field reads
-//    every pin as a default, which is the safe reading. The field is
-//    load-bearing, not advisory: the map's step-back off an unwritten head
-//    slice skips an axis that carries it, so a consumer that drops the field
-//    on its way through disables that walk outright rather than degrading it.
+//    slice, so it carries no mark. The field is load-bearing, not advisory:
+//    the map's step-back off an unwritten head slice skips an axis that
+//    carries it, so a consumer that drops the field on its way through widens
+//    that walk onto axes the reader named — moving their chosen slice out from
+//    under them — rather than narrowing it. Preserve it, whole, per pin.
 //  - `index` is absolute from the start of the axis, except for the one
 //    sentinel: **-1 means the last index**, for an axis whose length the
 //    metadata does not give (dynamical.org writes `init_time.size: null` on a
@@ -547,6 +547,25 @@ export default {
     }
   },
   watch: {
+    // Declared before the selection watcher below, and that order is
+    // load-bearing: Vue creates option watchers in declaration order, so an
+    // `immediate` handler here runs before an `immediate` handler there. Both
+    // fire on mount, and if the selection went first it would emit a
+    // null-variable selection and then the settled one — two layer rebuilds
+    // on the map for one mount, the first of which says nothing true.
+    //
+    // A store with nothing refused opens on the variable the map would draw
+    // first. One whose every variable is refused opens on none: a row that
+    // cannot be drawn is not a selection.
+    variables: {
+      immediate: true,
+      handler(variables) {
+        if (variables.some(variable => variable.name === this.selectedVariable)) {
+          return;
+        }
+        this.selectedVariable = variables.find(variable => !variable.refusal)?.name ?? null;
+      }
+    },
     // Watched through its serialization, not through the object: `selection`
     // allocates a fresh one on every recompute, so a watcher on the object
     // itself fires whenever anything upstream invalidates — a locale change,
@@ -558,18 +577,6 @@ export default {
       immediate: true,
       handler() {
         this.$emit('selection-change', this.selection);
-      }
-    },
-    // A store with nothing refused opens on the variable the map would draw
-    // first. One whose every variable is refused opens on none: a row that
-    // cannot be drawn is not a selection.
-    variables: {
-      immediate: true,
-      handler(variables) {
-        if (variables.some(variable => variable.name === this.selectedVariable)) {
-          return;
-        }
-        this.selectedVariable = variables.find(variable => !variable.refusal)?.name ?? null;
       }
     },
     // The component must not *rely* on being torn down between entities (see

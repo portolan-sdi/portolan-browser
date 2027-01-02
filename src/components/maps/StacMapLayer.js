@@ -3908,8 +3908,17 @@ export default class StacMapLayer {
     // real change, and each rebuild here costs a store open. Compared by
     // value, which is what the drawer's own key does.
     if (JSON.stringify(this._zarrSelection ?? null) === JSON.stringify(next)) {return;}
-    const pinsMoved = JSON.stringify(this._zarrSelection?.pins ?? null)
-      !== JSON.stringify(next?.pins ?? null);
+    // The drawer's first emit, on mount, describes what the map already draws:
+    // it arrives with no selection before it and names no slice of any axis
+    // (`moved` is how a pin says the reader chose it). Nothing downstream of a
+    // pin changed, so the purge and the forget below would re-open the store
+    // and restart an in-flight walk for a selection that asked for the same
+    // picture. The variable it names is still applied, further down.
+    const namesNoSlice = this._zarrSelection == null
+      && Object.values(next?.pins ?? {}).every(pin => !pin?.moved);
+    const pinsMoved = !namesNoSlice
+      && JSON.stringify(this._zarrSelection?.pins ?? null)
+        !== JSON.stringify(next?.pins ?? null);
     this._zarrSelection = next;
     if (this._cogList.every(d => d.kind !== 'zarr')) {return;}
     if (pinsMoved) {
@@ -3925,9 +3934,12 @@ export default class StacMapLayer {
     // A new selection is a new question for the store, so the walk back off
     // an unwritten slice starts again rather than being re-applied on trust.
     // A growing archive fills its head slice mid-session, and a count kept
-    // from before would jump the reader N slices back without asking.
-    this._forgetZarrStepBack(this._cogList.filter(
-      d => d.kind === 'zarr' && this._zarrSelectionNames(d.asset)).map(d => d.id));
+    // from before would jump the reader N slices back without asking. Not for
+    // a first selection that names no slice: see `namesNoSlice` above.
+    if (!namesNoSlice) {
+      this._forgetZarrStepBack(this._cogList.filter(
+        d => d.kind === 'zarr' && this._zarrSelectionNames(d.asset)).map(d => d.id));
+    }
     if (this._applyZarrSelectionToList()) {this._bumpRevision();}
     await this._syncCogLayers();
   }
