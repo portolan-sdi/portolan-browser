@@ -34,7 +34,8 @@ vi.mock('../../src/utils/zarrLayers.js', async (importOriginal) => {
 import StacMapLayer from '../../src/components/maps/StacMapLayer.js'
 import MapView from '../../src/components/MapView.vue'
 import {
-  ZARR_NOTICE_CHUNK_SHAPE, ZARR_NOTICE_ERROR, ZARR_NOTICE_ORDER, ZARR_NOTICE_ZOOM_IN,
+  ZARR_NOTICE_CHUNK_SHAPE, ZARR_NOTICE_ERROR, ZARR_NOTICE_NO_GEO, ZARR_NOTICE_ORDER,
+  ZARR_NOTICE_ZOOM_IN,
   ZarrUnsuitableError,
 } from '../../src/utils/zarrLayers.js'
 import { virtualChunkContainers } from '../../src/utils/zarrSource.js'
@@ -648,11 +649,46 @@ describe('StacMapLayer Zarr layers', () => {
       expect(drawable.refusal).toBeUndefined()
     })
 
-    it('draws nothing, and switches nothing on, when every variable is refused', async () => {
+    // Fix round 2, finding 3. Pre-disabling every variable of a store means
+    // the store is never opened, so the at-open guards that used to put a
+    // banner up cannot fire. Without a notice of its own this is a blank map
+    // that says nothing at all — the reason would be readable only inside the
+    // layer-control popover.
+    it('draws nothing, switches nothing on, and says why, when every variable is refused', async () => {
       await drawStore(vars => { vars.precipitation_surface.chunks = [1440, 50, 50]; })
 
       expect(layer._cogList.every(d => d.visible === false)).toBe(true)
       expect(opened).toEqual([])
+      expect(notices.at(-1)).toMatchObject({
+        format: 'zarr',
+        reason: ZARR_NOTICE_CHUNK_SHAPE,
+        title: descriptorFor('temperature_2m').title,
+        amplification: 1440,
+      })
+    })
+
+    // The case with no other surface at all: a grid refusal gets no chip (by
+    // design) and no panel notice (which names heavy stores only).
+    it('names a grid refusal, which no chip or panel notice would have named', async () => {
+      await drawStore(vars => {
+        vars.temperature_2m.dimensions = ['latitude', 'time']
+        vars.precipitation_surface.dimensions = ['latitude', 'time']
+      })
+
+      expect(layer._cogList.every(d => d.refusal?.reason === 'grid')).toBe(true)
+      expect(opened).toEqual([])
+      expect(notices.at(-1)).toMatchObject({ format: 'zarr', reason: ZARR_NOTICE_NO_GEO })
+    })
+
+    // A store with a drawable variable the reader switched off is not a
+    // refusal: the map is blank because they emptied it.
+    it('says nothing when a drawable variable is merely switched off', async () => {
+      await drawStore()
+      notices.length = 0
+      await layer.setCogVisible('zarr:zarr:precipitation_surface', false)
+
+      expect(layer._cogList.every(d => d.visible === false)).toBe(true)
+      expect(notices.filter(Boolean)).toEqual([])
     })
 
     // A store with nothing refused must not gain a selection it did not have.

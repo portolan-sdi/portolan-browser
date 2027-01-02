@@ -26,7 +26,8 @@ import { zarrVariableRefusal } from '../../utils/displayReadiness.js';
 import { fetchableAssetHref } from '../../utils/fetchableHref.js';
 import { registerGeostationary } from '../../utils/projGeostationary.js';
 import {
-  makeZarrLayerProps, zarrDescriptors, ZARR_NOTICE_ERROR, ZARR_NOTICE_ZOOM_IN,
+  makeZarrLayerProps, zarrDescriptors, MAX_CHUNK_AMPLIFICATION, ZARR_NOTICE_CHUNK_SHAPE,
+  ZARR_NOTICE_CODEC, ZARR_NOTICE_ERROR, ZARR_NOTICE_NO_GEO, ZARR_NOTICE_ZOOM_IN,
 } from '../../utils/zarrLayers.js';
 import { openCog } from '../../utils/cogSource.js';
 import { allowWebMercatorOverflow } from '../../utils/cogProjection.js';
@@ -3236,10 +3237,19 @@ export default class StacMapLayer {
         this._deckOverlay = null;
       }
       this._cogLayerCache.clear();
-      // Nothing is on the map, so nothing is held back below its zoom either,
-      // and nothing was refused. Switching the layer off has to take either
-      // message down with it, or it stays on screen for a layer that is no
-      // longer there and the next zoom puts it back.
+      // Nothing is on the map. Either the store's own metadata refused every
+      // variable it has — in which case the reason is owed here, because no
+      // store opens and the at-open guards never fire — or the reader simply
+      // switched the layers off, and then any message about them has to come
+      // down with them, or it stays on screen for a layer that is no longer
+      // there and the next zoom puts it back.
+      const refusal = this._zarrPreflightNotice();
+      if (refusal) {
+        this._zarrHeld = [];
+        this._postNotice(refusal);
+        this._zarrRefusalShown = true;
+        return;
+      }
       this._clearZarrRefusal();
       this._noticeZarrZoom([]);
       return;
@@ -3443,6 +3453,41 @@ export default class StacMapLayer {
     if (!this._zarrZoomNoticeShown) {return;}
     this._zarrZoomNoticeShown = false;
     this._postNotice(null);
+  }
+
+  // The notice for a store whose every variable the metadata already refused.
+  //
+  // Task 9 pre-disables a refused variable, which is what keeps a reader from
+  // switching on a layer that cannot draw. For a store with one drawable
+  // variable left that is the whole story — the fallback in _buildZarrList
+  // draws it. For a store with none, nothing opens, so the guards in
+  // makeZarrLayerProps that used to throw this very message never run, and the
+  // map goes blank with the reason readable only inside the layer-control
+  // popover. The refusal already carries it: the same three reasons, in the
+  // same notice shapes MapView reads (see zarrNoticeText).
+  //
+  // Null unless every listed Zarr variable is refused, so a reader who simply
+  // switched a drawable layer off is not told something is wrong.
+  _zarrPreflightNotice() {
+    const zarrDescs = this._cogList.filter(d => d.kind === 'zarr');
+    if (zarrDescs.length === 0 || !zarrDescs.every(d => d.refusal)) {return null;}
+    // The first listed variable's reason. A store whose variables refuse for
+    // different reasons has one notice slot, and the first row is the one a
+    // reader opening the popover reads first.
+    const { refusal, title } = zarrDescs[0];
+    const notice = { format: 'zarr', title };
+    if (refusal.reason === 'heavy') {
+      return {
+        ...notice,
+        reason: ZARR_NOTICE_CHUNK_SHAPE,
+        amplification: Math.round(refusal.factor),
+        max: MAX_CHUNK_AMPLIFICATION,
+      };
+    }
+    if (refusal.reason === 'codec') {
+      return { ...notice, reason: ZARR_NOTICE_CODEC, codecs: refusal.codec };
+    }
+    return { ...notice, reason: ZARR_NOTICE_NO_GEO };
   }
 
   // Take down a refusal notice this layer put up, and only that one. The flag
