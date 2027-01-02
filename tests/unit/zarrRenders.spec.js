@@ -671,6 +671,36 @@ describe('makeZarrRenderTileLoader, an unwritten slice', () => {
     expect(onEmptyChunk).not.toHaveBeenCalled()
   })
 
+  // The reference read is asynchronous, and the layer goes on decoding while
+  // it is in flight. A sibling that holds data is the answer whenever it
+  // lands, including in that window, so the verdict reads the evidence again
+  // after its await instead of the evidence it had before it.
+  it('says nothing when a sibling lands during the reference read', async () => {
+    const onEmptyChunk = vi.fn()
+    let releaseRef
+    const refRead = new Promise(resolve => { releaseRef = resolve })
+    let head = blank()
+    const zarr = {
+      get: vi.fn(async (arr, spec) => {
+        if (spec[0] !== 0) {return head}
+        await refRead
+        // The reference is written, so on its own evidence the head slice is
+        // unwritten. The sibling below says otherwise.
+        return written()
+      }),
+      slice: (start, stop, step) => ({ start, stop, step }),
+    }
+    const { getTileData } = loaderFor(zarr, onEmptyChunk)
+    await getTileData({}, opts)
+    // Let the timer fire and the reference read start.
+    await settle()
+    head = written()
+    await getTileData({}, opts)
+    releaseRef()
+    await settle()
+    expect(onEmptyChunk).not.toHaveBeenCalled()
+  })
+
   // The shipped wait, rather than the zero the tests above use: a sibling that
   // lands after it cannot call the verdict back. The cost of the trade is one
   // slice, and the reference read still has to agree.

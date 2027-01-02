@@ -543,8 +543,20 @@ export default class StacMapLayer {
     // _zarrEmptyNotice.
     this._zarrEmpty = new Map();
     // Re-asks the store whether its head slice is written once the reader has
-    // moved the camera. Registered only while a walk is in effect.
+    // moved the camera somewhere else. Registered only while a walk is in
+    // effect.
     this._zarrStepResetHandler = null;
+    // Where the camera stood when the walk in effect began, as the coarse mark
+    // _zarrCameraMark makes of it. A `moveend` that lands on the same mark is
+    // the same view, and re-asking the store there would be free of charge to
+    // nobody. See _armZarrStepReset.
+    this._zarrStepCamera = null;
+    // How many steps are rebuilding right now, and whether a camera move
+    // arrived while they were. A walk mid-flight is not interrupted: it is let
+    // finish and then reconsidered, so a reset cannot strand it on a stale
+    // step. See _stepZarrPinBack.
+    this._zarrStepPending = 0;
+    this._zarrStepRecheck = false;
     // The same hold for a server-rendered raster tileset, which draws nothing
     // below its TileJSON's `minzoom`. See _noticeRasterZoom. This is the seam
     // the seamless raster layer takes over: it will switch tiers at that zoom
@@ -3422,6 +3434,41 @@ export default class StacMapLayer {
     // not, so the entry has to go or the rebuild would hand back the same
     // layer.
     this._cogLayerCache.delete(descriptor.id);
+    this._zarrStepPending += 1;
+    return Promise.resolve(this._syncCogLayers()).finally(() => {
+      this._zarrStepPending -= 1;
+      if (this._zarrStepPending === 0 && this._zarrStepRecheck) {
+        this._zarrStepRecheck = false;
+        this._resetZarrStepBack();
+      }
+    });
+  }
+
+  // The camera's position, coarse enough that holding still reads as still.
+  //
+  // Rounded to the zoom level and to quarter-viewports of longitude and
+  // latitude, which is about the distance at which a Zarr store hands back
+  // other chunks. Two marks that match are the same view for the purpose this
+  // serves, and null means the map cannot say — in which case nothing here
+  // claims the view changed.
+  _zarrCameraMark() {
+    const zoom = this.map?.getZoom?.();
+    const centre = this.map?.getCenter?.();
+    if (!Number.isFinite(zoom)) {return null;}
+    if (!Number.isFinite(centre?.lng) || !Number.isFinite(centre?.lat)) {return null;}
+    const z = Math.round(zoom);
+    const step = 360 / Math.pow(2, z) / 4;
+    return `${z}:${Math.round(centre.lng / step)}:${Math.round(centre.lat / step)}`;
+  }
+
+  // Drop the walks in effect and re-open the stores from the head.
+  _resetZarrStepBack() {
+    if (this._zarrStepBack.size === 0 && this._zarrEmpty.size === 0) {
+      this._disarmZarrStepReset();
+      return undefined;
+    }
+    this._forgetZarrStepBack();
+    this._zarrStepCamera = null;
     return this._syncCogLayers();
   }
 
@@ -3449,25 +3496,41 @@ export default class StacMapLayer {
   // The camera moved, so ask the store again.
   //
   // A walk is a fact about one slice, not about one view, so panning does not
-  // invalidate it on its own — but it is the cheapest honest moment to
-  // re-check, and it is the moment that matters: the reader who pans back
-  // after the publisher filled the head slice must not be left four slices
-  // behind with nothing saying so. The listener exists only while a walk
-  // does, so a store that never stepped pays nothing for it.
+  // invalidate it on its own — but the reader who comes back to a store after
+  // the publisher filled its head slice must not be left four slices behind
+  // with nothing saying so, and a move is the cheapest honest moment to
+  // re-check. The listener exists only while a walk does, so a store that
+  // never stepped pays nothing for it.
+  //
+  // Only a move that went somewhere counts. `moveend` fires for every gesture,
+  // a click that nudged nothing included, and forgetting a walk there would
+  // re-open the store and re-run the whole bounded walk — four re-opens and
+  // three reference reads — per gesture, on stores chunked whole-globe where
+  // the view has no bearing on what decodes. So the mark taken when the walk
+  // began is compared with the mark now, and a walk still rebuilding is left
+  // alone until it settles.
   _armZarrStepReset() {
+    this._zarrStepCamera ??= this._zarrCameraMark();
     if (this._zarrStepResetHandler || typeof this.map?.on !== 'function') {return;}
     this._zarrStepResetHandler = () => {
       if (this._zarrStepBack.size === 0 && this._zarrEmpty.size === 0) {
         this._disarmZarrStepReset();
         return;
       }
-      this._forgetZarrStepBack();
-      this._syncCogLayers();
+      const mark = this._zarrCameraMark();
+      if (mark !== null && mark === this._zarrStepCamera) {return;}
+      if (this._zarrStepPending > 0) {
+        this._zarrStepRecheck = true;
+        return;
+      }
+      this._resetZarrStepBack();
     };
     this.map.on('moveend', this._zarrStepResetHandler);
   }
 
   _disarmZarrStepReset() {
+    this._zarrStepCamera = null;
+    this._zarrStepRecheck = false;
     if (!this._zarrStepResetHandler) {return;}
     try { this.map?.off?.('moveend', this._zarrStepResetHandler); } catch { /* map already gone */ }
     this._zarrStepResetHandler = null;
@@ -3822,10 +3885,12 @@ export default class StacMapLayer {
    *  - which slice it is drawn at, which _makeZarrLayerProps passes into the
    *    layer's `selection` prop.
    *
-   * So the list is rebuilt rather than patched. A pin change does not move
-   * anything in the list, but the props built from the old pin are cached
-   * against the descriptor's id — which does not carry the pin — so they are
-   * dropped here or the new pin would never reach a layer.
+   * So the list the picked store owns is patched in place rather than rebuilt:
+   * a rebuild would take every other layer's visibility with it, and the
+   * reader's layer-picker toggles are theirs. A pin change moves nothing in
+   * the list at all, but the props built from the old pin are cached against
+   * the descriptor's id — which does not carry the pin — so they are dropped
+   * here or the new pin would never reach a layer.
    *
    * @param selection `{ asset, variable, pins }`, as ZarrViewer emits it. A
    *   store whose every variable the metadata refused emits a null

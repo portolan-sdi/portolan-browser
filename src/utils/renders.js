@@ -1128,9 +1128,15 @@ export function makeZarrRenderTileLoader(
   // bounds the walk from the caller's side.
   // The emptiness watch, kept together in one object: the reference read below
   // is asynchronous, and these fields are read on both sides of it.
+  const watchEmpty = Boolean(onEmptyChunk) && emptyAxis !== null && !rgb;
   const empty = {
-    // Whether a verdict is still wanted.
-    watching: Boolean(onEmptyChunk) && emptyAxis !== null && !rgb,
+    // Whether a verdict is still wanted and no reference read is in flight.
+    watching: watchEmpty,
+    // Whether the question is closed for good: a chunk held data, the verdict
+    // was reported, or the probe budget ran out. While it is open every chunk
+    // is still sampled, a chunk that lands while a reference read is in flight
+    // included — that is the evidence the verdict re-reads after its await.
+    settled: !watchEmpty,
     // Whether any chunk of this layer has held data. Once one has, no later
     // reference read may re-arm the watch behind it.
     drawable: false,
@@ -1191,8 +1197,12 @@ export function makeZarrRenderTileLoader(
   };
 
   const settleEmpty = (drawable, sample) => {
-    if (!empty.watching) {return;}
+    if (empty.settled) {return;}
     if (drawable) {
+      // A chunk that held data closes the question whatever the watch is
+      // doing, a chunk that lands while a reference read is in flight
+      // included: the verdict below reads `drawable` again after its await.
+      empty.settled = true;
       empty.watching = false;
       empty.drawable = true;
       clearTimeout(empty.timer);
@@ -1200,24 +1210,35 @@ export function makeZarrRenderTileLoader(
       empty.sample = null;
       return;
     }
-    if (empty.timer !== null) {return;}
+    if (!empty.watching || empty.timer !== null) {return;}
     empty.sample = sample;
     empty.timer = setTimeout(async () => {
       empty.timer = null;
       if (!empty.watching) {return;}
+      // The watch stands down while the reference is in flight, so a second
+      // empty tile cannot arm a second probe. The question stays open, and a
+      // sibling chunk that holds data still settles it under us.
       empty.watching = false;
       const sampled = empty.sample;
       empty.sample = null;
       empty.probesLeft -= 1;
-      if (await referenceHoldsData(sampled)) {
+      const refHolds = await referenceHoldsData(sampled);
+      // Read after the await, which is the point: a drawable sibling that
+      // landed while the reference was reading has already answered the
+      // question, and this layer draws.
+      if (empty.settled || empty.drawable) {return;}
+      if (refHolds) {
+        empty.settled = true;
         onEmptyChunk();
         return;
       }
       // Nothing at this tile on any slice, which says nothing about the
-      // slice. Listen again unless the budget is spent — or unless a chunk
-      // that landed while the reference was in flight held data, which
-      // settles it.
-      if (empty.probesLeft > 0 && !empty.drawable) {empty.watching = true;}
+      // slice. Listen again unless the budget is spent.
+      if (empty.probesLeft > 0) {
+        empty.watching = true;
+      } else {
+        empty.settled = true;
+      }
     }, emptyDelay);
   };
 
@@ -1271,7 +1292,7 @@ export function makeZarrRenderTileLoader(
     // Read before the range below, which may replace the writer. The two read
     // the same no-data set either way — `bandPixelWriter` is rebuilt with a
     // range and nothing else — so the order is about nothing but clarity.
-    if (empty.watching) {
+    if (!empty.settled) {
       settleEmpty(
         chunkHoldsSamples(own, { nodata: writer.nodataSet }),
         { arr, sliceSpec },

@@ -48,6 +48,7 @@ function createZarrMap(zoom = 4) {
   const handlers = new Map()
   return {
     zoom,
+    center: { lng: 0, lat: 0 },
     controls: [],
     sources: new Map(),
     layers: new Map(),
@@ -62,6 +63,9 @@ function createZarrMap(zoom = 4) {
     },
     handlerCount(event) { return (handlers.get(event) || []).length },
     getZoom() { return this.zoom },
+    getCenter() { return this.center },
+    // A gesture that went somewhere, which is the only kind that counts.
+    moveTo(lng, lat) { this.center = { lng, lat }; this.fire('moveend') },
     addControl(control) { this.controls.push(control) },
     removeControl(control) { this.controls = this.controls.filter(c => c !== control) },
     addSource(id, spec) { this.sources.set(id, spec) },
@@ -971,15 +975,54 @@ describe('StacMapLayer Zarr layers', () => {
     // A step is a claim about the store as it was when the walk ran, and a
     // growing archive fills its head slice mid-session. The camera settling
     // somewhere new is the cheapest honest moment to ask again.
-    it('forgets the walk once the camera settles', async () => {
+    it('forgets the walk once the camera settles somewhere else', async () => {
       await reportEmpty(11)
       expect(layer._cogLayerCache.has('zarr:zarr:A')).toBe(true)
 
-      map.fire('moveend')
+      map.moveTo(120, -30)
       expect(layer._zarrStepBack.size).toBe(0)
       // The props carry the stepped pin, so they have to go with it or the
       // next sync hands the stepped layer straight back.
       expect(layer._cogLayerCache.has('zarr:zarr:A')).toBe(false)
+    })
+
+    // `moveend` fires for every gesture, a click that nudged nothing included.
+    // Forgetting there would re-open the store and re-run the whole bounded
+    // walk — four re-opens and three reference reads — per gesture, on the
+    // whole-globe-chunked stores this walk exists for, where the view has no
+    // bearing on what decodes.
+    it('keeps the walk when the camera lands where it started', async () => {
+      await reportEmpty(11)
+      map.fire('moveend')
+      expect(layer._zarrStepBack.get('zarr:zarr:A')).toBe(1)
+      expect(layer._cogLayerCache.has('zarr:zarr:A')).toBe(true)
+    })
+
+    it('keeps the walk for a nudge too small to change what decodes', async () => {
+      await reportEmpty(11)
+      map.moveTo(0.01, 0.01)
+      expect(layer._zarrStepBack.get('zarr:zarr:A')).toBe(1)
+    })
+
+    // Dropping a step while its rebuild is in flight would leave the walk
+    // half-applied: the layer lands on the stepped pin with nothing recording
+    // that it did. The move is remembered and acted on once the step settles.
+    it('lets a step in flight finish before it reconsiders', async () => {
+      let release
+      const building = new Promise(resolve => { release = resolve })
+      const quick = layer._makeZarrLayerProps
+      layer._makeZarrLayerProps = async (descriptor) => {
+        await building
+        return quick(descriptor)
+      }
+      const stepped = reportEmpty(11)
+      await tick()
+      map.moveTo(120, -30)
+      expect(layer._zarrStepBack.get('zarr:zarr:A')).toBe(1)
+
+      release()
+      await stepped
+      expect(layer._zarrStepBack.size).toBe(0)
     })
 
     it('listens for the camera only while a walk is in effect', async () => {
@@ -1013,9 +1056,9 @@ describe('StacMapLayer Zarr layers', () => {
       expect(notices.at(-1)).toBeNull()
     })
 
-    it('takes the exhaustion notice down once the camera settles', async () => {
+    it('takes the exhaustion notice down once the camera settles elsewhere', async () => {
       await reportEmpty(0)
-      map.fire('moveend')
+      map.moveTo(120, -30)
       await tick()
       expect(layer._zarrEmpty.size).toBe(0)
     })
