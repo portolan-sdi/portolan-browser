@@ -447,7 +447,8 @@ body {
   }
 
   .parquet-title,
-  .iceberg-title {
+  .iceberg-title,
+  .zarr-title {
     font-size: 0.8125rem;
     font-weight: 600;
     letter-spacing: -0.005em;
@@ -462,11 +463,26 @@ body {
   }
 
   .parquet-toolbar,
-  .iceberg-toolbar {
+  .iceberg-toolbar,
+  .zarr-toolbar {
     display: flex;
     align-items: center;
     gap: 8px;
     padding: 0;
+  }
+
+  // Bootstrap's `.form-select` is full width, which would wrap the header on
+  // to a second line and push the search box below the title.
+  .zarr-asset-select {
+    width: auto;
+    max-width: 22rem;
+    height: 28px;
+  }
+
+  .zarr-search {
+    width: 14rem;
+    max-width: 40vw;
+    height: 28px;
   }
 
   .parquet-query-toggle,
@@ -561,6 +577,153 @@ body {
     td {
       font-size: 0.8125rem;
       font-variant-numeric: tabular-nums;
+    }
+  }
+}
+
+// The Zarr drawer: the variable browser on the left, the pins and the chunk
+// readout on the right. Both panes scroll on their own, so a store with 25
+// variables does not push the readout off the end of the drawer.
+#stac-browser .zarr-viewer {
+  .zarr-body {
+    display: flex;
+    align-items: stretch;
+    flex: 1 1 auto;
+    min-height: 0;
+  }
+
+  .zarr-variables {
+    flex: 1 1 auto;
+    min-width: 0;
+    overflow: auto;
+    padding: 8px 12px 12px;
+  }
+
+  .zarr-side {
+    flex: 0 0 24rem;
+    max-width: 45%;
+    overflow: auto;
+    border-left: 1px solid var(--pb-line);
+    padding: 8px 12px 12px;
+  }
+
+  .zarr-group + .zarr-group {
+    margin-top: 10px;
+  }
+
+  .zarr-group-title,
+  .zarr-side-title {
+    font-size: 0.6875rem;
+    font-weight: 600;
+    letter-spacing: 0.04em;
+    text-transform: uppercase;
+    color: var(--pb-ink-3);
+    margin: 0 0 4px;
+  }
+
+  .zarr-row {
+    display: block;
+    width: 100%;
+    text-align: left;
+    border: 0;
+    border-radius: 7px;
+    background: transparent;
+    padding: 4px 8px;
+    color: var(--pb-ink);
+
+    &:hover:not(:disabled) {
+      background: var(--pb-fill);
+    }
+
+    &.selected {
+      background: var(--pb-accent-soft);
+    }
+
+    // A refused variable stays readable: the reason under it is the point of
+    // showing the row at all.
+    &:disabled {
+      cursor: default;
+      color: var(--pb-ink-2);
+    }
+  }
+
+  .zarr-row-head {
+    display: flex;
+    align-items: baseline;
+    gap: 7px;
+  }
+
+  .zarr-row-name {
+    font-size: 0.8125rem;
+    font-weight: 500;
+  }
+
+  .zarr-row-level,
+  .zarr-row-unit {
+    font-size: 0.6875rem;
+    color: var(--pb-ink-3);
+    white-space: nowrap;
+  }
+
+  .zarr-row-unit {
+    font-family: var(--pb-mono);
+  }
+
+  .zarr-row-reason {
+    display: block;
+    font-size: 0.6875rem;
+    color: var(--pb-ink-3);
+  }
+
+  .zarr-pin {
+    display: flex;
+    align-items: center;
+    gap: 7px;
+    margin-bottom: 5px;
+  }
+
+  .zarr-pin-label {
+    flex: 1 1 auto;
+    min-width: 0;
+    font-size: 0.75rem;
+    color: var(--pb-ink-2);
+  }
+
+  .zarr-pin-select,
+  .zarr-pin-index {
+    flex: none;
+    width: 7rem;
+    height: 28px;
+  }
+
+  .zarr-pin-of {
+    flex: none;
+    font-size: 0.6875rem;
+    color: var(--pb-ink-3);
+    font-variant-numeric: tabular-nums;
+  }
+
+  .zarr-chunking {
+    margin-top: 14px;
+  }
+
+  .readiness-notice {
+    font-size: 0.75rem;
+    color: var(--pb-ink-2);
+    margin-bottom: 6px;
+  }
+
+  .zarr-chunk-table {
+    font-size: 0.6875rem;
+
+    // The shapes wrap rather than scroll: a layout the reader has to drag a
+    // scrollbar to finish reading is a layout they will not read.
+    td {
+      font-family: var(--pb-mono);
+    }
+
+    .zarr-chunk-name {
+      white-space: nowrap;
     }
   }
 }

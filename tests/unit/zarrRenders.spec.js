@@ -1,6 +1,7 @@
 import { describe, it, expect, vi } from 'vitest'
 import {
-  decimateSliceSpec, derivedDisplayRange, makeZarrRenderTileLoader, zarrSamples,
+  chunkHoldsSamples, decimateSliceSpec, derivedDisplayRange, makeZarrRenderTileLoader,
+  zarrSamples,
 } from '../../src/utils/renders.js'
 
 // A zarrita stand-in whose `get` answers with a prepared chunk.
@@ -529,5 +530,248 @@ describe('makeZarrRenderTileLoader, a range read from the data', () => {
       await loader.getTileData({}, opts)
       expect(onRangeDerived).not.toHaveBeenCalled()
     })
+  })
+})
+
+// A growing archive pre-allocates the slice it is about to write. WeatherNext
+// 3 publishes its newest `init_time` as all-NaN, so a map pinned to "the
+// latest slice" draws nothing. The loader is where the samples already pass
+// through, so it is where that is noticed — with one reference read, and no
+// other fetch.
+describe('makeZarrRenderTileLoader, an unwritten slice', () => {
+  // The head of a four-slice time axis, which is what the default pin draws.
+  const opts = { sliceSpec: [3, null, null], width: 2, height: 2 }
+  const render = { colormap_name: 'viridis', rescale: [[0, 100]], nodata: -9 }
+  const blank = () => ({ data: Float32Array.from([NaN, NaN, NaN, NaN]), shape: [2, 2] })
+  const fill = () => ({ data: Float32Array.from([-9, -9, -9, -9]), shape: [2, 2] })
+  const written = () => ({ data: Float32Array.from([1, 2, 3, 4]), shape: [2, 2] })
+  // The report waits for a sibling chunk and then reads the reference, so the
+  // test waits with it.
+  const settle = () => new Promise(resolve => setTimeout(resolve, 5))
+
+  // A store that answers per time index, so the head and the reference slice
+  // can hold different things.
+  const bySlice = (answer) => ({
+    get: vi.fn(async (arr, spec) => answer(spec[0])),
+    slice: (start, stop, step) => ({ start, stop, step }),
+  })
+
+  const loaderFor = (zarr, onEmptyChunk, extra = {}) => makeZarrRenderTileLoader(render, {
+    zarr, onEmptyChunk, emptyAxis: 0, emptyDelay: 0, ...extra,
+  })
+
+  it('reports a head slice with nothing drawable in it', async () => {
+    const onEmptyChunk = vi.fn()
+    const zarr = bySlice(i => (i === 0 ? written() : blank()))
+    await loaderFor(zarr, onEmptyChunk).getTileData({}, opts)
+    await settle()
+    expect(onEmptyChunk).toHaveBeenCalledOnce()
+  })
+
+  it('reports a head slice that is all no-data rather than all NaN', async () => {
+    const onEmptyChunk = vi.fn()
+    const zarr = bySlice(i => (i === 0 ? written() : fill()))
+    await loaderFor(zarr, onEmptyChunk).getTileData({}, opts)
+    await settle()
+    expect(onEmptyChunk).toHaveBeenCalledOnce()
+  })
+
+  it('says nothing about a chunk that holds data', async () => {
+    const onEmptyChunk = vi.fn()
+    await loaderFor(bySlice(() => written()), onEmptyChunk).getTileData({}, opts)
+    await settle()
+    expect(onEmptyChunk).not.toHaveBeenCalled()
+  })
+
+  // The reader is looking somewhere this variable holds nothing: outside a
+  // regional forecast's footprint, or over open ocean in a land variable.
+  // Every slice is empty there, however well written, and moving the pin
+  // would change their data and then blame the publisher for it.
+  it('says nothing when the same ground is empty at the start of the axis', async () => {
+    const onEmptyChunk = vi.fn()
+    const zarr = bySlice(() => blank())
+    await loaderFor(zarr, onEmptyChunk).getTileData({}, opts)
+    await settle()
+    expect(onEmptyChunk).not.toHaveBeenCalled()
+    // The reference was read, and read once.
+    expect(zarr.get.mock.calls.filter(([, spec]) => spec[0] === 0)).toHaveLength(1)
+  })
+
+  // Without this, a reference read for a tile the camera has already left
+  // outlives the request that prompted it.
+  it('forwards the tile\'s abort signal to the reference read', async () => {
+    const onEmptyChunk = vi.fn()
+    const signal = new AbortController().signal
+    const zarr = bySlice(() => blank())
+    await loaderFor(zarr, onEmptyChunk).getTileData({}, { ...opts, signal })
+    await settle()
+    const reference = zarr.get.mock.calls.find(([, spec]) => spec[0] === 0)
+    expect(reference[2]).toEqual({ signal })
+  })
+
+  // A patchy variable can hand back its first empty tile from ground it never
+  // covers. The reference says "nothing here", which is true of that tile and
+  // says nothing about the slice — so the next empty tile gets its own.
+  it('tries again when the reference says nothing either way', async () => {
+    const onEmptyChunk = vi.fn()
+    // Written at the reference slice only where the tile starts at row 0.
+    const zarr = {
+      get: vi.fn(async (arr, spec) => {
+        if (spec[0] !== 0) {return blank()}
+        return spec[1]?.start === 0 ? written() : blank()
+      }),
+      slice: (start, stop, step) => ({ start, stop, step }),
+    }
+    const { getTileData } = loaderFor(zarr, onEmptyChunk)
+    await getTileData({}, { ...opts, sliceSpec: [3, { start: 64 }, null] })
+    await settle()
+    expect(onEmptyChunk).not.toHaveBeenCalled()
+
+    await getTileData({}, { ...opts, sliceSpec: [3, { start: 0 }, null] })
+    await settle()
+    expect(onEmptyChunk).toHaveBeenCalledOnce()
+  })
+
+  it('gives up after three inconclusive references', async () => {
+    const onEmptyChunk = vi.fn()
+    const zarr = bySlice(() => blank())
+    const { getTileData } = loaderFor(zarr, onEmptyChunk)
+    for (let i = 0; i < 5; i++) {
+      await getTileData({}, opts)
+      await settle()
+    }
+    expect(onEmptyChunk).not.toHaveBeenCalled()
+    expect(zarr.get.mock.calls.filter(([, spec]) => spec[0] === 0)).toHaveLength(3)
+  })
+
+  it('says nothing when the reference read fails', async () => {
+    const onEmptyChunk = vi.fn()
+    const zarr = bySlice((i) => {
+      if (i === 0) {throw new Error('NetworkError')}
+      return blank()
+    })
+    await loaderFor(zarr, onEmptyChunk).getTileData({}, opts)
+    await settle()
+    expect(onEmptyChunk).not.toHaveBeenCalled()
+  })
+
+  // Already at the start of the axis: there is no older slice to compare
+  // against, and nowhere to step either.
+  it('says nothing for a head slice that is the start of the axis', async () => {
+    const onEmptyChunk = vi.fn()
+    const zarr = bySlice(() => blank())
+    await loaderFor(zarr, onEmptyChunk)
+      .getTileData({}, { ...opts, sliceSpec: [0, null, null] })
+    await settle()
+    expect(onEmptyChunk).not.toHaveBeenCalled()
+  })
+
+  // The corner of a coastal grid decodes to nothing drawable on a slice that
+  // is fully written. One empty chunk is not an unwritten slice.
+  it('says nothing when a sibling chunk holds data', async () => {
+    const onEmptyChunk = vi.fn()
+    let head = blank()
+    const zarr = {
+      get: vi.fn(async (arr, spec) => (spec[0] === 0 ? written() : head)),
+      slice: (start, stop, step) => ({ start, stop, step }),
+    }
+    const { getTileData } = loaderFor(zarr, onEmptyChunk, { emptyDelay: 20 })
+    await getTileData({}, opts)
+    head = written()
+    await getTileData({}, opts)
+    await new Promise(resolve => setTimeout(resolve, 40))
+    expect(onEmptyChunk).not.toHaveBeenCalled()
+  })
+
+  // The reference read is asynchronous, and the layer goes on decoding while
+  // it is in flight. A sibling that holds data is the answer whenever it
+  // lands, including in that window, so the verdict reads the evidence again
+  // after its await instead of the evidence it had before it.
+  it('says nothing when a sibling lands during the reference read', async () => {
+    const onEmptyChunk = vi.fn()
+    let releaseRef
+    const refRead = new Promise(resolve => { releaseRef = resolve })
+    let head = blank()
+    const zarr = {
+      get: vi.fn(async (arr, spec) => {
+        if (spec[0] !== 0) {return head}
+        await refRead
+        // The reference is written, so on its own evidence the head slice is
+        // unwritten. The sibling below says otherwise.
+        return written()
+      }),
+      slice: (start, stop, step) => ({ start, stop, step }),
+    }
+    const { getTileData } = loaderFor(zarr, onEmptyChunk)
+    await getTileData({}, opts)
+    // Let the timer fire and the reference read start.
+    await settle()
+    head = written()
+    await getTileData({}, opts)
+    releaseRef()
+    await settle()
+    expect(onEmptyChunk).not.toHaveBeenCalled()
+  })
+
+  // The shipped wait, rather than the zero the tests above use: a sibling that
+  // lands after it cannot call the verdict back. The cost of the trade is one
+  // slice, and the reference read still has to agree.
+  it('reports a sibling that lands after the shipped wait', async () => {
+    const onEmptyChunk = vi.fn()
+    const zarr = bySlice(i => (i === 0 ? written() : blank()))
+    const { getTileData } = makeZarrRenderTileLoader(render, {
+      zarr, onEmptyChunk, emptyAxis: 0,
+    })
+    await getTileData({}, opts)
+    await new Promise(resolve => setTimeout(resolve, 20))
+    expect(onEmptyChunk).not.toHaveBeenCalled()
+    await new Promise(resolve => setTimeout(resolve, 450))
+    expect(onEmptyChunk).toHaveBeenCalledOnce()
+  })
+
+  // Moving the pin rebuilds the layer, and the new loader asks again. One
+  // report per loader is what bounds the walk from the caller's side.
+  it('reports once, however many chunks are empty', async () => {
+    const onEmptyChunk = vi.fn()
+    const zarr = bySlice(i => (i === 0 ? written() : blank()))
+    const { getTileData } = loaderFor(zarr, onEmptyChunk)
+    await getTileData({}, opts)
+    await getTileData({}, opts)
+    await settle()
+    expect(onEmptyChunk).toHaveBeenCalledOnce()
+  })
+
+  it('costs nothing when no caller is listening', async () => {
+    const zarr = bySlice(() => blank())
+    const { getTileData } = makeZarrRenderTileLoader(render, { zarr })
+    const result = await getTileData({}, opts)
+    expect(result.width).toBe(2)
+    // No reference read, because nothing would act on it.
+    expect(zarr.get.mock.calls.filter(([, spec]) => spec[0] === 0)).toHaveLength(0)
+  })
+})
+
+describe('chunkHoldsSamples', () => {
+  it('is false for an all-NaN slice', () => {
+    expect(chunkHoldsSamples(Float32Array.from([NaN, NaN]))).toBe(false)
+  })
+
+  it('is false for a slice that is all fill', () => {
+    expect(chunkHoldsSamples(Float32Array.from([-9, -9]), { nodata: [-9] })).toBe(false)
+  })
+
+  it('is true for a constant field, which a display range refuses', () => {
+    const flat = Float32Array.from({ length: 256 }, () => 7)
+    expect(derivedDisplayRange(flat)).toBeNull()
+    expect(chunkHoldsSamples(flat)).toBe(true)
+  })
+
+  it('is true for an integer variable written as bigints', () => {
+    expect(chunkHoldsSamples(BigInt64Array.from([3n, 4n]))).toBe(true)
+  })
+
+  it('is false for no samples at all', () => {
+    expect(chunkHoldsSamples(new Float32Array(0))).toBe(false)
+    expect(chunkHoldsSamples(null)).toBe(false)
   })
 })

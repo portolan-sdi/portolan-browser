@@ -386,6 +386,7 @@
       "chunkShape": "{title} no está fragmentado para mostrarlo en el mapa. Una tesela leería {factor} veces los datos que dibuja, por lo que el navegador no lo muestra.",
       "codec": "{title} está comprimido con {codecs}. El navegador no puede descodificarlo.",
       "crs": "{title} usa la proyección {projection}. El navegador no puede reproyectarla.",
+      "empty": "{title} no contiene datos al final de su eje {axis}, por lo que el mapa no muestra nada. El editor ha reservado esas franjas pero todavía no las ha escrito.",
       "loadError": "No se pudieron cargar los datos Zarr para mostrarlos.",
       "noGeo": "{title} no declara ninguna referencia espacial, por lo que el navegador no puede situarlo en el mapa.",
       "orderAxes": "{title} no almacena sus dimensiones espaciales {y} y {x} como sus dos últimos ejes, en ese orden. El navegador no puede transponer una matriz, así que no puede mostrarla.",
@@ -697,7 +698,7 @@
     "more": "Leer más"
   },
   "readiness": {
-    "heavyNotice": "Optimizado para el acceso a series temporales, no para mostrarlo en el mapa: una tesela leer\u00eda unas {factor}\u00d7 m\u00e1s datos de los que dibuja.",
+    "heavyNotice": "Optimizado para el acceso a series temporales, no para mostrarse en el mapa: una tesela leer\u00eda unas {factor}\u00d7 m\u00e1s datos de los que dibuja.",
     "mapReady": "Listo para el mapa",
     "otherChildren": "Otros",
     "portolan": "Portolan",
@@ -933,5 +934,26 @@
   },
   "widgets": {
     "featured": "Destacados"
+  },
+  "zarrViewer": {
+    "arrayShape": "Matriz",
+    "chooseStore": "Elegir un almac\u00e9n",
+    "chunkShape": "Fragmento",
+    "factor": "{factor}\u00d7",
+    "hidePanel": "Ocultar el panel del almac\u00e9n",
+    "latest": "\u00faltimo",
+    "levelLabel": "{name} (nivel vertical)",
+    "noMatches": "Ninguna variable coincide con esa b\u00fasqueda.",
+    "noVariables": "Los metadatos de este almac\u00e9n no nombran ninguna variable.",
+    "ofCount": "de {count}",
+    "optimizedFor": "Para qu\u00e9 est\u00e1 optimizado este almac\u00e9n",
+    "pins": "Mostrando",
+    "searchVariables": "Buscar variables",
+    "showPanel": "Mostrar el panel del almac\u00e9n",
+    "tileRead": "Lectura de tesela",
+    "title": "Almac\u00e9n Zarr",
+    "ungrouped": "Variables",
+    "variable": "Variable",
+    "variableCount": "{count} variables"
   }
 }

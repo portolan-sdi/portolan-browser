@@ -101,6 +101,10 @@
             @zoom-to-results="zoomToResults"
             @highlight-feature="onHighlightFeature"
           />
+          <ZarrViewer
+            :assets="assets" :stac="data"
+            @selection-change="onZarrSelection"
+          />
         </div>
       </template>
     </SplitLayout>
@@ -225,7 +229,8 @@ export default defineComponent({
     SplitLayout,
     Thumbnails: defineAsyncComponent(() => import('../components/Thumbnails.vue')),
     IcebergViewer: defineAsyncComponent(() => import('../components/IcebergViewer.vue')),
-    ParquetViewer: defineAsyncComponent(() => import('../components/ParquetViewer.vue'))
+    ParquetViewer: defineAsyncComponent(() => import('../components/ParquetViewer.vue')),
+    ZarrViewer: defineAsyncComponent(() => import('../components/ZarrViewer.vue'))
   },
   mixins: [
     ShowAssetLinkMixin,
@@ -449,7 +454,7 @@ export default defineComponent({
     }
   },
   beforeUnmount() {
-    this.stopPendingRows();
+    this.stopPendingMapRetries();
   },
   methods: {
     // The data previews, which QueryMapMixin drives. They are this page's own

@@ -21,6 +21,15 @@ Portolan Browser 0.1.0 forked from upstream 5.1.0-dev.
 
 ### Added
 
+- A drawer below the map lists every variable a readable Zarr store declares, grouped by the quantity each
+  one measures, with the axis it would be pinned to (an init time, an ensemble member, a pressure level) and
+  the same metadata-only refusal chip and reason the collection's own readiness grade already gives a row the
+  map will not draw — one judgment, so the drawer and the grade cannot disagree, and a store refused the same
+  way end to end says so once rather than under every row. Picking a variable or moving a pin drives the map
+  directly: the choice survives a layer rebuild, resolves through a deduplicated store's alias, and beats both
+  the drawable-sibling fallback and the preflight notice. A growing archive's unwritten head slice, the one a
+  default pin draws first, steps back on its own to the newest slice actually written, bounded at four tries,
+  with a notice once the walk gives up.
 - The browser grades each Zarr collection's display readiness from its STAC metadata alone. Map-ready
   collections carry a "Map ready" chip and list first in a catalog's children, time-series-optimized ones say
   so and say what one tile would cost, and a collection that claims the Portolan extension shows a small mark

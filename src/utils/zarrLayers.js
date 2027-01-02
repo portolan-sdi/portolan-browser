@@ -37,6 +37,14 @@ export const ZARR_NOTICE_CRS = 'zarr-crs';
 export const ZARR_NOTICE_ORDER = 'zarr-order';
 export const ZARR_NOTICE_ERROR = 'zarr-error';
 export const ZARR_NOTICE_ZOOM_IN = 'zarr-zoom-in';
+export const ZARR_NOTICE_EMPTY = 'zarr-empty';
+
+// How many slices back from the head of a time axis the map will walk looking
+// for one that was written. A growing archive pre-allocates the slice it is
+// about to write, and sometimes the one after it; four covers every case
+// seen. The bound is per layer, not per store, so a reader with N variables
+// of one store switched on can pay up to four opens for each of them.
+export const MAX_ZARR_STEP_BACK = 4;
 
 /**
  * How many samples a tile read fetches for every sample it uses, along the
@@ -147,6 +155,15 @@ export function zarrVariables(asset, stac) {
           dimensions: v.dimensions,
           chunks: v.chunks,
           codecs: v.codecs,
+          // The CF names, carried through for components/ZarrViewer.vue, which
+          // groups the rows of its variable browser by `standard_name` and
+          // labels each row from `long_name` with `short_name` behind it.
+          // `title` above is the layer control's name for the variable and
+          // already falls back to the key, so it cannot say whether a
+          // `long_name` was declared at all — hence these three beside it.
+          longName: v.long_name ?? band.long_name,
+          standardName: v.standard_name ?? band.standard_name,
+          shortName: v.short_name ?? band.short_name,
         };
       });
   }
@@ -161,6 +178,11 @@ export function zarrVariables(asset, stac) {
         nodata: b.nodata,
         dataType: b.data_type,
         statistics: b.statistics,
+        // A band may carry the CF names too, and a consumer that reads them
+        // must not have to know which branch its variable came from.
+        longName: b.long_name,
+        standardName: b.standard_name,
+        shortName: b.short_name,
       }));
   }
   return [];
@@ -510,6 +532,83 @@ export function describesArray(meta, array) {
 }
 
 /**
+ * One of the reader's pins, resolved against the axis it names.
+ *
+ * The drawer writes a pin as `{ index, value? }`, keyed by dimension name
+ * (see the contract at the top of ZarrViewer.vue). A bare number is taken
+ * too, because that is what the pin means and a caller holding one should not
+ * have to wrap it.
+ *
+ * `index: -1` is the one sentinel: it means the last index, for an axis whose
+ * length the metadata withholds — dynamical.org writes `init_time.size: null`
+ * on every growing archive, and the drawer cannot resolve a number it was
+ * never told. Here the array is open, so the number is known.
+ *
+ * Anything else is clamped into the axis. A pin outlives the variable it was
+ * set on (`init_time` is the same axis in every variable of a store), and a
+ * store may hold one variable with a shorter axis than the next.
+ *
+ * @returns The index to draw, or null when the pins say nothing about this
+ *   axis and the default stands.
+ */
+export function resolveZarrPin(pin, length) {
+  const raw = pin !== null && typeof pin === 'object' ? pin.index : pin;
+  if (typeof raw !== 'number' || !Number.isFinite(raw)) {return null;}
+  const last = Math.max(0, length - 1);
+  const index = Math.trunc(raw);
+  return index < 0 ? last : Math.min(index, last);
+}
+
+// A time axis, which is the only kind of axis a blank head slice is stepped
+// back along. `init_time`, `lead_time`, `valid_time`, `time`, `date`,
+// `forecast_reference_time` — every spelling in the forecast stores, and
+// nothing that is a level or a statistic.
+function isTimeDim(name) {
+  return /time|date/i.test(String(name));
+}
+
+/**
+ * The axis a blank head slice is stepped back along, or null when there is
+ * none to step.
+ *
+ * Only a time axis, and only one the reader has not moved themselves. The
+ * failure this exists for is a forecast archive that pre-allocates the
+ * `init_time` slice it is about to write, so stepping any other axis would be
+ * guessing; and a reader who named an index asked for that index, whether or
+ * not it holds anything.
+ *
+ * The outermost eligible axis wins. A forecast store writes `[init_time,
+ * lead_time, y, x]`, and it is the init time that is unwritten — every lead
+ * hour of it, which is why stepping the lead time would find nothing. An
+ * axis the reader named a slice of is not eligible, and the scan then goes on
+ * to the next one: with `init_time` named, `lead_time` is what steps. That is
+ * the right answer — it is still a slice nobody chose — but it does mean the
+ * axis that moves is not always the outermost one.
+ *
+ * @param dimensionNames The array's `dimension_names`.
+ * @param shape The array's shape.
+ * @param pins The reader's pins, as zarrSelection takes them.
+ * @returns The dimension name, or null.
+ */
+export function stepBackAxis(dimensionNames, shape, pins = null) {
+  const names = Array.isArray(dimensionNames) ? dimensionNames : [];
+  const lengths = Array.isArray(shape) ? shape : [];
+  for (let i = 0; i < Math.max(0, names.length - 2); i++) {
+    const name = names[i];
+    if (typeof name !== 'string' || name === '' || isBandDim(name)) {continue;}
+    if (!isTimeDim(name)) {continue;}
+    const length = lengths[i] ?? 1;
+    // An axis of one slice has nowhere to step back to, and an axis the reader
+    // pinned is theirs. The drawer reports a pin for every axis, the defaults
+    // included, so it is `moved` that says which ones are the reader's — not
+    // the presence of an entry. See the contract in ZarrViewer.vue.
+    if (length < 2 || pins?.[name]?.moved) {continue;}
+    return name;
+  }
+  return null;
+}
+
+/**
  * Which index of each non-spatial dimension the map draws.
  *
  * A band axis takes every band, because a colour composite needs them
@@ -528,11 +627,17 @@ export function describesArray(meta, array) {
  * array outright — see zarrDimensionFault, which reports that before a chunk
  * is fetched.
  *
+ * A reader who has moved a pin in the store drawer overrides that default for
+ * the axis they moved, and only for that one: an axis the override does not
+ * name keeps the last index. See resolveZarrPin for what an entry may say.
+ *
  * @param dimensionNames The array's `dimension_names`, nulls and all.
  * @param shape The array's shape.
+ * @param pins The reader's pins, as ZarrViewer emits them — `{ [name]: {
+ *   index } }` — or null for the defaults alone.
  * @returns `selection` for `ZarrLayer`, and `used` for chunkAmplification.
  */
-export function zarrSelection(dimensionNames, shape) {
+export function zarrSelection(dimensionNames, shape, pins = null) {
   const names = Array.isArray(dimensionNames) ? dimensionNames : [];
   const lengths = Array.isArray(shape) ? shape : [];
   const selection = {};
@@ -546,7 +651,8 @@ export function zarrSelection(dimensionNames, shape) {
       selection[name] = null;
       used.push(length);
     } else {
-      selection[name] = Math.max(0, length - 1);
+      const chosen = resolveZarrPin(pins?.[name], length);
+      selection[name] = chosen ?? Math.max(0, length - 1);
       used.push(1);
     }
   }
@@ -646,9 +752,20 @@ function openLevelArray(zarr, group, path) {
  * @param options.zarr The zarrita module.
  * @param options.bbox The item's bounding box in EPSG:4326.
  * @param options.deps Injected loaders, for tests.
+ * @param options.pins The reader's pins from the store drawer, keyed by
+ *   dimension name. See zarrSelection.
+ * @param options.stepBack How many slices back from its default the time axis
+ *   is drawn, because the head of it was found unwritten. See stepBackAxis.
+ * @param options.onEmptySlice Called once when every chunk this layer decoded
+ *   held nothing drawable, with `{ axis, index }` naming the time pin it was
+ *   drawn at. The caller steps the pin back and rebuilds; only wired when
+ *   there is an axis to step.
  * @returns The props for a `ZarrLayer`.
  */
-export async function makeZarrLayerProps(descriptor, { zarr, bbox, deps = null, onRepaint = null }) {
+export async function makeZarrLayerProps(descriptor, {
+  zarr, bbox, deps = null, onRepaint = null,
+  pins = null, stepBack = 0, onEmptySlice = null,
+}) {
   const { asset, variable, render } = descriptor;
   // The store opens at the URL the browser can fetch: the asset's own href, or
   // the https alternate of an `s3://` one (Portolan v0.3). A store with
@@ -820,7 +937,21 @@ export async function makeZarrLayerProps(descriptor, { zarr, bbox, deps = null, 
     );
   }
 
-  const { selection, used } = zarrSelection(probe.dimensionNames, probe.shape);
+  const { selection, used } = zarrSelection(probe.dimensionNames, probe.shape, pins);
+
+  // A growing archive pre-allocates the slice it is about to write, so the
+  // last index of its time axis — which is what "the latest" means everywhere
+  // else here — can be all-NaN. The map walks back off it, one slice at a
+  // time, and this is where each step lands. The walk itself is the caller's:
+  // it owns the layer and is the only thing that can rebuild it.
+  //
+  // The axis is resolved even at step zero, because that is also what decides
+  // whether the emptiness of a chunk is worth watching for at all. A store
+  // with no time axis, or one the reader pinned, pays nothing.
+  const stepAxis = stepBackAxis(probe.dimensionNames, probe.shape, pins);
+  if (stepAxis && stepBack > 0) {
+    selection[stepAxis] = Math.max(0, selection[stepAxis] - stepBack);
+  }
 
   // Every guard below reads metadata only, so an unsuitable store is refused
   // before a single chunk is fetched.
@@ -1061,6 +1192,18 @@ export async function makeZarrLayerProps(descriptor, { zarr, bbox, deps = null, 
       props.updateTriggers = { renderTile: props.updateTriggers.renderTile + 1 };
       onRepaint?.();
     },
+    // Only where there is a pin to move. A store that holds no time axis, or
+    // one whose time axis the reader pinned themselves, does not pay for the
+    // scan and cannot have its selection moved out from under it.
+    onEmptyChunk: stepAxis && onEmptySlice
+      ? () => onEmptySlice({ axis: stepAxis, index: selection[stepAxis] })
+      : null,
+    // Which axis the loader varies for its reference read, so that an empty
+    // view is not mistaken for an unwritten slice. The position in the slice
+    // spec is the position in the array's dimensions: every dimension is
+    // named by the time this runs (see zarrDimensionFault), so the two lists
+    // are the same length and in the same order.
+    emptyAxis: stepAxis ? probe.dimensionNames.indexOf(stepAxis) : null,
   });
   props.getTileData = getTileData;
   props.renderTile = renderTile;

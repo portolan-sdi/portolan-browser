@@ -101,6 +101,8 @@ import {
   describesArray,
   makeZarrLayerProps,
   zarrDescriptors,
+  resolveZarrPin,
+  stepBackAxis,
   zarrDimensionFault,
   zarrSelection,
   zarrVariables,
@@ -413,6 +415,25 @@ describe('zarrSelection', () => {
 
   it('selects nothing for a plain two-dimensional array', () => {
     expect(zarrSelection(['y', 'x'], [512, 512])).toEqual({ selection: {}, used: [] })
+  })
+
+  it('takes the reader\'s pin over the last index', () => {
+    const pins = { init_time: { index: 2 } }
+    const { selection } = zarrSelection(
+      ['init_time', 'lead_time', 'y', 'x'], [12, 209, 512, 512], pins,
+    )
+    // The axis the pins do not name keeps its default.
+    expect(selection).toEqual({ init_time: 2, lead_time: 208 })
+  })
+
+  it('takes a pin written as a bare number', () => {
+    expect(zarrSelection(['time', 'y', 'x'], [10, 8, 8], { time: 3 }).selection)
+      .toEqual({ time: 3 })
+  })
+
+  it('leaves a band axis composited whatever the pins say', () => {
+    expect(zarrSelection(['band', 'y', 'x'], [4, 8, 8], { band: { index: 1 } }).selection)
+      .toEqual({ band: null })
   })
 
   it('selects nothing for an array that names no dimensions', () => {
@@ -889,6 +910,79 @@ describe('makeZarrLayerProps', () => {
     })
   })
 
+  // The reader's pins from the store drawer, and the walk back off a slice
+  // the publisher has allocated but not yet written.
+  describe('the reader\'s pins', () => {
+    const forecast = dimensionNames => ({
+      '/': { kind: 'group', attrs: {} },
+      '/data': {
+        kind: 'array',
+        attrs: gridAttrs,
+        shape: [12, 209, 512, 512],
+        chunks: [1, 1, 256, 256],
+        dtype: 'float32',
+        dimensionNames,
+      },
+    })
+    const descriptor = {
+      kind: 'zarr',
+      id: 'zarr:data:data',
+      asset: { key: 'data', getKey: () => 'data', href: url, getAbsoluteUrl: () => url },
+      variable: { name: 'data' },
+      title: 'A forecast',
+      render: null,
+    }
+    const openWith = options => makeZarrLayerProps(descriptor, {
+      zarr: fakeZarr, bbox, deps: deps(), ...options,
+    })
+
+    beforeEach(() => {
+      fake.nodes = forecast(['init_time', 'lead_time', 'y', 'x'])
+    })
+
+    it('draws the pin the reader set, and defaults the axes they left alone', async () => {
+      const { props } = await openWith({ pins: { lead_time: { index: 6 } } })
+      expect(props.selection).toEqual({ init_time: 11, lead_time: 6 })
+    })
+
+    it('resolves the latest sentinel against the opened array', async () => {
+      const { props } = await openWith({ pins: { init_time: { index: -1 } } })
+      expect(props.selection).toEqual({ init_time: 11, lead_time: 208 })
+    })
+
+    it('clamps a pin set on a variable with a longer axis', async () => {
+      const { props } = await openWith({ pins: { init_time: { index: 900 } } })
+      expect(props.selection.init_time).toBe(11)
+    })
+
+    it('steps the time pin back off an unwritten head slice', async () => {
+      const { props } = await openWith({ stepBack: 2 })
+      expect(props.selection).toEqual({ init_time: 9, lead_time: 208 })
+    })
+
+    it('steps the outermost time axis, which is the one that is unwritten', async () => {
+      const empty = vi.fn()
+      await openWith({ onEmptySlice: empty })
+      tileRenders.options.at(-1).onEmptyChunk()
+      expect(empty).toHaveBeenCalledWith({ axis: 'init_time', index: 11 })
+    })
+
+    it('watches for an unwritten slice only where a pin can move', async () => {
+      // The reader pinned every time axis themselves: they asked for those
+      // slices, and nothing here moves them.
+      await openWith({
+        pins: { init_time: { index: 3, moved: true }, lead_time: { index: 6, moved: true } },
+        onEmptySlice: vi.fn(),
+      })
+      expect(tileRenders.options.at(-1).onEmptyChunk).toBeNull()
+
+      // And a store with no time axis at all has nowhere to step.
+      fake.nodes = forecast(['statistic', 'level', 'y', 'x'])
+      await openWith({ onEmptySlice: vi.fn() })
+      expect(tileRenders.options.at(-1).onEmptyChunk).toBeNull()
+    })
+  })
+
   describe('a codec whose decoder is fetched on demand', () => {
     const descriptor = {
       kind: 'zarr',
@@ -1250,5 +1344,72 @@ describe('makeZarrLayerProps', () => {
       // chunks across the top level as one, and moves the minimum zoom.
       expect(minZoom).not.toBe(zarrZoomGuard(pyramid, [finest, finest], bbox).minZoom)
     })
+  })
+})
+
+describe('resolveZarrPin', () => {
+  it('reads the index out of the drawer\'s pin object', () => {
+    expect(resolveZarrPin({ index: 4, value: '2026-01-01' }, 12)).toBe(4)
+  })
+
+  it('reads a bare number too', () => {
+    expect(resolveZarrPin(7, 12)).toBe(7)
+  })
+
+  // dynamical.org writes `init_time.size: null`, so the drawer cannot know the
+  // number. Here the array is open and it can.
+  it('resolves the latest sentinel to the last index', () => {
+    expect(resolveZarrPin({ index: -1 }, 12)).toBe(11)
+  })
+
+  it('clamps a pin past the end of the axis', () => {
+    expect(resolveZarrPin({ index: 99 }, 12)).toBe(11)
+  })
+
+  it('says nothing for an axis the pins do not name', () => {
+    expect(resolveZarrPin(undefined, 12)).toBeNull()
+    expect(resolveZarrPin(null, 12)).toBeNull()
+    expect(resolveZarrPin({}, 12)).toBeNull()
+    expect(resolveZarrPin(Number.NaN, 12)).toBeNull()
+  })
+})
+
+describe('stepBackAxis', () => {
+  it('names the outermost time axis of a forecast array', () => {
+    expect(stepBackAxis(['init_time', 'lead_time', 'y', 'x'], [12, 209, 512, 512]))
+      .toBe('init_time')
+  })
+
+  it('names a plain time axis', () => {
+    expect(stepBackAxis(['time', 'y', 'x'], [50, 8, 8])).toBe('time')
+  })
+
+  it('leaves an axis the reader named a slice of alone', () => {
+    expect(stepBackAxis(
+      ['init_time', 'lead_time', 'y', 'x'], [12, 209, 512, 512],
+      { init_time: { index: 4, moved: true } },
+    )).toBe('lead_time')
+  })
+
+  // The drawer reports a pin for every axis, the defaults included, so an
+  // entry alone says nothing about whether the reader chose it.
+  it('steps an axis the drawer reported at its default', () => {
+    expect(stepBackAxis(
+      ['init_time', 'lead_time', 'y', 'x'], [12, 209, 512, 512],
+      { init_time: { index: 11 }, lead_time: { index: 208 } },
+    )).toBe('init_time')
+  })
+
+  it('names nothing when no axis measures time', () => {
+    expect(stepBackAxis(['statistic', 'level', 'y', 'x'], [2, 30, 8, 8])).toBeNull()
+  })
+
+  it('names nothing for a time axis of one slice, which has nowhere to step', () => {
+    expect(stepBackAxis(['time', 'y', 'x'], [1, 8, 8])).toBeNull()
+  })
+
+  it('names nothing for a plain grid', () => {
+    expect(stepBackAxis(['y', 'x'], [512, 512])).toBeNull()
+    expect(stepBackAxis(undefined, undefined)).toBeNull()
   })
 })

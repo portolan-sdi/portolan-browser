@@ -437,6 +437,12 @@ const MAX_RANGE_SAMPLES = 100000;
 const MIN_RANGE_SURVIVORS = 64;
 const MIN_RANGE_FRACTION = 0.05;
 
+// How long an empty chunk waits for a sibling that holds data before it is
+// reported as an unwritten slice. One viewport's chunks decode within a few
+// tens of milliseconds of each other, and a reader waits this long only on a
+// slice that really is blank. See makeZarrRenderTileLoader.
+const EMPTY_CHUNK_DELAY = 400;
+
 /**
  * A display range read from a variable's own samples, for a variable whose
  * collection declares neither a render nor statistics.
@@ -502,6 +508,50 @@ export function derivedDisplayRange(values, {
   // A constant field, or one whose middle 96% is constant. A [v, v] range
   // would divide by zero in the stretch, so the ramp keeps its own range.
   return max > min ? [min, max] : null;
+}
+
+/**
+ * Whether a chunk's samples hold anything at all to draw.
+ *
+ * Not the same question as `derivedDisplayRange`'s, and that is the whole
+ * reason it is asked separately. A null range means "this chunk states no
+ * usable range", which a constant field answers too — and a constant field is
+ * data. This asks only whether one sample survived the fill filter, which is
+ * what tells an unwritten slice from a flat one.
+ *
+ * A growing archive pre-allocates the slice it is about to write: WeatherNext
+ * 3 publishes its newest `init_time` as all-NaN hours before the forecast
+ * lands in it. Pinned to the last index, which is what "the latest slice"
+ * means everywhere else, the map then draws nothing and says nothing. See the
+ * step-back in utils/zarrLayers.
+ *
+ * Sampled at the same stride the range is read at, so the scan costs what one
+ * range read costs and no chunk is fetched for it. A slice with fewer than one
+ * drawable sample in `length / maxSamples` reads as empty, which is the right
+ * answer for a map: such a slice draws nothing a reader could see.
+ *
+ * @param values The samples of one plane, as a typed array.
+ * @param options.nodata The variable's no-data values, as a Set or an array.
+ * @param options.maxSamples The most samples to read.
+ * @returns True when at least one sampled value is drawable.
+ */
+export function chunkHoldsSamples(values, {
+  nodata = null,
+  maxSamples = MAX_RANGE_SAMPLES,
+} = {}) {
+  const length = values?.length ?? 0;
+  if (length === 0) {return false;}
+  const fill = nodata instanceof Set ? nodata : new Set(Array.isArray(nodata) ? nodata : []);
+  const step = Math.max(1, Math.ceil(length / maxSamples));
+  for (let i = 0; i < length; i += step) {
+    const v = values[i];
+    // A bigint sample fails `Number.isFinite` and is still data — an int64
+    // variable must not read as an unwritten slice. The range machine can
+    // skip one because a default range is a safe answer there; reading this
+    // wrong would move the reader's pin.
+    if (typeof v === 'bigint' || (Number.isFinite(v) && !fill.has(v))) {return true;}
+  }
+  return false;
 }
 
 /**
@@ -1003,9 +1053,23 @@ export function discreteLegend(render, classes = []) {
  * @param options.onRangeDerived Called once, when a range is read from the
  *   data after a tile has already been handed back uncoloured. The caller
  *   repaints: see the `updateTriggers` note in utils/zarrLayers.
+ * @param options.onEmptyChunk Called at most once, when this layer's chunks
+ *   have decoded, not one of them held a drawable sample, and the same ground
+ *   at the start of `emptyAxis` does — an unwritten slice rather than an empty
+ *   view. The caller moves the pin off it: see the step-back in
+ *   utils/zarrLayers. Not called for an RGB composite, which has no single
+ *   plane to judge.
+ * @param options.emptyAxis The position, in the slice spec, of the axis the
+ *   caller would step along. Required for `onEmptyChunk`: it is what the
+ *   reference read below varies. See zarrLayers' stepBackAxis.
+ * @param options.emptyDelay How long to wait for a sibling chunk before
+ *   reporting an empty one, in milliseconds. See below.
  */
 export function makeZarrRenderTileLoader(
-  render, { zarr, bandAxis = null, autoRange = false, onRangeDerived = null } = {},
+  render, {
+    zarr, bandAxis = null, autoRange = false, onRangeDerived = null,
+    onEmptyChunk = null, emptyAxis = null, emptyDelay = EMPTY_CHUNK_DELAY,
+  } = {},
 ) {
   const rgb = rgbBands(render);
   const band = rgb ? null : singleBand(render);
@@ -1046,6 +1110,146 @@ export function makeZarrRenderTileLoader(
   let pending = !rgb && autoRange && render.rescale?.[0] == null;
   // Whether any tile was handed back uncoloured, so a repaint is owed.
   let held = false;
+
+  // Whether this layer is still deciding if its slice was ever written, and
+  // why the answer waits.
+  //
+  // One empty chunk is not an unwritten slice. The corner of a coastal grid,
+  // a tile off the edge of a regional forecast, a chunk that is all ocean in a
+  // land variable: each decodes to nothing drawable on a slice that is fully
+  // written. Acting on the first one would move the reader's pin off a good
+  // slice. So an empty chunk starts a short wait, and any sibling chunk that
+  // holds a sample cancels it for good — one viewport of a coarse-chunked
+  // store decodes four to six chunks, and they land within milliseconds of
+  // each other.
+  //
+  // The report fires once. Moving the pin rebuilds the layer, and the new
+  // loader asks the question again for the slice it lands on, which is what
+  // bounds the walk from the caller's side.
+  // The emptiness watch, kept together in one object: the reference read below
+  // is asynchronous, and these fields are read on both sides of it.
+  const watchEmpty = Boolean(onEmptyChunk) && emptyAxis !== null && !rgb;
+  const empty = {
+    // Whether a verdict is still wanted and no reference read is in flight.
+    watching: watchEmpty,
+    // Whether the question is closed for good: a chunk held data, the verdict
+    // was reported, or the probe budget ran out. While it is open every chunk
+    // is still sampled, a chunk that lands while a reference read is in flight
+    // included — that is the evidence the verdict re-reads after its await.
+    settled: !watchEmpty,
+    // Whether any chunk of this layer has held data. Once one has, no later
+    // reference read may re-arm the watch behind it.
+    drawable: false,
+    timer: null,
+    // The chunk the verdict would rest on, kept so the reference read can ask
+    // for the same ground at another slice.
+    sample: null,
+    // How many reference reads this layer may make before it gives up.
+    //
+    // One is decisive for a store chunked at anything like a viewport — a
+    // global forecast writes one chunk for the whole world — but a patchy
+    // variable can hand the first empty tile back from ground it never
+    // covers, and a reference read there says "nothing here" about the wrong
+    // place. An inconclusive answer is therefore not a verdict: the watch
+    // re-arms and the next empty tile, which is somewhere else, gets its own
+    // reference. Three caps what a store that covers nothing in view costs.
+    probesLeft: 3,
+  };
+
+  // Whether this variable holds anything on this ground at all.
+  //
+  // An empty view is not an unwritten slice, and only the data can tell them
+  // apart. A regional forecast looked at from outside its footprint, a
+  // land-only variable over open ocean, a grid the camera has left behind: all
+  // of them decode nothing, on every slice, however well written. Stepping the
+  // pin for one of those moves the reader's data under them and then claims
+  // the publisher never wrote it, which is false.
+  //
+  // So the same tile is read once at the start of the axis — the oldest slice,
+  // which a growing archive wrote long ago and is the one thing in the store
+  // that can be relied on to hold data if anything does. Data there and none
+  // at the head means the head is unwritten. Nothing there either means the
+  // view is empty, and the pin stays where the reader's selection put it.
+  //
+  // One read, once per layer, and only for a layer that decoded nothing. It is
+  // also the read the first step would have made anyway on a short axis, so on
+  // the case this exists for it is close to free.
+  //
+  // `signal` is the tile's own abort signal, carried in from `getTileData`
+  // through the sampled chunk below. Without it a reference read outlives the
+  // tile that prompted it: an abort is how `ZarrLayer` says the tile is gone
+  // (the camera moved on, the layer was removed), and a read that ignores it
+  // keeps the connection open, and the timer that awaits it alive, for
+  // nothing the map still wants. The `catch` below already treats an aborted
+  // read the same as one that fails for any other reason — silence — so
+  // forwarding the signal costs nothing the caller was not already handling.
+  const referenceHoldsData = async ({ arr, sliceSpec, signal }) => {
+    const spec = [...sliceSpec];
+    if (typeof spec[emptyAxis] !== 'number' || spec[emptyAxis] === 0) {return false;}
+    spec[emptyAxis] = 0;
+    try {
+      const chunk = await zarr.get(arr, spec, { signal });
+      const samples = zarrSamples(chunk, bandAxis);
+      if (!samples) {return false;}
+      const plane = samples.planeStride ? band : 0;
+      if (!withinPlanes([plane], samples.planes)) {return false;}
+      const start = plane * samples.planeStride;
+      return chunkHoldsSamples(
+        samples.data.subarray(start, start + samples.npix),
+        { nodata: writer.nodataSet },
+      );
+    } catch {
+      // A reference that will not read says nothing either way, and a guess
+      // here moves the reader's pin. Silence is the safe answer.
+      return false;
+    }
+  };
+
+  const settleEmpty = (drawable, sample) => {
+    if (empty.settled) {return;}
+    if (drawable) {
+      // A chunk that held data closes the question whatever the watch is
+      // doing, a chunk that lands while a reference read is in flight
+      // included: the verdict below reads `drawable` again after its await.
+      empty.settled = true;
+      empty.watching = false;
+      empty.drawable = true;
+      clearTimeout(empty.timer);
+      empty.timer = null;
+      empty.sample = null;
+      return;
+    }
+    if (!empty.watching || empty.timer !== null) {return;}
+    empty.sample = sample;
+    empty.timer = setTimeout(async () => {
+      empty.timer = null;
+      if (!empty.watching) {return;}
+      // The watch stands down while the reference is in flight, so a second
+      // empty tile cannot arm a second probe. The question stays open, and a
+      // sibling chunk that holds data still settles it under us.
+      empty.watching = false;
+      const sampled = empty.sample;
+      empty.sample = null;
+      empty.probesLeft -= 1;
+      const refHolds = await referenceHoldsData(sampled);
+      // Read after the await, which is the point: a drawable sibling that
+      // landed while the reference was reading has already answered the
+      // question, and this layer draws.
+      if (empty.settled || empty.drawable) {return;}
+      if (refHolds) {
+        empty.settled = true;
+        onEmptyChunk();
+        return;
+      }
+      // Nothing at this tile on any slice, which says nothing about the
+      // slice. Listen again unless the budget is spent.
+      if (empty.probesLeft > 0) {
+        empty.watching = true;
+      } else {
+        empty.settled = true;
+      }
+    }, emptyDelay);
+  };
 
   // Colour one plane of a chunk's samples with the writer as it stands.
   const colour = (plane, samples) => colormapBand(render, writer, plane, samples);
@@ -1089,13 +1293,23 @@ export function makeZarrRenderTileLoader(
     const plane = samples.planeStride ? band : 0;
     if (!withinPlanes([plane], samples.planes)) {return null;}
     const planar = planarSamples(samples);
+    // `planarSamples` indexes a plane as `plane * planeStride + i`, so the
+    // plane's own samples are that many values in. A single-plane chunk
+    // reports a stride of 0, which starts the slice at 0.
+    const start = plane * samples.planeStride;
+    const own = samples.data.subarray(start, start + samples.npix);
+    // Read before the range below, which may replace the writer. The two read
+    // the same no-data set either way — `bandPixelWriter` is rebuilt with a
+    // range and nothing else — so the order is about nothing but clarity.
+    if (!empty.settled) {
+      settleEmpty(
+        chunkHoldsSamples(own, { nodata: writer.nodataSet }),
+        { arr, sliceSpec, signal: opts.signal },
+      );
+    }
     if (pending) {
-      // `planarSamples` indexes a plane as `plane * planeStride + i`, so the
-      // plane's own samples are that many values in. A single-plane chunk
-      // reports a stride of 0, which starts the slice at 0.
-      const start = plane * samples.planeStride;
       const range = derivedDisplayRange(
-        samples.data.subarray(start, start + samples.npix),
+        own,
         { nodata: writer.nodataSet },
       );
       if (range) {

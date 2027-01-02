@@ -21,13 +21,15 @@ import {
 } from '../../utils/renders.js';
 import { orderedRenderLayers } from '../../utils/renderOrder.js';
 import { acceptMultiGeometries, unbandGeojsonLayer } from '../../utils/portolanStyles.js';
-import { isHttpZarrHref, isZarrAsset } from '../../utils/zarrSource.js';
+import { isZarrAsset } from '../../utils/zarrSource.js';
+import { readableZarrAssets } from '../../utils/zarrAssets.js';
 import { zarrVariableRefusal } from '../../utils/displayReadiness.js';
 import { fetchableAssetHref } from '../../utils/fetchableHref.js';
 import { registerGeostationary } from '../../utils/projGeostationary.js';
 import {
-  makeZarrLayerProps, zarrDescriptors, MAX_CHUNK_AMPLIFICATION, ZARR_NOTICE_CHUNK_SHAPE,
-  ZARR_NOTICE_CODEC, ZARR_NOTICE_ERROR, ZARR_NOTICE_NO_GEO, ZARR_NOTICE_ZOOM_IN,
+  makeZarrLayerProps, zarrDescriptors, MAX_CHUNK_AMPLIFICATION, MAX_ZARR_STEP_BACK,
+  ZARR_NOTICE_CHUNK_SHAPE, ZARR_NOTICE_CODEC, ZARR_NOTICE_EMPTY, ZARR_NOTICE_ERROR,
+  ZARR_NOTICE_NO_GEO, ZARR_NOTICE_ZOOM_IN,
 } from '../../utils/zarrLayers.js';
 import { openCog } from '../../utils/cogSource.js';
 import { allowWebMercatorOverflow } from '../../utils/cogProjection.js';
@@ -271,99 +273,6 @@ function cogKey(asset) {
   return asset.getKey?.() ?? asset.key;
 }
 
-// Whether an asset's own metadata names its variables: `cube:variables` (the
-// datacube extension) or `bands`/`raster:bands` (see assetBands). Used only to
-// rank the two sides of a duplicate pair in dedupeZarrAssets — not a general
-// richness score.
-function hasZarrVariableMetadata(asset) {
-  const cubeVars = asset?.['cube:variables'] ?? asset?.getMetadata?.('cube:variables');
-  if (cubeVars && typeof cubeVars === 'object' && Object.keys(cubeVars).length > 0) {return true;}
-  return assetBands(asset).length > 0;
-}
-
-// Strips a trailing slash so a store root and the same root written with one
-// compare equal.
-function normalizeStoreHref(url) {
-  return url.endsWith('/') ? url.slice(0, -1) : url;
-}
-
-// dynamical.org (and other Icechunk publishers) list the same store twice:
-// once as `icechunk` — an `s3://` href with an https `alternate` — and once as
-// `icechunk-https` — the same store, written as a plain https href. Both
-// resolve to the same fetchable URL through fetchableAssetHref, so without
-// this a 19-variable store showed 38 layer rows (task 4).
-//
-// Callers pass only assets already filtered to a resolvable http(s) href (see
-// _collectZarrAssets) — fetchableAssetHref is not re-checked for null here.
-//
-// Kept: the asset whose resolved href carries the richer metadata — see
-// hasZarrVariableMetadata — so the surviving descriptors have titles/units/
-// nodata rather than a bare variable name. A tie (including neither side
-// having any) keeps the first one in asset order.
-//
-// Two things the dropped twin carried are not the survivor's to lose, because
-// neither is a fact about one listing of the store:
-//
-// - `icechunk:virtual_chunk_containers`. The containers are the collection's
-//   security declaration (see virtualChunkContainers), and a survivor that
-//   declares none would have its chunk reads held to the http(s)-only rule
-//   instead — the gate gone, silently. So a survivor that declares none adopts
-//   the ones its twin declared. The adoption is made on a derived object
-//   rather than by writing to the catalog's asset.
-// - The asset key a declared render names. A collection may key its render to
-//   either twin (`renders: { ..., assets: ["icechunk-https"] }`), and the
-//   declared render has to win whichever one survived, so every key in the
-//   group is reported alongside the survivor. See _buildZarrList.
-//
-// @returns The kept assets in their original order, and survivor -> the keys
-//   of every asset that resolved to the same store.
-function dedupeZarrAssets(assets) {
-  const groups = new Map();
-  for (const asset of assets) {
-    const href = normalizeStoreHref(fetchableAssetHref(asset));
-    const group = groups.get(href);
-    if (group) {group.push(asset);} else {groups.set(href, [asset]);}
-  }
-
-  const replacements = new Map();
-  const aliasKeys = new Map();
-  for (const group of groups.values()) {
-    let best = group[0];
-    for (const asset of group) {
-      if (!hasZarrVariableMetadata(best) && hasZarrVariableMetadata(asset)) {best = asset;}
-    }
-    let survivor = best;
-    const declaredBy = asset => {
-      const declared = asset?.['icechunk:virtual_chunk_containers'];
-      return Array.isArray(declared) && declared.length > 0 ? declared : null;
-    };
-    const declarations = group.map(declaredBy).filter(Boolean);
-    // Compared by value, not by reference: the live dynamical pair declares the
-    // same containers twice, as two equal arrays, and that is no difference.
-    // A twin that declares none against one that declares some is, and it is
-    // the case the adoption below covers.
-    const signatures = new Set(group.map(asset => JSON.stringify(declaredBy(asset))));
-    if (declarations.length > 0 && signatures.size > 1) {
-      console.warn(
-        'The duplicate listings of a Zarr store declare different virtual chunk containers '
-        + `(${group.map(a => cogKey(a)).join(', ')}); keeping the declared gate.`,
-      );
-    }
-    if (declarations.length > 0 && !declaredBy(survivor)) {
-      // Delegates to the asset, so every method and field of it still answers;
-      // the own property is what virtualChunkContainers then reads.
-      survivor = Object.create(survivor);
-      survivor['icechunk:virtual_chunk_containers'] = declarations[0];
-    }
-    replacements.set(best, survivor);
-    aliasKeys.set(survivor, new Set(group.map(asset => cogKey(asset))));
-  }
-
-  return {
-    assets: assets.filter(a => replacements.has(a)).map(a => replacements.get(a)),
-    aliasKeys,
-  };
-}
 
 // The layer picker lists at most this many COG overlays. "Show on map" for a
 // COG beyond the cap swaps it in, evicting the last (non-active) listed entry.
@@ -619,6 +528,35 @@ export default class StacMapLayer {
     this._zarrAliasKeys = null;
     this._zarrZoomHandler = null;
     this._zarrZoomNoticeShown = false;
+    // What the reader picked in the store drawer: `{ asset, variable, pins }`
+    // as ZarrViewer emits it, or null while they have picked nothing. An
+    // explicit pick beats every automatic choice the list-building makes. See
+    // setZarrSelection.
+    this._zarrSelection = null;
+    // How many slices back from its default each Zarr layer's time pin has
+    // been walked, because the head of that axis decoded empty. Keyed by
+    // descriptor id. See _stepZarrPinBack.
+    this._zarrStepBack = new Map();
+    // The walk that ran out of slices, as the notice it owes, keyed by
+    // descriptor id. Kept rather than posted once, because the one message
+    // explaining a blank map must outlive the next sync. See
+    // _zarrEmptyNotice.
+    this._zarrEmpty = new Map();
+    // Re-asks the store whether its head slice is written once the reader has
+    // moved the camera somewhere else. Registered only while a walk is in
+    // effect.
+    this._zarrStepResetHandler = null;
+    // Where the camera stood when the walk in effect began, as the coarse mark
+    // _zarrCameraMark makes of it. A `moveend` that lands on the same mark is
+    // the same view, and re-asking the store there would be free of charge to
+    // nobody. See _armZarrStepReset.
+    this._zarrStepCamera = null;
+    // How many steps are rebuilding right now, and whether a camera move
+    // arrived while they were. A walk mid-flight is not interrupted: it is let
+    // finish and then reconsidered, so a reset cannot strand it on a stale
+    // step. See _stepZarrPinBack.
+    this._zarrStepPending = 0;
+    this._zarrStepRecheck = false;
     // The same hold for a server-rendered raster tileset, which draws nothing
     // below its TileJSON's `minzoom`. See _noticeRasterZoom. This is the seam
     // the seamless raster layer takes over: it will switch tiers at that zoom
@@ -840,6 +778,13 @@ export default class StacMapLayer {
   }
 
   setStac(stac) {
+    // The reader's pick belongs to the entity whose drawer they made it in.
+    // Cleared here rather than in _removeCogLayers, which a restyle re-runs
+    // for the same entity and must not forget it. Two collections keying a
+    // store as `data` or `zarr` is the common case, so without this the
+    // previous entity's variable and pins would apply to the next one for the
+    // window before its drawer mounts and emits.
+    if (stac !== this.stac) {this._zarrSelection = null;}
     this.stac = stac;
     this._clearLayers();
 
@@ -2921,14 +2866,11 @@ export default class StacMapLayer {
     const all = typeof this.stac?.getAssets === 'function'
       ? this.stac.getAssets()
       : (this.assets || []);
-    const readable = all.filter(a => {
-      const url = fetchableAssetHref(a);
-      // A store the tile server renders is left out for the reason a rendered
-      // COG is: the tiles already show it. See _collectCogAssets.
-      return isZarrAsset(a) && url !== null && isHttpZarrHref(url)
-        && !hasServerRaster(a, this._serverRasters);
-    });
-    const { assets: kept, aliasKeys } = dedupeZarrAssets(readable);
+    // A store the tile server renders is left out for the reason a rendered
+    // COG is: the tiles already show it. See _collectCogAssets. The readable
+    // test and the dedupe are utils/zarrAssets's, shared with the drawer.
+    const own = all.filter(a => !hasServerRaster(a, this._serverRasters));
+    const { assets: kept, aliasKeys } = readableZarrAssets(own);
     // The keys of the listings each survivor stands for, so _buildZarrList can
     // match a render the collection keyed to the one that was dropped.
     this._zarrAliasKeys = aliasKeys;
@@ -3026,6 +2968,12 @@ export default class StacMapLayer {
             : Boolean(descriptor.preferred ?? true)),
         });
       }
+      // The reader's pick from the store drawer, applied before the fallback
+      // below so that it wins over it. Whether this store is on the map at
+      // all is not yet written into the descriptors at this point — the
+      // fallback has still to run — so the asset selection is what answers
+      // that here. See _pickZarrVariable.
+      this._pickZarrVariable(asset, forAsset, anySelected ? selectedKeys.has(key) : true);
       // defaultVariable picks by the render's no-data value, knowing nothing
       // of refusals, so on a mixed store it can prefer the one variable that
       // cannot be drawn. Switched off and left there, the map would draw
@@ -3325,11 +3273,23 @@ export default class StacMapLayer {
         this._postNotice(zarrNotice);
         this._zarrRefusalShown = true;
       } else {
-        // Nothing was refused this time, so a refusal still on screen is
-        // about a layer that is no longer there — the user switched the
-        // refused variable off, or switched to one that draws.
-        this._clearZarrRefusal();
-        this._noticeZarrZoom(built);
+        // A walk that ran out of slices owes the reader a sentence for as
+        // long as its layer is on the map drawing nothing. Nothing refused
+        // that layer — it opened and every guard passed — so without this the
+        // clear below would take the message down and leave a blank map with
+        // no explanation. See _zarrEmptyNotice.
+        const empty = this._zarrEmptyNotice();
+        if (empty) {
+          this._zarrHeld = [];
+          this._postNotice(empty);
+          this._zarrRefusalShown = true;
+        } else {
+          // Nothing was refused this time, so a refusal still on screen is
+          // about a layer that is no longer there — the user switched the
+          // refused variable off, or switched to one that draws.
+          this._clearZarrRefusal();
+          this._noticeZarrZoom(built);
+        }
       }
 
       const layers = built.filter(Boolean).map(entry => new entry.Layer(entry.props));
@@ -3414,9 +3374,183 @@ export default class StacMapLayer {
     const { props, minZoom, hasOverviews } = await makeZarrLayerProps(descriptor, {
       zarr,
       bbox,
+      // Which slice of each non-spatial axis to draw: the reader's pins where
+      // they set any, and the defaults otherwise. See setZarrSelection.
+      pins: this._zarrPinsFor(descriptor),
+      stepBack: this._zarrStepBack.get(descriptor.id) ?? 0,
+      onEmptySlice: info => this._stepZarrPinBack(descriptor, info),
       onRepaint: () => { this._syncCogLayers(); },
     });
     return { Layer: ZarrLayer, props, minZoom, hasOverviews };
+  }
+
+  // Every chunk of this layer decoded with nothing drawable in it, so the
+  // slice it is pinned to was allocated and never written.
+  //
+  // google-weathernext3 publishes its newest `init_time` as all-NaN for the
+  // hours between the slice being allocated and the forecast landing in it.
+  // "The latest slice" is what the default pin means, and on that store it
+  // means a blank map with a layer switched on and nothing to say about it.
+  //
+  // So the pin walks back, one slice at a time, and each step rebuilds the
+  // layer — which is the only way to change `selection`, a layer prop. The
+  // next layer asks the same question of the slice it lands on, which is what
+  // makes this a walk rather than a single step. The walk is bounded twice
+  // over: by the number of steps, and by the start of the axis.
+  //
+  // At the layer, not at the drawer: a reader who never opens the drawer, or
+  // who never touches a pin in it, sees the written slice too. The drawer is
+  // not told — it goes on reporting "the latest", which is what the map is
+  // looking for. Saying which slice it settled on would be a back-channel the
+  // drawer has no prop for.
+  //
+  // @param info `{ axis, index }` — the pin the empty layer was drawn at.
+  _stepZarrPinBack(descriptor, info) {
+    const steps = this._zarrStepBack.get(descriptor.id) ?? 0;
+    // Only about the layer the reader is still looking at. A step-back that
+    // lands after the variable was switched off, or after the page moved on,
+    // must not put it back on the map.
+    if (!this._rasterDescriptors().some(d => d.id === descriptor.id && d.visible)) {return;}
+    if (steps >= MAX_ZARR_STEP_BACK || !(info?.index > 0)) {
+      // Nowhere left to walk. The store really does hold nothing at the end of
+      // this axis — the loader's reference read has already ruled out an empty
+      // view — and a layer switched on that draws nothing has to say why.
+      const notice = {
+        format: 'zarr',
+        reason: ZARR_NOTICE_EMPTY,
+        title: descriptor.title,
+        axis: info?.axis ?? '',
+      };
+      this._zarrEmpty.set(descriptor.id, notice);
+      this._armZarrStepReset();
+      this._zarrHeld = [];
+      this._postNotice(notice);
+      this._zarrRefusalShown = true;
+      return;
+    }
+    this._zarrStepBack.set(descriptor.id, steps + 1);
+    this._armZarrStepReset();
+    // The props carry the old pin, and the id they are cached against does
+    // not, so the entry has to go or the rebuild would hand back the same
+    // layer.
+    this._cogLayerCache.delete(descriptor.id);
+    this._zarrStepPending += 1;
+    return Promise.resolve(this._syncCogLayers()).finally(() => {
+      this._zarrStepPending -= 1;
+      if (this._zarrStepPending === 0 && this._zarrStepRecheck) {
+        this._zarrStepRecheck = false;
+        this._resetZarrStepBack();
+      }
+    });
+  }
+
+  // The camera's position, coarse enough that holding still reads as still.
+  //
+  // Rounded to the zoom level and to quarter-viewports of longitude and
+  // latitude, which is about the distance at which a Zarr store hands back
+  // other chunks. Two marks that match are the same view for the purpose this
+  // serves, and null means the map cannot say — in which case nothing here
+  // claims the view changed.
+  _zarrCameraMark() {
+    const zoom = this.map?.getZoom?.();
+    const centre = this.map?.getCenter?.();
+    if (!Number.isFinite(zoom)) {return null;}
+    if (!Number.isFinite(centre?.lng) || !Number.isFinite(centre?.lat)) {return null;}
+    const z = Math.round(zoom);
+    const step = 360 / Math.pow(2, z) / 4;
+    return `${z}:${Math.round(centre.lng / step)}:${Math.round(centre.lat / step)}`;
+  }
+
+  // Drop the walks in effect and re-open the stores from the head.
+  _resetZarrStepBack() {
+    if (this._zarrStepBack.size === 0 && this._zarrEmpty.size === 0) {
+      this._disarmZarrStepReset();
+      return undefined;
+    }
+    this._forgetZarrStepBack();
+    this._zarrStepCamera = null;
+    return this._syncCogLayers();
+  }
+
+  // Undo the walks and let the store be asked again.
+  //
+  // A step is a claim about the store as it was when the walk ran, and a
+  // growing archive fills its head slice mid-session — so the claim has to
+  // expire. Dropping the cached props is what makes the next sync re-open
+  // from the head and re-run the check; without that the rebuild would hand
+  // back the stepped layer unchanged.
+  //
+  // @param ids The descriptors to forget, or every walk when omitted.
+  _forgetZarrStepBack(ids = null) {
+    const forget = ids ?? [...this._zarrStepBack.keys(), ...this._zarrEmpty.keys()];
+    for (const id of forget) {
+      if (this._zarrStepBack.delete(id) || this._zarrEmpty.delete(id)) {
+        this._cogLayerCache.delete(id);
+      }
+    }
+    if (this._zarrStepBack.size === 0 && this._zarrEmpty.size === 0) {
+      this._disarmZarrStepReset();
+    }
+  }
+
+  // The camera moved, so ask the store again.
+  //
+  // A walk is a fact about one slice, not about one view, so panning does not
+  // invalidate it on its own — but the reader who comes back to a store after
+  // the publisher filled its head slice must not be left four slices behind
+  // with nothing saying so, and a move is the cheapest honest moment to
+  // re-check. The listener exists only while a walk does, so a store that
+  // never stepped pays nothing for it.
+  //
+  // Only a move that went somewhere counts. `moveend` fires for every gesture,
+  // a click that nudged nothing included, and forgetting a walk there would
+  // re-open the store and re-run the whole bounded walk — four re-opens and
+  // three reference reads — per gesture, on stores chunked whole-globe where
+  // the view has no bearing on what decodes. So the mark taken when the walk
+  // began is compared with the mark now, and a walk still rebuilding is left
+  // alone until it settles.
+  _armZarrStepReset() {
+    this._zarrStepCamera ??= this._zarrCameraMark();
+    if (this._zarrStepResetHandler || typeof this.map?.on !== 'function') {return;}
+    this._zarrStepResetHandler = () => {
+      if (this._zarrStepBack.size === 0 && this._zarrEmpty.size === 0) {
+        this._disarmZarrStepReset();
+        return;
+      }
+      const mark = this._zarrCameraMark();
+      if (mark !== null && mark === this._zarrStepCamera) {return;}
+      if (this._zarrStepPending > 0) {
+        this._zarrStepRecheck = true;
+        return;
+      }
+      this._resetZarrStepBack();
+    };
+    this.map.on('moveend', this._zarrStepResetHandler);
+  }
+
+  _disarmZarrStepReset() {
+    this._zarrStepCamera = null;
+    this._zarrStepRecheck = false;
+    if (!this._zarrStepResetHandler) {return;}
+    try { this.map?.off?.('moveend', this._zarrStepResetHandler); } catch { /* map already gone */ }
+    this._zarrStepResetHandler = null;
+  }
+
+  // The notice a walk that ran out of slices still owes, or null.
+  //
+  // Re-read on every sync rather than posted once. `_clearZarrRefusal` drops
+  // whatever this layer put up as soon as a pass finds nothing refused, and a
+  // store whose newest slices are unwritten refuses nothing — it opens, it
+  // draws nothing, and this sentence is the only thing on screen saying why.
+  // It comes down when the variable is switched off or the walk is forgotten,
+  // which is to say when the blank it explains is gone.
+  _zarrEmptyNotice() {
+    for (const descriptor of this._rasterDescriptors()) {
+      if (descriptor.visible && this._zarrEmpty.has(descriptor.id)) {
+        return this._zarrEmpty.get(descriptor.id);
+      }
+    }
+    return null;
   }
 
   // Tell the user why a Zarr layer that loaded fine is drawing nothing.
@@ -3736,6 +3870,157 @@ export default class StacMapLayer {
     return this._syncCogLayers();
   }
 
+  /**
+   * The reader picked a variable, or moved a pin, in the Zarr store drawer.
+   *
+   * The same shape as setQueryRows: the page hears the drawer's event and
+   * hands it here, and this is where it becomes what the map draws. The
+   * drawer knows the store's metadata and nothing else; only the map has the
+   * layers, the list and the opened arrays.
+   *
+   * Two things come out of one selection, and they land in two places:
+   *
+   *  - which variable is drawn, which _buildZarrList applies, because it is
+   *    the only thing that decides what is visible;
+   *  - which slice it is drawn at, which _makeZarrLayerProps passes into the
+   *    layer's `selection` prop.
+   *
+   * So the list the picked store owns is patched in place rather than rebuilt:
+   * a rebuild would take every other layer's visibility with it, and the
+   * reader's layer-picker toggles are theirs. A pin change moves nothing in
+   * the list at all, but the props built from the old pin are cached against
+   * the descriptor's id — which does not carry the pin — so they are dropped
+   * here or the new pin would never reach a layer.
+   *
+   * @param selection `{ asset, variable, pins }`, as ZarrViewer emits it. A
+   *   store whose every variable the metadata refused emits a null
+   *   `variable`, which leaves the map's own choice alone.
+   */
+  async setZarrSelection(selection) {
+    const next = selection
+      ? {
+        asset: selection.asset ?? null,
+        variable: selection.variable ?? null,
+        pins: selection.pins ?? {},
+      }
+      : null;
+    // The drawer re-emits on any upstream invalidation it cannot tell from a
+    // real change, and each rebuild here costs a store open. Compared by
+    // value, which is what the drawer's own key does.
+    if (JSON.stringify(this._zarrSelection ?? null) === JSON.stringify(next)) {return;}
+    // The drawer's first emit, on mount, describes what the map already draws:
+    // it arrives with no selection before it and names no slice of any axis
+    // (`moved` is how a pin says the reader chose it). Nothing downstream of a
+    // pin changed, so the purge and the forget below would re-open the store
+    // and restart an in-flight walk for a selection that asked for the same
+    // picture. The variable it names is still applied, further down.
+    const namesNoSlice = this._zarrSelection == null
+      && Object.values(next?.pins ?? {}).every(pin => !pin?.moved);
+    const pinsMoved = !namesNoSlice
+      && JSON.stringify(this._zarrSelection?.pins ?? null)
+        !== JSON.stringify(next?.pins ?? null);
+    this._zarrSelection = next;
+    if (this._cogList.every(d => d.kind !== 'zarr')) {return;}
+    if (pinsMoved) {
+      // The named store's layers only. Another store on the same page takes
+      // no pins from this selection, so dropping its props would re-open it
+      // for nothing.
+      for (const d of this._cogList) {
+        if (d.kind === 'zarr' && this._zarrSelectionNames(d.asset)) {
+          this._cogLayerCache.delete(d.id);
+        }
+      }
+    }
+    // A new selection is a new question for the store, so the walk back off
+    // an unwritten slice starts again rather than being re-applied on trust.
+    // A growing archive fills its head slice mid-session, and a count kept
+    // from before would jump the reader N slices back without asking. Not for
+    // a first selection that names no slice: see `namesNoSlice` above.
+    if (!namesNoSlice) {
+      this._forgetZarrStepBack(this._cogList.filter(
+        d => d.kind === 'zarr' && this._zarrSelectionNames(d.asset)).map(d => d.id));
+    }
+    if (this._applyZarrSelectionToList()) {this._bumpRevision();}
+    await this._syncCogLayers();
+  }
+
+  // Whether the reader's selection names this store.
+  //
+  // Matched against every key of the deduped group, not the survivor's alone.
+  // The drawer and the map each run the dedupe over their own asset list — the
+  // map drops a store its tile server already renders first — so the listing
+  // that survived there may be the one that was dropped here. A selection
+  // naming it must still find the store it means, rather than silently
+  // selecting nothing. See dedupeZarrAssets.
+  _zarrSelectionNames(asset) {
+    const named = this._zarrSelection?.asset;
+    if (!named) {return false;}
+    const key = cogKey(asset);
+    if (named === key) {return true;}
+    return Boolean(this._zarrAliasKeys?.get(asset)?.has(named));
+  }
+
+  // Move the drawn variable of one store onto the one the reader picked.
+  //
+  // Over `preferred`, and over the drawable-sibling fallback: both exist to
+  // choose for a reader who has not, and this reader has.
+  //
+  // Which variable, not whether the store draws at all. The drawer emits a
+  // selection as soon as it mounts, before the reader has touched anything,
+  // so reading that as "show this store" would put back a store they left out
+  // of their asset selection. `shown` is the caller's answer to that
+  // question, because the two callers know it differently.
+  //
+  // A variable the metadata refused is left where it is. The drawer disables
+  // those rows, so this is only reachable through a stale selection, and
+  // blanking the map over one would say less than drawing the sibling that
+  // works.
+  //
+  // @returns Whether anything moved.
+  _pickZarrVariable(asset, descriptors, shown) {
+    const picked = this._zarrSelection?.variable;
+    if (!picked || !shown || !this._zarrSelectionNames(asset)) {return false;}
+    const chosen = descriptors.find(d => d.variable?.name === picked && !d.refusal);
+    if (!chosen) {return false;}
+    let moved = false;
+    for (const d of descriptors) {
+      if (d.visible !== (d === chosen)) {
+        d.visible = d === chosen;
+        moved = true;
+      }
+    }
+    return moved;
+  }
+
+  // The same pick, applied to the list that is already on the map.
+  //
+  // A selection change must not rebuild the raster list. `_addCogAssets`
+  // recomputes every descriptor's `visible` from the asset selection, which
+  // is right on the setAssets path and wrong here: a COG the reader switched
+  // off in the layer picker would come back on because they moved a pin in
+  // the Zarr drawer. The pick only ever moves visibility inside one store, so
+  // that is all this touches.
+  //
+  // `shown` is read off the descriptors here: by this point the fallback has
+  // run and the reader may since have switched the store off, and either way
+  // the list says what is on the map better than the asset selection does.
+  _applyZarrSelectionToList() {
+    const group = this._cogList.filter(
+      d => d.kind === 'zarr' && this._zarrSelectionNames(d.asset));
+    if (group.length === 0) {return false;}
+    return this._pickZarrVariable(group[0].asset, group, group.some(d => d.visible));
+  }
+
+  // The pins to draw this descriptor's variable at: the reader's, when their
+  // selection names its store, and otherwise none. Pins are keyed by dimension
+  // name, which is a fact about the store rather than about one variable of
+  // it, so they apply to every variable of the store the reader set them on.
+  _zarrPinsFor(descriptor) {
+    return this._zarrSelectionNames(descriptor.asset)
+      ? (this._zarrSelection?.pins ?? null)
+      : null;
+  }
+
   setFootprintVisible(visible) {
     const val = visible ? 'visible' : 'none';
     for (const id of this.getFootprintLayerIds()) {
@@ -3767,6 +4052,7 @@ export default class StacMapLayer {
       try { this.map?.off?.('zoomend', this._zarrZoomHandler); } catch { /* map already gone */ }
       this._zarrZoomHandler = null;
     }
+    this._disarmZarrStepReset();
     if (this._rasterZoomHandler) {
       try { this.map?.off?.('zoomend', this._rasterZoomHandler); } catch { /* map already gone */ }
       this._rasterZoomHandler = null;
@@ -4032,6 +4318,11 @@ export default class StacMapLayer {
     // that by then belongs to another format. See _applyZarrZoomNotice.
     this._zarrHeld = [];
     this._zarrZoomNoticeShown = false;
+    // The walk back off an unwritten slice is a fact about one store's layers,
+    // and those layers are gone. A new entity opens on its own head slice.
+    this._zarrStepBack.clear();
+    this._zarrEmpty.clear();
+    this._disarmZarrStepReset();
     // Invalidate the setAssets idempotency signature here so every teardown path
     // (setAssets, remove, readdAfterStyleChange) forces the next setAssets to
     // rebuild. A successful setAssets run re-records the signature at its end;

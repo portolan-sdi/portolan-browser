@@ -2,7 +2,7 @@ import { describe, it, expect } from 'vitest'
 import { readdirSync, readFileSync } from 'node:fs'
 import { dirname, join } from 'node:path'
 import { fileURLToPath } from 'node:url'
-import { portolanClaim, zarrDisplayReadiness, zarrVariableRefusal } from '../../src/utils/displayReadiness.js'
+import { portolanClaim, zarrDisplayReadiness, zarrVariableChunking, zarrVariableRefusal } from '../../src/utils/displayReadiness.js'
 
 // Fixture JSON snippets below are modeled on real dynamical.org collections
 // (https://stac.dynamical.org/), trimmed to what the classifier reads.
@@ -601,5 +601,56 @@ describe('zarrDisplayReadiness never grades an all-refused store ready', () => {
       .map(([name, variable]) => zarrVariableRefusal({ name, ...variable }, collection))
     expect(variables).toEqual([{ reason: 'grid' }, { reason: 'heavy', factor: 1440 }])
     expect(zarrDisplayReadiness(collection)).toEqual({ state: 'grid' })
+  })
+})
+
+// The refusal and the panel that shows the reader the numbers behind it must
+// not be two pieces of arithmetic. The refusal calls zarrVariableChunking, so
+// these cannot disagree however either is edited.
+describe('zarrVariableChunking is the refusal\'s own arithmetic', () => {
+  const collection = {
+    'cube:dimensions': {
+      time: { type: 'temporal', size: 1440 },
+      latitude: { type: 'spatial', axis: 'y', size: 721 },
+      longitude: { type: 'spatial', axis: 'x', size: 1440 },
+    },
+    'cube:variables': {
+      temperature_2m: { dimensions: ['time', 'latitude', 'longitude'], type: 'data', chunks: [1440, 50, 50] },
+    },
+  }
+  const variable = { name: 'temperature_2m', ...collection['cube:variables'].temperature_2m }
+
+  it('reports the factor the heavy refusal carries', () => {
+    const chunking = zarrVariableChunking(variable, collection)
+    expect(chunking).toEqual({
+      dimensions: ['time', 'latitude', 'longitude'],
+      shape: [1440, 721, 1440],
+      chunks: [1440, 50, 50],
+      factor: 1440,
+    })
+    expect(zarrVariableRefusal(variable, collection))
+      .toEqual({ reason: 'heavy', factor: chunking.factor })
+  })
+
+  // The store-wide shape a variable with no chunks of its own falls back to.
+  it('takes the store-wide chunk shape when the variable declares none', () => {
+    const store = {
+      ...collection,
+      'dynamical-org:chunking': { chunk: { shape: [1440, 50, 50], dimensions: ['time', 'latitude', 'longitude'] } },
+    }
+    const bare = { name: 'temperature_2m', dimensions: ['time', 'latitude', 'longitude'], type: 'data' }
+    expect(zarrVariableChunking(bare, store).factor).toBe(1440)
+    expect(zarrVariableRefusal(bare, store)).toEqual({ reason: 'heavy', factor: 1440 })
+  })
+
+  it('answers null for a variable that declares no dimensions', () => {
+    expect(zarrVariableChunking({ name: 'x' }, collection)).toBe(null)
+  })
+
+  it('reports a null factor where no chunk shape is declared anywhere', () => {
+    const bare = { name: 'temperature_2m', dimensions: ['time', 'latitude', 'longitude'], type: 'data' }
+    expect(zarrVariableChunking(bare, collection))
+      .toEqual({ dimensions: bare.dimensions, shape: [1440, 721, 1440], chunks: null, factor: null })
+    expect(zarrVariableRefusal(bare, collection)).toBe(null)
   })
 })

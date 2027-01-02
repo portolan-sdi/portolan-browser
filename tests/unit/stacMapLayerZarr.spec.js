@@ -35,7 +35,8 @@ import StacMapLayer from '../../src/components/maps/StacMapLayer.js'
 import MapView from '../../src/components/MapView.vue'
 import {
   ZARR_NOTICE_CHUNK_SHAPE, ZARR_NOTICE_ERROR, ZARR_NOTICE_NO_GEO, ZARR_NOTICE_ORDER,
-  ZARR_NOTICE_ZOOM_IN,
+  ZARR_NOTICE_EMPTY, ZARR_NOTICE_ZOOM_IN,
+  MAX_ZARR_STEP_BACK,
   ZarrUnsuitableError,
 } from '../../src/utils/zarrLayers.js'
 import { virtualChunkContainers } from '../../src/utils/zarrSource.js'
@@ -47,6 +48,7 @@ function createZarrMap(zoom = 4) {
   const handlers = new Map()
   return {
     zoom,
+    center: { lng: 0, lat: 0 },
     controls: [],
     sources: new Map(),
     layers: new Map(),
@@ -61,6 +63,9 @@ function createZarrMap(zoom = 4) {
     },
     handlerCount(event) { return (handlers.get(event) || []).length },
     getZoom() { return this.zoom },
+    getCenter() { return this.center },
+    // A gesture that went somewhere, which is the only kind that counts.
+    moveTo(lng, lat) { this.center = { lng, lat }; this.fire('moveend') },
     addControl(control) { this.controls.push(control) },
     removeControl(control) { this.controls = this.controls.filter(c => c !== control) },
     addSource(id, spec) { this.sources.set(id, spec) },
@@ -705,6 +710,396 @@ describe('StacMapLayer Zarr layers', () => {
       await layer.setCogVisible('zarr:zarr:temperature_2m', true)
       expect(descriptorFor('temperature_2m').visible).toBe(false)
       expect(opened).toEqual([])
+    })
+
+    // An explicit pick beats every automatic choice, the drawable-sibling
+    // fallback above included: the fallback takes the FIRST variable that
+    // draws, and the reader may well want the second.
+    it('draws the variable the reader picked over the drawable sibling', async () => {
+      await drawStore(vars => {
+        vars.wind_speed_10m = {
+          dimensions: ['time', 'latitude', 'longitude'], type: 'data', chunks: [1, 400, 400],
+        }
+      })
+      expect(descriptorFor('precipitation_surface').visible).toBe(true)
+
+      await layer.setZarrSelection({ asset: 'zarr', variable: 'wind_speed_10m', pins: {} })
+      expect(descriptorFor('wind_speed_10m').visible).toBe(true)
+      expect(descriptorFor('precipitation_surface').visible).toBe(false)
+    })
+
+    // The drawer disables a refused row, so this is only reachable through a
+    // stale selection. Blanking the map over one would say less than drawing
+    // the sibling that works.
+    it('keeps the drawable sibling when the selection names a refused variable', async () => {
+      await layer.setZarrSelection({ asset: 'zarr', variable: 'temperature_2m', pins: {} })
+      expect(descriptorFor('temperature_2m').visible).toBe(false)
+      expect(descriptorFor('precipitation_surface').visible).toBe(true)
+    })
+  })
+
+  // The store drawer's selection, which the page hands to the map. The drawer
+  // reads metadata and nothing else, so the map is where a variable name and a
+  // set of pins become a layer.
+  describe('the store drawer\'s selection', () => {
+    const select = (extra = {}) =>
+      layer.setZarrSelection({ asset: 'zarr', variable: 'B', pins: {}, ...extra })
+
+    beforeEach(async () => {
+      layer._makeZarrLayerProps = openAs({})
+      const asset = zarrAsset(twoVariables)
+      layer.setStac(fakeStac([asset]))
+      await layer.setAssets([asset])
+      // A is `preferred`, so it is what the map drew before anybody picked.
+      expect(descriptorFor('A').visible).toBe(true)
+    })
+
+    it('draws the variable the reader picked, and only that one', async () => {
+      await select()
+      expect(descriptorFor('B').visible).toBe(true)
+      expect(descriptorFor('A').visible).toBe(false)
+    })
+
+    it('hands the reader\'s pins to the layer it builds', async () => {
+      zarrProps.calls = []
+      layer._makeZarrLayerProps = StacMapLayer.prototype._makeZarrLayerProps.bind(layer)
+      await select({ pins: { init_time: { index: 4 }, lead_time: { index: -1 } } })
+      expect(zarrProps.calls.at(-1).pins)
+        .toEqual({ init_time: { index: 4 }, lead_time: { index: -1 } })
+    })
+
+    it('rebuilds the layer when only a pin moves', async () => {
+      layer._makeZarrLayerProps = StacMapLayer.prototype._makeZarrLayerProps.bind(layer)
+      await select({ pins: { init_time: { index: 4 } } })
+      zarrProps.calls = []
+      await select({ pins: { init_time: { index: 5 } } })
+      // The descriptor's id does not carry the pin, so a cached props object
+      // would have been handed back unchanged and the new pin never drawn.
+      expect(zarrProps.calls.map(c => c.pins)).toEqual([{ init_time: { index: 5 } }])
+    })
+
+    // The drawer's first emit on mount describes what the map already draws:
+    // every pin a default, no slice named. Purging the store's cached props
+    // for it re-opens the store for a selection that changed nothing.
+    it('rebuilds nothing for a first selection that names no slice', async () => {
+      layer._makeZarrLayerProps = StacMapLayer.prototype._makeZarrLayerProps.bind(layer)
+      zarrProps.calls = []
+      await layer.setZarrSelection({
+        asset: 'zarr', variable: 'A', pins: { time: { index: 3 } },
+      })
+      expect(zarrProps.calls).toEqual([])
+    })
+
+    it('rebuilds nothing for a selection that says what the last one said', async () => {
+      await select()
+      layer._makeZarrLayerProps = StacMapLayer.prototype._makeZarrLayerProps.bind(layer)
+      zarrProps.calls = []
+      await select()
+      expect(zarrProps.calls).toEqual([])
+    })
+
+    // A store whose every variable the metadata refused emits a null
+    // variable. Nothing to draw is not a choice to apply.
+    it('leaves the map alone for a selection that names no variable', async () => {
+      await layer.setZarrSelection({ asset: 'zarr', variable: null, pins: {} })
+      expect(descriptorFor('A').visible).toBe(true)
+    })
+
+    it('leaves a store the selection does not name alone', async () => {
+      await layer.setZarrSelection({ asset: 'somebody-else', variable: 'B', pins: {} })
+      expect(descriptorFor('A').visible).toBe(true)
+      expect(descriptorFor('B').visible).toBe(false)
+    })
+
+    it('survives a rebuild of the list', async () => {
+      await select()
+      await layer._addCogAssets(layer.assets, layer._overlayEpoch)
+      expect(descriptorFor('B').visible).toBe(true)
+      expect(descriptorFor('A').visible).toBe(false)
+    })
+
+    // A selection change must not rebuild the raster list. Both list builders
+    // recompute `visible` from the asset selection, which is right on the
+    // setAssets path and wrong here: the layer picker's own toggles live on
+    // the descriptors, and rebuilding throws them away.
+    it('leaves the layer picker\'s own toggles alone', async () => {
+      await layer.setCogVisible('zarr:zarr:A', false)
+      descriptorFor('B').visible = true
+      await layer._syncCogLayers()
+
+      const rebuild = vi.spyOn(layer, '_addCogAssets')
+      await layer.setZarrSelection({
+        asset: 'zarr', variable: 'B', pins: { time: { index: 4, moved: true } },
+      })
+      expect(rebuild).not.toHaveBeenCalled()
+      expect(descriptorFor('A').visible).toBe(false)
+      expect(descriptorFor('B').visible).toBe(true)
+      rebuild.mockRestore()
+    })
+
+    // The same, for the COG the reader switched off beside the Zarr store:
+    // the regression the rebuild caused reached well outside the Zarr path.
+    it('leaves a COG the reader switched off switched off', async () => {
+      const cog = {
+        type: 'image/tiff; application=geotiff; profile=cloud-optimized',
+        title: 'An overview', roles: ['overview'],
+        getKey: () => 'overview',
+        getAbsoluteUrl: () => 'https://example.com/overview.tif',
+        href: 'https://example.com/overview.tif',
+      }
+      const asset = zarrAsset(twoVariables)
+      layer.setStac(fakeStac([cog, asset]))
+      await layer.setAssets([cog, asset])
+      const cogId = layer._cogList.find(d => d.kind !== 'zarr').id
+      await layer.setCogVisible(cogId, false)
+      expect(layer._cogList.find(d => d.id === cogId).visible).toBe(false)
+
+      await layer.setZarrSelection({ asset: 'zarr', variable: 'B', pins: {} })
+      expect(layer._cogList.find(d => d.id === cogId).visible).toBe(false)
+      expect(descriptorFor('B').visible).toBe(true)
+    })
+
+    // The pick belongs to the entity whose drawer it was made in. Cleared in
+    // setStac rather than in the teardown, which a restyle re-runs for the
+    // same entity.
+    it('forgets the pick when the page moves to another entity', async () => {
+      await select()
+      expect(layer._zarrSelection).not.toBeNull()
+
+      // Another collection, publishing its own store under the same key —
+      // `data`, `zarr` and `icechunk` are all common. Its drawer has not
+      // mounted yet, so nothing has emitted a selection for it.
+      const other = zarrAsset(twoVariables, 'https://example.com/other.zarr')
+      layer.setStac(fakeStac([other]))
+      await layer.setAssets([other])
+
+      expect(layer._zarrSelection).toBeNull()
+      expect(descriptorFor('A').visible).toBe(true)
+      expect(descriptorFor('B').visible).toBe(false)
+    })
+
+    // A restyle tears the raster layers down and rebuilds them for the same
+    // entity. The reader's pick has to survive that.
+    it('keeps the pick across a teardown of the same entity', async () => {
+      await select()
+      layer._removeCogLayers()
+      expect(layer._zarrSelection).toMatchObject({ variable: 'B' })
+      await layer.setAssets([zarrAsset(twoVariables)])
+      expect(descriptorFor('B').visible).toBe(true)
+      expect(descriptorFor('A').visible).toBe(false)
+    })
+  })
+
+  // The drawer and the map each run the dedupe over their own asset list, so
+  // the listing that survived there may be the one that was dropped here. A
+  // selection naming it has to find the store it means. See dedupeZarrAssets.
+  describe('a selection that names the dropped twin of a store', () => {
+    it('selects the survivor rather than nothing', async () => {
+      layer._makeZarrLayerProps = openAs({})
+      const richer = {
+        type: 'application/x-icechunk', title: 'GFS', roles: ['data'], bands: twoVariables,
+        getKey: () => 'icechunk',
+        getAbsoluteUrl: () => 's3://dynamical-bucket/gfs.icechunk',
+        href: 's3://dynamical-bucket/gfs.icechunk',
+        alternate: { https: { href: 'https://data.dynamical.org/gfs.icechunk' } },
+      }
+      const plain = {
+        type: 'application/x-icechunk', title: 'GFS', roles: ['data'], bands: [],
+        getKey: () => 'icechunk-https',
+        getAbsoluteUrl: () => 'https://data.dynamical.org/gfs.icechunk',
+        href: 'https://data.dynamical.org/gfs.icechunk',
+      }
+      layer.setStac(fakeStac([richer, plain]))
+      await layer.setAssets([richer, plain])
+      expect(layer._collectZarrAssets()).toEqual([richer])
+
+      await layer.setZarrSelection({ asset: 'icechunk-https', variable: 'B', pins: {} })
+      expect(layer._cogList.find(d => d.variable?.name === 'B').visible).toBe(true)
+      expect(layer._cogList.find(d => d.variable?.name === 'A').visible).toBe(false)
+    })
+  })
+
+  // A growing archive pre-allocates the slice it is about to write.
+  // google-weathernext3 publishes its newest init_time as all-NaN, and the
+  // default pin — the last index — then draws nothing.
+  describe('an unwritten head slice', () => {
+    let built
+
+    const drawOne = async () => {
+      built = []
+      layer._makeZarrLayerProps = async (descriptor) => {
+        built.push({ descriptor, stepBack: layer._zarrStepBack.get(descriptor.id) ?? 0 })
+        return { Layer: FakeZarrLayer, props: { id: descriptor.id }, minZoom: 0 }
+      }
+      const asset = zarrAsset([twoVariables[0]])
+      layer.setStac(fakeStac([asset]))
+      await layer.setAssets([asset])
+    }
+
+    const reportEmpty = (index) =>
+      layer._stepZarrPinBack(built[0].descriptor, { axis: 'init_time', index })
+
+    beforeEach(drawOne)
+
+    it('steps the pin back and rebuilds the layer', async () => {
+      await reportEmpty(11)
+      expect(layer._zarrStepBack.get('zarr:zarr:A')).toBe(1)
+      // The rebuild passed the step on, so the next layer draws a slice back.
+      expect(built.at(-1).stepBack).toBe(1)
+    })
+
+    it('walks back no further than the cap, then says why the map is blank', async () => {
+      for (let i = 0; i < 6; i++) {
+        await reportEmpty(11 - i)
+      }
+      expect(layer._zarrStepBack.get('zarr:zarr:A')).toBe(MAX_ZARR_STEP_BACK)
+      expect(notices.at(-1)).toMatchObject({
+        format: 'zarr',
+        reason: ZARR_NOTICE_EMPTY,
+        title: 'Fire characterisation',
+        axis: 'init_time',
+      })
+    })
+
+    it('stops at the start of the axis rather than walking past it', async () => {
+      notices.length = 0
+      await reportEmpty(0)
+      expect(layer._zarrStepBack.get('zarr:zarr:A')).toBeUndefined()
+      expect(notices.at(-1)).toMatchObject({ reason: ZARR_NOTICE_EMPTY })
+    })
+
+    // A report can land after the reader switched the variable off, or after
+    // the page moved on. It must not put the layer back.
+    it('ignores a report about a layer that is no longer drawn', async () => {
+      await layer.setCogVisible('zarr:zarr:A', false)
+      notices.length = 0
+      await reportEmpty(11)
+      expect(layer._zarrStepBack.get('zarr:zarr:A')).toBeUndefined()
+      expect(notices.filter(Boolean)).toEqual([])
+    })
+
+    it('forgets the walk when the map is torn down', async () => {
+      await reportEmpty(11)
+      layer._removeCogLayers()
+      expect(layer._zarrStepBack.size).toBe(0)
+    })
+
+    // A step is a claim about the store as it was when the walk ran, and a
+    // growing archive fills its head slice mid-session. The camera settling
+    // somewhere new is the cheapest honest moment to ask again.
+    it('forgets the walk once the camera settles somewhere else', async () => {
+      await reportEmpty(11)
+      expect(layer._cogLayerCache.has('zarr:zarr:A')).toBe(true)
+
+      map.moveTo(120, -30)
+      expect(layer._zarrStepBack.size).toBe(0)
+      // The props carry the stepped pin, so they have to go with it or the
+      // next sync hands the stepped layer straight back.
+      expect(layer._cogLayerCache.has('zarr:zarr:A')).toBe(false)
+    })
+
+    // `moveend` fires for every gesture, a click that nudged nothing included.
+    // Forgetting there would re-open the store and re-run the whole bounded
+    // walk — four re-opens and three reference reads — per gesture, on the
+    // whole-globe-chunked stores this walk exists for, where the view has no
+    // bearing on what decodes.
+    it('keeps the walk when the camera lands where it started', async () => {
+      await reportEmpty(11)
+      map.fire('moveend')
+      expect(layer._zarrStepBack.get('zarr:zarr:A')).toBe(1)
+      expect(layer._cogLayerCache.has('zarr:zarr:A')).toBe(true)
+    })
+
+    it('keeps the walk for a nudge too small to change what decodes', async () => {
+      await reportEmpty(11)
+      map.moveTo(0.01, 0.01)
+      expect(layer._zarrStepBack.get('zarr:zarr:A')).toBe(1)
+    })
+
+    // Dropping a step while its rebuild is in flight would leave the walk
+    // half-applied: the layer lands on the stepped pin with nothing recording
+    // that it did. The move is remembered and acted on once the step settles.
+    it('lets a step in flight finish before it reconsiders', async () => {
+      let release
+      const building = new Promise(resolve => { release = resolve })
+      const quick = layer._makeZarrLayerProps
+      layer._makeZarrLayerProps = async (descriptor) => {
+        await building
+        return quick(descriptor)
+      }
+      const stepped = reportEmpty(11)
+      await tick()
+      map.moveTo(120, -30)
+      expect(layer._zarrStepBack.get('zarr:zarr:A')).toBe(1)
+
+      release()
+      await stepped
+      expect(layer._zarrStepBack.size).toBe(0)
+    })
+
+    it('listens for the camera only while a walk is in effect', async () => {
+      expect(map.handlerCount('moveend')).toBe(0)
+      await reportEmpty(11)
+      expect(map.handlerCount('moveend')).toBe(1)
+      layer._removeCogLayers()
+      expect(map.handlerCount('moveend')).toBe(0)
+    })
+
+    it('forgets the walk when the reader changes the selection', async () => {
+      // The drawer's mount emit first, so what follows is a real change.
+      await layer.setZarrSelection({ asset: 'zarr', variable: 'A', pins: {} })
+      await reportEmpty(11)
+      await layer.setZarrSelection({
+        asset: 'zarr', variable: 'A', pins: { init_time: { index: 4, moved: true } },
+      })
+      expect(layer._zarrStepBack.size).toBe(0)
+    })
+
+    // The walk is in flight or already spent when the drawer mounts. An
+    // all-default first selection says nothing the walk has not already
+    // accounted for, so killing it would restart the bounded search from the
+    // head for nothing.
+    it('keeps the walk through a first selection that names no slice', async () => {
+      await reportEmpty(11)
+      await layer.setZarrSelection({ asset: 'zarr', variable: 'A', pins: {} })
+      expect(layer._zarrStepBack.get('zarr:zarr:A')).toBe(1)
+      expect(layer._cogLayerCache.has('zarr:zarr:A')).toBe(true)
+    })
+
+    // The one message explaining the blank. Nothing refused the layer — it
+    // opened and every guard passed — so the clear that runs on a
+    // nothing-refused pass would otherwise take it down.
+    it('keeps the exhaustion notice up across a later sync', async () => {
+      await reportEmpty(0)
+      expect(notices.at(-1)).toMatchObject({ reason: ZARR_NOTICE_EMPTY })
+
+      await layer._syncCogLayers()
+      expect(notices.at(-1)).toMatchObject({ reason: ZARR_NOTICE_EMPTY })
+    })
+
+    it('takes the exhaustion notice down with the layer it explains', async () => {
+      await reportEmpty(0)
+      await layer.setCogVisible('zarr:zarr:A', false)
+      expect(notices.at(-1)).toBeNull()
+    })
+
+    it('takes the exhaustion notice down once the camera settles elsewhere', async () => {
+      await reportEmpty(0)
+      map.moveTo(120, -30)
+      await tick()
+      expect(layer._zarrEmpty.size).toBe(0)
+    })
+
+    it('reads as its own message in MapView, not the generic load error', () => {
+      const seen = []
+      const text = MapView.computed.zarrNoticeText.call({
+        vectorNotice: {
+          format: 'zarr', reason: ZARR_NOTICE_EMPTY, title: 'WeatherNext 3', axis: 'init_time',
+        },
+        $t: (key, values) => { seen.push(values); return key },
+      })
+      expect(text).toBe('mapping.zarr.empty')
+      expect(seen[0]).toEqual({ title: 'WeatherNext 3', axis: 'init time' })
     })
   })
 })
