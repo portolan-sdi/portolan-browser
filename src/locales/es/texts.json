@@ -696,6 +696,18 @@
     "less": "Leer menos",
     "more": "Leer más"
   },
+  "readiness": {
+    "heavyNotice": "Optimizado para el acceso a series temporales, no para mostrarlo en el mapa: una tesela leer\u00eda unas {factor}\u00d7 m\u00e1s datos de los que dibuja.",
+    "mapReady": "Listo para el mapa",
+    "otherChildren": "Otros",
+    "portolan": "Portolan",
+    "refusal": {
+      "codec": "No se puede dibujar: el navegador no tiene un descodificador para el c\u00f3dec \u00ab{codec}\u00bb.",
+      "grid": "No se puede dibujar: esta variable no tiene una cuadr\u00edcula y/x de la que leer una tesela.",
+      "heavy": "No se puede dibujar: una tesela del mapa leer\u00eda unas {factor}\u00d7 m\u00e1s datos de los que muestra."
+    },
+    "timeSeries": "Optimizado para series temporales"
+  },
   "reset": "Restablecer",
   "sceneSearch": {
     "add": "Añadir la escena {scene} al mapa",

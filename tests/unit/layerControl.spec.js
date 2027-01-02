@@ -161,3 +161,142 @@ describe('LayerControl mosaic footprints', () => {
     expect(row.visible).toBe(false)
   })
 })
+
+// A Zarr variable whose own metadata already proves the map would refuse it is
+// listed, but greyed and unclickable, with the reason in the row's tooltip.
+// The map notices stay the backstop for what only opening the store reveals.
+describe('LayerControl refused variables', () => {
+  // The shared factory stubs BFormCheckbox down to a bare <label>, so any
+  // attribute the control passes lands on that label rather than on an input.
+  // These tests are about where `aria-disabled` and `aria-describedby` end up,
+  // so the stub here mirrors what bootstrap-vue-next 0.42 actually renders:
+  // inheritAttrs off, the undeclared attrs merged onto the <input>.
+  const faithfulCheckbox = {
+    inheritAttrs: false,
+    template: '<div class="form-check"><input type="checkbox" class="form-check-input" v-bind="$attrs"><label class="form-check-label"><slot /></label></div>',
+  }
+
+  const refusedWrapper = async (overlays) => {
+    const stacLayer = {
+      getFootprintLayerIds: () => [],
+      getChildrenLayerIds: () => [],
+      getAssetOverlays: () => overlays,
+      getCogOverflowCount: () => 0,
+      setCogVisible: vi.fn(),
+      setOverlayVisible: vi.fn(),
+    }
+    const wrapper = mount(LayerControl, {
+      props: { basemaps: [], activeBasemapIndex: 0, stacLayer },
+      global: {
+        mocks: { $t: (key, params) => (params ? `${key}:${JSON.stringify(params)}` : key) },
+        stubs: {
+          BPopover: { template: '<div><slot /></div>' },
+          BFormCheckbox: faithfulCheckbox,
+          BIconLayersFill: true,
+        },
+      },
+    })
+    await wrapper.setProps({ map: {} })
+    wrapper.vm.update()
+    await wrapper.vm.$nextTick()
+    return wrapper
+  }
+
+  const zarrOverlay = (refusal) => ({
+    id: 'zarr:store:temperature_2m',
+    title: '2 metre temperature',
+    type: 'deckgl',
+    visible: false,
+    legend: [],
+    ...(refusal ? { refusal } : {}),
+  })
+
+  it('greys the row of a variable chunked past the amplification cap', async () => {
+    const wrapper = await factory([zarrOverlay({ reason: 'heavy', factor: 1440 })])
+    const row = wrapper.find('.layer-row')
+    expect(row.classes()).toContain('layer-refused')
+    expect(row.attributes('title')).toBe('readiness.refusal.heavy:{"factor":"1,440"}')
+  })
+
+  it('marks the refused checkbox aria-disabled rather than disabling it', async () => {
+    // Disabling the input would drop it out of the tab order, and the reason is
+    // what a keyboard reader came to the row for.
+    const wrapper = await refusedWrapper([zarrOverlay({ reason: 'grid' })])
+    const input = wrapper.find('.layer-row input')
+    expect(input.attributes('aria-disabled')).toBe('true')
+    expect(input.attributes('disabled')).toBeUndefined()
+  })
+
+  // `title` on an ancestor is a mouse tooltip, not part of the accessible
+  // description: the accname computation reads `title` off the element itself
+  // and never inherits it. So the reason is also rendered, visually hidden,
+  // and pointed at from the input — the pattern ShowOnMapToggle.vue uses.
+  it('describes the refused checkbox with the reason, from the input itself', async () => {
+    const wrapper = await refusedWrapper([zarrOverlay({ reason: 'heavy', factor: 1440 })])
+    const describedBy = wrapper.find('.layer-row input').attributes('aria-describedby')
+    expect(describedBy).toBeTruthy()
+
+    const note = wrapper.find(`#${CSS.escape(describedBy)}`)
+    expect(note.exists()).toBe(true)
+    expect(note.classes()).toContain('visually-hidden')
+    expect(note.text()).toBe('readiness.refusal.heavy:{"factor":"1,440"}')
+  })
+
+  it('gives each refused row its own description id', async () => {
+    const wrapper = await refusedWrapper([
+      { ...zarrOverlay({ reason: 'grid' }), id: 'zarr:store:a' },
+      { ...zarrOverlay({ reason: 'codec', codec: 'imagecodecs_jpegxl' }), id: 'zarr:store:b' },
+    ])
+    const ids = wrapper.findAll('.layer-row input').map(i => i.attributes('aria-describedby'))
+    expect(new Set(ids).size).toBe(2)
+  })
+
+  it('points a drawable row at no description at all', async () => {
+    const wrapper = await refusedWrapper([zarrOverlay(null)])
+    expect(wrapper.find('.layer-row input').attributes('aria-describedby')).toBeUndefined()
+    expect(wrapper.find('.visually-hidden').exists()).toBe(false)
+  })
+
+  it('names the codec a refused variable needs', async () => {
+    const wrapper = await factory([zarrOverlay({ reason: 'codec', codec: 'imagecodecs_jpegxl' })])
+    expect(wrapper.find('.layer-row').attributes('title'))
+      .toBe('readiness.refusal.codec:{"codec":"imagecodecs_jpegxl"}')
+  })
+
+  it('will not switch a refused variable on', async () => {
+    const overlay = zarrOverlay({ reason: 'heavy', factor: 1440 })
+    const wrapper = await factory([overlay])
+    const setCogVisible = vi.fn()
+    wrapper.props('stacLayer').setCogVisible = setCogVisible
+
+    wrapper.vm.toggleOverlay(overlay, true)
+
+    expect(setCogVisible).not.toHaveBeenCalled()
+    expect(overlay.visible).toBe(false)
+  })
+
+  it('swallows the click that would have toggled a refused row', async () => {
+    const wrapper = await factory([zarrOverlay({ reason: 'heavy', factor: 1440 })])
+    let prevented = false
+    wrapper.vm.blockRefused(zarrOverlay({ reason: 'heavy', factor: 1440 }), {
+      preventDefault: () => { prevented = true },
+    })
+    expect(prevented).toBe(true)
+    expect(wrapper.vm.blockRefused(zarrOverlay(null), {
+      preventDefault: () => { prevented = 'again' },
+    })).toBeUndefined()
+    expect(prevented).toBe(true)
+  })
+
+  it('leaves a variable with no refusal exactly as it was', async () => {
+    const overlay = zarrOverlay(null)
+    const wrapper = await factory([overlay])
+    const row = wrapper.find('.layer-row')
+    expect(row.classes()).not.toContain('layer-refused')
+    expect(row.attributes('title')).toBeUndefined()
+    expect(row.find('label').attributes('aria-disabled')).toBeUndefined()
+
+    wrapper.vm.toggleOverlay(overlay, true)
+    expect(overlay.visible).toBe(true)
+  })
+})

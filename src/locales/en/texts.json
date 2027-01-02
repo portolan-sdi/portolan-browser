@@ -696,6 +696,18 @@
     "less": "Read less",
     "more": "Read more"
   },
+  "readiness": {
+    "heavyNotice": "Optimized for time-series access, not map display \u2014 one tile would read about {factor}\u00d7 more data than it draws.",
+    "mapReady": "Map ready",
+    "otherChildren": "Other",
+    "portolan": "Portolan",
+    "refusal": {
+      "codec": "Cannot be drawn: the browser has no decoder for the \u201c{codec}\u201d codec.",
+      "grid": "Cannot be drawn: this variable has no y/x grid to read a map tile from.",
+      "heavy": "Cannot be drawn: one map tile would read about {factor}\u00d7 more data than it shows."
+    },
+    "timeSeries": "Time-series optimized"
+  },
   "reset": "Reset",
   "sceneSearch": {
     "add": "Add the scene {scene} to the map",

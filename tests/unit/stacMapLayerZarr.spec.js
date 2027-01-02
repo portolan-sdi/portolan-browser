@@ -34,7 +34,8 @@ vi.mock('../../src/utils/zarrLayers.js', async (importOriginal) => {
 import StacMapLayer from '../../src/components/maps/StacMapLayer.js'
 import MapView from '../../src/components/MapView.vue'
 import {
-  ZARR_NOTICE_CHUNK_SHAPE, ZARR_NOTICE_ERROR, ZARR_NOTICE_ORDER, ZARR_NOTICE_ZOOM_IN,
+  ZARR_NOTICE_CHUNK_SHAPE, ZARR_NOTICE_ERROR, ZARR_NOTICE_NO_GEO, ZARR_NOTICE_ORDER,
+  ZARR_NOTICE_ZOOM_IN,
   ZarrUnsuitableError,
 } from '../../src/utils/zarrLayers.js'
 import { virtualChunkContainers } from '../../src/utils/zarrSource.js'
@@ -571,6 +572,139 @@ describe('StacMapLayer Zarr layers', () => {
 
       expect(layer._collectZarrAssets()).toEqual([gfs, hrrr])
       expect(layer._cogList).toHaveLength(4)
+    })
+  })
+  // Task 9: a variable the store's own metadata already condemns is listed,
+  // but starts off and carries the reason. The map notices stay the backstop
+  // for what only opening the store reveals.
+  describe('pre-disabled variables', () => {
+    // noaa-gfs-analysis, trimmed: one variable chunked across 1440 time steps
+    // and one across a single step.
+    const mixedAsset = () => ({
+      type: 'application/vnd.zarr; version=3',
+      title: 'GFS analysis',
+      roles: ['data'],
+      href: 'https://example.com/gfs.zarr',
+      getKey: () => 'zarr',
+      getAbsoluteUrl: () => 'https://example.com/gfs.zarr',
+      'cube:dimensions': {
+        time: { type: 'temporal', size: 1440 },
+        latitude: { type: 'spatial', axis: 'y' },
+        longitude: { type: 'spatial', axis: 'x' },
+      },
+      'cube:variables': {
+        temperature_2m: { dimensions: ['time', 'latitude', 'longitude'], type: 'data', chunks: [1440, 50, 50] },
+        precipitation_surface: { dimensions: ['time', 'latitude', 'longitude'], type: 'data', chunks: [1, 400, 400] },
+      },
+    })
+
+    let opened
+
+    // A layer of its own per store, because each case needs the list built
+    // once from a different set of chunk shapes.
+    const drawStore = async (tweak = () => {}) => {
+      opened = []
+      map = createZarrMap(4)
+      layer = new StacMapLayer(map, { onVectorNotice: n => notices.push(n) })
+      layer._loadDeckDeps = fakeDeckDeps()
+      layer._loadZarrDeps = async () => ({ ZarrLayer: FakeZarrLayer, zarr: {} })
+      const open = openAs({})
+      layer._makeZarrLayerProps = (descriptor, options) => {
+        opened.push(descriptor.variable?.name)
+        return open(descriptor, options)
+      }
+      const asset = mixedAsset()
+      tweak(asset['cube:variables'])
+      layer.setStac(fakeStac([asset]))
+      await layer.setAssets([asset])
+    }
+
+    beforeEach(() => drawStore())
+
+    it('carries the refusal on the heavy variable alone', () => {
+      expect(descriptorFor('temperature_2m').refusal).toEqual({ reason: 'heavy', factor: 1440 })
+      expect(descriptorFor('precipitation_surface').refusal).toBeNull()
+    })
+
+    it('starts the refused variable switched off, preferred though it is', () => {
+      expect(descriptorFor('temperature_2m').preferred).toBe(true)
+      expect(descriptorFor('temperature_2m').visible).toBe(false)
+    })
+
+    // Fix round 1, finding 3. The preferred variable is the refused one. Left
+    // alone that draws nothing and says nothing — the at-open chunk-shape
+    // notice cannot fire for a store that is never opened, and the
+    // collection-level panel notice reads the least-wasteful variable, which
+    // on a mixed store passes. So the default falls to the first variable
+    // that can be drawn.
+    it('draws the first drawable variable when the preferred one is refused', () => {
+      expect(descriptorFor('precipitation_surface').visible).toBe(true)
+      expect(opened).toEqual(['precipitation_surface'])
+    })
+
+    it('hands the reason to the layer control', () => {
+      const overlay = layer.getAssetOverlays().find(o => o.id === 'zarr:zarr:temperature_2m')
+      expect(overlay.refusal).toEqual({ reason: 'heavy', factor: 1440 })
+      const drawable = layer.getAssetOverlays().find(o => o.id === 'zarr:zarr:precipitation_surface')
+      expect(drawable.refusal).toBeUndefined()
+    })
+
+    // Fix round 2, finding 3. Pre-disabling every variable of a store means
+    // the store is never opened, so the at-open guards that used to put a
+    // banner up cannot fire. Without a notice of its own this is a blank map
+    // that says nothing at all — the reason would be readable only inside the
+    // layer-control popover.
+    it('draws nothing, switches nothing on, and says why, when every variable is refused', async () => {
+      await drawStore(vars => { vars.precipitation_surface.chunks = [1440, 50, 50]; })
+
+      expect(layer._cogList.every(d => d.visible === false)).toBe(true)
+      expect(opened).toEqual([])
+      expect(notices.at(-1)).toMatchObject({
+        format: 'zarr',
+        reason: ZARR_NOTICE_CHUNK_SHAPE,
+        title: descriptorFor('temperature_2m').title,
+        amplification: 1440,
+      })
+    })
+
+    // The case with no other surface at all: a grid refusal gets no chip (by
+    // design) and no panel notice (which names heavy stores only).
+    it('names a grid refusal, which no chip or panel notice would have named', async () => {
+      await drawStore(vars => {
+        vars.temperature_2m.dimensions = ['latitude', 'time']
+        vars.precipitation_surface.dimensions = ['latitude', 'time']
+      })
+
+      expect(layer._cogList.every(d => d.refusal?.reason === 'grid')).toBe(true)
+      expect(opened).toEqual([])
+      expect(notices.at(-1)).toMatchObject({ format: 'zarr', reason: ZARR_NOTICE_NO_GEO })
+    })
+
+    // A store with a drawable variable the reader switched off is not a
+    // refusal: the map is blank because they emptied it.
+    it('says nothing when a drawable variable is merely switched off', async () => {
+      await drawStore()
+      notices.length = 0
+      await layer.setCogVisible('zarr:zarr:precipitation_surface', false)
+
+      expect(layer._cogList.every(d => d.visible === false)).toBe(true)
+      expect(notices.filter(Boolean)).toEqual([])
+    })
+
+    // A store with nothing refused must not gain a selection it did not have.
+    it('leaves an unrefused store\'s own default selection alone', async () => {
+      await drawStore(vars => { vars.temperature_2m.chunks = [1, 400, 400]; })
+
+      expect(descriptorFor('temperature_2m').visible).toBe(true)
+      expect(descriptorFor('precipitation_surface').visible).toBe(false)
+      expect(opened).toEqual(['temperature_2m'])
+    })
+
+    it('refuses to switch a refused variable on', async () => {
+      opened.length = 0
+      await layer.setCogVisible('zarr:zarr:temperature_2m', true)
+      expect(descriptorFor('temperature_2m').visible).toBe(false)
+      expect(opened).toEqual([])
     })
   })
 })

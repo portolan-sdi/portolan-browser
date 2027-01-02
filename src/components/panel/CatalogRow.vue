@@ -10,6 +10,7 @@
       <StacLink :data="[data, catalog]" hideIcon class="stretched-link row-title" />
       <small v-if="sentence">{{ sentence }}</small>
     </span>
+    <span v-if="readinessChip" class="pb-mark readiness-chip">{{ readinessChip }}</span>
     <span v-if="countText" class="count">{{ countText }}</span>
   </div>
 </template>
@@ -19,6 +20,7 @@ import { mapGetters, mapState } from 'vuex';
 import { STAC } from 'stac-js';
 import AuthImage from '../AuthImage.vue';
 import CardMixin from '../CardMixin';
+import ReadinessChipMixin from './ReadinessChipMixin';
 import StacLink from '../StacLink.vue';
 import { firstSentence, formatCount } from '../../utils/format';
 import { featureCount } from '../../utils/stacInfo';
@@ -31,7 +33,7 @@ export default {
     AuthImage,
     StacLink
   },
-  mixins: [CardMixin],
+  mixins: [CardMixin, ReadinessChipMixin],
   props: {
     catalog: { type: Object, required: true },
     // A catalog of catalogs shows rows without thumbnails.

@@ -1058,6 +1058,26 @@ function loadLazyCodec(name) {
 }
 
 /**
+ * Whether the browser can decode chunks compressed with this codec.
+ *
+ * Three ways it can: zarrita's registry holds a decoder, the chunk pipeline
+ * implements it outside the registry (see BUILT_IN_CODECS), or a decoder can
+ * be fetched on demand (see LAZY_CODECS). `gribberish` is the third case, and
+ * it counts as supported here — it is a heavier decode, not a refusal.
+ *
+ * Synchronous and name-only, so a caller that knows a codec's name from STAC
+ * metadata alone can ask without opening the store. See
+ * utils/displayReadiness.js, which pre-disables a variable on the strength of
+ * it.
+ *
+ * @param name A codec name, in the Zarr v3 spelling.
+ * @returns {boolean} `true` when a decoder is available or fetchable.
+ */
+export function codecSupported(name) {
+  return zarr.registry.has(name) || BUILT_IN_CODECS.has(name) || LAZY_CODECS.has(name);
+}
+
+/**
  * The codec names an array uses that zarrita cannot decode.
  *
  * A codec the browser can fetch a decoder for is not among them. It is
@@ -1077,9 +1097,7 @@ export async function unsupportedCodecs(array) {
     // than refusing a store that may be fine.
     return [];
   }
-  return names.filter(name => !zarr.registry.has(name)
-    && !BUILT_IN_CODECS.has(name)
-    && !LAZY_CODECS.has(name));
+  return names.filter(name => !codecSupported(name));
 }
 
 /**

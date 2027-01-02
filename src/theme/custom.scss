@@ -200,6 +200,21 @@ body {
     text-transform: none !important;
   }
 
+  // A small standing mark: a readiness chip on a child listing, the Portolan
+  // claim beside a title. `.badge` above is flattened to plain text on
+  // purpose, so this is its own class rather than a variant of it.
+  .pb-mark {
+    flex: none;
+    padding: 1px 7px;
+    border-radius: 999px;
+    background: var(--pb-fill);
+    color: var(--pb-ink-2);
+    font-size: 0.6875rem;
+    font-weight: 500;
+    line-height: 1.55;
+    white-space: nowrap;
+  }
+
   .accordion {
     --bs-accordion-bg: transparent;
     --bs-accordion-border-color: var(--pb-line);

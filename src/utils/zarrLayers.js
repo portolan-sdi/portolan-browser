@@ -140,6 +140,13 @@ export function zarrVariables(asset, stac) {
           nodata: v.nodata ?? band.nodata,
           dataType: v.data_type ?? band.data_type,
           statistics: v.statistics ?? band.statistics,
+          // Carried through untouched for utils/displayReadiness.js, which
+          // measures a tile read's waste and checks the grid axes from them.
+          // `bands` describes none of the three, so a variable from the
+          // fallback below carries nothing to measure.
+          dimensions: v.dimensions,
+          chunks: v.chunks,
+          codecs: v.codecs,
         };
       });
   }

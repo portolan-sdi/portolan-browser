@@ -18,13 +18,32 @@
           <h5>{{ $t('mapping.layers.title') }}</h5>
           <ul>
             <li v-for="layer in overlayLayers" :key="layer.id">
-              <span class="layer-row">
+              <!-- A layer the metadata already proves the map would refuse is
+                   greyed and says why, rather than being switched on to find
+                   out. The click is swallowed on the row so the native
+                   activation never reaches the checkbox: `aria-disabled`
+                   alone would say disabled and still toggle. -->
+              <span
+                class="layer-row" :class="{ 'layer-refused': Boolean(layer.refusal) }"
+                :title="refusalReason(layer) || undefined"
+                @click.capture="blockRefused(layer, $event)"
+              >
                 <b-form-checkbox
                   :model-value="layer.visible"
+                  :aria-disabled="layer.refusal ? 'true' : undefined"
+                  :aria-describedby="layer.refusal ? refusalId(layer) : undefined"
                   @update:model-value="toggleOverlay(layer, $event)"
                 >
                   {{ layer.title }}
                 </b-form-checkbox>
+                <!-- The `title` above is a mouse tooltip and nothing more: the
+                     accessible-description computation reads `title` off the
+                     element itself and never from an ancestor. So the reason is
+                     rendered here too and pointed at from the checkbox, the way
+                     ShowOnMapToggle.vue describes its own state. -->
+                <span v-if="layer.refusal" :id="refusalId(layer)" class="visually-hidden">
+                  {{ refusalReason(layer) }}
+                </span>
                 <!-- A layer that knows its own extent can be gone to. A scene
                      the reader added from the scene search is the case this
                      exists for, and it is the layer panel's half of the
@@ -60,6 +79,12 @@
 <script>
 import { defineAsyncComponent } from 'vue';
 import BIconZoomIn from '~icons/bi/zoom-in';
+import { formatCount } from '../../utils/format.js';
+
+// One counter for the page: two layer controls (the map card's embedded list
+// and a popover) can be mounted at once, and their hidden reason notes must
+// not collide on an id.
+let nextInstanceId = 0;
 
 export default {
   name: 'LayerControl',
@@ -100,6 +125,7 @@ export default {
   emits: ['switch-basemap', 'zoom-to-layer'],
   data() {
     return {
+      instanceId: nextInstanceId++,
       buttonId: null,
       selectedIndex: this.activeBasemapIndex,
       overlayLayers: [],
@@ -197,7 +223,42 @@ export default {
       layers.push(...assetOverlays);
       this.overlayLayers = layers;
     },
+    // A document-unique id for the row's hidden reason, so the checkbox can
+    // name it in `aria-describedby`. A layer id holds colons and slashes from
+    // the asset key, which an IDREF tolerates but a selector does not, so it
+    // is reduced to id-safe characters and scoped to this control's instance.
+    refusalId(layer) {
+      return `layer-refusal-${this.instanceId}-${String(layer.id).replace(/[^a-zA-Z0-9_-]/g, '-')}`;
+    },
+    // Why the map will not draw this layer, in the reader's language, or ''
+    // when nothing refused it. The wording deliberately differs from the
+    // panel's readiness notice: that one describes a collection's chunking,
+    // this one states that one row cannot be drawn and why.
+    refusalReason(layer) {
+      const refusal = layer.refusal;
+      if (!refusal) {
+        return '';
+      }
+      if (refusal.reason === 'heavy') {
+        return this.$t('readiness.refusal.heavy', {
+          factor: formatCount(Math.round(refusal.factor), this.$i18n?.locale),
+        });
+      }
+      if (refusal.reason === 'codec') {
+        return this.$t('readiness.refusal.codec', { codec: refusal.codec });
+      }
+      return this.$t('readiness.refusal.grid');
+    },
+    // Keeps the checkbox focusable — a keyboard reader needs to reach the row
+    // to hear the reason — while refusing the activation a click or a space
+    // would otherwise make. `change` never fires once the click is prevented.
+    blockRefused(layer, event) {
+      if (layer.refusal) {
+        event.preventDefault();
+      }
+    },
     toggleOverlay(layer, visible) {
+      if (layer.refusal) {return;}
       if (layer.type === 'deckgl') {
         this.stacLayer.setCogVisible(layer.id, visible);
       } else if (layer.asset) {
@@ -292,6 +353,18 @@ export default {
     display: flex;
     align-items: center;
     gap: 0.25rem;
+  }
+
+  // A row the map will not draw. Greyed, and the cursor says so before the
+  // click is swallowed.
+  .layer-refused {
+    opacity: 0.55;
+    cursor: not-allowed;
+
+    :deep(.form-check-input),
+    :deep(.form-check-label) {
+      cursor: not-allowed;
+    }
   }
 
   .layer-zoom {

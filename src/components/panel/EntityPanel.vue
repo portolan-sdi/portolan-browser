@@ -2,7 +2,10 @@
   <div class="entity-panel">
     <slot name="start" />
     <div class="head">
-      <h1 :title="title">{{ title }}</h1>
+      <div class="title-row">
+        <h1 :title="title">{{ title }}</h1>
+        <span v-if="portolanMark" class="pb-mark portolan-mark">{{ $t('readiness.portolan') }}</span>
+      </div>
       <div v-if="byLine" class="by-line">{{ byLine }}</div>
     </div>
 
@@ -15,6 +18,7 @@
       <slot name="overview-start" />
       <DeprecationNotice v-if="showDeprecation" :data="data" />
       <AnonymizedNotice v-if="meta('anon:warning')" :warning="meta('anon:warning')" />
+      <p v-if="heavyNotice" class="readiness-notice">{{ heavyNotice }}</p>
       <div v-if="description" class="group intro">
         <Description :description="expandedDescription ? description : firstParagraph" />
         <button
@@ -85,6 +89,7 @@ import { getIgnoredFields } from '../../ignored-metadata.js';
 import { getDisplayTitle } from '../../models/stac';
 import { formatCount } from '../../utils/format';
 import { featureCount } from '../../utils/stacInfo';
+import { portolanClaim, zarrDisplayReadiness } from '../../utils/displayReadiness';
 
 // The text panel of a collection or an item: the title, a by-line and the
 // Overview, Columns, Files and Items tabs.
@@ -145,6 +150,25 @@ export default {
         return this.pageTitle;
       }
       return getDisplayTitle(this.data, this.data.id);
+    },
+    // Whether this collection declares the Portolan extension, which the mark
+    // beside the title reports. An item inherits nothing here: the claim is the
+    // collection's own, so only a collection carries the mark.
+    portolanMark() {
+      return !this.isItem && portolanClaim(this.data);
+    },
+    // The one readiness state worth a sentence of its own: a store chunked for
+    // time-series reads still draws, it just pays for it. The other states are
+    // either unremarkable or already reported where the map refuses.
+    heavyNotice() {
+      if (this.isItem) {
+        return '';
+      }
+      const { state, factor } = zarrDisplayReadiness(this.data);
+      if (state !== 'heavy') {
+        return '';
+      }
+      return this.$t('readiness.heavyNotice', { factor: formatCount(Math.round(factor), this.uiLanguage) });
     },
     hasFiles() {
       return this.assets.length > 0 || this.hasFileExtras;
@@ -369,6 +393,25 @@ export default {
   h1 {
     margin: 0;
   }
+}
+
+.title-row {
+  display: flex;
+  align-items: baseline;
+  gap: 8px;
+  min-width: 0;
+
+  h1 {
+    min-width: 0;
+  }
+}
+
+.readiness-notice {
+  margin: 0;
+  font-size: 0.8125rem;
+  line-height: 1.5;
+  color: var(--pb-ink-2);
+  text-wrap: pretty;
 }
 
 .by-line {

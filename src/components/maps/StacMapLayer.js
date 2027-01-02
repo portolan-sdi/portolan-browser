@@ -22,10 +22,12 @@ import {
 import { orderedRenderLayers } from '../../utils/renderOrder.js';
 import { acceptMultiGeometries, unbandGeojsonLayer } from '../../utils/portolanStyles.js';
 import { isHttpZarrHref, isZarrAsset } from '../../utils/zarrSource.js';
+import { zarrVariableRefusal } from '../../utils/displayReadiness.js';
 import { fetchableAssetHref } from '../../utils/fetchableHref.js';
 import { registerGeostationary } from '../../utils/projGeostationary.js';
 import {
-  makeZarrLayerProps, zarrDescriptors, ZARR_NOTICE_ERROR, ZARR_NOTICE_ZOOM_IN,
+  makeZarrLayerProps, zarrDescriptors, MAX_CHUNK_AMPLIFICATION, ZARR_NOTICE_CHUNK_SHAPE,
+  ZARR_NOTICE_CODEC, ZARR_NOTICE_ERROR, ZARR_NOTICE_NO_GEO, ZARR_NOTICE_ZOOM_IN,
 } from '../../utils/zarrLayers.js';
 import { openCog } from '../../utils/cogSource.js';
 import { allowWebMercatorOverflow } from '../../utils/cogProjection.js';
@@ -3007,15 +3009,40 @@ export default class StacMapLayer {
       const keys = this._zarrAliasKeys?.get(asset) ?? new Set([key]);
       const render = entries.find(([, r]) =>
         Array.isArray(r.assets) && r.assets.some(named => keys.has(named)))?.[1] ?? null;
+      const forAsset = [];
       for (const descriptor of zarrDescriptors(asset, this.stac, render)) {
-        list.push({
+        // What the store's own metadata already proves the map would refuse.
+        // A refused variable is listed — the reader is owed the reason — but
+        // it starts switched off and the layer control will not let it be
+        // switched on, so the refusal is read in the row rather than in a
+        // notice that arrives after the store opens. See zarrVariableRefusal.
+        const refusal = zarrVariableRefusal(descriptor.variable, this.stac, asset);
+        forAsset.push({
           ...descriptor,
+          refusal,
           legend: discreteLegend(descriptor.render, []),
-          visible: anySelected
+          visible: !refusal && (anySelected
             ? selectedKeys.has(key) && descriptor.preferred !== false
-            : Boolean(descriptor.preferred ?? true),
+            : Boolean(descriptor.preferred ?? true)),
         });
       }
+      // defaultVariable picks by the render's no-data value, knowing nothing
+      // of refusals, so on a mixed store it can prefer the one variable that
+      // cannot be drawn. Switched off and left there, the map would draw
+      // nothing and say nothing: the at-open chunk-shape notice cannot fire
+      // for a store that is never opened, and the collection-level panel
+      // notice reads the *least*-wasteful variable, which a mixed store
+      // passes. So the default falls to the first variable that can be drawn.
+      // Only a refusal triggers this — a store with none keeps exactly the
+      // selection it had.
+      if (forAsset.some(d => d.refusal) && !forAsset.some(d => d.visible)
+        && (!anySelected || selectedKeys.has(key))) {
+        const fallback = forAsset.find(d => !d.refusal);
+        if (fallback) {
+          fallback.visible = true;
+        }
+      }
+      list.push(...forAsset);
     }
     return capZarrList(list, listed);
   }
@@ -3210,10 +3237,19 @@ export default class StacMapLayer {
         this._deckOverlay = null;
       }
       this._cogLayerCache.clear();
-      // Nothing is on the map, so nothing is held back below its zoom either,
-      // and nothing was refused. Switching the layer off has to take either
-      // message down with it, or it stays on screen for a layer that is no
-      // longer there and the next zoom puts it back.
+      // Nothing is on the map. Either the store's own metadata refused every
+      // variable it has — in which case the reason is owed here, because no
+      // store opens and the at-open guards never fire — or the reader simply
+      // switched the layers off, and then any message about them has to come
+      // down with them, or it stays on screen for a layer that is no longer
+      // there and the next zoom puts it back.
+      const refusal = this._zarrPreflightNotice();
+      if (refusal) {
+        this._zarrHeld = [];
+        this._postNotice(refusal);
+        this._zarrRefusalShown = true;
+        return;
+      }
       this._clearZarrRefusal();
       this._noticeZarrZoom([]);
       return;
@@ -3417,6 +3453,41 @@ export default class StacMapLayer {
     if (!this._zarrZoomNoticeShown) {return;}
     this._zarrZoomNoticeShown = false;
     this._postNotice(null);
+  }
+
+  // The notice for a store whose every variable the metadata already refused.
+  //
+  // Task 9 pre-disables a refused variable, which is what keeps a reader from
+  // switching on a layer that cannot draw. For a store with one drawable
+  // variable left that is the whole story — the fallback in _buildZarrList
+  // draws it. For a store with none, nothing opens, so the guards in
+  // makeZarrLayerProps that used to throw this very message never run, and the
+  // map goes blank with the reason readable only inside the layer-control
+  // popover. The refusal already carries it: the same three reasons, in the
+  // same notice shapes MapView reads (see zarrNoticeText).
+  //
+  // Null unless every listed Zarr variable is refused, so a reader who simply
+  // switched a drawable layer off is not told something is wrong.
+  _zarrPreflightNotice() {
+    const zarrDescs = this._cogList.filter(d => d.kind === 'zarr');
+    if (zarrDescs.length === 0 || !zarrDescs.every(d => d.refusal)) {return null;}
+    // The first listed variable's reason. A store whose variables refuse for
+    // different reasons has one notice slot, and the first row is the one a
+    // reader opening the popover reads first.
+    const { refusal, title } = zarrDescs[0];
+    const notice = { format: 'zarr', title };
+    if (refusal.reason === 'heavy') {
+      return {
+        ...notice,
+        reason: ZARR_NOTICE_CHUNK_SHAPE,
+        amplification: Math.round(refusal.factor),
+        max: MAX_CHUNK_AMPLIFICATION,
+      };
+    }
+    if (refusal.reason === 'codec') {
+      return { ...notice, reason: ZARR_NOTICE_CODEC, codecs: refusal.codec };
+    }
+    return { ...notice, reason: ZARR_NOTICE_NO_GEO };
   }
 
   // Take down a refusal notice this layer put up, and only that one. The flag
@@ -3643,6 +3714,9 @@ export default class StacMapLayer {
         type: 'deckgl',
         visible: d.visible,
         legend: d.legend || [],
+        // Why the map will not draw this one, where its metadata already said
+        // so. The layer control greys the row and names the reason.
+        ...(d.refusal ? { refusal: d.refusal } : {}),
         // A scene a reader added carries its own extent, so the layer picker
         // can offer "zoom to" for it the way cng-map-widgets#23 does.
         ...(d.scene ? { scene: true, bbox: d.bbox } : {}),
@@ -3654,6 +3728,10 @@ export default class StacMapLayer {
   setCogVisible(id, visible) {
     const descriptor = this._rasterDescriptors().find(d => d.id === id);
     if (!descriptor || descriptor.visible === visible) {return;}
+    // A variable the metadata already refused stays off, whoever asks. The
+    // layer control greys its row, and this is the same answer for any other
+    // caller. See _buildZarrList.
+    if (visible && descriptor.refusal) {return;}
     descriptor.visible = visible;
     return this._syncCogLayers();
   }
