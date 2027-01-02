@@ -122,16 +122,17 @@ describe('Catalogs children-panel readiness grouping (rows)', () => {
     const catalogs = [a, b, pendingLink('c-rest-link')]
     const wrapper = mount(Catalogs, { props: { catalogs, rows: true }, global: listingGlobal })
 
-    // One call per loaded (STAC) child — not one for grouping plus one more
-    // per row's own chip. The shallow link is never a STAC instance, so it is
-    // never classified at all, by either the grouping or the chip.
+    // One call per loaded child — not one for grouping plus one more per
+    // row's own chip. The shallow link has no document to classify, so it is
+    // classified by neither, and the `unknown` sentinel threaded for it keeps
+    // the chip from trying.
     expect(spy).toHaveBeenCalledTimes(2)
     expect(spy.mock.calls.map(call => call[0])).toEqual([a, b])
 
     const rowFor = id => wrapper.findAllComponents(CatalogRow).find(w => w.props('catalog').id === id)
     expect(rowFor('a-rest').props('readiness')).toEqual({ state: 'heavy', factor: expect.any(Number) })
     expect(rowFor('b-ready').props('readiness').state).toBe('ready')
-    expect(rowFor('c-rest-link').props('readiness')).toBeNull()
+    expect(rowFor('c-rest-link').props('readiness')).toEqual({ state: 'unknown' })
 
     spy.mockRestore()
   })
@@ -166,5 +167,92 @@ describe('Catalogs card view (outside the children panel)', () => {
 
     expect(wrapper.findAll('.child-group-head')).toHaveLength(0)
     expect(ids(wrapper.findAllComponents(Catalog))).toEqual(['a-rest', 'b-ready', 'c-rest-link', 'd-ready'])
+  })
+})
+
+// Fix round 2, finding 2. A static catalog's children arrive as raw child
+// links (see store/index.js's `catalogs` getter → addMissingChildren), and a
+// row loads its own document as it scrolls into view. The chip reads that
+// loaded document, so the grouping has to read it too: classifying only the
+// entries that were already STAC instances let a row sit under "Other" with a
+// "Map ready" chip beside it, and left the grouping inert on exactly the
+// static catalogs Portolan deployments are.
+describe('Catalogs readiness grouping over lazily loaded links', () => {
+  // The real getter answers with the loaded document for a link whose fetch
+  // has finished, keyed by absolute URL.
+  const storeWithLoaded = loaded => createStore({
+    state: {
+      uiLanguage: 'en', crossOriginMedia: null, cardViewMode: 'cards', defaultThumbnailSize: null,
+      data: {}, defaultCollectionSort: undefined, stateQueryParameters: {}
+    },
+    getters: {
+      getStac: () => source => {
+        if (source instanceof STAC) {
+          return source
+        }
+        return loaded[source?.href] ?? null
+      },
+      searchBrowserLink: () => null,
+      supportsConformance: () => () => false
+    },
+    mutations: { updateState() {}, queue() {}, unqueue() {} }
+  })
+
+  const mountMixed = (loaded, props = {}) => mount(Catalogs, {
+    props: {
+      catalogs: [collection('a-heavy', HEAVY), pendingLink('b-ready-link'), pendingLink('c-pending')],
+      rows: true,
+      ...props
+    },
+    global: { ...listingGlobal, plugins: [storeWithLoaded(loaded)] }
+  })
+
+  it('groups a loaded link by the document its own chip reads', () => {
+    const ready = collection('b-ready-link', READY)
+    const wrapper = mountMixed({ 'https://example.com/b-ready-link.json': ready })
+
+    expect(wrapper.findAll('.child-group-head').map(h => h.text()))
+      .toEqual(['readiness.mapReady', 'readiness.otherChildren'])
+    expect(ids(wrapper.findAllComponents(CatalogRow))).toEqual(['b-ready-link', 'a-heavy', 'c-pending'])
+  })
+
+  it('shows each row the chip its group promises', () => {
+    const ready = collection('b-ready-link', READY)
+    const wrapper = mountMixed({ 'https://example.com/b-ready-link.json': ready })
+
+    const chipOf = id => wrapper.findAllComponents(CatalogRow)
+      .find(w => w.props('catalog').id === id)
+      .find('.readiness-chip')
+    expect(chipOf('b-ready-link').exists()).toBe(true)
+    expect(chipOf('b-ready-link').text()).toBe('readiness.mapReady')
+    expect(chipOf('a-heavy').text()).toBe('readiness.timeSeries')
+    expect(chipOf('c-pending').exists()).toBe(false)
+  })
+
+  it('classifies a link whose document has not loaded as nothing at all', () => {
+    const wrapper = mountMixed({})
+    const rowFor = id => wrapper.findAllComponents(CatalogRow).find(w => w.props('catalog').id === id)
+
+    // No chip, no group, and no claim threaded down that the chip would have
+    // to second-guess.
+    expect(wrapper.findAll('.child-group-head')).toHaveLength(0)
+    expect(rowFor('b-ready-link').props('readiness')).toEqual({ state: 'unknown' })
+    expect(rowFor('b-ready-link').find('.readiness-chip').exists()).toBe(false)
+  })
+
+  // A listing that still has a page to fetch renders the child links the
+  // parent handed it, not the documents they resolve to (see catalogView), so
+  // this is where the chip and the group read different things.
+  it('groups a loaded link by its document while the listing still has more to fetch', () => {
+    const ready = collection('b-ready-link', READY)
+    const wrapper = mountMixed({ 'https://example.com/b-ready-link.json': ready }, { hasMore: true })
+
+    expect(wrapper.findAll('.child-group-head').map(h => h.text()))
+      .toEqual(['readiness.mapReady', 'readiness.otherChildren'])
+    expect(ids(wrapper.findAllComponents(CatalogRow))).toEqual(['b-ready-link', 'a-heavy', 'c-pending'])
+
+    const rowFor = id => wrapper.findAllComponents(CatalogRow).find(w => w.props('catalog').id === id)
+    expect(rowFor('b-ready-link').props('readiness').state).toBe('ready')
+    expect(rowFor('b-ready-link').find('.readiness-chip').text()).toBe('readiness.mapReady')
   })
 })

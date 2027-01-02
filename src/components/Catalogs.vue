@@ -103,6 +103,13 @@ import { hasText, URI } from 'stac-js/src/utils.js';
 import { childrenAreCollections } from '../utils/stacInfo';
 import { zarrDisplayReadiness } from '../utils/displayReadiness';
 
+// What a child link whose document has not loaded is classified as. The same
+// state `zarrDisplayReadiness` gives a document that carries no cube metadata:
+// nothing is known, so no chip shows and no group claims it. Threaded rather
+// than left unset so that ReadinessChipMixin never falls back to classifying
+// the document a second time — see readinessByChild.
+const UNLOADED_READINESS = Object.freeze({ state: 'unknown' });
+
 // The rows of a catalog page show this many children on one page.
 export const ROW_PAGE_SIZE = 20;
 // The tiles of a catalog page show this many children on one page.
@@ -313,21 +320,30 @@ export default defineComponent({
       const start = (this.rowPage - 1) * this.rowPageSize;
       return this.catalogView.slice(start, start + this.rowPageSize);
     },
-    // The page's loaded children, classified once each. CatalogRow and
-    // ChildTile mix in ReadinessChipMixin for their own chip, which reads the
-    // same classification — threading it down through their `readiness` prop
-    // (see the row-list and tile-grid loops below) means the page's children
-    // are classified here and nowhere else, not once for grouping and again
-    // per row or tile.
+    // The page's children, classified once each. CatalogRow and ChildTile mix
+    // in ReadinessChipMixin for their own chip, which reads the same
+    // classification — threading it down through their `readiness` prop (see
+    // the row-list and tile-grid loops below) means the page's children are
+    // classified here and nowhere else, not once for grouping and again per
+    // row or tile.
+    //
+    // What is classified is the child's loaded document, `getStac(catalog)`,
+    // which is exactly what the chip beside it reads. A listing holds raw
+    // child links — a static catalog's children arrive that way, and a row
+    // fetches its own as it scrolls into view — and classifying only the
+    // entries that are already STAC instances would group a row by one thing
+    // and chip it by another. An unloaded link gets the `unknown` sentinel,
+    // not nothing: the prop is what the chip reads, so it has to be set for
+    // every row of a grouping host, or the chip falls back to classifying the
+    // document itself and the two can disagree again.
     readinessByChild() {
       const map = new Map();
       if (!this.compact) {
         return map;
       }
       for (const catalog of this.pagedRows) {
-        if (catalog instanceof STAC) {
-          map.set(catalog, zarrDisplayReadiness(catalog));
-        }
+        const stac = this.getStac(catalog);
+        map.set(catalog, stac instanceof STAC ? zarrDisplayReadiness(stac) : UNLOADED_READINESS);
       }
       return map;
     },
@@ -338,11 +354,11 @@ export default defineComponent({
     // order exactly. Pagination and fetch order are untouched either way:
     // this only reorders what is already on the page.
     //
-    // A link that has not loaded answers as not ready, the same as the
-    // readiness chip a row or tile shows beside it. When no child is ready,
-    // or every child is, there is nothing to separate, so this renders as a
-    // single flat group with no header — identical to before grouping
-    // existed.
+    // Readiness comes from readinessByChild alone, which is also what the
+    // chips read, so a row's group and its chip are one answer. When no child
+    // is ready, or every child is, there is nothing to separate, so this
+    // renders as a single flat group with no header — identical to before
+    // grouping existed.
     childGroups() {
       const flat = [{ key: 'all', label: null, rows: this.pagedRows }];
       if (!this.compact) {
