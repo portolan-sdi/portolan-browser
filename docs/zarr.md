@@ -112,6 +112,74 @@ including neither side naming variables, keeps the first one in asset order.
 A collection that genuinely points at two different stores is unaffected —
 the href comparison is exact.
 
+## The store drawer
+
+A collection or item with a readable Zarr asset gets a drawer below the map
+that lists every variable the store's metadata describes, grouped by the CF
+`standard_name` they share. It is metadata-only: it reads `cube:variables`,
+`cube:dimensions` and `dynamical-org:chunking` off the collection or item's
+own JSON, already fetched to render the page, and opens no store and makes no
+request of its own. A row the reader never switches on costs nothing.
+
+A row the metadata says the map will refuse — not chunked for display, no y/x
+grid on its trailing two axes, an undecodable codec — is shown disabled, with
+the same chip and refusal sentence `zarrVariableRefusal` gives the layer
+control, and the same call a collection listing's readiness notice makes
+(`zarrDisplayReadiness`), so the drawer and the chip elsewhere cannot name
+different reasons for one store. When the whole store is graded `heavy` —
+every drawable row refused the same way — the notice above the chunk table
+already says so once, with the same factor, and the rows do not repeat it
+underneath. A store refused for more than one reason (some rows heavy, some
+codec-refused) keeps each row's own sentence, because the notice does not
+speak for those.
+
+Picking a variable offers one pin per non-spatial, non-band axis, which the
+map itself would otherwise default to its last index. A dimension with literal
+`values` (an ensemble statistic, say) is chosen from a list; the rest take a
+number, counted from one rather than from zero, because "index 0" reads as an
+off-by-one to a reader who is not holding the array.
+
+### The `-1`/latest contract
+
+An axis whose length the metadata withholds — dynamical.org writes
+`init_time.size: null` on every growing archive — cannot default to a
+concrete index. Index 0 of such an axis is the *oldest* slice, the opposite of
+"the latest" the drawer means by default, so its pin opens on the sentinel
+`-1` — "the last index" — instead, left for a consumer to resolve once it has
+actually opened the array. Clearing the index box is how a reader asks for
+that again; typing a number is not, and the emitted selection marks that pin
+`moved: true` so a consumer can tell a reader's own choice from a default one.
+
+### Stepping back off an unwritten head
+
+A growing archive pre-allocates the slice it is about to write, and sometimes
+the one after it. A map pinned to "the latest" by default draws that
+pre-allocated slice, which decodes to NaN everywhere. The render loader
+notices a chunk that decoded nothing, waits 400 ms for a sibling chunk of the
+same slice to prove the ground is actually written, and if none does, reads
+one reference chunk at the start of the axis to ask whether the variable holds
+data *anywhere* on this ground.
+
+That reference read is the discrimination the walk depends on: a regional
+forecast viewed from outside its footprint, or a land-only variable over open
+ocean, decodes nothing at every slice however well it is written, and
+stepping the pin for one of those would move the reader's data under them and
+then blame the publisher for never writing it. Data at the reference and none
+at the head means the head is unwritten, and the map steps the pin back one
+slice and asks the same question of the one before it, up to four times. No
+data at the reference either means the view itself is empty, and the pin
+stays where the reader's selection put it.
+
+The walk is bounded per layer, not per store, so several simultaneously
+visible variables of one store can each pay up to four extra opens. It
+exhausts with a notice the first time the map has no drawable slice left to
+try.
+
+The drawer is not told which slice the map actually settled on, so its index
+box can read "latest" while the map draws a slice behind it. Closing that gap
+needs a prop the drawer does not have yet, and is tracked separately from this
+page.
+
 ## Requirements for a Zarr store in a Portolan catalog
 
 The browser checks these properties before it draws a store. They also govern

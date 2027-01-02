@@ -84,7 +84,7 @@
                   class="form-control form-control-sm zarr-pin-index"
                   :value="dim.index < 0 ? '' : dim.index + 1"
                   :placeholder="$t('zarrViewer.latest')"
-                  @change="setPinFromBox(dim.name, $event.target.value)"
+                  @change="setPinFromBox(dim.name, $event)"
                 >
                 <span v-if="dim.size != null" class="zarr-pin-of">
                   {{ $t('zarrViewer.ofCount', { count: formatted(dim.size) }) }}
@@ -268,7 +268,17 @@ export default {
       // publishes a table preview opens shut: two open drawers leave neither
       // the map nor the rows a readable height. See ParquetViewer, which names
       // its own preview the same way when an Iceberg one sits beside it.
-      open: !this.assets.some(asset => isParquetAsset(asset) || isLoadableIcebergAsset(asset)),
+      //
+      // Decided again on every entity change (see the `stac` watcher below),
+      // not only here. `router-view` carries no `:key` (StacBrowser.vue), and
+      // the drawer sits behind a `v-if="hasAssets"` that stays true for any
+      // entity with assets, so nothing *requires* this instance to be torn
+      // down between entities — Catalog.vue and Item.vue currently key their
+      // own template root on `data.id`, which has the same effect today, but
+      // a `data()` default taken once is correct only as long as something
+      // upstream happens to remount this component on every entity change,
+      // and nothing here would catch it if that ever stopped being true.
+      open: this.defaultOpenFor(this.assets),
       search: '',
       selectedAssetKey: null,
       selectedVariable: null,
@@ -296,8 +306,14 @@ export default {
       if (!this.selectedAsset) {
         return [];
       }
+      // Whether the notice above the chunk table already says, once, what
+      // every `heavy` row below would otherwise say again on its own —
+      // noaa-gfs-analysis chips and refuses all 25 of its rows the same way,
+      // directly under a notice that states the same factor. See `heavyNotice`.
+      const wholeStoreIsHeavy = this.readiness.state === 'heavy';
       return zarrVariables(this.selectedAsset, this.stac).map(variable => {
         const refusal = zarrVariableRefusal(variable, this.stac, this.selectedAsset);
+        const repeatsTheStoreNotice = wholeStoreIsHeavy && refusal?.reason === 'heavy';
         return {
           ...variable,
           refusal,
@@ -311,7 +327,7 @@ export default {
           // standard name would otherwise read identically — see `groups`.
           level: levelFromKey(variable.name),
           chip: refusal?.reason === 'heavy' ? this.$t('readiness.timeSeries') : null,
-          reason: this.refusalText(refusal)
+          reason: repeatsTheStoreNotice ? null : this.refusalText(refusal)
         };
       });
     },
@@ -514,10 +530,16 @@ export default {
         factor: this.$t('zarrViewer.factor', { factor: this.formatted(row.factor) })
       }));
     },
+    // The store-wide grade `variables` and `heavyNotice` both read, computed
+    // once so the two cannot disagree about whether this store is wholly
+    // heavy. Same call EntityPanel makes over a collection listing.
+    readiness() {
+      return zarrDisplayReadiness(this.stac);
+    },
     // The sentence EntityPanel puts over a heavy collection, over the numbers
     // the table below it lists. Same call, so the two cannot disagree.
     heavyNotice() {
-      const { state, factor } = zarrDisplayReadiness(this.stac);
+      const { state, factor } = this.readiness;
       if (state !== 'heavy') {
         return '';
       }
@@ -549,9 +571,27 @@ export default {
         }
         this.selectedVariable = variables.find(variable => !variable.refusal)?.name ?? null;
       }
+    },
+    // The component must not *rely* on being torn down between entities (see
+    // the note on `open` in `data()`), so a new entity's default is decided
+    // again here too. Compared by id, not by reference: the same entity's
+    // `stac` is re-fetched and replaced more often than its id changes (a
+    // restyle, a locale switch), and none of those should undo a reader's
+    // own toggle.
+    stac(newStac, oldStac) {
+      if (newStac?.id === oldStac?.id) {
+        return;
+      }
+      this.open = this.defaultOpenFor(this.assets);
     }
   },
   methods: {
+    // Whether the drawer should open on mount, or on the next entity: shut
+    // when a table preview sits beside it (see the note on `open` above),
+    // open otherwise.
+    defaultOpenFor(assets) {
+      return !assets.some(asset => isParquetAsset(asset) || isLoadableIcebergAsset(asset));
+    },
     // What tells one row of a group from the next.
     //
     // A group of one needs nothing: the heading already says what it measures,
@@ -617,14 +657,27 @@ export default {
     // reader meant by it is the start of the axis — so it clamps to index 0.
     // Read as the latest instead, typing 0 into a bounded picker jumped to the
     // *last* slice, which is the opposite of what the number says.
-    setPinFromBox(name, raw) {
-      const text = String(raw ?? '').trim();
+    //
+    // Letters never reach here — a number input's own value sanitization
+    // blanks them before a `change` fires, which the empty-box branch above
+    // already handles. What it does *not* catch is text the sanitizer
+    // accepts as number-shaped but `Number` cannot parse to a finite value: a
+    // pasted "5.5.5", or an exponent large enough to read as `Infinity`. That
+    // names no slice either, and leaving it alone — a bare "ignore this", as
+    // this used to do — left the box showing text the pin did not reflect,
+    // with nothing to repaint it: the index has not changed, so nothing
+    // re-renders to force the input's value back. The box is reset here
+    // instead, to what the pin it is bound to already reads.
+    setPinFromBox(name, event) {
+      const text = String(event.target.value ?? '').trim();
       if (text === '') {
         this.setPin(name, LATEST);
         return;
       }
       const typed = Number(text);
       if (!Number.isFinite(typed)) {
+        const dim = this.pinDimensions.find(candidate => candidate.name === name);
+        event.target.value = dim && dim.index >= 0 ? String(dim.index + 1) : '';
         return;
       }
       this.setPin(name, Math.max(0, Math.trunc(typed) - 1));

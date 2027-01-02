@@ -597,6 +597,18 @@ describe('makeZarrRenderTileLoader, an unwritten slice', () => {
     expect(zarr.get.mock.calls.filter(([, spec]) => spec[0] === 0)).toHaveLength(1)
   })
 
+  // Without this, a reference read for a tile the camera has already left
+  // outlives the request that prompted it.
+  it('forwards the tile\'s abort signal to the reference read', async () => {
+    const onEmptyChunk = vi.fn()
+    const signal = new AbortController().signal
+    const zarr = bySlice(() => blank())
+    await loaderFor(zarr, onEmptyChunk).getTileData({}, { ...opts, signal })
+    await settle()
+    const reference = zarr.get.mock.calls.find(([, spec]) => spec[0] === 0)
+    expect(reference[2]).toEqual({ signal })
+  })
+
   // A patchy variable can hand back its first empty tile from ground it never
   // covers. The reference says "nothing here", which is true of that tile and
   // says nothing about the slice — so the next empty tile gets its own.

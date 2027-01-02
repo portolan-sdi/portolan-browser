@@ -202,7 +202,7 @@ describe('the page keeps the map and the previews describing one thing', () => {
     it('stops waiting for a map when the page goes', () => {
       const { vm, mapView } = page({ withMap: false })
       vm.onZarrSelection({ asset: 'zarr', variable: 'A', pins: {} })
-      vm.stopPendingRows()
+      vm.stopPendingMapRetries()
       vi.advanceTimersByTime(50 * 41)
       expect(mapView.zarr).toEqual([])
     })
@@ -246,7 +246,7 @@ describe('the page keeps the map and the previews describing one thing', () => {
       const { vm } = page({ withMap: false })
       vm.onRowsChange('parquet', { loadedRows: 3 })
 
-      vm.stopPendingRows()
+      vm.stopPendingMapRetries()
 
       expect(vm._pendingRows).toBeNull()
     })

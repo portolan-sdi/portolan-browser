@@ -454,7 +454,7 @@ export default defineComponent({
     }
   },
   beforeUnmount() {
-    this.stopPendingRows();
+    this.stopPendingMapRetries();
   },
   methods: {
     // The data previews, which QueryMapMixin drives. They are this page's own

@@ -140,7 +140,7 @@ export default defineComponent({
     this.tab = this.tabIds.map;
   },
   beforeUnmount() {
-    this.stopPendingRows();
+    this.stopPendingMapRetries();
   },
   methods: {
     // The data previews, which QueryMapMixin drives. They are this page's own

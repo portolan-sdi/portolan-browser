@@ -698,7 +698,7 @@
     "more": "Leer más"
   },
   "readiness": {
-    "heavyNotice": "Optimizado para el acceso a series temporales, no para mostrarlo en el mapa: una tesela leer\u00eda unas {factor}\u00d7 m\u00e1s datos de los que dibuja.",
+    "heavyNotice": "Optimizado para el acceso a series temporales, no para mostrarse en el mapa: una tesela leer\u00eda unas {factor}\u00d7 m\u00e1s datos de los que dibuja.",
     "mapReady": "Listo para el mapa",
     "otherChildren": "Otros",
     "portolan": "Portolan",

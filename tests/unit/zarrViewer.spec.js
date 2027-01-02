@@ -128,6 +128,37 @@ describe('ZarrViewer gating', () => {
     })
     expect(wrapper.vm.open).toBe(false)
   })
+
+  // Neither view keys its `router-view`, and the drawer sits behind a
+  // `v-if` that stays true for any entity with assets, so navigating
+  // entity→entity reuses this component instance rather than remounting it.
+  // The open/shut default has to be decided again for the new entity, not
+  // carried over from the one the reader left.
+  describe('navigating to a new entity', () => {
+    it('re-evaluates the default open state', async () => {
+      const wrapper = mountViewer({
+        assets: [zarrAsset(), parquetAsset()],
+        stac: collection({ temperature_2m: forecastVariable() }, FORECAST_DIMENSIONS, { id: 'first' }),
+      })
+      expect(wrapper.vm.open).toBe(false)
+      await wrapper.setProps({
+        assets: [zarrAsset()],
+        stac: collection({ temperature_2m: forecastVariable() }, FORECAST_DIMENSIONS, { id: 'second' }),
+      })
+      expect(wrapper.vm.open).toBe(true)
+    })
+
+    // The reader's own toggle is not a stale default: it must survive
+    // whatever makes `stac` a new object without making it a new entity (a
+    // restyle, a locale switch).
+    it('keeps the reader\'s own toggle when the entity does not change', async () => {
+      const stac = collection({ temperature_2m: forecastVariable() }, FORECAST_DIMENSIONS, { id: 'same' })
+      const wrapper = mountViewer({ stac })
+      wrapper.vm.open = false
+      await wrapper.setProps({ stac: { ...stac } })
+      expect(wrapper.vm.open).toBe(false)
+    })
+  })
 })
 
 describe('ZarrViewer variable browser', () => {
@@ -301,9 +332,37 @@ describe('ZarrViewer readiness', () => {
     }
   )
 
-  it('chips a heavy variable and says why it is refused', () => {
+  it('chips a heavy variable', () => {
     const wrapper = mountViewer({ stac: HEAVY })
     expect(wrapper.find('.zarr-row .pb-mark').text()).toBe(en.readiness.timeSeries)
+  })
+
+  // The store is wholly heavy (its one variable is its only drawable path),
+  // so `heavyNotice` already says why, once, above the chunk table. Repeating
+  // the same sentence under the row it chips is what the notice replaces.
+  it('does not repeat the refusal sentence under a row a wholly heavy store already explains', () => {
+    const wrapper = mountViewer({ stac: HEAVY })
+    expect(wrapper.find('.zarr-row-reason').exists()).toBe(false)
+    expect(wrapper.find('.readiness-notice').exists()).toBe(true)
+  })
+
+  // A store with one drawable variable and one heavy one is not wholly
+  // heavy — `zarrDisplayReadiness` grades it `ready`, nothing above the table
+  // says why the heavy row is disabled, and the row has to say it itself.
+  it('still gives a heavy row its own reason on a mixed store', () => {
+    const wrapper = mountViewer({
+      stac: collection({
+        temperature_2m: forecastVariable({ standard_name: 'air_temperature' }),
+        heavy: {
+          dimensions: ['time', 'latitude', 'longitude'], type: 'data',
+          chunks: [1440, 50, 50], standard_name: 'precipitation_flux',
+        },
+      }, {
+        ...FORECAST_DIMENSIONS,
+        time: { type: 'temporal', size: 1440 },
+      }),
+    })
+    expect(wrapper.find('.readiness-notice').exists()).toBe(false)
     expect(wrapper.find('.zarr-row-reason').text())
       .toBe(en.readiness.refusal.heavy.replace('{factor}', '1,440'))
   })
@@ -641,5 +700,39 @@ describe('ZarrViewer pin input', () => {
     const wrapper = mountViewer({ stac: ENSEMBLE })
     await wrapper.findAll('.zarr-pin-index')[0].setValue('1')
     expect(wrapper.vm.selection.pins.init_time).toEqual({ index: 0, moved: true })
+  })
+
+  // A plain letter never reaches the component: a number input's own value
+  // sanitization blanks it before `change` fires, same as clearing the box.
+  // What it does not catch is text shaped enough like a number to survive
+  // that sanitization but that `Number` still cannot parse to a finite
+  // value — a pasted "5.5.5" is the realistic case. The pin does not move,
+  // and the box — which nothing would otherwise repaint, since the index it
+  // is bound to did not change — is put back to what the pin already reads.
+  it('rejects unparseable number-shaped text and puts the box back to the pin it reads', async () => {
+    const wrapper = mountViewer({ stac: ENSEMBLE })
+    const init = wrapper.findAll('.zarr-pin-index')[0]
+    await init.setValue('5.5.5')
+    expect(wrapper.vm.selection.pins.init_time).toEqual({ index: 11 })
+    expect(init.element.value).toBe('12')
+  })
+
+  it('rejects unparseable number-shaped text after the pin has already been moved', async () => {
+    const wrapper = mountViewer({ stac: ENSEMBLE })
+    const init = wrapper.findAll('.zarr-pin-index')[0]
+    await init.setValue('3')
+    await init.setValue('5.5.5')
+    expect(wrapper.vm.selection.pins.init_time).toEqual({ index: 2, moved: true })
+    expect(init.element.value).toBe('3')
+  })
+
+  // An exponent large enough to read back as Infinity is the other shape the
+  // box's own sanitization lets through untouched.
+  it('rejects an exponent that reads back as Infinity', async () => {
+    const wrapper = mountViewer({ stac: ENSEMBLE })
+    const init = wrapper.findAll('.zarr-pin-index')[0]
+    await init.setValue('1e400')
+    expect(wrapper.vm.selection.pins.init_time).toEqual({ index: 11 })
+    expect(init.element.value).toBe('12')
   })
 })

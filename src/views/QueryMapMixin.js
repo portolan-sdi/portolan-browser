@@ -109,7 +109,11 @@ export default {
         this._pendingRows = null;
       }
     },
-    stopPendingRows() {
+    // Called from both views' `beforeUnmount`. The name used to fit: it
+    // cleared only the rows retry. It now also clears the Zarr selection
+    // retry below, so it is named for what it stops waiting for — the map —
+    // rather than for one of the two things it used to be.
+    stopPendingMapRetries() {
       clearTimeout(this._pendingRowsTimer);
       this._pendingRows = null;
       clearTimeout(this._zarrSelectionTimer);

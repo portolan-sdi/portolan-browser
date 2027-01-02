@@ -1174,12 +1174,21 @@ export function makeZarrRenderTileLoader(
   // One read, once per layer, and only for a layer that decoded nothing. It is
   // also the read the first step would have made anyway on a short axis, so on
   // the case this exists for it is close to free.
-  const referenceHoldsData = async ({ arr, sliceSpec }) => {
+  //
+  // `signal` is the tile's own abort signal, carried in from `getTileData`
+  // through the sampled chunk below. Without it a reference read outlives the
+  // tile that prompted it: an abort is how `ZarrLayer` says the tile is gone
+  // (the camera moved on, the layer was removed), and a read that ignores it
+  // keeps the connection open, and the timer that awaits it alive, for
+  // nothing the map still wants. The `catch` below already treats an aborted
+  // read the same as one that fails for any other reason — silence — so
+  // forwarding the signal costs nothing the caller was not already handling.
+  const referenceHoldsData = async ({ arr, sliceSpec, signal }) => {
     const spec = [...sliceSpec];
     if (typeof spec[emptyAxis] !== 'number' || spec[emptyAxis] === 0) {return false;}
     spec[emptyAxis] = 0;
     try {
-      const chunk = await zarr.get(arr, spec);
+      const chunk = await zarr.get(arr, spec, { signal });
       const samples = zarrSamples(chunk, bandAxis);
       if (!samples) {return false;}
       const plane = samples.planeStride ? band : 0;
@@ -1295,7 +1304,7 @@ export function makeZarrRenderTileLoader(
     if (!empty.settled) {
       settleEmpty(
         chunkHoldsSamples(own, { nodata: writer.nodataSet }),
-        { arr, sliceSpec },
+        { arr, sliceSpec, signal: opts.signal },
       );
     }
     if (pending) {
