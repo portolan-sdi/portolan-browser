@@ -41,8 +41,9 @@ export const ZARR_NOTICE_EMPTY = 'zarr-empty';
 
 // How many slices back from the head of a time axis the map will walk looking
 // for one that was written. A growing archive pre-allocates the slice it is
-// about to write, and sometimes the one after it; four covers every case seen
-// and keeps the cost of a blank store bounded at four opens.
+// about to write, and sometimes the one after it; four covers every case
+// seen. The bound is per layer, not per store, so a reader with N variables
+// of one store switched on can pay up to four opens for each of them.
 export const MAX_ZARR_STEP_BACK = 4;
 
 /**
@@ -576,9 +577,13 @@ function isTimeDim(name) {
  * guessing; and a reader who named an index asked for that index, whether or
  * not it holds anything.
  *
- * The outermost such axis wins. A forecast store writes `[init_time,
+ * The outermost eligible axis wins. A forecast store writes `[init_time,
  * lead_time, y, x]`, and it is the init time that is unwritten — every lead
- * hour of it, which is why stepping the lead time would find nothing.
+ * hour of it, which is why stepping the lead time would find nothing. An
+ * axis the reader named a slice of is not eligible, and the scan then goes on
+ * to the next one: with `init_time` named, `lead_time` is what steps. That is
+ * the right answer — it is still a slice nobody chose — but it does mean the
+ * axis that moves is not always the outermost one.
  *
  * @param dimensionNames The array's `dimension_names`.
  * @param shape The array's shape.
@@ -1193,6 +1198,12 @@ export async function makeZarrLayerProps(descriptor, {
     onEmptyChunk: stepAxis && onEmptySlice
       ? () => onEmptySlice({ axis: stepAxis, index: selection[stepAxis] })
       : null,
+    // Which axis the loader varies for its reference read, so that an empty
+    // view is not mistaken for an unwritten slice. The position in the slice
+    // spec is the position in the array's dimensions: every dimension is
+    // named by the time this runs (see zarrDimensionFault), so the two lists
+    // are the same length and in the same order.
+    emptyAxis: stepAxis ? probe.dimensionNames.indexOf(stepAxis) : null,
   });
   props.getTileData = getTileData;
   props.renderTile = renderTile;

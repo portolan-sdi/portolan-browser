@@ -536,41 +536,120 @@ describe('makeZarrRenderTileLoader, a range read from the data', () => {
 // A growing archive pre-allocates the slice it is about to write. WeatherNext
 // 3 publishes its newest `init_time` as all-NaN, so a map pinned to "the
 // latest slice" draws nothing. The loader is where the samples already pass
-// through, so it is where that is noticed — with no extra fetch.
+// through, so it is where that is noticed — with one reference read, and no
+// other fetch.
 describe('makeZarrRenderTileLoader, an unwritten slice', () => {
-  const opts = { sliceSpec: [0, null, null], width: 2, height: 2 }
+  // The head of a four-slice time axis, which is what the default pin draws.
+  const opts = { sliceSpec: [3, null, null], width: 2, height: 2 }
   const render = { colormap_name: 'viridis', rescale: [[0, 100]], nodata: -9 }
   const blank = () => ({ data: Float32Array.from([NaN, NaN, NaN, NaN]), shape: [2, 2] })
+  const fill = () => ({ data: Float32Array.from([-9, -9, -9, -9]), shape: [2, 2] })
   const written = () => ({ data: Float32Array.from([1, 2, 3, 4]), shape: [2, 2] })
-  // The report waits for a sibling chunk, so the test waits with it.
+  // The report waits for a sibling chunk and then reads the reference, so the
+  // test waits with it.
   const settle = () => new Promise(resolve => setTimeout(resolve, 5))
 
-  const loaderFor = (chunk, onEmptyChunk) => makeZarrRenderTileLoader(render, {
-    zarr: fakeZarr(chunk), onEmptyChunk, emptyDelay: 0,
+  // A store that answers per time index, so the head and the reference slice
+  // can hold different things.
+  const bySlice = (answer) => ({
+    get: vi.fn(async (arr, spec) => answer(spec[0])),
+    slice: (start, stop, step) => ({ start, stop, step }),
   })
 
-  it('reports a chunk with nothing drawable in it', async () => {
+  const loaderFor = (zarr, onEmptyChunk, extra = {}) => makeZarrRenderTileLoader(render, {
+    zarr, onEmptyChunk, emptyAxis: 0, emptyDelay: 0, ...extra,
+  })
+
+  it('reports a head slice with nothing drawable in it', async () => {
     const onEmptyChunk = vi.fn()
-    const { getTileData } = loaderFor(blank(), onEmptyChunk)
-    await getTileData({}, opts)
+    const zarr = bySlice(i => (i === 0 ? written() : blank()))
+    await loaderFor(zarr, onEmptyChunk).getTileData({}, opts)
     await settle()
     expect(onEmptyChunk).toHaveBeenCalledOnce()
   })
 
-  it('reports a slice that is all no-data rather than all NaN', async () => {
+  it('reports a head slice that is all no-data rather than all NaN', async () => {
     const onEmptyChunk = vi.fn()
-    const { getTileData } = loaderFor(
-      { data: Float32Array.from([-9, -9, -9, -9]), shape: [2, 2] }, onEmptyChunk,
-    )
-    await getTileData({}, opts)
+    const zarr = bySlice(i => (i === 0 ? written() : fill()))
+    await loaderFor(zarr, onEmptyChunk).getTileData({}, opts)
     await settle()
     expect(onEmptyChunk).toHaveBeenCalledOnce()
   })
 
   it('says nothing about a chunk that holds data', async () => {
     const onEmptyChunk = vi.fn()
-    const { getTileData } = loaderFor(written(), onEmptyChunk)
-    await getTileData({}, opts)
+    await loaderFor(bySlice(() => written()), onEmptyChunk).getTileData({}, opts)
+    await settle()
+    expect(onEmptyChunk).not.toHaveBeenCalled()
+  })
+
+  // The reader is looking somewhere this variable holds nothing: outside a
+  // regional forecast's footprint, or over open ocean in a land variable.
+  // Every slice is empty there, however well written, and moving the pin
+  // would change their data and then blame the publisher for it.
+  it('says nothing when the same ground is empty at the start of the axis', async () => {
+    const onEmptyChunk = vi.fn()
+    const zarr = bySlice(() => blank())
+    await loaderFor(zarr, onEmptyChunk).getTileData({}, opts)
+    await settle()
+    expect(onEmptyChunk).not.toHaveBeenCalled()
+    // The reference was read, and read once.
+    expect(zarr.get.mock.calls.filter(([, spec]) => spec[0] === 0)).toHaveLength(1)
+  })
+
+  // A patchy variable can hand back its first empty tile from ground it never
+  // covers. The reference says "nothing here", which is true of that tile and
+  // says nothing about the slice — so the next empty tile gets its own.
+  it('tries again when the reference says nothing either way', async () => {
+    const onEmptyChunk = vi.fn()
+    // Written at the reference slice only where the tile starts at row 0.
+    const zarr = {
+      get: vi.fn(async (arr, spec) => {
+        if (spec[0] !== 0) {return blank()}
+        return spec[1]?.start === 0 ? written() : blank()
+      }),
+      slice: (start, stop, step) => ({ start, stop, step }),
+    }
+    const { getTileData } = loaderFor(zarr, onEmptyChunk)
+    await getTileData({}, { ...opts, sliceSpec: [3, { start: 64 }, null] })
+    await settle()
+    expect(onEmptyChunk).not.toHaveBeenCalled()
+
+    await getTileData({}, { ...opts, sliceSpec: [3, { start: 0 }, null] })
+    await settle()
+    expect(onEmptyChunk).toHaveBeenCalledOnce()
+  })
+
+  it('gives up after three inconclusive references', async () => {
+    const onEmptyChunk = vi.fn()
+    const zarr = bySlice(() => blank())
+    const { getTileData } = loaderFor(zarr, onEmptyChunk)
+    for (let i = 0; i < 5; i++) {
+      await getTileData({}, opts)
+      await settle()
+    }
+    expect(onEmptyChunk).not.toHaveBeenCalled()
+    expect(zarr.get.mock.calls.filter(([, spec]) => spec[0] === 0)).toHaveLength(3)
+  })
+
+  it('says nothing when the reference read fails', async () => {
+    const onEmptyChunk = vi.fn()
+    const zarr = bySlice((i) => {
+      if (i === 0) {throw new Error('NetworkError')}
+      return blank()
+    })
+    await loaderFor(zarr, onEmptyChunk).getTileData({}, opts)
+    await settle()
+    expect(onEmptyChunk).not.toHaveBeenCalled()
+  })
+
+  // Already at the start of the axis: there is no older slice to compare
+  // against, and nowhere to step either.
+  it('says nothing for a head slice that is the start of the axis', async () => {
+    const onEmptyChunk = vi.fn()
+    const zarr = bySlice(() => blank())
+    await loaderFor(zarr, onEmptyChunk)
+      .getTileData({}, { ...opts, sliceSpec: [0, null, null] })
     await settle()
     expect(onEmptyChunk).not.toHaveBeenCalled()
   })
@@ -579,22 +658,41 @@ describe('makeZarrRenderTileLoader, an unwritten slice', () => {
   // is fully written. One empty chunk is not an unwritten slice.
   it('says nothing when a sibling chunk holds data', async () => {
     const onEmptyChunk = vi.fn()
-    const zarr = fakeZarr(blank())
-    const { getTileData } = makeZarrRenderTileLoader(render, {
-      zarr, onEmptyChunk, emptyDelay: 20,
-    })
+    let head = blank()
+    const zarr = {
+      get: vi.fn(async (arr, spec) => (spec[0] === 0 ? written() : head)),
+      slice: (start, stop, step) => ({ start, stop, step }),
+    }
+    const { getTileData } = loaderFor(zarr, onEmptyChunk, { emptyDelay: 20 })
     await getTileData({}, opts)
-    zarr.get.mockResolvedValue(written())
+    head = written()
     await getTileData({}, opts)
     await new Promise(resolve => setTimeout(resolve, 40))
     expect(onEmptyChunk).not.toHaveBeenCalled()
+  })
+
+  // The shipped wait, rather than the zero the tests above use: a sibling that
+  // lands after it cannot call the verdict back. The cost of the trade is one
+  // slice, and the reference read still has to agree.
+  it('reports a sibling that lands after the shipped wait', async () => {
+    const onEmptyChunk = vi.fn()
+    const zarr = bySlice(i => (i === 0 ? written() : blank()))
+    const { getTileData } = makeZarrRenderTileLoader(render, {
+      zarr, onEmptyChunk, emptyAxis: 0,
+    })
+    await getTileData({}, opts)
+    await new Promise(resolve => setTimeout(resolve, 20))
+    expect(onEmptyChunk).not.toHaveBeenCalled()
+    await new Promise(resolve => setTimeout(resolve, 450))
+    expect(onEmptyChunk).toHaveBeenCalledOnce()
   })
 
   // Moving the pin rebuilds the layer, and the new loader asks again. One
   // report per loader is what bounds the walk from the caller's side.
   it('reports once, however many chunks are empty', async () => {
     const onEmptyChunk = vi.fn()
-    const { getTileData } = loaderFor(blank(), onEmptyChunk)
+    const zarr = bySlice(i => (i === 0 ? written() : blank()))
+    const { getTileData } = loaderFor(zarr, onEmptyChunk)
     await getTileData({}, opts)
     await getTileData({}, opts)
     await settle()
@@ -602,9 +700,12 @@ describe('makeZarrRenderTileLoader, an unwritten slice', () => {
   })
 
   it('costs nothing when no caller is listening', async () => {
-    const { getTileData } = makeZarrRenderTileLoader(render, { zarr: fakeZarr(blank()) })
+    const zarr = bySlice(() => blank())
+    const { getTileData } = makeZarrRenderTileLoader(render, { zarr })
     const result = await getTileData({}, opts)
     expect(result.width).toBe(2)
+    // No reference read, because nothing would act on it.
+    expect(zarr.get.mock.calls.filter(([, spec]) => spec[0] === 0)).toHaveLength(0)
   })
 })
 

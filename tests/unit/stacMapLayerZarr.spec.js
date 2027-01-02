@@ -801,6 +801,77 @@ describe('StacMapLayer Zarr layers', () => {
       expect(descriptorFor('B').visible).toBe(true)
       expect(descriptorFor('A').visible).toBe(false)
     })
+
+    // A selection change must not rebuild the raster list. Both list builders
+    // recompute `visible` from the asset selection, which is right on the
+    // setAssets path and wrong here: the layer picker's own toggles live on
+    // the descriptors, and rebuilding throws them away.
+    it('leaves the layer picker\'s own toggles alone', async () => {
+      await layer.setCogVisible('zarr:zarr:A', false)
+      descriptorFor('B').visible = true
+      await layer._syncCogLayers()
+
+      const rebuild = vi.spyOn(layer, '_addCogAssets')
+      await layer.setZarrSelection({
+        asset: 'zarr', variable: 'B', pins: { time: { index: 4, moved: true } },
+      })
+      expect(rebuild).not.toHaveBeenCalled()
+      expect(descriptorFor('A').visible).toBe(false)
+      expect(descriptorFor('B').visible).toBe(true)
+      rebuild.mockRestore()
+    })
+
+    // The same, for the COG the reader switched off beside the Zarr store:
+    // the regression the rebuild caused reached well outside the Zarr path.
+    it('leaves a COG the reader switched off switched off', async () => {
+      const cog = {
+        type: 'image/tiff; application=geotiff; profile=cloud-optimized',
+        title: 'An overview', roles: ['overview'],
+        getKey: () => 'overview',
+        getAbsoluteUrl: () => 'https://example.com/overview.tif',
+        href: 'https://example.com/overview.tif',
+      }
+      const asset = zarrAsset(twoVariables)
+      layer.setStac(fakeStac([cog, asset]))
+      await layer.setAssets([cog, asset])
+      const cogId = layer._cogList.find(d => d.kind !== 'zarr').id
+      await layer.setCogVisible(cogId, false)
+      expect(layer._cogList.find(d => d.id === cogId).visible).toBe(false)
+
+      await layer.setZarrSelection({ asset: 'zarr', variable: 'B', pins: {} })
+      expect(layer._cogList.find(d => d.id === cogId).visible).toBe(false)
+      expect(descriptorFor('B').visible).toBe(true)
+    })
+
+    // The pick belongs to the entity whose drawer it was made in. Cleared in
+    // setStac rather than in the teardown, which a restyle re-runs for the
+    // same entity.
+    it('forgets the pick when the page moves to another entity', async () => {
+      await select()
+      expect(layer._zarrSelection).not.toBeNull()
+
+      // Another collection, publishing its own store under the same key —
+      // `data`, `zarr` and `icechunk` are all common. Its drawer has not
+      // mounted yet, so nothing has emitted a selection for it.
+      const other = zarrAsset(twoVariables, 'https://example.com/other.zarr')
+      layer.setStac(fakeStac([other]))
+      await layer.setAssets([other])
+
+      expect(layer._zarrSelection).toBeNull()
+      expect(descriptorFor('A').visible).toBe(true)
+      expect(descriptorFor('B').visible).toBe(false)
+    })
+
+    // A restyle tears the raster layers down and rebuilds them for the same
+    // entity. The reader's pick has to survive that.
+    it('keeps the pick across a teardown of the same entity', async () => {
+      await select()
+      layer._removeCogLayers()
+      expect(layer._zarrSelection).toMatchObject({ variable: 'B' })
+      await layer.setAssets([zarrAsset(twoVariables)])
+      expect(descriptorFor('B').visible).toBe(true)
+      expect(descriptorFor('A').visible).toBe(false)
+    })
   })
 
   // The drawer and the map each run the dedupe over their own asset list, so
@@ -895,6 +966,58 @@ describe('StacMapLayer Zarr layers', () => {
       await reportEmpty(11)
       layer._removeCogLayers()
       expect(layer._zarrStepBack.size).toBe(0)
+    })
+
+    // A step is a claim about the store as it was when the walk ran, and a
+    // growing archive fills its head slice mid-session. The camera settling
+    // somewhere new is the cheapest honest moment to ask again.
+    it('forgets the walk once the camera settles', async () => {
+      await reportEmpty(11)
+      expect(layer._cogLayerCache.has('zarr:zarr:A')).toBe(true)
+
+      map.fire('moveend')
+      expect(layer._zarrStepBack.size).toBe(0)
+      // The props carry the stepped pin, so they have to go with it or the
+      // next sync hands the stepped layer straight back.
+      expect(layer._cogLayerCache.has('zarr:zarr:A')).toBe(false)
+    })
+
+    it('listens for the camera only while a walk is in effect', async () => {
+      expect(map.handlerCount('moveend')).toBe(0)
+      await reportEmpty(11)
+      expect(map.handlerCount('moveend')).toBe(1)
+      layer._removeCogLayers()
+      expect(map.handlerCount('moveend')).toBe(0)
+    })
+
+    it('forgets the walk when the reader changes the selection', async () => {
+      await reportEmpty(11)
+      await layer.setZarrSelection({ asset: 'zarr', variable: 'A', pins: {} })
+      expect(layer._zarrStepBack.size).toBe(0)
+    })
+
+    // The one message explaining the blank. Nothing refused the layer — it
+    // opened and every guard passed — so the clear that runs on a
+    // nothing-refused pass would otherwise take it down.
+    it('keeps the exhaustion notice up across a later sync', async () => {
+      await reportEmpty(0)
+      expect(notices.at(-1)).toMatchObject({ reason: ZARR_NOTICE_EMPTY })
+
+      await layer._syncCogLayers()
+      expect(notices.at(-1)).toMatchObject({ reason: ZARR_NOTICE_EMPTY })
+    })
+
+    it('takes the exhaustion notice down with the layer it explains', async () => {
+      await reportEmpty(0)
+      await layer.setCogVisible('zarr:zarr:A', false)
+      expect(notices.at(-1)).toBeNull()
+    })
+
+    it('takes the exhaustion notice down once the camera settles', async () => {
+      await reportEmpty(0)
+      map.fire('moveend')
+      await tick()
+      expect(layer._zarrEmpty.size).toBe(0)
     })
 
     it('reads as its own message in MapView, not the generic load error', () => {

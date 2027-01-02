@@ -162,7 +162,10 @@
 //    about every axis rather than only the touched ones. Asking for "the
 //    latest" — which is what clearing the index box does — is not naming a
 //    slice, so it carries no mark. A consumer that ignores the field reads
-//    every pin as a default, which is the safe reading.
+//    every pin as a default, which is the safe reading. The field is
+//    load-bearing, not advisory: the map's step-back off an unwritten head
+//    slice skips an axis that carries it, so a consumer that drops the field
+//    on its way through disables that walk outright rather than degrading it.
 //  - `index` is absolute from the start of the axis, except for the one
 //    sentinel: **-1 means the last index**, for an axis whose length the
 //    metadata does not give (dynamical.org writes `init_time.size: null` on a
