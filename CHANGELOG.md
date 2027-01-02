@@ -21,6 +21,15 @@ Portolan Browser 0.1.0 forked from upstream 5.1.0-dev.
 
 ### Added
 
+- The browser decodes GRIB2 chunks of a virtual Icechunk store through a gribberish WASM codec, fetched only
+  when a store names that codec, so dynamical.org's virtual GFS, GEFS, ECMWF and MRMS stores draw. A store
+  whose decoder will not load refuses with a notice instead of drawing nothing. The codec is ahead of the
+  incubating Portolan Zarr profile, and [docs/zarr.md](docs/zarr.md) says so.
+- A Zarr variable with no declared `renders` or `statistics` stretches its color ramp to the data: the range
+  derives from a 2–98 percentile of the first decoded chunk and settles per variable, where the ramp before
+  sat saturated at 0–1. A declared range still wins.
+- A geographic grid that declares its CRS only through CF units and a `latitude_longitude` grid mapping is
+  accepted, where the browser before refused any store without a parseable `reference_system`.
 - A GeoParquet preview holds a working copy: the rows the browser reads once over HTTP range requests, and
   the only network action in the preview. A control above the chips says what the copy is. It states "entire
   dataset", "this area" or "sample", by what the read covered. The line then names each attribute filter the
@@ -139,6 +148,15 @@ Portolan Browser 0.1.0 forked from upstream 5.1.0-dev.
 
 ### Fixed
 
+- Zarr and COG rendering both broke silently when deck.gl-zarr and deck.gl-geotiff 0.10 renamed their layer
+  props; the browser opened stores, passed every guard and never fetched a chunk. Both paths draw again
+  through the libraries' `source` objects.
+- The browser fetches the virtual chunks of an Icechunk store only from hosts the STAC asset's
+  `icechunk:virtual_chunk_containers` declares, matching region-less `s3://` and `gs://` prefixes at the
+  bucket across every endpoint form, so a manifest cannot send the browser to a host the catalog never named.
+- A store published twice as `icechunk` and `icechunk-https` assets lists its variables once instead of
+  twice, and keeps the containers and declared renders of whichever twin the dedupe drops.
+- A decimated Zarr tile draws over the whole tile footprint instead of a corner of it.
 - The area a reader draws is clipped to the ground the data's own coordinate system covers before it is
   reprojected. A map view clamped to the pole used to reach proj4 as it was: Web Mercator answered with NaN
   and the area was silently dropped, so the rows answered for the whole collection, and a UTM zone answered
