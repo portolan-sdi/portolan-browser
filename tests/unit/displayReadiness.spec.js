@@ -1,4 +1,7 @@
 import { describe, it, expect } from 'vitest'
+import { readdirSync, readFileSync } from 'node:fs'
+import { dirname, join } from 'node:path'
+import { fileURLToPath } from 'node:url'
 import { portolanClaim, zarrDisplayReadiness, zarrVariableRefusal } from '../../src/utils/displayReadiness.js'
 
 // Fixture JSON snippets below are modeled on real dynamical.org collections
@@ -507,5 +510,96 @@ describe('zarrVariableRefusal with metadata too thin to judge', () => {
     }
     const variable = { name: 'streamflow', ...collection['cube:variables'].streamflow }
     expect(zarrVariableRefusal(variable, collection)).toEqual({ reason: 'grid' })
+  })
+})
+
+// Fix round 2, finding 1. The collection grade and the per-variable refusal
+// are the same claim at two scales: the panel notice and the chip say what the
+// layer rows will say. Checked against the repository's own wild-Zarr
+// fixtures, whose chunk shapes, dimensions and codecs were read from the real
+// stores (see tests/fixtures/catalogs/zarr-wild/build.mjs).
+describe('zarrDisplayReadiness agrees with zarrVariableRefusal', () => {
+  const wild = join(dirname(fileURLToPath(import.meta.url)), '../fixtures/catalogs/zarr-wild')
+  const collectionsOf = () => readdirSync(wild, { withFileTypes: true })
+    .filter(entry => entry.isDirectory())
+    .map(entry => [entry.name, JSON.parse(readFileSync(join(wild, entry.name, 'collection.json'), 'utf8'))])
+
+  // The drawable paths of a store: the variables the layer control lists, as
+  // zarrLayers.js's zarrVariables filters them.
+  const dataVariablesOf = collection => Object.entries(collection['cube:variables'] ?? {})
+    .filter(([, variable]) => variable?.type === 'data')
+    .filter(([, variable]) => Array.isArray(variable.dimensions) && variable.dimensions.length >= 2)
+    .map(([name, variable]) => ({ name, ...variable }))
+
+  it.each(collectionsOf())('%s: a heavy grade names a factor every variable agrees with', (id, collection) => {
+    const { state, factor } = zarrDisplayReadiness(collection)
+    const variables = dataVariablesOf(collection)
+    if (state !== 'heavy' || variables.length === 0) {
+      return
+    }
+    const refusals = variables.map(variable => zarrVariableRefusal(variable, collection))
+    // Heavy is a claim about every drawable path: the *least* wasteful
+    // variable still over-fetches, and by this much.
+    expect(refusals.every(refusal => refusal !== null), `${id} has a drawable variable`).toBe(true)
+    const heavy = refusals.filter(refusal => refusal.reason === 'heavy')
+    expect(heavy.length).toBeGreaterThan(0)
+    expect(factor).toBe(Math.min(...heavy.map(refusal => refusal.factor)))
+  })
+
+  it.each(collectionsOf())('%s: a ready grade leaves at least one variable drawable', (id, collection) => {
+    const { state } = zarrDisplayReadiness(collection)
+    const variables = dataVariablesOf(collection)
+    if (state !== 'ready' || variables.length === 0) {
+      return
+    }
+    const refusals = variables.map(variable => zarrVariableRefusal(variable, collection))
+    expect(refusals.some(refusal => refusal === null), `${id} refuses every variable`).toBe(true)
+  })
+
+  // The three fixtures the disagreement showed on, named so a regression says
+  // which store it broke.
+  const fixture = id => JSON.parse(readFileSync(join(wild, id, 'collection.json'), 'utf8'))
+
+  it('grades tessera-utm30-embeddings ready: its band axis is read whole, not over-fetched', () => {
+    expect(zarrDisplayReadiness(fixture('tessera-utm30-embeddings'))).toEqual({ state: 'ready' })
+  })
+
+  it('grades tessera-global-rgb by its trailing band axis, not by its dimension list', () => {
+    // Array shape is [lat, lon, band]: the grid is not the trailing two axes,
+    // which is what the per-variable check refuses it for.
+    expect(zarrDisplayReadiness(fixture('tessera-global-rgb'))).toEqual({ state: 'grid' })
+  })
+
+  it('grades carbonplan-4d-climate heavy with the factor the layer row shows', () => {
+    const collection = fixture('carbonplan-4d-climate')
+    const variable = { name: 'climate', ...collection['cube:variables'].climate }
+    expect(zarrVariableRefusal(variable, collection)).toEqual({ reason: 'heavy', factor: 12 })
+    expect(zarrDisplayReadiness(collection)).toEqual({ state: 'heavy', factor: 12 })
+  })
+})
+
+// The other direction of the same agreement: a grade of `ready` promises a
+// variable the map can draw. Before the fold, a two-dimensional ungridded
+// variable measured as waste-free (it has no non-spatial axes to waste) and
+// dragged a store's minimum down to `ready` while every variable of it was
+// refused and the map's own fallback had nothing to draw.
+describe('zarrDisplayReadiness never grades an all-refused store ready', () => {
+  it('refuses a store whose waste-free variable is the ungridded one', () => {
+    const collection = {
+      'cube:dimensions': {
+        time: { type: 'temporal', size: 1440 },
+        feature_id: { type: 'other', size: 2776738 },
+        y: { type: 'spatial', axis: 'y' },
+        x: { type: 'spatial', axis: 'x' },
+      },
+      'cube:variables': {
+        streamflow: { dimensions: ['time', 'feature_id'], type: 'data', chunks: [672, 30000] },
+        temperature_2m: { dimensions: ['time', 'y', 'x'], type: 'data', chunks: [1440, 50, 50] },
+      },
+    }
+    const variables = Object.entries(collection['cube:variables'])
+      .map(([name, variable]) => zarrVariableRefusal({ name, ...variable }, collection))
+    expect(variables).toEqual([{ reason: 'grid' }, { reason: 'heavy', factor: 1440 }])
+    expect(zarrDisplayReadiness(collection)).toEqual({ state: 'grid' })
   })
 })

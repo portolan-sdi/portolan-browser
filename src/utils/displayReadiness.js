@@ -92,42 +92,6 @@ function isNonEmptyObject(value) {
   return Boolean(value) && typeof value === 'object' && Object.keys(value).length > 0;
 }
 
-/**
- * The minimum chunk-read amplification across a collection's data
- * variables, reusing zarrLayers.js's `chunkAmplification` rather than
- * recomputing the formula here.
- *
- * Reads `cube:variables[*].chunks` first. When no variable carries a
- * `chunks` array — `cube:variables` can exist purely to name dimensions —
- * falls back to the collection's own `dynamical-org:chunking.chunk.shape`,
- * a single chunk shape describing the store as a whole.
- *
- * @param cubeVariables The collection's `cube:variables`, if any.
- * @param dynamicalChunking The collection's `dynamical-org:chunking`, if any.
- * @returns {?number} The minimum amplification factor, or `null` when
- *   neither source gives a chunk shape to measure.
- */
-function minAmplification(cubeVariables, dynamicalChunking) {
-  const chunkShapes = [];
-  if (cubeVariables && typeof cubeVariables === 'object') {
-    for (const variable of Object.values(cubeVariables)) {
-      if (Array.isArray(variable?.chunks)) {
-        chunkShapes.push(variable.chunks);
-      }
-    }
-  }
-  if (chunkShapes.length === 0) {
-    const fallbackShape = dynamicalChunking?.chunk?.shape;
-    if (Array.isArray(fallbackShape)) {
-      chunkShapes.push(fallbackShape);
-    }
-  }
-  if (chunkShapes.length === 0) {
-    return null;
-  }
-  return Math.min(...chunkShapes.map(shape => chunkAmplification(shape)));
-}
-
 // A virtual chunk container's `url_prefix` points at a GRIB archive the
 // browser decodes with the `gribberish` codec (task 2 of PR 1) rather than
 // reading natively. Three shapes, from real dynamical.org collections (see
@@ -169,56 +133,11 @@ function gribberishCodecName(collection) {
   return gribberishCodecOf(Object.values(assets));
 }
 
-/**
- * Classifies a collection's Zarr display readiness from its STAC metadata
- * alone — no store open, no network request.
- *
- * Checks in order of precedence (`grid` > `heavy` > `codec`):
- *  - `grid`: `cube:dimensions` has no y/x (or lat/lon) pair, so there is no
- *    2-D grid to read a map tile from at all.
- *  - `heavy`: the least-wasteful data variable still over-fetches past
- *    `MAX_CHUNK_AMPLIFICATION` on a tile read (see zarrLayers.js). The
- *    result carries that minimum `factor`.
- *  - `codec`: a virtual chunk container points at a GRIB archive. The
- *    browser decodes these (task 2 of PR 1), so this is not a refusal —
- *    just a heavier decode the UI can name. The result carries `codec`.
- *  - `ready`: none of the above.
- *  - `unknown`: the collection carries no cube metadata at all, so none of
- *    the above could be evaluated either way.
- *
- * @param collection A STAC collection (plain object or stac-js instance).
- * @returns {{state: string, factor?: number, codec?: string}}
- */
-export function zarrDisplayReadiness(collection) {
-  const cubeDimensions = collection?.['cube:dimensions'];
-  const cubeVariables = collection?.['cube:variables'];
-  const dynamicalChunking = collection?.['dynamical-org:chunking'];
-
-  if (!isNonEmptyObject(cubeDimensions) && !isNonEmptyObject(cubeVariables)) {
-    return { state: 'unknown' };
-  }
-
-  if (!hasSpatialGridPair(cubeDimensions)) {
-    return { state: 'grid' };
-  }
-
-  const factor = minAmplification(cubeVariables, dynamicalChunking);
-  if (factor !== null && factor > MAX_CHUNK_AMPLIFICATION) {
-    return { state: 'heavy', factor };
-  }
-
-  const codec = gribberishCodecName(collection);
-  if (codec) {
-    return { state: 'codec', codec };
-  }
-
-  return { state: 'ready' };
-}
-
 // --- Per-variable readiness --------------------------------------------------
 //
-// zarrDisplayReadiness above answers for a collection, which is what a listing
-// or a panel header can say something about. A layer control lists one row per
+// zarrDisplayReadiness below answers for a collection, which is what a listing
+// or a panel header can say something about — and it answers by folding this
+// check over the collection's variables, so the two scales cannot drift. A layer control lists one row per
 // variable, and a store's variables differ: dynamical.org's GFS analysis
 // chunks `temperature_2m` across 1440 time steps and `precipitation_surface`
 // across one. So the row, not the collection, is what the check below is
@@ -314,8 +233,8 @@ export function zarrVariableRefusal(variable, stac, asset = null) {
   // nothing either proves neither that there is a grid nor that there is not,
   // so nothing is claimed about the variable at all — not its grid, and not
   // the waste of a tile read whose spatial axes are unconfirmed.
-  // zarrDisplayReadiness above bails to `unknown` for the same reason; this is
-  // that guard, narrowed to the two axes this variable would be drawn from.
+  // zarrDisplayReadiness bails to `unknown` for the same reason; this is that
+  // guard, narrowed to the two axes this variable would be drawn from.
   if ((yRole === null && !yDimension) || (xRole === null && !xDimension)) {
     return null;
   }
@@ -333,7 +252,8 @@ export function zarrVariableRefusal(variable, stac, asset = null) {
   const { used } = zarrSelection(dimensions, shape);
   // A variable with no `chunks` of its own falls back to the collection's
   // `dynamical-org:chunking`, one shape describing the store as a whole —
-  // the same fallback the collection-level classifier above makes.
+  // the same fallback drawableVariables makes for a collection that describes
+  // no variable at all.
   const chunks = Array.isArray(variable.chunks)
     ? variable.chunks
     : cubeField('dynamical-org:chunking', stac, asset)?.chunk?.shape;
@@ -354,3 +274,138 @@ export function zarrVariableRefusal(variable, stac, asset = null) {
 
   return null;
 }
+
+/**
+ * The drawable paths of a collection: the variables a layer control would
+ * list, in the shape `zarrVariableRefusal` reads.
+ *
+ * Filtered the way zarrLayers.js's `zarrVariables` filters them — a declared
+ * `data` variable with at least two dimensions — so the collection grade is
+ * folded over exactly the rows the reader is offered.
+ *
+ * When `cube:variables` describes no such variable, the collection's own
+ * `dynamical-org:chunking` stands in: it carries one chunk shape and the
+ * dimension names it is written over, which is a store-wide variable in all
+ * but name.
+ *
+ * @param collection A STAC collection (plain object or stac-js instance).
+ * @returns An array of variables, possibly empty.
+ */
+function drawableVariables(collection) {
+  const cubeVariables = collection?.['cube:variables'];
+  const variables = [];
+  if (isNonEmptyObject(cubeVariables)) {
+    for (const [name, variable] of Object.entries(cubeVariables)) {
+      if (variable?.type !== 'data') {
+        continue;
+      }
+      if (!Array.isArray(variable.dimensions) || variable.dimensions.length < 2) {
+        continue;
+      }
+      variables.push({ name, ...variable });
+    }
+  }
+  if (variables.length > 0) {
+    return variables;
+  }
+  const chunk = collection?.['dynamical-org:chunking']?.chunk;
+  if (Array.isArray(chunk?.shape) && Array.isArray(chunk?.dimensions)) {
+    return [{ name: null, dimensions: chunk.dimensions, chunks: chunk.shape }];
+  }
+  return [];
+}
+
+/**
+ * Why a collection cannot be drawn at all, folded from the per-variable
+ * judgment the layer rows show, or null when a variable is left to draw.
+ *
+ * The fold is what keeps the two scales in step: a collection is refused only
+ * when every drawable path is refused, and the reason is the refusals' own, in
+ * the same `grid` > `heavy` > `codec` precedence `zarrVariableRefusal` applies
+ * within one variable. A `heavy` fold carries the minimum factor, which is the
+ * least-wasteful path's — the one a reader would be shown if they could pick.
+ *
+ * @param collection A STAC collection (plain object or stac-js instance).
+ * @returns {?{reason: string, factor?: number, codec?: string}}
+ */
+function collectionRefusal(collection) {
+  const variables = drawableVariables(collection);
+  if (variables.length === 0) {
+    return null;
+  }
+  const refusals = variables.map(variable => zarrVariableRefusal(variable, collection));
+  // One path the metadata does not condemn is enough: the store draws.
+  if (refusals.some(refusal => refusal === null)) {
+    return null;
+  }
+  const grid = refusals.find(refusal => refusal.reason === 'grid');
+  if (grid) {
+    return grid;
+  }
+  const heavy = refusals.filter(refusal => refusal.reason === 'heavy');
+  if (heavy.length > 0) {
+    return { reason: 'heavy', factor: Math.min(...heavy.map(refusal => refusal.factor)) };
+  }
+  return refusals[0];
+}
+
+/**
+ * Classifies a collection's Zarr display readiness from its STAC metadata
+ * alone — no store open, no network request.
+ *
+ * Every grade but the first and the last is the per-variable judgment
+ * `zarrVariableRefusal` makes, folded over the collection's drawable
+ * variables (see collectionRefusal): the grade and the layer rows are the
+ * same claim at two scales, so they cannot name different reasons, or
+ * different factors, for one store.
+ *
+ * Checks in order of precedence (`grid` > `heavy` > `codec`):
+ *  - `grid`: `cube:dimensions` has no y/x (or lat/lon) pair, so there is no
+ *    2-D grid to read a map tile from at all; or every drawable variable
+ *    keeps its grid somewhere other than its trailing two axes.
+ *  - `heavy`: every drawable variable over-fetches past
+ *    `MAX_CHUNK_AMPLIFICATION` on a tile read (see zarrLayers.js). The
+ *    result carries the least-wasteful one's `factor`.
+ *  - `codec`: every drawable variable names a codec the browser cannot
+ *    decode; or, with nothing refused, a virtual chunk container points at a
+ *    GRIB archive. The browser decodes those (task 2 of PR 1), so the second
+ *    case is not a refusal — just a heavier decode the UI can name. Either
+ *    way the result carries `codec`.
+ *  - `ready`: none of the above — at least one variable is left to draw.
+ *  - `unknown`: the collection carries no cube metadata at all, so none of
+ *    the above could be evaluated either way.
+ *
+ * @param collection A STAC collection (plain object or stac-js instance).
+ * @returns {{state: string, factor?: number, codec?: string}}
+ */
+export function zarrDisplayReadiness(collection) {
+  const cubeDimensions = collection?.['cube:dimensions'];
+  const cubeVariables = collection?.['cube:variables'];
+
+  if (!isNonEmptyObject(cubeDimensions) && !isNonEmptyObject(cubeVariables)) {
+    return { state: 'unknown' };
+  }
+
+  if (!hasSpatialGridPair(cubeDimensions)) {
+    return { state: 'grid' };
+  }
+
+  const refusal = collectionRefusal(collection);
+  if (refusal?.reason === 'grid') {
+    return { state: 'grid' };
+  }
+  if (refusal?.reason === 'heavy') {
+    return { state: 'heavy', factor: refusal.factor };
+  }
+  if (refusal?.reason === 'codec') {
+    return { state: 'codec', codec: refusal.codec };
+  }
+
+  const codec = gribberishCodecName(collection);
+  if (codec) {
+    return { state: 'codec', codec };
+  }
+
+  return { state: 'ready' };
+}
+
