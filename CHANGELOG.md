@@ -21,6 +21,13 @@ Portolan Browser 0.1.0 forked from upstream 5.1.0-dev.
 
 ### Added
 
+- The browser grades each Zarr collection's display readiness from its STAC metadata alone. Map-ready
+  collections carry a "Map ready" chip and list first in a catalog's children, time-series-optimized ones say
+  so and say what one tile would cost, and a collection that claims the Portolan extension shows a small mark
+  for the claim. Variables that the metadata already proves undrawable are greyed in the layer list with the
+  reason, readable by assistive tech, and a store whose every variable is refused says why on the map instead
+  of staying blank. The grade and the per-variable reasons come from one classifier, so the panel, the chips
+  and the tooltips always agree.
 - The browser decodes GRIB2 chunks of a virtual Icechunk store through a gribberish WASM codec, fetched only
   when a store names that codec, so dynamical.org's virtual GFS, GEFS, ECMWF and MRMS stores draw. A store
   whose decoder will not load refuses with a notice instead of drawing nothing. The codec is ahead of the
