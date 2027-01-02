@@ -699,6 +699,7 @@
   "readiness": {
     "heavyNotice": "Optimized for time-series access, not map display \u2014 one tile would read about {factor}\u00d7 more data than it draws.",
     "mapReady": "Map ready",
+    "otherChildren": "Other",
     "portolan": "Portolan",
     "refusal": {
       "codec": "Cannot be drawn: the browser has no decoder for the \u201c{codec}\u201d codec.",

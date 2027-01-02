@@ -44,18 +44,24 @@
     <section class="list">
       <Loading v-if="loading && !loadingMore" fill top />
       <div v-if="rows && !tiles" class="row-list">
-        <CatalogRow
-          v-for="catalog in pagedRows" :key="hrefOf(catalog)" :catalog="catalog"
-          :showThumbs="!allCatalogsAreCatalogs"
-        />
+        <template v-for="group in childGroups" :key="group.key">
+          <h3 v-if="group.label" class="child-group-head">{{ group.label }}</h3>
+          <CatalogRow
+            v-for="catalog in group.rows" :key="hrefOf(catalog)" :catalog="catalog"
+            :showThumbs="!allCatalogsAreCatalogs"
+          />
+        </template>
         <Pager v-if="pageRows" v-model:page="rowPage" :pageSize="rowPageSize" :total="catalogView.length" class="row-pager" />
       </div>
       <template v-else-if="tiles">
         <div class="tile-grid" :class="`density-${tileDensity}`">
-          <ChildTile
-            v-for="catalog in pagedRows" :key="hrefOf(catalog)" :catalog="catalog"
-            :fullSummary="tileDensity === 'one'"
-          />
+          <template v-for="group in childGroups" :key="group.key">
+            <h3 v-if="group.label" class="child-group-head">{{ group.label }}</h3>
+            <ChildTile
+              v-for="catalog in group.rows" :key="hrefOf(catalog)" :catalog="catalog"
+              :fullSummary="tileDensity === 'one'"
+            />
+          </template>
         </div>
         <Pager v-if="pageRows" v-model:page="rowPage" :pageSize="rowPageSize" :total="catalogView.length" class="row-pager" />
       </template>
@@ -95,6 +101,7 @@ import { sortStac } from '../models/stac';
 import { TYPES } from './ApiCapabilitiesMixin.js';
 import { hasText, URI } from 'stac-js/src/utils.js';
 import { childrenAreCollections } from '../utils/stacInfo';
+import { zarrDisplayReadiness } from '../utils/displayReadiness';
 
 // The rows of a catalog page show this many children on one page.
 export const ROW_PAGE_SIZE = 20;
@@ -306,6 +313,37 @@ export default defineComponent({
       const start = (this.rowPage - 1) * this.rowPageSize;
       return this.catalogView.slice(start, start + this.rowPageSize);
     },
+    // The page's rows, grouped by map readiness for the children panel (the
+    // compact rows/tiles listing of a catalog or collection page) only. A
+    // card view — search results, favorites, featured widgets — keeps
+    // `compact` false and stays a single flat group, matching its catalogView
+    // order exactly. Pagination and fetch order are untouched either way:
+    // this only reorders what is already on the page.
+    //
+    // A link that has not loaded answers as not ready, the same as the
+    // readiness chip a row or tile shows beside it. When no child is ready,
+    // or every child is, there is nothing to separate, so this renders as a
+    // single flat group with no header — identical to before grouping
+    // existed.
+    childGroups() {
+      const flat = [{ key: 'all', label: null, rows: this.pagedRows }];
+      if (!this.compact) {
+        return flat;
+      }
+      const ready = [];
+      const rest = [];
+      for (const catalog of this.pagedRows) {
+        const isReady = catalog instanceof STAC && zarrDisplayReadiness(catalog).state === 'ready';
+        (isReady ? ready : rest).push(catalog);
+      }
+      if (ready.length === 0 || rest.length === 0) {
+        return flat;
+      }
+      return [
+        { key: 'ready', label: this.$t('readiness.mapReady'), rows: ready },
+        { key: 'rest', label: this.$t('readiness.otherChildren'), rows: rest }
+      ];
+    },
     allCatalogsAreCatalogs() {
       return this.allCatalogs.length > 0 && this.allCatalogs.every(catalog => catalog instanceof STAC && !catalog.isCollection);
     },
@@ -438,6 +476,18 @@ export default defineComponent({
 </script>
 
 <style lang="scss" scoped>
+// A subtle section label above a readiness group's rows or tiles. Flex
+// context (row-list) and grid context (tile-grid) each place it below.
+.child-group-head {
+  margin: 10px 0 2px;
+  padding: 0 2px;
+  font-size: 0.6875rem;
+  font-weight: 600;
+  text-transform: uppercase;
+  letter-spacing: 0.04em;
+  color: var(--pb-ink-3);
+}
+
 .catalog-rows {
   display: flex;
   flex-direction: column;
@@ -490,6 +540,10 @@ export default defineComponent({
     display: flex;
     flex-direction: column;
     gap: 1px;
+
+    .child-group-head:first-child {
+      margin-top: 0;
+    }
   }
 
   .row-pager {
@@ -514,6 +568,15 @@ export default defineComponent({
     display: grid;
     gap: 12px 10px;
     grid-template-columns: repeat(auto-fill, minmax(180px, 1fr));
+
+    .child-group-head {
+      grid-column: 1 / -1;
+      margin: 4px 0 -2px;
+
+      &:first-child {
+        margin-top: 0;
+      }
+    }
 
     &.density-one {
       grid-template-columns: minmax(0, 640px);
