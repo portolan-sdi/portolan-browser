@@ -31,6 +31,10 @@ export default {
     // Not reactive: nothing renders it.
     this._pendingRows = null;
     this._pendingRowsTimer = null;
+    // The last selection the Zarr store drawer emitted, and the retry that
+    // waits for the map's chunk to load. See onZarrSelection.
+    this._zarrSelection = null;
+    this._zarrSelectionTimer = null;
   },
   data() {
     return {
@@ -108,6 +112,7 @@ export default {
     stopPendingRows() {
       clearTimeout(this._pendingRowsTimer);
       this._pendingRows = null;
+      clearTimeout(this._zarrSelectionTimer);
     },
 
     // A preview says the reader ran a query of their own, so their own rows are
@@ -116,6 +121,31 @@ export default {
       if (this.showQueryOnMap || this.autoShownOnMap || this.showOnMapRefused) {return;}
       this.autoShownOnMap = true;
       this.showQueryOnMap = true;
+    },
+
+    // --- The Zarr store drawer ----------------------------------------------
+
+    // The reader picked a variable, or moved a pin, in the store drawer. The
+    // drawer reads metadata and the map holds the layers, so the page is what
+    // joins them — the same shape as `rows-change` above.
+    //
+    // MapView loads as its own chunk, and the drawer emits its first selection
+    // as soon as it mounts, so the map may not be there yet. The selection is
+    // the whole state (not a delta), so the last one is all that has to be
+    // kept, and it is re-sent when the map turns up.
+    onZarrSelection(selection) {
+      this._zarrSelection = selection;
+      this.sendZarrSelection();
+    },
+    sendZarrSelection(tries = 40) {
+      clearTimeout(this._zarrSelectionTimer);
+      if (!this._zarrSelection) {return;}
+      const map = this.$refs.mapView;
+      if (map?.setZarrSelection) {
+        map.setZarrSelection(this._zarrSelection);
+      } else if (tries > 0) {
+        this._zarrSelectionTimer = setTimeout(() => this.sendZarrSelection(tries - 1), 50);
+      }
     },
 
     // --- The area a preview filters by --------------------------------------

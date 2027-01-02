@@ -496,9 +496,11 @@ describe('ZarrViewer dimension pins', () => {
   it('emits the selection once the variable and its pins are settled', async () => {
     const wrapper = mountViewer({ stac: ENSEMBLE })
     await nextTick()
-    const emitted = wrapper.emitted('update:selection')
+    const emitted = wrapper.emitted('selection-change')
     expect(emitted).toBeTruthy()
     expect(emitted.at(-1)[0]).toEqual({
+      // The store the variable came out of. A collection may publish several.
+      asset: 'zarr',
       variable: 'temperature_2m',
       pins: {
         init_time: { index: 11 },
@@ -516,7 +518,7 @@ describe('ZarrViewer dimension pins', () => {
     expect(lead.element.value).toBe('60')
     await lead.setValue('12')
     await nextTick()
-    expect(wrapper.vm.selection.pins.lead_time).toEqual({ index: 11 })
+    expect(wrapper.vm.selection.pins.lead_time).toEqual({ index: 11, moved: true })
   })
 
   it('emits the new selection when a pin moves', async () => {
@@ -524,8 +526,8 @@ describe('ZarrViewer dimension pins', () => {
     await nextTick()
     await wrapper.find('.zarr-pin-select').setValue('0')
     await nextTick()
-    expect(wrapper.emitted('update:selection').at(-1)[0].pins.statistic)
-      .toEqual({ index: 0, value: 'mean' })
+    expect(wrapper.emitted('selection-change').at(-1)[0].pins.statistic)
+      .toEqual({ index: 0, value: 'mean', moved: true })
   })
 
   it('emits the new selection when another variable is picked', async () => {
@@ -538,7 +540,7 @@ describe('ZarrViewer dimension pins', () => {
     await nextTick()
     await wrapper.findAll('.zarr-row')[1].trigger('click')
     await nextTick()
-    expect(wrapper.emitted('update:selection').at(-1)[0].variable).toBe('precipitation_surface')
+    expect(wrapper.emitted('selection-change').at(-1)[0].variable).toBe('precipitation_surface')
   })
 
   // dynamical.org writes `size: null` on a growing archive's init_time.
@@ -571,7 +573,9 @@ describe('ZarrViewer dimension pins', () => {
       const wrapper = mountViewer({ stac: GROWING })
       const init = wrapper.findAll('.zarr-pin-index')[0]
       await init.setValue('4')
-      expect(wrapper.vm.selection.pins.init_time).toEqual({ index: 3 })
+      expect(wrapper.vm.selection.pins.init_time).toEqual({ index: 3, moved: true })
+      // Clearing it asks for the latest again, which is what the default
+      // means, so it carries no mark of the reader's own.
       await init.setValue('')
       expect(wrapper.vm.selection.pins.init_time).toEqual({ index: -1 })
     })
@@ -584,12 +588,12 @@ describe('ZarrViewer dimension pins', () => {
     const stac = collection({ temperature_2m: forecastVariable() })
     const wrapper = mountViewer({ stac })
     await nextTick()
-    const before = wrapper.emitted('update:selection').length
+    const before = wrapper.emitted('selection-change').length
     // A new document that says exactly the same thing: every computed
     // downstream of `stac` invalidates, and the selection does not change.
     await wrapper.setProps({ stac: { ...stac } })
     await nextTick()
-    expect(wrapper.emitted('update:selection')).toHaveLength(before)
+    expect(wrapper.emitted('selection-change')).toHaveLength(before)
   })
 
   // A store whose only axes are the grid has nothing to pin, and an empty
@@ -602,5 +606,40 @@ describe('ZarrViewer dimension pins', () => {
       ),
     })
     expect(wrapper.find('.zarr-pins').exists()).toBe(false)
+  })
+})
+
+// Regression: the index box counts from one and a cleared box means "the
+// latest". A typed 0 is neither — it is below the box's own minimum, and it
+// used to jump the pin to the LAST slice, which is the opposite of what the
+// number says.
+describe('ZarrViewer pin input', () => {
+  const ENSEMBLE = collection(
+    { temperature_2m: forecastVariable({ standard_name: 'air_temperature' }) },
+    FORECAST_DIMENSIONS,
+  )
+
+  it('reads a typed 0 as the start of the axis, not the end of it', async () => {
+    const wrapper = mountViewer({ stac: ENSEMBLE })
+    const init = wrapper.findAll('.zarr-pin-index')[0]
+    expect(wrapper.vm.selection.pins.init_time).toEqual({ index: 11 })
+    await init.setValue('0')
+    expect(wrapper.vm.selection.pins.init_time).toEqual({ index: 0, moved: true })
+  })
+
+  it('still reads a cleared box as the latest', async () => {
+    const wrapper = mountViewer({ stac: ENSEMBLE })
+    const init = wrapper.findAll('.zarr-pin-index')[0]
+    await init.setValue('3')
+    expect(wrapper.vm.selection.pins.init_time).toEqual({ index: 2, moved: true })
+    await init.setValue('')
+    // A bounded axis resolves the latest to its own last index.
+    expect(wrapper.vm.selection.pins.init_time).toEqual({ index: 11 })
+  })
+
+  it('reads a typed 1 as the first slice', async () => {
+    const wrapper = mountViewer({ stac: ENSEMBLE })
+    await wrapper.findAll('.zarr-pin-index')[0].setValue('1')
+    expect(wrapper.vm.selection.pins.init_time).toEqual({ index: 0, moved: true })
   })
 })

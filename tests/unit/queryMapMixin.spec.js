@@ -26,11 +26,12 @@ const mapStub = record => ({
     stopAreaDraw() {record.draws.push(['stop']);},
     zoomToQueryResult() {record.zooms += 1;},
     setQueryFeatureHover(id) {record.hovers.push(id);},
+    setZarrSelection(selection) {record.zarr.push(selection);},
   },
 })
 
 const page = ({ withMap = true } = {}) => {
-  const mapView = { bounds: [0, 0, 10, 10], rows: [], areas: [], draws: [], zooms: 0, hovers: [] }
+  const mapView = { bounds: [0, 0, 10, 10], rows: [], areas: [], draws: [], zooms: 0, hovers: [], zarr: [] }
   const previews = { parquet: fakePreview(), iceberg: fakePreview() }
   const wrapper = mount({
     data() {return { mapReady: withMap };},
@@ -157,6 +158,53 @@ describe('the page keeps the map and the previews describing one thing', () => {
 
       expect(vm.drawing).toBe(false)
       expect(mapView.draws.at(-1)).toEqual(['stop'])
+    })
+  })
+
+  describe('the Zarr store drawer', () => {
+    it('hands the drawer\'s selection to the map', () => {
+      const { vm, mapView } = page()
+
+      vm.onZarrSelection({ asset: 'zarr', variable: 'temperature_2m', pins: {} })
+
+      expect(mapView.zarr).toEqual([{ asset: 'zarr', variable: 'temperature_2m', pins: {} }])
+    })
+
+    // The drawer emits its first selection as it mounts, which can be before
+    // the map's own chunk has loaded.
+    it('holds a selection that arrives before the map', async () => {
+      const { vm, wrapper, mapView } = page({ withMap: false })
+
+      vm.onZarrSelection({ asset: 'zarr', variable: 'A', pins: {} })
+      expect(mapView.zarr).toEqual([])
+
+      vm.mapReady = true
+      await wrapper.vm.$nextTick()
+      vi.advanceTimersByTime(50)
+
+      expect(mapView.zarr).toEqual([{ asset: 'zarr', variable: 'A', pins: {} }])
+    })
+
+    // The selection is the whole state rather than a delta, so only the last
+    // one has to reach the map.
+    it('sends only the newest selection once the map arrives', async () => {
+      const { vm, wrapper, mapView } = page({ withMap: false })
+
+      vm.onZarrSelection({ asset: 'zarr', variable: 'A', pins: {} })
+      vm.onZarrSelection({ asset: 'zarr', variable: 'B', pins: {} })
+      vm.mapReady = true
+      await wrapper.vm.$nextTick()
+      vi.advanceTimersByTime(50)
+
+      expect(mapView.zarr).toEqual([{ asset: 'zarr', variable: 'B', pins: {} }])
+    })
+
+    it('stops waiting for a map when the page goes', () => {
+      const { vm, mapView } = page({ withMap: false })
+      vm.onZarrSelection({ asset: 'zarr', variable: 'A', pins: {} })
+      vm.stopPendingRows()
+      vi.advanceTimersByTime(50 * 41)
+      expect(mapView.zarr).toEqual([])
     })
   })
 

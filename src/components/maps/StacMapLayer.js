@@ -27,8 +27,9 @@ import { zarrVariableRefusal } from '../../utils/displayReadiness.js';
 import { fetchableAssetHref } from '../../utils/fetchableHref.js';
 import { registerGeostationary } from '../../utils/projGeostationary.js';
 import {
-  makeZarrLayerProps, zarrDescriptors, MAX_CHUNK_AMPLIFICATION, ZARR_NOTICE_CHUNK_SHAPE,
-  ZARR_NOTICE_CODEC, ZARR_NOTICE_ERROR, ZARR_NOTICE_NO_GEO, ZARR_NOTICE_ZOOM_IN,
+  makeZarrLayerProps, zarrDescriptors, MAX_CHUNK_AMPLIFICATION, MAX_ZARR_STEP_BACK,
+  ZARR_NOTICE_CHUNK_SHAPE, ZARR_NOTICE_CODEC, ZARR_NOTICE_EMPTY, ZARR_NOTICE_ERROR,
+  ZARR_NOTICE_NO_GEO, ZARR_NOTICE_ZOOM_IN,
 } from '../../utils/zarrLayers.js';
 import { openCog } from '../../utils/cogSource.js';
 import { allowWebMercatorOverflow } from '../../utils/cogProjection.js';
@@ -527,6 +528,15 @@ export default class StacMapLayer {
     this._zarrAliasKeys = null;
     this._zarrZoomHandler = null;
     this._zarrZoomNoticeShown = false;
+    // What the reader picked in the store drawer: `{ asset, variable, pins }`
+    // as ZarrViewer emits it, or null while they have picked nothing. An
+    // explicit pick beats every automatic choice the list-building makes. See
+    // setZarrSelection.
+    this._zarrSelection = null;
+    // How many slices back from its default each Zarr layer's time pin has
+    // been walked, because the head of that axis decoded empty. Keyed by
+    // descriptor id. See _stepZarrPinBack.
+    this._zarrStepBack = new Map();
     // The same hold for a server-rendered raster tileset, which draws nothing
     // below its TileJSON's `minzoom`. See _noticeRasterZoom. This is the seam
     // the seamless raster layer takes over: it will switch tiers at that zoom
@@ -2931,6 +2941,29 @@ export default class StacMapLayer {
             : Boolean(descriptor.preferred ?? true)),
         });
       }
+      // The reader picked a variable of this store in the drawer, so that is
+      // the one drawn — over `preferred`, and over the drawable-sibling
+      // fallback below, which exist to choose for a reader who has not.
+      //
+      // Which variable, not whether the store draws at all. The drawer emits
+      // a selection as soon as it mounts, before the reader has touched
+      // anything, so taking it as "show this store" would put a store the
+      // reader left out of their asset selection back on the map. So the
+      // override only moves the choice inside a store that was going to be
+      // shown anyway.
+      //
+      // A variable the metadata refused is left where it is. The drawer
+      // disables those rows, so this is only reachable through a stale
+      // selection, and blanking the map over one would say less than drawing
+      // the sibling that works.
+      const picked = this._zarrSelection?.variable;
+      const chosen = picked && this._zarrSelectionNames(asset)
+        ? forAsset.find(d => d.variable?.name === picked && !d.refusal)
+        : null;
+      const shown = anySelected ? selectedKeys.has(key) : true;
+      if (chosen && shown) {
+        for (const d of forAsset) {d.visible = d === chosen;}
+      }
       // defaultVariable picks by the render's no-data value, knowing nothing
       // of refusals, so on a mixed store it can prefer the one variable that
       // cannot be drawn. Switched off and left there, the map would draw
@@ -3319,9 +3352,62 @@ export default class StacMapLayer {
     const { props, minZoom, hasOverviews } = await makeZarrLayerProps(descriptor, {
       zarr,
       bbox,
+      // Which slice of each non-spatial axis to draw: the reader's pins where
+      // they set any, and the defaults otherwise. See setZarrSelection.
+      pins: this._zarrPinsFor(descriptor),
+      stepBack: this._zarrStepBack.get(descriptor.id) ?? 0,
+      onEmptySlice: info => this._stepZarrPinBack(descriptor, info),
       onRepaint: () => { this._syncCogLayers(); },
     });
     return { Layer: ZarrLayer, props, minZoom, hasOverviews };
+  }
+
+  // Every chunk of this layer decoded with nothing drawable in it, so the
+  // slice it is pinned to was allocated and never written.
+  //
+  // google-weathernext3 publishes its newest `init_time` as all-NaN for the
+  // hours between the slice being allocated and the forecast landing in it.
+  // "The latest slice" is what the default pin means, and on that store it
+  // means a blank map with a layer switched on and nothing to say about it.
+  //
+  // So the pin walks back, one slice at a time, and each step rebuilds the
+  // layer — which is the only way to change `selection`, a layer prop. The
+  // next layer asks the same question of the slice it lands on, which is what
+  // makes this a walk rather than a single step. The walk is bounded twice
+  // over: by the number of steps, and by the start of the axis.
+  //
+  // At the layer, not at the drawer: a reader who never opens the drawer, or
+  // who never touches a pin in it, sees the written slice too. The drawer is
+  // not told — it goes on reporting "the latest", which is what the map is
+  // looking for. Saying which slice it settled on would be a back-channel the
+  // drawer has no prop for.
+  //
+  // @param info `{ axis, index }` — the pin the empty layer was drawn at.
+  _stepZarrPinBack(descriptor, info) {
+    const steps = this._zarrStepBack.get(descriptor.id) ?? 0;
+    // Only about the layer the reader is still looking at. A step-back that
+    // lands after the variable was switched off, or after the page moved on,
+    // must not put it back on the map.
+    if (!this._rasterDescriptors().some(d => d.id === descriptor.id && d.visible)) {return;}
+    if (steps >= MAX_ZARR_STEP_BACK || !(info?.index > 0)) {
+      // Nowhere left to walk. The store really does hold nothing at the end of
+      // this axis, and a layer switched on that draws nothing has to say why.
+      this._zarrHeld = [];
+      this._postNotice({
+        format: 'zarr',
+        reason: ZARR_NOTICE_EMPTY,
+        title: descriptor.title,
+        axis: info?.axis ?? '',
+      });
+      this._zarrRefusalShown = true;
+      return;
+    }
+    this._zarrStepBack.set(descriptor.id, steps + 1);
+    // The props carry the old pin, and the id they are cached against does
+    // not, so the entry has to go or the rebuild would hand back the same
+    // layer.
+    this._cogLayerCache.delete(descriptor.id);
+    return this._syncCogLayers();
   }
 
   // Tell the user why a Zarr layer that loaded fine is drawing nothing.
@@ -3641,6 +3727,88 @@ export default class StacMapLayer {
     return this._syncCogLayers();
   }
 
+  /**
+   * The reader picked a variable, or moved a pin, in the Zarr store drawer.
+   *
+   * The same shape as setQueryRows: the page hears the drawer's event and
+   * hands it here, and this is where it becomes what the map draws. The
+   * drawer knows the store's metadata and nothing else; only the map has the
+   * layers, the list and the opened arrays.
+   *
+   * Two things come out of one selection, and they land in two places:
+   *
+   *  - which variable is drawn, which _buildZarrList applies, because it is
+   *    the only thing that decides what is visible;
+   *  - which slice it is drawn at, which _makeZarrLayerProps passes into the
+   *    layer's `selection` prop.
+   *
+   * So the list is rebuilt rather than patched. A pin change does not move
+   * anything in the list, but the props built from the old pin are cached
+   * against the descriptor's id — which does not carry the pin — so they are
+   * dropped here or the new pin would never reach a layer.
+   *
+   * @param selection `{ asset, variable, pins }`, as ZarrViewer emits it. A
+   *   store whose every variable the metadata refused emits a null
+   *   `variable`, which leaves the map's own choice alone.
+   */
+  async setZarrSelection(selection) {
+    const next = selection
+      ? {
+        asset: selection.asset ?? null,
+        variable: selection.variable ?? null,
+        pins: selection.pins ?? {},
+      }
+      : null;
+    // The drawer re-emits on any upstream invalidation it cannot tell from a
+    // real change, and each rebuild here costs a store open. Compared by
+    // value, which is what the drawer's own key does.
+    if (JSON.stringify(this._zarrSelection ?? null) === JSON.stringify(next)) {return;}
+    const pinsMoved = JSON.stringify(this._zarrSelection?.pins ?? null)
+      !== JSON.stringify(next?.pins ?? null);
+    this._zarrSelection = next;
+    if (this._cogList.every(d => d.kind !== 'zarr')) {return;}
+    if (pinsMoved) {
+      // The named store's layers only. Another store on the same page takes
+      // no pins from this selection, so dropping its props would re-open it
+      // for nothing.
+      for (const d of this._cogList) {
+        if (d.kind === 'zarr' && this._zarrSelectionNames(d.asset)) {
+          this._cogLayerCache.delete(d.id);
+        }
+      }
+    }
+    // Rebuilt through the same path setAssets uses, so nothing here has to
+    // know what else the list holds. The current epoch is this call's by
+    // definition: it runs outside any teardown, like setCogVisible.
+    await this._addCogAssets(this.assets, this._overlayEpoch);
+  }
+
+  // Whether the reader's selection names this store.
+  //
+  // Matched against every key of the deduped group, not the survivor's alone.
+  // The drawer and the map each run the dedupe over their own asset list — the
+  // map drops a store its tile server already renders first — so the listing
+  // that survived there may be the one that was dropped here. A selection
+  // naming it must still find the store it means, rather than silently
+  // selecting nothing. See dedupeZarrAssets.
+  _zarrSelectionNames(asset) {
+    const named = this._zarrSelection?.asset;
+    if (!named) {return false;}
+    const key = cogKey(asset);
+    if (named === key) {return true;}
+    return Boolean(this._zarrAliasKeys?.get(asset)?.has(named));
+  }
+
+  // The pins to draw this descriptor's variable at: the reader's, when their
+  // selection names its store, and otherwise none. Pins are keyed by dimension
+  // name, which is a fact about the store rather than about one variable of
+  // it, so they apply to every variable of the store the reader set them on.
+  _zarrPinsFor(descriptor) {
+    return this._zarrSelectionNames(descriptor.asset)
+      ? (this._zarrSelection?.pins ?? null)
+      : null;
+  }
+
   setFootprintVisible(visible) {
     const val = visible ? 'visible' : 'none';
     for (const id of this.getFootprintLayerIds()) {
@@ -3937,6 +4105,9 @@ export default class StacMapLayer {
     // that by then belongs to another format. See _applyZarrZoomNotice.
     this._zarrHeld = [];
     this._zarrZoomNoticeShown = false;
+    // The walk back off an unwritten slice is a fact about one store's layers,
+    // and those layers are gone. A new entity opens on its own head slice.
+    this._zarrStepBack.clear();
     // Invalidate the setAssets idempotency signature here so every teardown path
     // (setAssets, remove, readdAfterStyleChange) forces the next setAssets to
     // rebuild. A successful setAssets run re-records the signature at its end;

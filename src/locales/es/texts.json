@@ -386,6 +386,7 @@
       "chunkShape": "{title} no está fragmentado para mostrarlo en el mapa. Una tesela leería {factor} veces los datos que dibuja, por lo que el navegador no lo muestra.",
       "codec": "{title} está comprimido con {codecs}. El navegador no puede descodificarlo.",
       "crs": "{title} usa la proyección {projection}. El navegador no puede reproyectarla.",
+      "empty": "{title} no contiene datos al final de su eje {axis}, por lo que el mapa no muestra nada. El editor ha reservado esas franjas pero todavía no las ha escrito.",
       "loadError": "No se pudieron cargar los datos Zarr para mostrarlos.",
       "noGeo": "{title} no declara ninguna referencia espacial, por lo que el navegador no puede situarlo en el mapa.",
       "orderAxes": "{title} no almacena sus dimensiones espaciales {y} y {x} como sus dos últimos ejes, en ese orden. El navegador no puede transponer una matriz, así que no puede mostrarla.",

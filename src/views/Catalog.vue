@@ -101,9 +101,10 @@
             @zoom-to-results="zoomToResults"
             @highlight-feature="onHighlightFeature"
           />
-          <!-- Display only: the selection it emits reaches the map in task
-               12, and nothing consumes it yet. -->
-          <ZarrViewer :assets="assets" :stac="data" />
+          <ZarrViewer
+            :assets="assets" :stac="data"
+            @selection-change="onZarrSelection"
+          />
         </div>
       </template>
     </SplitLayout>

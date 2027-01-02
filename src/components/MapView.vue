@@ -80,8 +80,8 @@ import {
   VECTOR_NOTICE_TILE_SERVER, VECTOR_NOTICE_TOO_BIG, VECTOR_NOTICE_TOO_LARGE,
 } from '../utils/parquetShared.js';
 import {
-  ZARR_NOTICE_CHUNK_SHAPE, ZARR_NOTICE_CODEC, ZARR_NOTICE_CRS, ZARR_NOTICE_NO_GEO,
-  ZARR_NOTICE_ORDER, ZARR_NOTICE_ZOOM_IN,
+  ZARR_NOTICE_CHUNK_SHAPE, ZARR_NOTICE_CODEC, ZARR_NOTICE_CRS, ZARR_NOTICE_EMPTY,
+  ZARR_NOTICE_NO_GEO, ZARR_NOTICE_ORDER, ZARR_NOTICE_ZOOM_IN,
 } from '../utils/zarrLayers.js';
 import { RASTER_NOTICE_ZOOM_IN } from '../utils/tileServer.js';
 import { createLonLatTransform, ensureCrsDefinition } from '../utils/crs.js';
@@ -340,6 +340,12 @@ export default {
       }
       if (notice.reason === ZARR_NOTICE_NO_GEO) {
         return this.$t('mapping.zarr.noGeo', { title: notice.title || '' });
+      }
+      if (notice.reason === ZARR_NOTICE_EMPTY) {
+        return this.$t('mapping.zarr.empty', {
+          title: notice.title || '',
+          axis: (notice.axis || '').replaceAll('_', ' '),
+        });
       }
       return this.$t('mapping.zarr.loadError');
     },
@@ -1131,6 +1137,12 @@ export default {
     async restoreAfterQuery() {
       await this.stacLayer?.restoreAfterQuery?.();
       this.refreshAfterQuery();
+    },
+
+    // The reader picked a variable, or moved a pin, in the Zarr store drawer.
+    // The layer decides what that means for the map; see setZarrSelection.
+    setZarrSelection(selection) {
+      return this.stacLayer?.setZarrSelection?.(selection);
     },
 
     // The rows a data preview holds changed: a new query, or a scroll that

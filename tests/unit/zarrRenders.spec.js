@@ -1,6 +1,7 @@
 import { describe, it, expect, vi } from 'vitest'
 import {
-  decimateSliceSpec, derivedDisplayRange, makeZarrRenderTileLoader, zarrSamples,
+  chunkHoldsSamples, decimateSliceSpec, derivedDisplayRange, makeZarrRenderTileLoader,
+  zarrSamples,
 } from '../../src/utils/renders.js'
 
 // A zarrita stand-in whose `get` answers with a prepared chunk.
@@ -529,5 +530,105 @@ describe('makeZarrRenderTileLoader, a range read from the data', () => {
       await loader.getTileData({}, opts)
       expect(onRangeDerived).not.toHaveBeenCalled()
     })
+  })
+})
+
+// A growing archive pre-allocates the slice it is about to write. WeatherNext
+// 3 publishes its newest `init_time` as all-NaN, so a map pinned to "the
+// latest slice" draws nothing. The loader is where the samples already pass
+// through, so it is where that is noticed — with no extra fetch.
+describe('makeZarrRenderTileLoader, an unwritten slice', () => {
+  const opts = { sliceSpec: [0, null, null], width: 2, height: 2 }
+  const render = { colormap_name: 'viridis', rescale: [[0, 100]], nodata: -9 }
+  const blank = () => ({ data: Float32Array.from([NaN, NaN, NaN, NaN]), shape: [2, 2] })
+  const written = () => ({ data: Float32Array.from([1, 2, 3, 4]), shape: [2, 2] })
+  // The report waits for a sibling chunk, so the test waits with it.
+  const settle = () => new Promise(resolve => setTimeout(resolve, 5))
+
+  const loaderFor = (chunk, onEmptyChunk) => makeZarrRenderTileLoader(render, {
+    zarr: fakeZarr(chunk), onEmptyChunk, emptyDelay: 0,
+  })
+
+  it('reports a chunk with nothing drawable in it', async () => {
+    const onEmptyChunk = vi.fn()
+    const { getTileData } = loaderFor(blank(), onEmptyChunk)
+    await getTileData({}, opts)
+    await settle()
+    expect(onEmptyChunk).toHaveBeenCalledOnce()
+  })
+
+  it('reports a slice that is all no-data rather than all NaN', async () => {
+    const onEmptyChunk = vi.fn()
+    const { getTileData } = loaderFor(
+      { data: Float32Array.from([-9, -9, -9, -9]), shape: [2, 2] }, onEmptyChunk,
+    )
+    await getTileData({}, opts)
+    await settle()
+    expect(onEmptyChunk).toHaveBeenCalledOnce()
+  })
+
+  it('says nothing about a chunk that holds data', async () => {
+    const onEmptyChunk = vi.fn()
+    const { getTileData } = loaderFor(written(), onEmptyChunk)
+    await getTileData({}, opts)
+    await settle()
+    expect(onEmptyChunk).not.toHaveBeenCalled()
+  })
+
+  // The corner of a coastal grid decodes to nothing drawable on a slice that
+  // is fully written. One empty chunk is not an unwritten slice.
+  it('says nothing when a sibling chunk holds data', async () => {
+    const onEmptyChunk = vi.fn()
+    const zarr = fakeZarr(blank())
+    const { getTileData } = makeZarrRenderTileLoader(render, {
+      zarr, onEmptyChunk, emptyDelay: 20,
+    })
+    await getTileData({}, opts)
+    zarr.get.mockResolvedValue(written())
+    await getTileData({}, opts)
+    await new Promise(resolve => setTimeout(resolve, 40))
+    expect(onEmptyChunk).not.toHaveBeenCalled()
+  })
+
+  // Moving the pin rebuilds the layer, and the new loader asks again. One
+  // report per loader is what bounds the walk from the caller's side.
+  it('reports once, however many chunks are empty', async () => {
+    const onEmptyChunk = vi.fn()
+    const { getTileData } = loaderFor(blank(), onEmptyChunk)
+    await getTileData({}, opts)
+    await getTileData({}, opts)
+    await settle()
+    expect(onEmptyChunk).toHaveBeenCalledOnce()
+  })
+
+  it('costs nothing when no caller is listening', async () => {
+    const { getTileData } = makeZarrRenderTileLoader(render, { zarr: fakeZarr(blank()) })
+    const result = await getTileData({}, opts)
+    expect(result.width).toBe(2)
+  })
+})
+
+describe('chunkHoldsSamples', () => {
+  it('is false for an all-NaN slice', () => {
+    expect(chunkHoldsSamples(Float32Array.from([NaN, NaN]))).toBe(false)
+  })
+
+  it('is false for a slice that is all fill', () => {
+    expect(chunkHoldsSamples(Float32Array.from([-9, -9]), { nodata: [-9] })).toBe(false)
+  })
+
+  it('is true for a constant field, which a display range refuses', () => {
+    const flat = Float32Array.from({ length: 256 }, () => 7)
+    expect(derivedDisplayRange(flat)).toBeNull()
+    expect(chunkHoldsSamples(flat)).toBe(true)
+  })
+
+  it('is true for an integer variable written as bigints', () => {
+    expect(chunkHoldsSamples(BigInt64Array.from([3n, 4n]))).toBe(true)
+  })
+
+  it('is false for no samples at all', () => {
+    expect(chunkHoldsSamples(new Float32Array(0))).toBe(false)
+    expect(chunkHoldsSamples(null)).toBe(false)
   })
 })

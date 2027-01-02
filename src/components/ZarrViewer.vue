@@ -56,7 +56,6 @@
           </div>
         </div>
         <div class="zarr-side">
-          <!-- Display only in this task: nothing here reaches the map yet. -->
           <section v-if="pinDimensions.length > 0" class="zarr-pins">
             <h3 class="zarr-side-title">{{ $t('zarrViewer.pins') }}</h3>
             <div v-for="dim in pinDimensions" :key="dim.name" class="zarr-pin">
@@ -85,7 +84,7 @@
                   class="form-control form-control-sm zarr-pin-index"
                   :value="dim.index < 0 ? '' : dim.index + 1"
                   :placeholder="$t('zarrViewer.latest')"
-                  @change="setPin(dim.name, Number($event.target.value) - 1)"
+                  @change="setPinFromBox(dim.name, $event.target.value)"
                 >
                 <span v-if="dim.size != null" class="zarr-pin-of">
                   {{ $t('zarrViewer.ofCount', { count: formatted(dim.size) }) }}
@@ -142,9 +141,15 @@
 //
 // ## The emitted selection
 //
-// `update:selection` carries `{ variable, pins }`, and nothing consumes it as
-// of this task — the map is wired in task 12. The contract:
+// `selection-change` carries `{ asset, variable, pins }`. The map consumes it
+// through the page: see StacMapLayer.setZarrSelection, which is what turns it
+// into the variable that is drawn and the slice it is drawn at. The contract:
 //
+//  - `asset` is the key of the store the selection belongs to. A collection
+//    may publish several, and the drawer shows one at a time, so a variable
+//    name alone would not say which store it came out of. The map resolves it
+//    through the dedupe's alias keys, because its own survivor of a duplicate
+//    pair may not be the one this drawer picked (see dedupeZarrAssets).
 //  - `variable` is the `cube:variables` key, or null when no variable of the
 //    store can be drawn. Never a component object.
 //  - `pins` is `{ [dimensionName]: { index, value? } }`, one entry per
@@ -152,6 +157,12 @@
 //    `index` is a plain number, which a consumer uses as-is; `value` is
 //    present only for an axis whose `cube:dimensions` entry lists literal
 //    `values`, and is that list's entry at `index`.
+//  - `moved: true` marks a pin whose slice the reader named. A pin without it
+//    is the default for that axis, reported so the panel and the map agree
+//    about every axis rather than only the touched ones. Asking for "the
+//    latest" — which is what clearing the index box does — is not naming a
+//    slice, so it carries no mark. A consumer that ignores the field reads
+//    every pin as a default, which is the safe reading.
 //  - `index` is absolute from the start of the axis, except for the one
 //    sentinel: **-1 means the last index**, for an axis whose length the
 //    metadata does not give (dynamical.org writes `init_time.size: null` on a
@@ -160,7 +171,8 @@
 //    while claiming to show the latest, so the panel says "latest" and means
 //    it rather than guessing a number.
 //
-// The event fires only when that object actually changes.
+// The event fires only when that object actually changes: each one is a layer
+// rebuild on the map, so an identical one would cost a refetch.
 import { BCollapse } from 'bootstrap-vue-next';
 import BIconChevronDown from '~icons/bi/chevron-down';
 import { readableZarrAssets } from '../utils/zarrAssets.js';
@@ -246,7 +258,7 @@ export default {
       default: null
     }
   },
-  emits: ['update:selection'],
+  emits: ['selection-change'],
   data() {
     return {
       // Stacked drawers share one `--pb-drawer-height`, so a store that also
@@ -426,11 +438,28 @@ export default {
           index = Math.min(Math.max(0, index === LATEST ? length - 1 : index), length - 1);
         }
         pins[name] = Array.isArray(values) ? { index, value: values[index] } : { index };
+        // Whether the reader has named a slice of this axis. Every axis gets
+        // an entry either way, because the panel shows every axis — but a
+        // consumer that would otherwise read a default as a choice has to be
+        // able to tell them apart. The map does: it walks a defaulted time pin
+        // back off an unwritten head slice, and leaves a named one where the
+        // reader put it.
+        //
+        // Clearing the box is not naming a slice. "The latest" is the same
+        // thing the default means, so a cleared axis is left as a default —
+        // the reader asked for the newest data, not for index N.
+        if (remembered !== undefined && remembered !== LATEST) {
+          pins[name].moved = true;
+        }
       }
       return pins;
     },
     selection() {
-      return { variable: this.selectedVariable, pins: this.pins };
+      return {
+        asset: this.selectedAsset?.getKey?.() ?? null,
+        variable: this.selectedVariable,
+        pins: this.pins,
+      };
     },
     // What makes one emitted selection different from the last. `pins` is
     // built by walking the variable's dimensions in array order, so two equal
@@ -496,14 +525,14 @@ export default {
     // Watched through its serialization, not through the object: `selection`
     // allocates a fresh one on every recompute, so a watcher on the object
     // itself fires whenever anything upstream invalidates — a locale change,
-    // any touch of `stac` — and re-emits a selection that has not changed. In
-    // task 12 each emit is a layer rebuild, so an identical one costs a
+    // any touch of `stac` — and re-emits a selection that has not changed.
+    // Each emit is a layer rebuild on the map, so an identical one costs a
     // refetch. The keys are a handful of names and small numbers, so the
     // stringify is cheaper than what it saves.
     selectionKey: {
       immediate: true,
       handler() {
-        this.$emit('update:selection', this.selection);
+        this.$emit('selection-change', this.selection);
       }
     },
     // A store with nothing refused opens on the variable the map would draw
@@ -566,14 +595,36 @@ export default {
       const length = chunking.shape?.[at];
       return typeof length === 'number' ? length : null;
     },
-    // A cleared index input means "the latest", which is also what a negative
-    // one means: the reader has asked for the end of the axis rather than a
-    // place on it.
+    // Move one pin. `index` is already the zero-based index the renderer
+    // takes, or LATEST for the end of the axis.
     setPin(name, index) {
       if (!Number.isFinite(index)) {
         return;
       }
-      this.pinIndexes = { ...this.pinIndexes, [name]: index < 0 ? LATEST : Math.trunc(index) };
+      this.pinIndexes = { ...this.pinIndexes, [name]: Math.trunc(index) };
+    },
+    // What the index box typed into it means.
+    //
+    // The box counts from one, so the pin is one less. Only an *empty* box
+    // means "the latest": clearing it is how a reader goes back to the end of
+    // the axis, and it is the only input that says nothing about where on the
+    // axis they want to be.
+    //
+    // A typed 0 is not empty. It is below the box's own minimum, and what the
+    // reader meant by it is the start of the axis — so it clamps to index 0.
+    // Read as the latest instead, typing 0 into a bounded picker jumped to the
+    // *last* slice, which is the opposite of what the number says.
+    setPinFromBox(name, raw) {
+      const text = String(raw ?? '').trim();
+      if (text === '') {
+        this.setPin(name, LATEST);
+        return;
+      }
+      const typed = Number(text);
+      if (!Number.isFinite(typed)) {
+        return;
+      }
+      this.setPin(name, Math.max(0, Math.trunc(typed) - 1));
     },
     refusalText(refusal) {
       if (!refusal) {
