@@ -272,10 +272,12 @@ function declaredCodecNames(variable) {
  * The three reasons, in order of precedence, each the metadata-only half of a
  * guard `makeZarrLayerProps` applies once the store is open:
  *
- *  - `grid`: the variable's last two dimensions are not a y (then x) pair.
- *    `ZarrLayer` reads its rows of pixels off the trailing two axes, so a
- *    variable whose grid is elsewhere — or that has no grid at all, like
- *    nwm-streamflow's `[time, feature_id]` — has no map tile to read.
+ *  - `grid`: the variable's last two dimensions are described, and are not a
+ *    y (then x) pair. `ZarrLayer` reads its rows of pixels off the trailing
+ *    two axes, so a variable whose grid is elsewhere — or that has no grid at
+ *    all, like nwm-streamflow's `[time, feature_id]` — has no map tile to
+ *    read. An axis that neither `cube:dimensions` nor its own name describes
+ *    proves nothing either way, and ends the check with no refusal at all.
  *  - `heavy`: one tile read would fetch more than `MAX_CHUNK_AMPLIFICATION`
  *    times the samples it draws. The result carries that `factor`.
  *  - `codec`: the variable names a codec the browser has no decoder for and
@@ -304,7 +306,22 @@ export function zarrVariableRefusal(variable, stac, asset = null) {
 
   const y = dimensions[dimensions.length - 2];
   const x = dimensions[dimensions.length - 1];
-  if (axisRole(y, cubeDimensions?.[y]) !== 'y' || axisRole(x, cubeDimensions?.[x]) !== 'x') {
+  const yDimension = cubeDimensions?.[y];
+  const xDimension = cubeDimensions?.[x];
+  const yRole = axisRole(y, yDimension);
+  const xRole = axisRole(x, xDimension);
+  // An axis that `cube:dimensions` does not describe and whose name says
+  // nothing either proves neither that there is a grid nor that there is not,
+  // so nothing is claimed about the variable at all — not its grid, and not
+  // the waste of a tile read whose spatial axes are unconfirmed.
+  // zarrDisplayReadiness above bails to `unknown` for the same reason; this is
+  // that guard, narrowed to the two axes this variable would be drawn from.
+  if ((yRole === null && !yDimension) || (xRole === null && !xDimension)) {
+    return null;
+  }
+  // Described and not a y-then-x pair is evidence: `ZarrLayer` reads its rows
+  // of pixels off the trailing two axes, so it will refuse this array.
+  if (yRole !== 'y' || xRole !== 'x') {
     return { reason: 'grid' };
   }
 

@@ -3008,6 +3008,7 @@ export default class StacMapLayer {
       const keys = this._zarrAliasKeys?.get(asset) ?? new Set([key]);
       const render = entries.find(([, r]) =>
         Array.isArray(r.assets) && r.assets.some(named => keys.has(named)))?.[1] ?? null;
+      const forAsset = [];
       for (const descriptor of zarrDescriptors(asset, this.stac, render)) {
         // What the store's own metadata already proves the map would refuse.
         // A refused variable is listed — the reader is owed the reason — but
@@ -3015,7 +3016,7 @@ export default class StacMapLayer {
         // switched on, so the refusal is read in the row rather than in a
         // notice that arrives after the store opens. See zarrVariableRefusal.
         const refusal = zarrVariableRefusal(descriptor.variable, this.stac, asset);
-        list.push({
+        forAsset.push({
           ...descriptor,
           refusal,
           legend: discreteLegend(descriptor.render, []),
@@ -3024,6 +3025,23 @@ export default class StacMapLayer {
             : Boolean(descriptor.preferred ?? true)),
         });
       }
+      // defaultVariable picks by the render's no-data value, knowing nothing
+      // of refusals, so on a mixed store it can prefer the one variable that
+      // cannot be drawn. Switched off and left there, the map would draw
+      // nothing and say nothing: the at-open chunk-shape notice cannot fire
+      // for a store that is never opened, and the collection-level panel
+      // notice reads the *least*-wasteful variable, which a mixed store
+      // passes. So the default falls to the first variable that can be drawn.
+      // Only a refusal triggers this — a store with none keeps exactly the
+      // selection it had.
+      if (forAsset.some(d => d.refusal) && !forAsset.some(d => d.visible)
+        && (!anySelected || selectedKeys.has(key))) {
+        const fallback = forAsset.find(d => !d.refusal);
+        if (fallback) {
+          fallback.visible = true;
+        }
+      }
+      list.push(...forAsset);
     }
     return capZarrList(list, listed);
   }

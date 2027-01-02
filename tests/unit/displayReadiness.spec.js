@@ -453,3 +453,59 @@ describe('zarrVariableRefusal dimension lengths', () => {
     expect(zarrVariableRefusal(variable, collection)).toEqual({ reason: 'heavy', factor: 12 })
   })
 })
+
+// Fix round 1, finding 2. zarrDisplayReadiness bails to `unknown` before it
+// judges a grid it has no metadata for; the per-variable check owes callers
+// the same silence. A dimension nothing describes and whose name says nothing
+// proves neither that there is a grid nor that there is not.
+describe('zarrVariableRefusal with metadata too thin to judge', () => {
+  it('refuses nothing when no cube:dimensions describes the trailing axes', () => {
+    const collection = {
+      'cube:variables': {
+        field: { dimensions: ['time', 'row', 'col'], type: 'data', chunks: [1440, 50, 50] },
+      },
+    }
+    const variable = { name: 'field', ...collection['cube:variables'].field }
+    expect(zarrVariableRefusal(variable, collection)).toBeNull()
+  })
+
+  it('refuses nothing when cube:dimensions covers the other axes but not these', () => {
+    const collection = {
+      'cube:dimensions': { time: { type: 'temporal', size: 1440 } },
+      'cube:variables': {
+        field: { dimensions: ['time', 'row', 'col'], type: 'data', chunks: [1440, 50, 50] },
+      },
+    }
+    const variable = { name: 'field', ...collection['cube:variables'].field }
+    expect(zarrVariableRefusal(variable, collection)).toBeNull()
+  })
+
+  it('still reads a grid off recognisable axis names with no cube:dimensions', () => {
+    // The names carry the evidence here, so the heavy check is reached and
+    // answers — silence is for metadata that says nothing, not for metadata
+    // written tersely.
+    const collection = {
+      'cube:variables': {
+        temperature_2m: { dimensions: ['time', 'latitude', 'longitude'], type: 'data', chunks: [1440, 50, 50] },
+      },
+    }
+    const variable = { name: 'temperature_2m', ...collection['cube:variables'].temperature_2m }
+    expect(zarrVariableRefusal(variable, collection)).toEqual({ reason: 'heavy', factor: 1440 })
+  })
+
+  it('still refuses a described dimension that declares no spatial axis', () => {
+    // nwm-streamflow's `feature_id` is described and is plainly not an axis.
+    // Described-and-not-spatial is evidence; undescribed is not.
+    const collection = {
+      'cube:dimensions': {
+        time: { type: 'temporal' },
+        feature_id: { type: 'other', size: 2776738 },
+      },
+      'cube:variables': {
+        streamflow: { dimensions: ['time', 'feature_id'], type: 'data', chunks: [672, 30000] },
+      },
+    }
+    const variable = { name: 'streamflow', ...collection['cube:variables'].streamflow }
+    expect(zarrVariableRefusal(variable, collection)).toEqual({ reason: 'grid' })
+  })
+})

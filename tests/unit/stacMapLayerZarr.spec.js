@@ -599,17 +599,26 @@ describe('StacMapLayer Zarr layers', () => {
 
     let opened
 
-    beforeEach(async () => {
+    // A layer of its own per store, because each case needs the list built
+    // once from a different set of chunk shapes.
+    const drawStore = async (tweak = () => {}) => {
       opened = []
+      map = createZarrMap(4)
+      layer = new StacMapLayer(map, { onVectorNotice: n => notices.push(n) })
+      layer._loadDeckDeps = fakeDeckDeps()
+      layer._loadZarrDeps = async () => ({ ZarrLayer: FakeZarrLayer, zarr: {} })
       const open = openAs({})
       layer._makeZarrLayerProps = (descriptor, options) => {
         opened.push(descriptor.variable?.name)
         return open(descriptor, options)
       }
       const asset = mixedAsset()
+      tweak(asset['cube:variables'])
       layer.setStac(fakeStac([asset]))
       await layer.setAssets([asset])
-    })
+    }
+
+    beforeEach(() => drawStore())
 
     it('carries the refusal on the heavy variable alone', () => {
       expect(descriptorFor('temperature_2m').refusal).toEqual({ reason: 'heavy', factor: 1440 })
@@ -621,15 +630,14 @@ describe('StacMapLayer Zarr layers', () => {
       expect(descriptorFor('temperature_2m').visible).toBe(false)
     })
 
-    // The preferred variable is the refused one, so the first draw opens
-    // nothing at all. That is what the map did before this too — it opened the
-    // store, was refused, and drew nothing — minus the wasted request.
-    it('opens the store for no variable while the refused one is the preferred one', () => {
-      expect(opened).toEqual([])
-    })
-
-    it('opens the store when the reader switches the drawable variable on', async () => {
-      await layer.setCogVisible('zarr:zarr:precipitation_surface', true)
+    // Fix round 1, finding 3. The preferred variable is the refused one. Left
+    // alone that draws nothing and says nothing — the at-open chunk-shape
+    // notice cannot fire for a store that is never opened, and the
+    // collection-level panel notice reads the least-wasteful variable, which
+    // on a mixed store passes. So the default falls to the first variable
+    // that can be drawn.
+    it('draws the first drawable variable when the preferred one is refused', () => {
+      expect(descriptorFor('precipitation_surface').visible).toBe(true)
       expect(opened).toEqual(['precipitation_surface'])
     })
 
@@ -638,6 +646,22 @@ describe('StacMapLayer Zarr layers', () => {
       expect(overlay.refusal).toEqual({ reason: 'heavy', factor: 1440 })
       const drawable = layer.getAssetOverlays().find(o => o.id === 'zarr:zarr:precipitation_surface')
       expect(drawable.refusal).toBeUndefined()
+    })
+
+    it('draws nothing, and switches nothing on, when every variable is refused', async () => {
+      await drawStore(vars => { vars.precipitation_surface.chunks = [1440, 50, 50]; })
+
+      expect(layer._cogList.every(d => d.visible === false)).toBe(true)
+      expect(opened).toEqual([])
+    })
+
+    // A store with nothing refused must not gain a selection it did not have.
+    it('leaves an unrefused store\'s own default selection alone', async () => {
+      await drawStore(vars => { vars.temperature_2m.chunks = [1, 400, 400]; })
+
+      expect(descriptorFor('temperature_2m').visible).toBe(true)
+      expect(descriptorFor('precipitation_surface').visible).toBe(false)
+      expect(opened).toEqual(['temperature_2m'])
     })
 
     it('refuses to switch a refused variable on', async () => {

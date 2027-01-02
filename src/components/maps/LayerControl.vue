@@ -31,10 +31,19 @@
                 <b-form-checkbox
                   :model-value="layer.visible"
                   :aria-disabled="layer.refusal ? 'true' : undefined"
+                  :aria-describedby="layer.refusal ? refusalId(layer) : undefined"
                   @update:model-value="toggleOverlay(layer, $event)"
                 >
                   {{ layer.title }}
                 </b-form-checkbox>
+                <!-- The `title` above is a mouse tooltip and nothing more: the
+                     accessible-description computation reads `title` off the
+                     element itself and never from an ancestor. So the reason is
+                     rendered here too and pointed at from the checkbox, the way
+                     ShowOnMapToggle.vue describes its own state. -->
+                <span v-if="layer.refusal" :id="refusalId(layer)" class="visually-hidden">
+                  {{ refusalReason(layer) }}
+                </span>
                 <!-- A layer that knows its own extent can be gone to. A scene
                      the reader added from the scene search is the case this
                      exists for, and it is the layer panel's half of the
@@ -71,6 +80,11 @@
 import { defineAsyncComponent } from 'vue';
 import BIconZoomIn from '~icons/bi/zoom-in';
 import { formatCount } from '../../utils/format.js';
+
+// One counter for the page: two layer controls (the map card's embedded list
+// and a popover) can be mounted at once, and their hidden reason notes must
+// not collide on an id.
+let nextInstanceId = 0;
 
 export default {
   name: 'LayerControl',
@@ -111,6 +125,7 @@ export default {
   emits: ['switch-basemap', 'zoom-to-layer'],
   data() {
     return {
+      instanceId: nextInstanceId++,
       buttonId: null,
       selectedIndex: this.activeBasemapIndex,
       overlayLayers: [],
@@ -207,6 +222,13 @@ export default {
       const assetOverlays = this.stacLayer.getAssetOverlays();
       layers.push(...assetOverlays);
       this.overlayLayers = layers;
+    },
+    // A document-unique id for the row's hidden reason, so the checkbox can
+    // name it in `aria-describedby`. A layer id holds colons and slashes from
+    // the asset key, which an IDREF tolerates but a selector does not, so it
+    // is reduced to id-safe characters and scoped to this control's instance.
+    refusalId(layer) {
+      return `layer-refusal-${this.instanceId}-${String(layer.id).replace(/[^a-zA-Z0-9_-]/g, '-')}`;
     },
     // Why the map will not draw this layer, in the reader's language, or ''
     // when nothing refused it. The wording deliberately differs from the
