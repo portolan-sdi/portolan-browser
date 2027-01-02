@@ -70,6 +70,9 @@
             @zoom-to-results="zoomToResults"
             @highlight-feature="onHighlightFeature"
           />
+          <!-- Display only: the selection it emits reaches the map in task
+               12, and nothing consumes it yet. -->
+          <ZarrViewer :assets="assets" :stac="data" />
         </div>
       </template>
     </SplitLayout>
@@ -93,7 +96,8 @@ export default defineComponent({
     SplitLayout,
     Thumbnails: defineAsyncComponent(() => import('../components/Thumbnails.vue')),
     IcebergViewer: defineAsyncComponent(() => import('../components/IcebergViewer.vue')),
-    ParquetViewer: defineAsyncComponent(() => import('../components/ParquetViewer.vue'))
+    ParquetViewer: defineAsyncComponent(() => import('../components/ParquetViewer.vue')),
+    ZarrViewer: defineAsyncComponent(() => import('../components/ZarrViewer.vue'))
   },
   mixins: [
     ShowAssetLinkMixin,

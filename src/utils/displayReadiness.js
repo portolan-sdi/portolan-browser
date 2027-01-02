@@ -276,6 +276,44 @@ export function zarrVariableRefusal(variable, stac, asset = null) {
 }
 
 /**
+ * What one variable's tile read would cost, from metadata alone: the chunk
+ * shape it is written in, the array shape it covers, and the amplification
+ * factor between them.
+ *
+ * This is the arithmetic `zarrVariableRefusal` refuses a `heavy` variable on,
+ * pulled out so a panel can show the reader the numbers behind the refusal
+ * rather than only its verdict. Both read the same `cube:dimensions` sizes
+ * through the same helpers, so the table and the chip cannot name different
+ * factors for one variable.
+ *
+ * @param variable A variable as `zarrVariables` returns it.
+ * @param stac The item or collection the variable belongs to.
+ * @param asset The Zarr asset, when one is at hand.
+ * @returns {?{dimensions: string[], shape: Array, chunks: ?Array, factor: ?number}}
+ *   null when the variable declares no dimensions at all. `shape` entries are
+ *   undefined where `cube:dimensions` gives neither a size nor values, and
+ *   `chunks`/`factor` are null where no chunk shape is declared.
+ */
+export function zarrVariableChunking(variable, stac, asset = null) {
+  const dimensions = variable?.dimensions;
+  if (!Array.isArray(dimensions) || dimensions.length === 0) {
+    return null;
+  }
+  const cubeDimensions = cubeField('cube:dimensions', stac, asset);
+  const shape = dimensions.map(name => dimensionLength(cubeDimensions?.[name]));
+  // Same fallback as zarrVariableRefusal: a variable with no chunks of its own
+  // is described by the store-wide `dynamical-org:chunking` shape.
+  const chunks = Array.isArray(variable.chunks)
+    ? variable.chunks
+    : cubeField('dynamical-org:chunking', stac, asset)?.chunk?.shape;
+  if (!Array.isArray(chunks)) {
+    return { dimensions, shape, chunks: null, factor: null };
+  }
+  const { used } = zarrSelection(dimensions, shape);
+  return { dimensions, shape, chunks, factor: chunkAmplification(chunks, used) };
+}
+
+/**
  * The drawable paths of a collection: the variables a layer control would
  * list, in the shape `zarrVariableRefusal` reads.
  *

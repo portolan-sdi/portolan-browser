@@ -1,0 +1,481 @@
+import { describe, expect, it } from 'vitest'
+import { mount } from '@vue/test-utils'
+import { nextTick } from 'vue'
+import { createI18n } from 'vue-i18n'
+import ZarrViewer from '../../src/components/ZarrViewer.vue'
+import en from '../../src/locales/en/texts.json'
+
+// The panel reads metadata and nothing else: no store is opened and no request
+// is made, so there is nothing here to mock. Every test below hands the
+// component a STAC document and reads what it drew.
+
+const i18n = () => createI18n({ legacy: true, locale: 'en', messages: { en } })
+
+const stubs = {
+  BCollapse: { props: ['modelValue'], template: '<div><slot /></div>' },
+}
+
+const zarrAsset = (extra = {}) => ({
+  getKey: () => 'zarr',
+  getAbsoluteUrl: () => 'https://example.com/store.zarr',
+  href: 'https://example.com/store.zarr',
+  type: 'application/vnd+zarr',
+  title: 'Zarr store',
+  ...extra,
+})
+
+const parquetAsset = () => ({
+  getKey: () => 'data',
+  getAbsoluteUrl: () => 'https://example.com/data.parquet',
+  href: 'https://example.com/data.parquet',
+  type: 'application/vnd.apache.parquet',
+})
+
+// A GFS-shaped forecast store: display-chunked, so nothing is refused.
+const FORECAST_DIMENSIONS = {
+  init_time: { type: 'temporal', unit: 'seconds since 1970-01-01', size: 12 },
+  lead_time: { type: 'other', unit: 'seconds', size: 209 },
+  latitude: { type: 'spatial', axis: 'y', unit: 'degree_north', size: 721 },
+  longitude: { type: 'spatial', axis: 'x', unit: 'degree_east', size: 1440 },
+}
+
+const forecastVariable = (extra = {}) => ({
+  dimensions: ['init_time', 'lead_time', 'latitude', 'longitude'],
+  type: 'data',
+  chunks: [1, 1, 721, 1440],
+  dtype: 'float32',
+  ...extra,
+})
+
+const collection = (variables, dimensions = FORECAST_DIMENSIONS, extra = {}) => ({
+  type: 'Collection',
+  id: 'test',
+  'cube:dimensions': dimensions,
+  'cube:variables': variables,
+  ...extra,
+})
+
+const mountViewer = ({ assets = [zarrAsset()], stac = null, ...props } = {}) =>
+  mount(ZarrViewer, {
+    props: { assets, stac, ...props },
+    global: { plugins: [i18n()], stubs },
+  })
+
+const rowTexts = wrapper => wrapper.findAll('.zarr-row').map(row => row.text())
+const groupTitles = wrapper => wrapper.findAll('.zarr-group-title').map(title => title.text())
+
+describe('ZarrViewer gating', () => {
+  it('does not render without a Zarr asset', () => {
+    const wrapper = mountViewer({ assets: [parquetAsset()], stac: collection({}) })
+    expect(wrapper.find('.zarr-viewer').exists()).toBe(false)
+  })
+
+  it('renders for a Zarr asset with a fetchable href', () => {
+    const wrapper = mountViewer({
+      stac: collection({ temperature_2m: forecastVariable() }),
+    })
+    expect(wrapper.find('.zarr-viewer').exists()).toBe(true)
+  })
+
+  // The same rule StacMapLayer applies: a store the browser cannot fetch from
+  // is not a store this panel can describe a tile read of.
+  it('does not render for a store with no fetchable href', () => {
+    const asset = zarrAsset({
+      getAbsoluteUrl: () => 's3://bucket/store.zarr',
+      href: 's3://bucket/store.zarr',
+    })
+    const wrapper = mountViewer({
+      assets: [asset],
+      stac: collection({ temperature_2m: forecastVariable() }),
+    })
+    expect(wrapper.find('.zarr-viewer').exists()).toBe(false)
+  })
+
+  // Stacked drawers share one `--pb-drawer-height`, so two of them open at
+  // once halve the map and neither is readable.
+  it('opens by default when it is the only drawer', () => {
+    const wrapper = mountViewer({
+      stac: collection({ temperature_2m: forecastVariable() }),
+    })
+    expect(wrapper.vm.open).toBe(true)
+  })
+
+  it('starts shut when a table preview sits beside it', () => {
+    const wrapper = mountViewer({
+      assets: [zarrAsset(), parquetAsset()],
+      stac: collection({ temperature_2m: forecastVariable() }),
+    })
+    expect(wrapper.vm.open).toBe(false)
+  })
+})
+
+describe('ZarrViewer variable browser', () => {
+  const VARIABLES = {
+    temperature_2m: forecastVariable({
+      unit: 'degree_Celsius',
+      long_name: '2 metre temperature',
+      standard_name: 'air_temperature',
+      short_name: '2t',
+    }),
+    temperature_500hPa: forecastVariable({
+      unit: 'degree_Celsius',
+      long_name: 'Temperature at 500 hPa',
+      standard_name: 'air_temperature',
+    }),
+    precipitation_surface: forecastVariable({
+      unit: 'kg m-2 s-1',
+      long_name: 'Precipitation rate',
+      standard_name: 'precipitation_flux',
+    }),
+  }
+
+  it('groups the rows by standard_name', () => {
+    const wrapper = mountViewer({ stac: collection(VARIABLES) })
+    expect(groupTitles(wrapper)).toEqual(['air temperature', 'precipitation flux'])
+    expect(wrapper.findAll('.zarr-group')[0].findAll('.zarr-row')).toHaveLength(2)
+  })
+
+  it('labels a row with its long_name and its unit', () => {
+    const wrapper = mountViewer({ stac: collection(VARIABLES) })
+    expect(rowTexts(wrapper)[0]).toContain('2 metre temperature')
+    expect(rowTexts(wrapper)[0]).toContain('degree_Celsius')
+  })
+
+  it('falls back to short_name then the key when no long_name is declared', () => {
+    const wrapper = mountViewer({
+      stac: collection({
+        t2: forecastVariable({ short_name: '2t' }),
+        other: forecastVariable(),
+      }),
+    })
+    const labels = wrapper.findAll('.zarr-row-name').map(el => el.text())
+    expect(labels).toEqual(['2t', 'other'])
+  })
+
+  it('puts variables with no standard_name in one ungrouped group', () => {
+    const wrapper = mountViewer({
+      stac: collection({
+        temperature_2m: forecastVariable({ long_name: '2 metre temperature' }),
+        precipitation_surface: forecastVariable({ long_name: 'Precipitation rate' }),
+      }),
+    })
+    expect(groupTitles(wrapper)).toEqual([en.zarrViewer.ungrouped])
+    expect(wrapper.findAll('.zarr-row')).toHaveLength(2)
+  })
+
+  it('sorts the ungrouped variables under the named ones', () => {
+    const wrapper = mountViewer({
+      stac: collection({
+        anonymous: forecastVariable(),
+        precipitation_surface: forecastVariable({ standard_name: 'precipitation_flux' }),
+        temperature_2m: forecastVariable({ standard_name: 'air_temperature' }),
+      }),
+    })
+    expect(groupTitles(wrapper))
+      .toEqual(['air temperature', 'precipitation flux', en.zarrViewer.ungrouped])
+  })
+
+  // Two siblings of one standard_name differ only in the level they are
+  // measured at, and the level is in the key rather than in a dimension.
+  it('shows the vertical level that tells siblings apart', () => {
+    const wrapper = mountViewer({ stac: collection(VARIABLES) })
+    const levels = wrapper.findAll('.zarr-group')[0]
+      .findAll('.zarr-row-level').map(el => el.text())
+    expect(levels).toEqual(['2 m', '500 hPa'])
+  })
+
+  // GFS's nine air-pressure variables all declare the long_name "Pressure"
+  // and carry no level in their keys. Nine rows reading "Pressure" tell the
+  // reader nothing, so the key stands in.
+  it('falls back to the key when siblings share a label and no level', () => {
+    const pressure = (extra = {}) => forecastVariable({
+      long_name: 'Pressure', standard_name: 'air_pressure', ...extra,
+    })
+    const wrapper = mountViewer({
+      stac: collection({
+        pressure_high_cloud_bottom: pressure(),
+        pressure_high_cloud_top: pressure(),
+      }),
+    })
+    expect(wrapper.findAll('.zarr-row-level').map(el => el.text()))
+      .toEqual(['pressure_high_cloud_bottom', 'pressure_high_cloud_top'])
+  })
+
+  it('does not show a level when no sibling shares the standard_name', () => {
+    const wrapper = mountViewer({
+      stac: collection({
+        temperature_2m: forecastVariable({ standard_name: 'air_temperature' }),
+      }),
+    })
+    expect(wrapper.find('.zarr-row-level').exists()).toBe(false)
+  })
+
+  it('filters the rows by the search box', async () => {
+    const wrapper = mountViewer({ stac: collection(VARIABLES) })
+    await wrapper.find('.zarr-search').setValue('precip')
+    expect(wrapper.findAll('.zarr-row')).toHaveLength(1)
+    expect(rowTexts(wrapper)[0]).toContain('Precipitation rate')
+    expect(groupTitles(wrapper)).toEqual(['precipitation flux'])
+  })
+
+  it('searches the key and the standard name, not only the label', async () => {
+    const wrapper = mountViewer({ stac: collection(VARIABLES) })
+    await wrapper.find('.zarr-search').setValue('air_temperature')
+    expect(wrapper.findAll('.zarr-row')).toHaveLength(2)
+  })
+
+  it('says so when a search matches nothing', async () => {
+    const wrapper = mountViewer({ stac: collection(VARIABLES) })
+    await wrapper.find('.zarr-search').setValue('nothing at all')
+    expect(wrapper.findAll('.zarr-row')).toHaveLength(0)
+    expect(wrapper.find('.zarr-empty').text()).toBe(en.zarrViewer.noMatches)
+  })
+})
+
+describe('ZarrViewer readiness', () => {
+  // dynamical.org's GFS analysis: one chunk holds all 1440 time steps of a
+  // 50x50 tile, so a tile read fetches 1440 times what it draws.
+  const HEAVY = collection(
+    {
+      temperature_2m: {
+        dimensions: ['time', 'latitude', 'longitude'],
+        type: 'data',
+        chunks: [1440, 50, 50],
+        unit: 'degree_Celsius',
+        long_name: '2 metre temperature',
+        standard_name: 'air_temperature',
+      },
+    },
+    {
+      time: { type: 'temporal', size: 1440 },
+      latitude: { type: 'spatial', axis: 'y', size: 721 },
+      longitude: { type: 'spatial', axis: 'x', size: 1440 },
+    }
+  )
+
+  it('chips a heavy variable and says why it is refused', () => {
+    const wrapper = mountViewer({ stac: HEAVY })
+    expect(wrapper.find('.zarr-row .pb-mark').text()).toBe(en.readiness.timeSeries)
+    expect(wrapper.find('.zarr-row-reason').text())
+      .toBe(en.readiness.refusal.heavy.replace('{factor}', '1,440'))
+  })
+
+  it('chips nothing for a variable the metadata does not refuse', () => {
+    const wrapper = mountViewer({
+      stac: collection({ temperature_2m: forecastVariable({ standard_name: 'air_temperature' }) }),
+    })
+    expect(wrapper.find('.zarr-row .pb-mark').exists()).toBe(false)
+    expect(wrapper.find('.zarr-row-reason').exists()).toBe(false)
+  })
+
+  it('says why a variable with no y/x grid is refused, and chips nothing', () => {
+    const wrapper = mountViewer({
+      stac: collection(
+        {
+          streamflow: {
+            dimensions: ['time', 'feature_id'],
+            type: 'data',
+            chunks: [1, 1000],
+            standard_name: 'water_volume_transport',
+          },
+        },
+        {
+          time: { type: 'temporal', size: 10 },
+          feature_id: { type: 'other', size: 1000 },
+          latitude: { type: 'spatial', axis: 'y', size: 10 },
+          longitude: { type: 'spatial', axis: 'x', size: 10 },
+        }
+      ),
+    })
+    expect(wrapper.find('.zarr-row .pb-mark').exists()).toBe(false)
+    expect(wrapper.find('.zarr-row-reason').text()).toBe(en.readiness.refusal.grid)
+  })
+
+  it('will not select a refused row', async () => {
+    const wrapper = mountViewer({ stac: HEAVY })
+    expect(wrapper.find('.zarr-row').attributes('disabled')).toBeDefined()
+    await wrapper.find('.zarr-row').trigger('click')
+    expect(wrapper.vm.selectedVariable).toBe(null)
+  })
+})
+
+describe('ZarrViewer chunk readout', () => {
+  it('lists the chunk shape against the array shape and the factor', () => {
+    const wrapper = mountViewer({
+      stac: collection(
+        {
+          temperature_2m: {
+            dimensions: ['time', 'latitude', 'longitude'],
+            type: 'data',
+            chunks: [1440, 50, 50],
+            standard_name: 'air_temperature',
+          },
+        },
+        {
+          time: { type: 'temporal', size: 1440 },
+          latitude: { type: 'spatial', axis: 'y', size: 721 },
+          longitude: { type: 'spatial', axis: 'x', size: 1440 },
+        }
+      ),
+    })
+    const cells = wrapper.findAll('.zarr-chunk-table tbody td').map(cell => cell.text())
+    expect(cells[0]).toBe('temperature_2m')
+    expect(cells[1]).toBe('1440 × 50 × 50')
+    expect(cells[2]).toBe('1440 × 721 × 1440')
+    expect(cells[3]).toContain('1,440')
+  })
+
+  // A store that writes every variable the same way says that once.
+  it('counts variables that share a layout instead of naming each', () => {
+    const wrapper = mountViewer({
+      stac: collection({
+        temperature_2m: forecastVariable({ standard_name: 'air_temperature' }),
+        precipitation_surface: forecastVariable({ standard_name: 'precipitation_flux' }),
+        pressure_surface: forecastVariable({ standard_name: 'air_pressure' }),
+      }),
+    })
+    const rows = wrapper.findAll('.zarr-chunk-table tbody tr')
+    expect(rows).toHaveLength(1)
+    expect(rows[0].find('.zarr-chunk-name').text()).toBe('3 variables')
+  })
+
+  // The same sentence EntityPanel shows over a heavy collection, over the
+  // numbers the table above it lists.
+  it('phrases the store notice with the least wasteful factor', () => {
+    const wrapper = mountViewer({
+      stac: collection(
+        {
+          heavy: {
+            dimensions: ['time', 'latitude', 'longitude'], type: 'data',
+            chunks: [1440, 50, 50], standard_name: 'air_temperature',
+          },
+          heavier: {
+            dimensions: ['time', 'latitude', 'longitude'], type: 'data',
+            chunks: [2880, 50, 50], standard_name: 'precipitation_flux',
+          },
+        },
+        {
+          time: { type: 'temporal', size: 2880 },
+          latitude: { type: 'spatial', axis: 'y', size: 721 },
+          longitude: { type: 'spatial', axis: 'x', size: 1440 },
+        }
+      ),
+    })
+    expect(wrapper.find('.readiness-notice').text())
+      .toBe(en.readiness.heavyNotice.replace('{factor}', '1,440'))
+  })
+
+  it('shows no store notice when the store is display chunked', () => {
+    const wrapper = mountViewer({
+      stac: collection({ temperature_2m: forecastVariable({ standard_name: 'air_temperature' }) }),
+    })
+    expect(wrapper.find('.readiness-notice').exists()).toBe(false)
+  })
+})
+
+describe('ZarrViewer dimension pins', () => {
+  const ENSEMBLE = collection(
+    {
+      temperature_2m: {
+        dimensions: ['init_time', 'statistic', 'lead_time', 'y', 'x'],
+        type: 'data',
+        chunks: [1, 1, 1, 721, 1440],
+        long_name: '2 metre temperature',
+        standard_name: 'air_temperature',
+      },
+    },
+    {
+      init_time: { type: 'temporal', size: 12 },
+      statistic: { type: 'other', values: ['mean', 'max'] },
+      lead_time: { type: 'other', unit: 'seconds', size: 60 },
+      y: { type: 'spatial', axis: 'y', size: 721 },
+      x: { type: 'spatial', axis: 'x', size: 1440 },
+    }
+  )
+
+  it('offers one pin per non-spatial dimension', () => {
+    const wrapper = mountViewer({ stac: ENSEMBLE })
+    expect(wrapper.findAll('.zarr-pin')).toHaveLength(3)
+    // A dimension with literal values is chosen by value, the rest by index.
+    expect(wrapper.findAll('.zarr-pin-select')).toHaveLength(1)
+    expect(wrapper.findAll('.zarr-pin-index')).toHaveLength(2)
+  })
+
+  it('lists the literal values of a dimension that declares them', () => {
+    const wrapper = mountViewer({ stac: ENSEMBLE })
+    expect(wrapper.find('.zarr-pin-select').findAll('option').map(o => o.text()))
+      .toEqual(['mean', 'max'])
+  })
+
+  // The panel opens on what the map already draws: `zarrSelection` pins every
+  // non-band axis to its last index, and for an archive that grows forward in
+  // time that is the most recent slice.
+  it('defaults every pin to the latest index', () => {
+    const wrapper = mountViewer({ stac: ENSEMBLE })
+    expect(wrapper.vm.selection.pins).toEqual({
+      init_time: { index: 11 },
+      statistic: { index: 1, value: 'max' },
+      lead_time: { index: 59 },
+    })
+  })
+
+  it('emits the selection once the variable and its pins are settled', async () => {
+    const wrapper = mountViewer({ stac: ENSEMBLE })
+    await nextTick()
+    const emitted = wrapper.emitted('update:selection')
+    expect(emitted).toBeTruthy()
+    expect(emitted.at(-1)[0]).toEqual({
+      variable: 'temperature_2m',
+      pins: {
+        init_time: { index: 11 },
+        statistic: { index: 1, value: 'max' },
+        lead_time: { index: 59 },
+      },
+    })
+  })
+
+  // The input counts from one; the pin it sets is the zero-based index the
+  // renderer takes.
+  it('shows an index pin counted from one', async () => {
+    const wrapper = mountViewer({ stac: ENSEMBLE })
+    const lead = wrapper.findAll('.zarr-pin-index')[1]
+    expect(lead.element.value).toBe('60')
+    await lead.setValue('12')
+    await nextTick()
+    expect(wrapper.vm.selection.pins.lead_time).toEqual({ index: 11 })
+  })
+
+  it('emits the new selection when a pin moves', async () => {
+    const wrapper = mountViewer({ stac: ENSEMBLE })
+    await nextTick()
+    await wrapper.find('.zarr-pin-select').setValue('0')
+    await nextTick()
+    expect(wrapper.emitted('update:selection').at(-1)[0].pins.statistic)
+      .toEqual({ index: 0, value: 'mean' })
+  })
+
+  it('emits the new selection when another variable is picked', async () => {
+    const wrapper = mountViewer({
+      stac: collection({
+        temperature_2m: forecastVariable({ standard_name: 'air_temperature' }),
+        precipitation_surface: forecastVariable({ standard_name: 'precipitation_flux' }),
+      }),
+    })
+    await nextTick()
+    await wrapper.findAll('.zarr-row')[1].trigger('click')
+    await nextTick()
+    expect(wrapper.emitted('update:selection').at(-1)[0].variable).toBe('precipitation_surface')
+  })
+
+  // A store whose only axes are the grid has nothing to pin, and an empty
+  // fieldset with a heading is worse than none.
+  it('shows no pins for a variable with only spatial dimensions', () => {
+    const wrapper = mountViewer({
+      stac: collection(
+        { elevation: { dimensions: ['y', 'x'], type: 'data', chunks: [512, 512] } },
+        { y: { type: 'spatial', axis: 'y', size: 1024 }, x: { type: 'spatial', axis: 'x', size: 1024 } }
+      ),
+    })
+    expect(wrapper.find('.zarr-pins').exists()).toBe(false)
+  })
+})

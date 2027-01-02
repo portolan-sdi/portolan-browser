@@ -147,6 +147,15 @@ export function zarrVariables(asset, stac) {
           dimensions: v.dimensions,
           chunks: v.chunks,
           codecs: v.codecs,
+          // The CF names, carried through for components/ZarrViewer.vue, which
+          // groups the rows of its variable browser by `standard_name` and
+          // labels each row from `long_name` with `short_name` behind it.
+          // `title` above is the layer control's name for the variable and
+          // already falls back to the key, so it cannot say whether a
+          // `long_name` was declared at all — hence these three beside it.
+          longName: v.long_name,
+          standardName: v.standard_name,
+          shortName: v.short_name,
         };
       });
   }

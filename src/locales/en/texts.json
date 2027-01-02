@@ -933,5 +933,25 @@
   },
   "widgets": {
     "featured": "Featured"
+  },
+  "zarrViewer": {
+    "arrayShape": "Array",
+    "chooseStore": "Choose a store",
+    "chunkShape": "Chunk",
+    "factor": "{factor}\u00d7",
+    "hidePanel": "Hide the store panel",
+    "levelLabel": "{name} (vertical level)",
+    "noMatches": "No variable matches that search.",
+    "noVariables": "This store's metadata names no variables.",
+    "ofCount": "of {count}",
+    "optimizedFor": "What this store is optimized for",
+    "pins": "Showing",
+    "searchVariables": "Search variables",
+    "showPanel": "Show the store panel",
+    "tileRead": "Tile read",
+    "title": "Zarr store",
+    "ungrouped": "Variables",
+    "variable": "Variable",
+    "variableCount": "{count} variables"
   }
 }
