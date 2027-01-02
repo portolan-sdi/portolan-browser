@@ -485,6 +485,27 @@ const GEOGRAPHIC_X_DIM_NAMES = ['lon', 'long', 'longitude'];
 // data; its attributes hold the CRS. rioxarray writes `spatial_ref`.
 const GRID_MAPPING_NAMES = ['spatial_ref', 'crs'];
 
+// The CF `grid_mapping_name` of an unprojected latitude-longitude grid. A
+// grid-mapping variable that names it and carries no WKT has still said the
+// grid is geographic, which is all the renderer needs. Google's WeatherNext 3
+// stores are written this way.
+const GEOGRAPHIC_GRID_MAPPING = 'latitude_longitude';
+
+// CF units that say a coordinate axis holds degrees of latitude or longitude.
+// The conventions allow `degrees_east`, `degree_east`, `degrees_E` and several
+// more spellings, so the check is on the stem.
+const DEGREE_UNITS = /^degrees?_?(north|south|east|west|[nsew])$/i;
+
+// CF standard names for the two geographic axes.
+const GEOGRAPHIC_STANDARD_NAMES = ['latitude', 'longitude'];
+
+/** Whether a coordinate array's own attributes say it holds degrees. */
+function statesDegrees(attrs) {
+  if (!attrs) {return false;}
+  if (typeof attrs.units === 'string' && DEGREE_UNITS.test(attrs.units.trim())) {return true;}
+  return GEOGRAPHIC_STANDARD_NAMES.includes(String(attrs.standard_name || '').toLowerCase());
+}
+
 // The spacing between coordinates is floating point, so it is never exactly
 // constant. A grid counts as regular when the sampled coordinate lands within
 // this fraction of one cell of where constant spacing puts it.
@@ -633,13 +654,23 @@ function childPath(base, name) {
  *
  * Geographic dimension names settle it: `lat` and `lon` hold degrees, so the
  * grid is EPSG:4326. Dimensions named `y` and `x` say nothing about the
- * projection, so the CF grid-mapping variable is read instead. A store that
- * offers neither is left undescribed, because guessing EPSG:4326 for a
- * projected grid draws it on the other side of the world.
+ * projection on their own, so three weaker statements are read in turn: the
+ * WKT of the CF grid-mapping variable, the units of the coordinate arrays
+ * themselves, and the `grid_mapping_name` of that same variable. A store that
+ * offers none is left undescribed, because guessing EPSG:4326 for a projected
+ * grid draws it on the other side of the world.
  *
+ * The WKT comes first because it is the only one of the three that can
+ * describe a grid EPSG has no code for. Google's WeatherNext 2 grid is such a
+ * case: a sphere of radius 6,371,229 m, close to EPSG:4326 but not it.
+ *
+ * @param options.coordinateAttrs The attributes of the y and x coordinate
+ *   arrays, in that order. CF states the units of an axis there, and for a
+ *   store whose dimensions are named `y` and `x` they are the only place that
+ *   says the axis holds degrees. WeatherNext 3 is that store.
  * @returns `{ code }` or `{ wkt2 }`, or null when the CRS is unknown.
  */
-async function inferCrs(root, array, [yName, xName]) {
+async function inferCrs(root, array, [yName, xName], { coordinateAttrs = [] } = {}) {
   const geographic = GEOGRAPHIC_Y_DIM_NAMES.includes(String(yName).toLowerCase())
     && GEOGRAPHIC_X_DIM_NAMES.includes(String(xName).toLowerCase());
   if (geographic) {return { code: 'EPSG:4326' };}
@@ -648,6 +679,7 @@ async function inferCrs(root, array, [yName, xName]) {
   // conventional names are tried after it.
   const declared = typeof array?.attrs?.grid_mapping === 'string' ? [array.attrs.grid_mapping] : [];
   const names = [...new Set([...declared, ...GRID_MAPPING_NAMES])];
+  let namesGeographicGrid = false;
   for (const base of coordinateBases(array)) {
     for (const name of names) {
       try {
@@ -657,12 +689,23 @@ async function inferCrs(root, array, [yName, xName]) {
         const node = await zarr.open(root.resolve(childPath(base, name)), { kind: 'array' });
         const wkt2 = node.attrs?.crs_wkt ?? node.attrs?.spatial_ref;
         if (typeof wkt2 === 'string' && wkt2 !== '') {return { wkt2 };}
+        namesGeographicGrid = namesGeographicGrid
+          || String(node.attrs?.grid_mapping_name || '').toLowerCase() === GEOGRAPHIC_GRID_MAPPING;
       } catch {
         /* no grid-mapping variable under this name: try the next */
       }
     }
   }
-  return null;
+
+  // The axes say they hold degrees. Two statements count, and both are CF's:
+  // the units of each coordinate array, and its standard name.
+  if (coordinateAttrs.length === 2 && coordinateAttrs.every(statesDegrees)) {
+    return { code: 'EPSG:4326' };
+  }
+
+  // A grid-mapping variable that names a latitude-longitude grid and carries
+  // no WKT has still ruled out a projection.
+  return namesGeographicGrid ? { code: 'EPSG:4326' } : null;
 }
 
 /**
@@ -709,9 +752,13 @@ export async function geoZarrAttrsFromCoordinates(root, array, { crs = null } = 
           zarr.get(coord, [zarr.slice(0, 2)]),
           zarr.get(coord, [zarr.slice(n - 1, n)]),
         ]);
-        return spacingFromSamples({
+        const spacing = spacingFromSamples({
           first: head.data[0], second: head.data[1], last: tail.data[0], length: n,
         });
+        // The axis's own attributes travel with its spacing: they are what
+        // says the axis holds degrees, on a store whose dimensions are named
+        // `y` and `x`. See inferCrs.
+        return spacing && { ...spacing, attrs: coord.attrs ?? {} };
       } catch {
         /* no usable coordinate array here: try the next place it may live */
       }
@@ -724,7 +771,9 @@ export async function geoZarrAttrsFromCoordinates(root, array, { crs = null } = 
   const [y, x] = await Promise.all([read(yName, height), read(xName, width)]);
   if (!y || !x) {return null;}
 
-  const projection = (crs?.wkt2 || crs?.code) ? crs : await inferCrs(root, array, names);
+  const projection = (crs?.wkt2 || crs?.code)
+    ? crs
+    : await inferCrs(root, array, names, { coordinateAttrs: [y.attrs, x.attrs] });
   if (!projection) {return null;}
 
   const attrs = {

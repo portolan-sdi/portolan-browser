@@ -181,6 +181,10 @@ async function cfStore({
   shape = [5, 4],
   yStep = -0.25,
   xStep = 0.25,
+  yOrigin = 90,
+  xOrigin = -180,
+  yAttributes = undefined,
+  xAttributes = undefined,
   attributes = undefined,
 } = {}) {
   const map = store()
@@ -191,10 +195,16 @@ async function cfStore({
   if (base !== '/') {await zarr.create(root.resolve(base))}
   await writeArray(root.resolve(at), { shape, chunkShape: shape, dimensionNames, attributes })
   await writeArray(beside(dimensionNames[0]), {
-    shape: [shape[0]], chunkShape: [shape[0]], values: descending(shape[0], 90, yStep),
+    shape: [shape[0]],
+    chunkShape: [shape[0]],
+    values: descending(shape[0], yOrigin, yStep),
+    attributes: yAttributes,
   })
   await writeArray(beside(dimensionNames[1]), {
-    shape: [shape[1]], chunkShape: [shape[1]], values: descending(shape[1], -180, xStep),
+    shape: [shape[1]],
+    chunkShape: [shape[1]],
+    values: descending(shape[1], xOrigin, xStep),
+    attributes: xAttributes,
   })
   return { map, root }
 }
@@ -433,6 +443,120 @@ describe('geoZarrAttrsFromCoordinates', () => {
     const attrs = await geoZarrAttrsFromCoordinates(root, array)
     expect(attrs['proj:wkt2']).toBe(wkt)
     expect(attrs['proj:code']).toBeUndefined()
+  })
+
+  // --- A 0 to 360 longitude axis ---------------------------------------------
+  //
+  // A global weather store states longitude as 0 to 360 rather than -180 to
+  // 180: Google's WeatherNext and PARDIG grids do, and so does most of what
+  // comes out of a GRIB forecast. The affine derived from it runs past the
+  // world's eastern edge, and the renderer is what puts the part past the edge
+  // back on the primary world: `RasterLayer` meshes a tile in one piece and
+  // cuts the mesh at the world's edge, which moves the cells beyond 180
+  // degrees to where the map draws them (see `clipMeshToWorld` in
+  // `@developmentseed/deck.gl-raster`, and docs/zarr.md).
+  //
+  // So the derivation states the grid the store describes and shifts nothing.
+  // Rewriting the origin here would place the eastern hemisphere a world to
+  // the west, which is the one way to get this wrong.
+  it('states a 0 to 360 longitude axis as the store writes it', async () => {
+    const { root } = await cfStore({ xOrigin: 0, xStep: 0.25, shape: [5, 8] })
+    const array = await zarr.open(root.resolve('/tas'), { kind: 'array' })
+    const attrs = await geoZarrAttrsFromCoordinates(root, array)
+    expect(attrs['spatial:transform']).toEqual([0.25, 0, 0, 0, -0.25, 90])
+    expect(attrs['spatial:shape']).toEqual([5, 8])
+  })
+
+  it('states a 0 to 360 axis of odd length, and one offset by half a cell', async () => {
+    const odd = await cfStore({ xOrigin: 0, xStep: 0.25, shape: [5, 7] })
+    const oddArray = await zarr.open(odd.root.resolve('/tas'), { kind: 'array' })
+    expect((await geoZarrAttrsFromCoordinates(odd.root, oddArray))['spatial:transform'])
+      .toEqual([0.25, 0, 0, 0, -0.25, 90])
+
+    // A store whose first cell centre is half a cell east of the meridian.
+    const offset = await cfStore({ xOrigin: 0.125, xStep: 0.25, shape: [5, 8] })
+    const offsetArray = await zarr.open(offset.root.resolve('/tas'), { kind: 'array' })
+    expect((await geoZarrAttrsFromCoordinates(offset.root, offsetArray))['spatial:transform'])
+      .toEqual([0.25, 0, 0.125, 0, -0.25, 90])
+  })
+
+  it('states a 0 to 360 axis over an ascending latitude axis', async () => {
+    // WeatherNext writes latitude south to north, so the y step is positive.
+    const { root } = await cfStore({
+      dimensionNames: ['lat', 'lon'], xOrigin: 0, xStep: 0.25, yOrigin: -90, yStep: 0.25,
+    })
+    const array = await zarr.open(root.resolve('/tas'), { kind: 'array' })
+    const attrs = await geoZarrAttrsFromCoordinates(root, array)
+    expect(attrs['spatial:transform']).toEqual([0.25, 0, 0, 0, 0.25, -90])
+  })
+
+  // --- Degrees on axes named y and x -----------------------------------------
+
+  it('reads degrees from the coordinate arrays when the dimensions are y and x', async () => {
+    // WeatherNext names its dimensions y and x and states the units on the
+    // coordinate arrays, which is what CF asks for. The names alone say
+    // nothing, so the units are what make the grid geographic.
+    const { root } = await cfStore({
+      dimensionNames: ['y', 'x'],
+      xOrigin: 0,
+      xStep: 0.25,
+      yAttributes: { units: 'degrees_north', standard_name: 'latitude' },
+      xAttributes: { units: 'degree_east', standard_name: 'longitude' },
+    })
+    const array = await zarr.open(root.resolve('/tas'), { kind: 'array' })
+    const attrs = await geoZarrAttrsFromCoordinates(root, array)
+    expect(attrs['proj:code']).toBe('EPSG:4326')
+    expect(attrs['spatial:transform']).toEqual([0.25, 0, 0, 0, -0.25, 90])
+  })
+
+  it('keeps a projected grid projected when its coordinates are not degrees', async () => {
+    const { root } = await cfStore({
+      dimensionNames: ['y', 'x'],
+      yStep: -10,
+      xStep: 10,
+      yAttributes: { units: 'm' },
+      xAttributes: { units: 'm' },
+    })
+    const array = await zarr.open(root.resolve('/tas'), { kind: 'array' })
+    expect(await geoZarrAttrsFromCoordinates(root, array)).toBeNull()
+  })
+
+  it('takes a CF latitude_longitude grid mapping as EPSG:4326', async () => {
+    // WeatherNext 3 writes a grid-mapping array that names the projection and
+    // carries no WKT, which is all CF requires of a geographic grid.
+    const { root } = await cfStore({
+      dimensionNames: ['y', 'x'], xOrigin: 0, xStep: 0.25,
+      attributes: { grid_mapping: 'spatial_ref' },
+    })
+    await writeArray(root.resolve('/spatial_ref'), {
+      shape: [1],
+      chunkShape: [1],
+      values: [0],
+      attributes: { grid_mapping_name: 'latitude_longitude' },
+    })
+    const array = await zarr.open(root.resolve('/tas'), { kind: 'array' })
+    const attrs = await geoZarrAttrsFromCoordinates(root, array)
+    expect(attrs['proj:code']).toBe('EPSG:4326')
+    expect(attrs['proj:wkt2']).toBeUndefined()
+  })
+
+  it('prefers the grid mapping\'s own WKT to the name of its projection', async () => {
+    // WeatherNext 2 states both: a sphere the model runs on, and the CF name.
+    // The WKT is the more precise of the two, so it wins.
+    const wkt = 'GEOGCS["unknown",DATUM["unknown",SPHEROID["unknown",6371229,0]]]'
+    const { root } = await cfStore({
+      dimensionNames: ['y', 'x'], xOrigin: 0, xStep: 0.25,
+      attributes: { grid_mapping: 'spatial_ref' },
+    })
+    await writeArray(root.resolve('/spatial_ref'), {
+      shape: [1],
+      chunkShape: [1],
+      values: [0],
+      attributes: { grid_mapping_name: 'latitude_longitude', crs_wkt: wkt },
+    })
+    const array = await zarr.open(root.resolve('/tas'), { kind: 'array' })
+    const attrs = await geoZarrAttrsFromCoordinates(root, array)
+    expect(attrs['proj:wkt2']).toBe(wkt)
   })
 
   it('keeps a CRS the caller supplies', async () => {
