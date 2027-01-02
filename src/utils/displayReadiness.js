@@ -11,8 +11,8 @@
 // declares the Portolan extension, which the UI uses to decide whether to
 // trust a collection's self-reported metadata at all.
 
-import { chunkAmplification, MAX_CHUNK_AMPLIFICATION } from './zarrLayers.js';
-import { virtualChunkContainers } from './zarrSource.js';
+import { chunkAmplification, MAX_CHUNK_AMPLIFICATION, zarrSelection } from './zarrLayers.js';
+import { codecSupported, virtualChunkContainers } from './zarrSource.js';
 
 // Mirrors stac-js's STAC#supportsExtension (see node_modules/stac-js, and its
 // call site at src/components/LanguageChooser.vue ~line 112 via
@@ -56,6 +56,21 @@ export function portolanClaim(stac) {
 const Y_AXIS_NAMES = new Set(['y', 'lat', 'latitude']);
 const X_AXIS_NAMES = new Set(['x', 'lon', 'long', 'longitude']);
 
+// Which grid axis a dimension is, from the datacube extension's `axis` field
+// or, failing that, its name. Geographic CRS may be declared only through CF
+// units and a grid_mapping_name (task 5 of PR 1), so `reference_system` is
+// never consulted.
+function axisRole(name, dimension) {
+  const lowerName = typeof name === 'string' ? name.toLowerCase() : '';
+  if (dimension?.axis === 'y' || Y_AXIS_NAMES.has(lowerName)) {
+    return 'y';
+  }
+  if (dimension?.axis === 'x' || X_AXIS_NAMES.has(lowerName)) {
+    return 'x';
+  }
+  return null;
+}
+
 function hasSpatialGridPair(cubeDimensions) {
   if (!cubeDimensions || typeof cubeDimensions !== 'object') {
     return false;
@@ -63,12 +78,10 @@ function hasSpatialGridPair(cubeDimensions) {
   let hasY = false;
   let hasX = false;
   for (const [name, dimension] of Object.entries(cubeDimensions)) {
-    const axis = dimension?.axis;
-    const lowerName = typeof name === 'string' ? name.toLowerCase() : '';
-    if (axis === 'y' || Y_AXIS_NAMES.has(lowerName)) {
+    const role = axisRole(name, dimension);
+    if (role === 'y') {
       hasY = true;
-    }
-    if (axis === 'x' || X_AXIS_NAMES.has(lowerName)) {
+    } else if (role === 'x') {
       hasX = true;
     }
   }
@@ -138,18 +151,22 @@ function isGribArchivePrefix(urlPrefix) {
   return GRIB_PDS_BUCKET.test(urlPrefix) || GRIB_KNOWN_BUCKETS.test(urlPrefix) || GRIB_FILE_SUFFIX.test(urlPrefix);
 }
 
-function gribberishCodecName(collection) {
-  const assets = collection?.assets;
-  if (!assets || typeof assets !== 'object') {
-    return null;
-  }
-  for (const asset of Object.values(assets)) {
+function gribberishCodecOf(assets) {
+  for (const asset of assets) {
     const containers = virtualChunkContainers(asset);
     if (containers.some(container => isGribArchivePrefix(container.urlPrefix))) {
       return 'gribberish';
     }
   }
   return null;
+}
+
+function gribberishCodecName(collection) {
+  const assets = collection?.assets;
+  if (!assets || typeof assets !== 'object') {
+    return null;
+  }
+  return gribberishCodecOf(Object.values(assets));
 }
 
 /**
@@ -196,4 +213,127 @@ export function zarrDisplayReadiness(collection) {
   }
 
   return { state: 'ready' };
+}
+
+// --- Per-variable readiness --------------------------------------------------
+//
+// zarrDisplayReadiness above answers for a collection, which is what a listing
+// or a panel header can say something about. A layer control lists one row per
+// variable, and a store's variables differ: dynamical.org's GFS analysis
+// chunks `temperature_2m` across 1440 time steps and `precipitation_surface`
+// across one. So the row, not the collection, is what the check below is
+// scoped to — a mixed store disables only the variables that will refuse.
+//
+// Every reason is the same reason the map would give once the store opened.
+// What is gained is when it is given: before the reader switches the row on,
+// in the row itself, rather than in a notice that replaces whatever was there.
+
+// Where a variable's cube metadata can be written: on the asset itself, or on
+// the item/collection that owns it. Same order of preference as
+// zarrLayers.js's zarrVariables, so one document cannot describe a variable to
+// one of them and not the other.
+function cubeField(key, stac, asset) {
+  return asset?.[key]
+    ?? asset?.getMetadata?.(key)
+    ?? stac?.[key]
+    ?? stac?.properties?.[key];
+}
+
+// How long a dimension is. The datacube extension marks `size` optional and a
+// categorical axis often gives `values` instead — carbonplan-4d-climate's
+// `band` lists `["tavg", "prec"]` and no size. Undefined where the metadata
+// says neither, which zarrSelection reads as one.
+function dimensionLength(dimension) {
+  if (typeof dimension?.size === 'number') {
+    return dimension.size;
+  }
+  return Array.isArray(dimension?.values) ? dimension.values.length : undefined;
+}
+
+// Codec names a variable declares, in the Zarr v3 spelling. `cube:variables`
+// mirrors the array's own Zarr metadata for `chunks`, `shards` and `dtype`
+// already (see tests/fixtures/catalogs/zarr-wild), and `codecs` is the same
+// mirror of the same metadata. Both spellings of an entry are read: the
+// object form the Zarr v3 metadata uses, and a bare string.
+function declaredCodecNames(variable) {
+  const codecs = variable?.codecs;
+  if (!Array.isArray(codecs)) {
+    return [];
+  }
+  return codecs
+    .map(codec => (typeof codec === 'string' ? codec : codec?.name))
+    .filter(name => typeof name === 'string' && name !== '');
+}
+
+/**
+ * Why the map will refuse to draw this variable, from metadata alone, or null
+ * when nothing in the metadata says it will.
+ *
+ * The three reasons, in order of precedence, each the metadata-only half of a
+ * guard `makeZarrLayerProps` applies once the store is open:
+ *
+ *  - `grid`: the variable's last two dimensions are not a y (then x) pair.
+ *    `ZarrLayer` reads its rows of pixels off the trailing two axes, so a
+ *    variable whose grid is elsewhere — or that has no grid at all, like
+ *    nwm-streamflow's `[time, feature_id]` — has no map tile to read.
+ *  - `heavy`: one tile read would fetch more than `MAX_CHUNK_AMPLIFICATION`
+ *    times the samples it draws. The result carries that `factor`.
+ *  - `codec`: the variable names a codec the browser has no decoder for and
+ *    cannot fetch one for. `gribberish` is *not* among them — task 2 of PR 1
+ *    fetches its decoder on demand — so a GRIB-backed variable is never
+ *    refused here.
+ *
+ * A variable the metadata describes too thinly to judge gets no refusal:
+ * silence is the only honest answer, and the map's own guards remain the
+ * backstop for everything this cannot see (CORS, auth, a grid that only the
+ * opened array describes).
+ *
+ * @param variable A variable as `zarrVariables` returns it, or null for a
+ *   store STAC does not describe.
+ * @param stac The item or collection the variable belongs to.
+ * @param asset The Zarr asset, when one is at hand — it may carry the cube
+ *   metadata and the virtual chunk containers itself.
+ * @returns {?{reason: string, factor?: number, codec?: string}}
+ */
+export function zarrVariableRefusal(variable, stac, asset = null) {
+  const dimensions = variable?.dimensions;
+  if (!Array.isArray(dimensions) || dimensions.length < 2) {
+    return null;
+  }
+  const cubeDimensions = cubeField('cube:dimensions', stac, asset);
+
+  const y = dimensions[dimensions.length - 2];
+  const x = dimensions[dimensions.length - 1];
+  if (axisRole(y, cubeDimensions?.[y]) !== 'y' || axisRole(x, cubeDimensions?.[x]) !== 'x') {
+    return { reason: 'grid' };
+  }
+
+  // `cube:variables` carries no shape, so the length of each dimension comes
+  // from `cube:dimensions`. zarrSelection turns those into the `used` counts
+  // chunkAmplification wants: 1 for a dimension the renderer pins, the whole
+  // axis for the band dimension it composites.
+  const shape = dimensions.map(name => dimensionLength(cubeDimensions?.[name]));
+  const { used } = zarrSelection(dimensions, shape);
+  // A variable with no `chunks` of its own falls back to the collection's
+  // `dynamical-org:chunking`, one shape describing the store as a whole —
+  // the same fallback the collection-level classifier above makes.
+  const chunks = Array.isArray(variable.chunks)
+    ? variable.chunks
+    : cubeField('dynamical-org:chunking', stac, asset)?.chunk?.shape;
+  if (Array.isArray(chunks)) {
+    const factor = chunkAmplification(chunks, used);
+    if (factor > MAX_CHUNK_AMPLIFICATION) {
+      return { reason: 'heavy', factor };
+    }
+  }
+
+  const assets = asset ? [asset] : Object.values(stac?.assets ?? {});
+  const names = [...declaredCodecNames(variable), gribberishCodecOf(assets)]
+    .filter(name => typeof name === 'string');
+  const unsupported = names.find(name => !codecSupported(name));
+  if (unsupported) {
+    return { reason: 'codec', codec: unsupported };
+  }
+
+  return null;
 }

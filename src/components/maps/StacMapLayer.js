@@ -22,6 +22,7 @@ import {
 import { orderedRenderLayers } from '../../utils/renderOrder.js';
 import { acceptMultiGeometries, unbandGeojsonLayer } from '../../utils/portolanStyles.js';
 import { isHttpZarrHref, isZarrAsset } from '../../utils/zarrSource.js';
+import { zarrVariableRefusal } from '../../utils/displayReadiness.js';
 import { fetchableAssetHref } from '../../utils/fetchableHref.js';
 import { registerGeostationary } from '../../utils/projGeostationary.js';
 import {
@@ -3008,12 +3009,19 @@ export default class StacMapLayer {
       const render = entries.find(([, r]) =>
         Array.isArray(r.assets) && r.assets.some(named => keys.has(named)))?.[1] ?? null;
       for (const descriptor of zarrDescriptors(asset, this.stac, render)) {
+        // What the store's own metadata already proves the map would refuse.
+        // A refused variable is listed — the reader is owed the reason — but
+        // it starts switched off and the layer control will not let it be
+        // switched on, so the refusal is read in the row rather than in a
+        // notice that arrives after the store opens. See zarrVariableRefusal.
+        const refusal = zarrVariableRefusal(descriptor.variable, this.stac, asset);
         list.push({
           ...descriptor,
+          refusal,
           legend: discreteLegend(descriptor.render, []),
-          visible: anySelected
+          visible: !refusal && (anySelected
             ? selectedKeys.has(key) && descriptor.preferred !== false
-            : Boolean(descriptor.preferred ?? true),
+            : Boolean(descriptor.preferred ?? true)),
         });
       }
     }
@@ -3643,6 +3651,9 @@ export default class StacMapLayer {
         type: 'deckgl',
         visible: d.visible,
         legend: d.legend || [],
+        // Why the map will not draw this one, where its metadata already said
+        // so. The layer control greys the row and names the reason.
+        ...(d.refusal ? { refusal: d.refusal } : {}),
         // A scene a reader added carries its own extent, so the layer picker
         // can offer "zoom to" for it the way cng-map-widgets#23 does.
         ...(d.scene ? { scene: true, bbox: d.bbox } : {}),
@@ -3654,6 +3665,10 @@ export default class StacMapLayer {
   setCogVisible(id, visible) {
     const descriptor = this._rasterDescriptors().find(d => d.id === id);
     if (!descriptor || descriptor.visible === visible) {return;}
+    // A variable the metadata already refused stays off, whoever asks. The
+    // layer control greys its row, and this is the same answer for any other
+    // caller. See _buildZarrList.
+    if (visible && descriptor.refusal) {return;}
     descriptor.visible = visible;
     return this._syncCogLayers();
   }

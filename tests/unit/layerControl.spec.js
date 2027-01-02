@@ -161,3 +161,76 @@ describe('LayerControl mosaic footprints', () => {
     expect(row.visible).toBe(false)
   })
 })
+
+// A Zarr variable whose own metadata already proves the map would refuse it is
+// listed, but greyed and unclickable, with the reason in the row's tooltip.
+// The map notices stay the backstop for what only opening the store reveals.
+describe('LayerControl refused variables', () => {
+  const zarrOverlay = (refusal) => ({
+    id: 'zarr:store:temperature_2m',
+    title: '2 metre temperature',
+    type: 'deckgl',
+    visible: false,
+    legend: [],
+    ...(refusal ? { refusal } : {}),
+  })
+
+  it('greys the row of a variable chunked past the amplification cap', async () => {
+    const wrapper = await factory([zarrOverlay({ reason: 'heavy', factor: 1440 })])
+    const row = wrapper.find('.layer-row')
+    expect(row.classes()).toContain('layer-refused')
+    expect(row.attributes('title')).toBe('readiness.refusal.heavy:{"factor":"1,440"}')
+  })
+
+  it('marks the refused checkbox aria-disabled rather than disabling it', async () => {
+    // Disabling the input would drop it out of the tab order, and the reason is
+    // what a keyboard reader came to the row for.
+    const wrapper = await factory([zarrOverlay({ reason: 'grid' })])
+    const box = wrapper.find('.layer-row label')
+    expect(box.attributes('aria-disabled')).toBe('true')
+    expect(box.attributes('disabled')).toBeUndefined()
+  })
+
+  it('names the codec a refused variable needs', async () => {
+    const wrapper = await factory([zarrOverlay({ reason: 'codec', codec: 'imagecodecs_jpegxl' })])
+    expect(wrapper.find('.layer-row').attributes('title'))
+      .toBe('readiness.refusal.codec:{"codec":"imagecodecs_jpegxl"}')
+  })
+
+  it('will not switch a refused variable on', async () => {
+    const overlay = zarrOverlay({ reason: 'heavy', factor: 1440 })
+    const wrapper = await factory([overlay])
+    const setCogVisible = vi.fn()
+    wrapper.props('stacLayer').setCogVisible = setCogVisible
+
+    wrapper.vm.toggleOverlay(overlay, true)
+
+    expect(setCogVisible).not.toHaveBeenCalled()
+    expect(overlay.visible).toBe(false)
+  })
+
+  it('swallows the click that would have toggled a refused row', async () => {
+    const wrapper = await factory([zarrOverlay({ reason: 'heavy', factor: 1440 })])
+    let prevented = false
+    wrapper.vm.blockRefused(zarrOverlay({ reason: 'heavy', factor: 1440 }), {
+      preventDefault: () => { prevented = true },
+    })
+    expect(prevented).toBe(true)
+    expect(wrapper.vm.blockRefused(zarrOverlay(null), {
+      preventDefault: () => { prevented = 'again' },
+    })).toBeUndefined()
+    expect(prevented).toBe(true)
+  })
+
+  it('leaves a variable with no refusal exactly as it was', async () => {
+    const overlay = zarrOverlay(null)
+    const wrapper = await factory([overlay])
+    const row = wrapper.find('.layer-row')
+    expect(row.classes()).not.toContain('layer-refused')
+    expect(row.attributes('title')).toBeUndefined()
+    expect(row.find('label').attributes('aria-disabled')).toBeUndefined()
+
+    wrapper.vm.toggleOverlay(overlay, true)
+    expect(overlay.visible).toBe(true)
+  })
+})

@@ -573,4 +573,78 @@ describe('StacMapLayer Zarr layers', () => {
       expect(layer._cogList).toHaveLength(4)
     })
   })
+  // Task 9: a variable the store's own metadata already condemns is listed,
+  // but starts off and carries the reason. The map notices stay the backstop
+  // for what only opening the store reveals.
+  describe('pre-disabled variables', () => {
+    // noaa-gfs-analysis, trimmed: one variable chunked across 1440 time steps
+    // and one across a single step.
+    const mixedAsset = () => ({
+      type: 'application/vnd.zarr; version=3',
+      title: 'GFS analysis',
+      roles: ['data'],
+      href: 'https://example.com/gfs.zarr',
+      getKey: () => 'zarr',
+      getAbsoluteUrl: () => 'https://example.com/gfs.zarr',
+      'cube:dimensions': {
+        time: { type: 'temporal', size: 1440 },
+        latitude: { type: 'spatial', axis: 'y' },
+        longitude: { type: 'spatial', axis: 'x' },
+      },
+      'cube:variables': {
+        temperature_2m: { dimensions: ['time', 'latitude', 'longitude'], type: 'data', chunks: [1440, 50, 50] },
+        precipitation_surface: { dimensions: ['time', 'latitude', 'longitude'], type: 'data', chunks: [1, 400, 400] },
+      },
+    })
+
+    let opened
+
+    beforeEach(async () => {
+      opened = []
+      const open = openAs({})
+      layer._makeZarrLayerProps = (descriptor, options) => {
+        opened.push(descriptor.variable?.name)
+        return open(descriptor, options)
+      }
+      const asset = mixedAsset()
+      layer.setStac(fakeStac([asset]))
+      await layer.setAssets([asset])
+    })
+
+    it('carries the refusal on the heavy variable alone', () => {
+      expect(descriptorFor('temperature_2m').refusal).toEqual({ reason: 'heavy', factor: 1440 })
+      expect(descriptorFor('precipitation_surface').refusal).toBeNull()
+    })
+
+    it('starts the refused variable switched off, preferred though it is', () => {
+      expect(descriptorFor('temperature_2m').preferred).toBe(true)
+      expect(descriptorFor('temperature_2m').visible).toBe(false)
+    })
+
+    // The preferred variable is the refused one, so the first draw opens
+    // nothing at all. That is what the map did before this too — it opened the
+    // store, was refused, and drew nothing — minus the wasted request.
+    it('opens the store for no variable while the refused one is the preferred one', () => {
+      expect(opened).toEqual([])
+    })
+
+    it('opens the store when the reader switches the drawable variable on', async () => {
+      await layer.setCogVisible('zarr:zarr:precipitation_surface', true)
+      expect(opened).toEqual(['precipitation_surface'])
+    })
+
+    it('hands the reason to the layer control', () => {
+      const overlay = layer.getAssetOverlays().find(o => o.id === 'zarr:zarr:temperature_2m')
+      expect(overlay.refusal).toEqual({ reason: 'heavy', factor: 1440 })
+      const drawable = layer.getAssetOverlays().find(o => o.id === 'zarr:zarr:precipitation_surface')
+      expect(drawable.refusal).toBeUndefined()
+    })
+
+    it('refuses to switch a refused variable on', async () => {
+      opened.length = 0
+      await layer.setCogVisible('zarr:zarr:temperature_2m', true)
+      expect(descriptorFor('temperature_2m').visible).toBe(false)
+      expect(opened).toEqual([])
+    })
+  })
 })

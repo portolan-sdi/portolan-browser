@@ -1,5 +1,5 @@
 import { describe, it, expect } from 'vitest'
-import { portolanClaim, zarrDisplayReadiness } from '../../src/utils/displayReadiness.js'
+import { portolanClaim, zarrDisplayReadiness, zarrVariableRefusal } from '../../src/utils/displayReadiness.js'
 
 // Fixture JSON snippets below are modeled on real dynamical.org collections
 // (https://stac.dynamical.org/), trimmed to what the classifier reads.
@@ -265,5 +265,191 @@ describe('zarrDisplayReadiness', () => {
 
   it('is unknown when the collection argument itself has no cube metadata', () => {
     expect(zarrDisplayReadiness({})).toEqual({ state: 'unknown' })
+  })
+})
+
+// Task 9: the same three reasons, narrowed to one variable of a store. The
+// layer control pre-disables a row with a refusal rather than letting the map
+// discover it when the reader switches it on.
+describe('zarrVariableRefusal', () => {
+  // noaa-gfs-analysis, trimmed: `temperature_2m` is chunked across 1440 time
+  // steps, `precipitation_surface` across one.
+  const mixedStore = {
+    'cube:dimensions': {
+      time: { type: 'temporal', size: 1440 },
+      latitude: { type: 'spatial', axis: 'y', reference_system: 4326 },
+      longitude: { type: 'spatial', axis: 'x', reference_system: 4326 },
+    },
+    'cube:variables': {
+      temperature_2m: { dimensions: ['time', 'latitude', 'longitude'], type: 'data', chunks: [1440, 50, 50] },
+      precipitation_surface: { dimensions: ['time', 'latitude', 'longitude'], type: 'data', chunks: [1, 400, 400] },
+    },
+  }
+  const variableOf = (collection, name) => ({
+    name,
+    ...collection['cube:variables'][name],
+  })
+
+  it('refuses the heavy variable of a mixed store', () => {
+    expect(zarrVariableRefusal(variableOf(mixedStore, 'temperature_2m'), mixedStore))
+      .toEqual({ reason: 'heavy', factor: 1440 })
+  })
+
+  it('leaves the display-chunked variable of the same store alone', () => {
+    expect(zarrVariableRefusal(variableOf(mixedStore, 'precipitation_surface'), mixedStore))
+      .toBeNull()
+  })
+
+  it('refuses a variable whose last two dimensions are not a y/x pair', () => {
+    const collection = {
+      'cube:dimensions': {
+        time: { type: 'temporal' },
+        feature_id: { type: 'other', size: 2776738 },
+      },
+      'cube:variables': {
+        streamflow: { dimensions: ['time', 'feature_id'], type: 'data', chunks: [672, 30000] },
+      },
+    }
+    expect(zarrVariableRefusal(variableOf(collection, 'streamflow'), collection))
+      .toEqual({ reason: 'grid' })
+  })
+
+  it('does not refuse a GRIB-backed variable: the browser decodes gribberish', () => {
+    // noaa-gfs-forecast-virtual shape — one init time, one lead time, the full
+    // global grid, chunks read through the lazily fetched gribberish codec.
+    const collection = {
+      'cube:dimensions': {
+        init_time: { type: 'temporal' },
+        lead_time: { type: 'temporal' },
+        latitude: { type: 'spatial', axis: 'y' },
+        longitude: { type: 'spatial', axis: 'x' },
+      },
+      'cube:variables': {
+        temperature_2m: {
+          dimensions: ['init_time', 'lead_time', 'latitude', 'longitude'],
+          type: 'data',
+          chunks: [1, 1, 721, 1440],
+        },
+      },
+      assets: {
+        icechunk: {
+          'icechunk:virtual_chunk_containers': [{ url_prefix: 's3://noaa-gfs-bdp-pds/' }],
+        },
+      },
+    }
+    expect(zarrVariableRefusal(variableOf(collection, 'temperature_2m'), collection)).toBeNull()
+  })
+
+  it('refuses a variable that names a codec the browser has no decoder for', () => {
+    const collection = {
+      'cube:dimensions': {
+        y: { type: 'spatial', axis: 'y' },
+        x: { type: 'spatial', axis: 'x' },
+      },
+      'cube:variables': {
+        reflectance: {
+          dimensions: ['y', 'x'],
+          type: 'data',
+          chunks: [512, 512],
+          codecs: [{ name: 'bytes' }, { name: 'imagecodecs_jpegxl' }],
+        },
+      },
+    }
+    expect(zarrVariableRefusal(variableOf(collection, 'reflectance'), collection))
+      .toEqual({ reason: 'codec', codec: 'imagecodecs_jpegxl' })
+  })
+
+  it('does not refuse a variable whose codecs the browser ships', () => {
+    const collection = {
+      'cube:dimensions': {
+        y: { type: 'spatial', axis: 'y' },
+        x: { type: 'spatial', axis: 'x' },
+      },
+      'cube:variables': {
+        tavg: {
+          dimensions: ['y', 'x'],
+          type: 'data',
+          chunks: [512, 512],
+          codecs: [{ name: 'bytes' }, { name: 'sharding_indexed' }, { name: 'zstd' }],
+        },
+      },
+    }
+    expect(zarrVariableRefusal(variableOf(collection, 'tavg'), collection)).toBeNull()
+  })
+
+  it('counts a band axis as read in full rather than over-fetched', () => {
+    // tessera-utm30-embeddings: chunked [1, 128, 4096, 4096] over a 128-band
+    // axis the compositor reads whole, so nothing is thrown away.
+    const collection = {
+      'cube:dimensions': {
+        time: { type: 'temporal', size: 9 },
+        band: { type: 'other', size: 128 },
+        y: { type: 'spatial', axis: 'y', size: 1011712 },
+        x: { type: 'spatial', axis: 'x', size: 69632 },
+      },
+      'cube:variables': {
+        embeddings: { dimensions: ['time', 'band', 'y', 'x'], type: 'data', chunks: [1, 128, 4096, 4096] },
+      },
+    }
+    expect(zarrVariableRefusal(variableOf(collection, 'embeddings'), collection)).toBeNull()
+  })
+
+  it('falls back to the collection-wide chunk shape for a variable with none', () => {
+    const collection = {
+      'cube:dimensions': {
+        time: { type: 'temporal' },
+        latitude: { type: 'spatial', axis: 'y' },
+        longitude: { type: 'spatial', axis: 'x' },
+      },
+      'cube:variables': {
+        temperature_2m: { dimensions: ['time', 'latitude', 'longitude'], type: 'data' },
+      },
+      'dynamical-org:chunking': { chunk: { shape: [1440, 50, 50] } },
+    }
+    expect(zarrVariableRefusal(variableOf(collection, 'temperature_2m'), collection))
+      .toEqual({ reason: 'heavy', factor: 1440 })
+  })
+
+  it('refuses nothing for a variable described by bands alone', () => {
+    // The Portolan `bands` shape names a variable but never its dimensions, so
+    // no refusal can be proved from the metadata.
+    expect(zarrVariableRefusal({ name: 'Power', nodata: -9 }, { getAssets: () => [] })).toBeNull()
+  })
+
+  it('refuses nothing for a store with no named variable at all', () => {
+    expect(zarrVariableRefusal(null, {})).toBeNull()
+  })
+
+  it('reads the cube metadata off the asset when it carries its own', () => {
+    const asset = {
+      'cube:dimensions': {
+        time: { type: 'temporal', size: 1440 },
+        y: { type: 'spatial', axis: 'y' },
+        x: { type: 'spatial', axis: 'x' },
+      },
+    }
+    const variable = { name: 'temperature_2m', dimensions: ['time', 'y', 'x'], chunks: [1440, 50, 50] }
+    expect(zarrVariableRefusal(variable, {}, asset)).toEqual({ reason: 'heavy', factor: 1440 })
+  })
+})
+
+// The band axis whose length only `values` gives. carbonplan-4d-climate's
+// `climate` is chunked [2, 12, 4096, 4096] over `band` (2 values) and `month`
+// (12): the compositor reads both bands, so the waste is the 12 months alone.
+describe('zarrVariableRefusal dimension lengths', () => {
+  it('reads a categorical axis length from its values when it declares no size', () => {
+    const collection = {
+      'cube:dimensions': {
+        band: { type: 'other', values: ['tavg', 'prec'] },
+        month: { type: 'other', extent: [1, 12] },
+        x: { type: 'spatial', axis: 'x', reference_system: 3857 },
+        y: { type: 'spatial', axis: 'y', reference_system: 3857 },
+      },
+      'cube:variables': {
+        climate: { dimensions: ['band', 'month', 'y', 'x'], type: 'data', chunks: [2, 12, 4096, 4096] },
+      },
+    }
+    const variable = { name: 'climate', ...collection['cube:variables'].climate }
+    expect(zarrVariableRefusal(variable, collection)).toEqual({ reason: 'heavy', factor: 12 })
   })
 })
