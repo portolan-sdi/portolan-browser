@@ -79,6 +79,25 @@ const CASES = [
     // notice, so this case is also the one that shows that failure.
     expect: 'draws a global 2 m temperature field in the declared magma ramp',
   },
+  {
+    name: 'weathernext2',
+    title: 'Google WeatherNext 2 forecast (0 to 360 longitude)',
+    url: 'https://stac.dynamical.org/google-weathernext2-forecast-historical-virtual/collection.json',
+    // Its x axis runs 0 to 359.75, and its 721 by 1440 chunk is read whole.
+    // Both hemispheres have to land on the visible world: the renderer cuts
+    // the tile's mesh at the world's edge. See docs/zarr.md.
+    expect: 'draws over both hemispheres, the Americas included',
+  },
+  {
+    name: 'weathernext3',
+    title: 'Google WeatherNext 3 forecast (0 to 360 longitude, decimated tile)',
+    url: 'https://stac.dynamical.org/google-weathernext3-forecast-15-day-0-1-degree-virtual/collection.json',
+    // Two things at once: its grid is geographic only by the units of its
+    // coordinate arrays and the `grid_mapping_name` of its grid-mapping
+    // array, and its 1801 by 3600 chunk is past the colormap budget, so the
+    // tile is read every second sample and has to keep its full footprint.
+    expect: 'draws over the whole world, not over one quarter of it',
+  },
 ];
 
 const only = process.argv[2];

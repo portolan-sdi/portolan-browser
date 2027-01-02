@@ -158,6 +158,62 @@ describe('makeZarrRenderTileLoader, one band', () => {
     expect(reads).toBe(atConstruction)
   })
 
+  // --- A decimated tile still covers the whole tile ---------------------------
+  //
+  // `decimateSliceSpec` reads every nth sample of a chunk far larger than the
+  // colormap budget, so the image is smaller than the tile it draws. The layer
+  // meshes a tile over `width` by `height` of the tile's own pixels and samples
+  // the image with normalised texture coordinates, so what it is told has to
+  // stay the tile's footprint. Reported as the image's size instead, the mesh
+  // covers 1/nth of the tile in each direction and the tile lands on a corner
+  // of the ground it describes. WeatherNext 3 showed this: a 1801 by 3600 chunk
+  // stepped by two drew the world over one quarter of it.
+  it('reports the tile\'s own footprint for a decimated chunk', async () => {
+    // Four samples standing in for a chunk read with a step.
+    const chunk = { data: Float32Array.from([0, 50, 100, 0]), shape: [2, 2] }
+    const { getTileData } = makeZarrRenderTileLoader(render, { zarr: fakeZarr(chunk) })
+    const result = await getTileData({}, {
+      sliceSpec: [0, { start: 0, stop: 4, step: 2 }, { start: 0, stop: 4, step: 2 }],
+      width: 4,
+      height: 4,
+    })
+    expect(result.width).toBe(4)
+    expect(result.height).toBe(4)
+    // The image itself stays the size of the samples that were read.
+    expect(result.colorImage.width).toBe(2)
+    expect(result.colorImage.height).toBe(2)
+  })
+
+  it('reports the tile\'s footprint for a decimated true-colour chunk', async () => {
+    const trueColour = { bidx: [1, 2, 3], rescale: [[0, 255]] }
+    const chunk = { data: Uint8Array.from([10, 20, 30]), shape: [3, 1, 1] }
+    const { getTileData } = makeZarrRenderTileLoader(trueColour, { zarr: fakeZarr(chunk) })
+    const result = await getTileData({}, {
+      sliceSpec: [null, { start: 0, stop: 2, step: 2 }, { start: 0, stop: 2, step: 2 }],
+      width: 2,
+      height: 2,
+    })
+    expect(result).toMatchObject({ width: 2, height: 2 })
+    expect(result.colorImage.width).toBe(1)
+  })
+
+  it('reports the tile\'s footprint while the display range is pending', async () => {
+    // Task 3's path: a chunk that settles no range is handed back uncoloured,
+    // and it carries the same footprint the coloured tile would.
+    const flat = { colormap_name: 'viridis' }
+    const chunk = { data: Float32Array.from([7, 7, 7, 7]), shape: [2, 2] }
+    const { getTileData } = makeZarrRenderTileLoader(flat, {
+      zarr: fakeZarr(chunk), autoRange: true,
+    })
+    const result = await getTileData({}, {
+      sliceSpec: [0, { start: 0, stop: 4, step: 2 }, { start: 0, stop: 4, step: 2 }],
+      width: 4,
+      height: 4,
+    })
+    expect(result).toMatchObject({ width: 4, height: 4 })
+    expect(result.colorImage).toBeUndefined()
+  })
+
   it('returns null for a chunk it cannot shape', async () => {
     const { getTileData } = makeZarrRenderTileLoader(render, {
       zarr: fakeZarr({ data: Float32Array.from([1]), shape: [1] }),

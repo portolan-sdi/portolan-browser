@@ -1050,6 +1050,23 @@ export function makeZarrRenderTileLoader(
   // Colour one plane of a chunk's samples with the writer as it stands.
   const colour = (plane, samples) => colormapBand(render, writer, plane, samples);
 
+  // The tile's own footprint, which is not the image's size once the chunk
+  // has been decimated.
+  //
+  // `RasterLayer` meshes a tile over `width` by `height` of the tile's pixels,
+  // maps each of them through the tile's transform to get where it belongs on
+  // the map, and samples the image with normalised texture coordinates. The
+  // image may therefore be any size; what the layer is told must be the ground
+  // the tile covers. Handing it the decimated image's size instead shrinks the
+  // mesh to 1/nth of the tile in each direction, and the tile lands on a
+  // corner of the ground it describes — WeatherNext 3 drew the whole world
+  // over one quarter of it that way. See decimateSliceSpec.
+  const onTile = (tile, opts) => (tile && {
+    ...tile,
+    width: opts.width ?? tile.width,
+    height: opts.height ?? tile.height,
+  });
+
   const getTileData = async (arr, opts) => {
     // A chunk larger than the per-tile budget is read every nth sample, so a
     // store chunked far coarser than a screen still draws. See
@@ -1065,7 +1082,7 @@ export function makeZarrRenderTileLoader(
         return null;
       }
       if (!withinPlanes(rgb, samples.planes)) {return null;}
-      return compositeRgb(render, rgb, planarSamples(samples));
+      return onTile(compositeRgb(render, rgb, planarSamples(samples)), opts);
     }
     // With the band axis pinned by the selection there is one plane, so the
     // band index of the render is already spent and reads as plane 0.
@@ -1095,15 +1112,15 @@ export function makeZarrRenderTileLoader(
       // MinimalTileData wants width, height and a byte length; the rest is
       // what `renderTile` needs to colour it later. The byte length is the
       // samples', which is what this tile actually holds on to.
-      return {
+      return onTile({
         plane,
         samples: planar,
         width: samples.w,
         height: samples.h,
         byteLength: samples.data.byteLength,
-      };
+      }, opts);
     }
-    return colour(plane, planar);
+    return onTile(colour(plane, planar), opts);
   };
 
   const renderTile = (data) => {

@@ -177,6 +177,13 @@ The browser reads every nth sample of a chunk that large, which caps the work
 per tile. This keeps the map responsive, but it throws away resolution it paid
 to download. Smaller chunks avoid the trade.
 
+A tile read that way still covers the whole tile. The layer meshes a tile over
+the tile's own pixels and samples the image with normalised texture
+coordinates, so the loader reports the tile's footprint rather than the
+decimated image's size. Reported as the image's size, the tile draws over
+1/nth of its ground in each direction: WeatherNext 3, whose 1801 by 3600 chunk
+is read every second sample, drew the whole world over one quarter of it.
+
 Very small chunks cost the other way: a level of 250-pixel chunks needs 60
 requests to cover a grid the 4096-pixel chunking covers in one.
 
@@ -310,6 +317,22 @@ store and says so. NOAA's CBOFS (a ROMS model on an SGRID curvilinear grid)
 and the GMGSI geostationary mosaic are both refused for this, and both are in
 `tests/fixtures/catalogs/zarr-wild`. Reprojecting a curvilinear grid in the
 browser is the missing capability, not a metadata fix the publisher can make.
+
+A longitude axis that runs 0 to 360 needs nothing from the publisher. The
+transform states the grid the coordinates describe, and the renderer meshes a
+tile in one piece and cuts the mesh at the world's edge, which puts the cells
+past 180 degrees where the map draws them. Google's WeatherNext and PARDIG
+grids are written this way, and both hemispheres land on the visible world.
+Shifting the origin here instead would place the eastern hemisphere a world to
+the west.
+
+Dimensions named `y` and `x` say nothing about the projection, so a geographic
+grid that uses them has to say so somewhere else. Any of three statements
+does: a `crs_wkt` on the CF grid-mapping array, `degrees_east` and
+`degrees_north` (or the standard names `longitude` and `latitude`) on the
+coordinate arrays, or `grid_mapping_name: latitude_longitude` on that same
+grid-mapping array. A store that makes none of them is refused, because
+reading a UTM grid's metres as degrees puts the data at longitude 499980.
 
 A coordinate array stored as float32 is fine. The spacing is measured across
 the whole axis rather than between its first two cells, because a float32
