@@ -9,7 +9,17 @@ import { describe, it, expect, beforeEach, afterEach, vi } from 'vitest'
 //
 // `storeNodes` is the store: a path per node, groups and arrays together. A
 // test sets it to the layout it is about, and no request is made for anything.
-const fake = vi.hoisted(() => ({ nodes: {} }))
+const fake = vi.hoisted(() => ({ nodes: {}, documents: {} }))
+
+// The on-demand GRIB decoder. Only its failure is exercised here: that the
+// layer builder turns a decoder it cannot load into the codec notice, rather
+// than leaving it to a tile decode that has no way to report one. What the
+// loader does when it works is zarrSource.spec.js's business.
+const gribberish = vi.hoisted(() => ({
+  registerGribberishCodec: () => {},
+  loadGribberishCodec: async () => { throw new Error('CompileError: WebAssembly.instantiate()') },
+}))
+vi.mock('@mattnucc/gribberish/zarr', () => gribberish)
 
 vi.mock('zarrita', () => {
   // zarrita resolves a path the way a URL does, so a bare name is relative to
@@ -24,9 +34,13 @@ vi.mock('zarrita', () => {
     return fake.nodes[key] ?? null
   }
   const backing = {
-    // No codec metadata, so every store counts as decodable. A store that
-    // needs to fail that check has its own test in zarrSource.spec.js.
-    get: async () => undefined,
+    // The array's own metadata document, which the codec and array-order
+    // guards read back through the store. `documents` is empty by default, so
+    // every store counts as decodable unless a test writes one; the guards'
+    // own cases live in zarrSource.spec.js.
+    get: async key => (key in fake.documents
+      ? new TextEncoder().encode(JSON.stringify(fake.documents[key]))
+      : undefined),
     contents: () => Object.entries(fake.nodes).map(([path, spec]) => ({ path, kind: spec.kind })),
   }
   const handle = path => ({ path, store: backing, resolve: p => handle(join(path, p)) })
@@ -66,13 +80,14 @@ vi.mock('zarrita', () => {
 // The render the tile loader was built with. It is the one thing that says how
 // a variable will be coloured, and it is otherwise closed over inside the
 // loader, so the loader is stubbed and the render recorded.
-const tileRenders = vi.hoisted(() => ({ calls: [] }))
+const tileRenders = vi.hoisted(() => ({ calls: [], options: [] }))
 vi.mock('../../src/utils/renders.js', async (importOriginal) => {
   const actual = await importOriginal()
   return {
     ...actual,
-    makeZarrRenderTileLoader: (render) => {
+    makeZarrRenderTileLoader: (render, options) => {
       tileRenders.calls.push(render)
+      tileRenders.options.push(options)
       return { getTileData: () => null, renderTile: () => null }
     },
   }
@@ -89,6 +104,7 @@ import {
   zarrDimensionFault,
   zarrSelection,
   zarrVariables,
+  ZARR_NOTICE_CODEC,
   ZARR_NOTICE_ERROR,
   ZARR_NOTICE_NO_GEO,
   ZARR_NOTICE_ORDER,
@@ -447,6 +463,17 @@ describe('zarrDimensionFault', () => {
   })
 })
 
+// A stand-in for `@developmentseed/deck.gl-zarr`'s `ZarrSource`, which the
+// real layer opens from the node and draws. Opening the real one would read
+// the levels and resolve the CRS over the network, and what these tests are
+// about is which node and which attributes it is opened with.
+const fakeZarrSource = {
+  open: async (input, options = {}) => ({
+    node: input,
+    geoZarrMetadata: options.geoZarrMetadata,
+  }),
+}
+
 describe('makeZarrLayerProps', () => {
   const url = 'https://example.com/fire.zarr'
   const bbox = [-130, 20, -60, 55]
@@ -462,6 +489,11 @@ describe('makeZarrLayerProps', () => {
     // Every store here is a plain one, and the Icechunk fallback must not
     // reach for the real reader.
     icechunk: { IcechunkStore: { open: async () => { throw new Error('not a repository') } } },
+    // The layer opens its own source from the node and the GeoZarr attributes
+    // it is given. The fake records both, which is what the assertions below
+    // read: `source.node` is the real class's own property, and
+    // `source.geoZarrMetadata` stands for the attributes it was opened with.
+    ZarrSource: fakeZarrSource,
   })
   const open = (descriptor, box = bbox) =>
     makeZarrLayerProps(descriptor, { zarr: fakeZarr, bbox: box, deps: deps() })
@@ -501,7 +533,9 @@ describe('makeZarrLayerProps', () => {
 
   beforeEach(() => {
     tileRenders.calls = []
+    tileRenders.options = []
     fake.nodes = {}
+    fake.documents = {}
     // Only a document that carries a transform parses, which is what makes the
     // root's description win over the child array's empty attributes.
     parse = (attrs) => {
@@ -543,6 +577,7 @@ describe('makeZarrLayerProps', () => {
       bbox,
       deps: {
         parseGeoZarrMetadata: attrs => parse(attrs),
+        ZarrSource: fakeZarrSource,
         icechunk: {
           IcechunkStore: {
             open: async (target) => {
@@ -554,6 +589,45 @@ describe('makeZarrLayerProps', () => {
       },
     })
     expect(opened).toEqual([url])
+  })
+
+  it('hands the layer an opened source rather than a bare node', async () => {
+    // What the layer draws is `source`, an opened `ZarrSource`. It was `node`
+    // plus a `metadata` override until deck.gl-zarr 0.10 renamed the prop and
+    // moved the attributes into `ZarrSource.open`. Passing the old pair left
+    // `source` undefined, and a layer with no source never asks for a tile:
+    // the store opened, every guard passed, and not one chunk was fetched.
+    fake.nodes = goesNodes()
+    const opened = []
+    const { props } = await makeZarrLayerProps({
+      kind: 'zarr',
+      id: 'zarr:icechunk:Power',
+      asset: fireAsset(),
+      variable: { name: 'Power' },
+      title: 'Fire Radiative Power',
+      render: { colormap_name: 'viridis', rescale: [[0, 1]] },
+    }, {
+      zarr: fakeZarr,
+      bbox,
+      deps: {
+        ...deps(),
+        ZarrSource: {
+          open: async (input, options = {}) => {
+            opened.push({ input, options })
+            return { node: input, geoZarrMetadata: options.geoZarrMetadata }
+          },
+        },
+      },
+    })
+
+    expect(opened).toHaveLength(1)
+    // The root's grid description reaches the layer through the open, which is
+    // the only way in: the layer no longer forwards a metadata prop.
+    expect(opened[0].options.geoZarrMetadata['spatial:transform']).toEqual([10, 0, 0, 0, -10, 0])
+    expect(props.source).toBe(await Promise.resolve(props.source))
+    expect(props.source.node).toBe(opened[0].input)
+    expect(props.node).toBeUndefined()
+    expect(props.metadata).toBeUndefined()
   })
 
   describe('what the variable is coloured with', () => {
@@ -601,6 +675,47 @@ describe('makeZarrLayerProps', () => {
       await open(descriptor)
       expect(tileRenders.calls.at(-1)).toEqual({})
       expect(warn).toHaveBeenCalledWith(expect.stringContaining('no render'))
+    })
+
+    it('lets the loader read a range from the data for a float variable', async () => {
+      // Every dynamical.org variable. Kelvin temperatures against the default
+      // 0 to 1 span draw as one flat colour, so the range comes from the
+      // first chunk the layer decodes. The loader reads one only where the
+      // render states no range of its own. See derivedDisplayRange.
+      fake.nodes = goesNodes()
+      const [descriptor] = zarrDescriptors(fireAsset({}), null, null)
+      await open(descriptor)
+      expect(tileRenders.options.at(-1)).toMatchObject({ autoRange: true })
+      expect(warn).toHaveBeenCalledWith(expect.stringContaining('read from the first chunk'))
+    })
+
+
+    it('bumps the renderTile trigger and asks for a redraw once the range settles', async () => {
+      // A tile drawn before the range settled is held uncoloured, so settling
+      // it has to repaint. deck drops a tile's cached sub-layer when the
+      // renderTile trigger changes, which re-runs the colouring.
+      fake.nodes = goesNodes()
+      const onRepaint = vi.fn()
+      const [descriptor] = zarrDescriptors(fireAsset({}), null, null)
+      const { props } = await makeZarrLayerProps(descriptor, {
+        zarr: fakeZarr, bbox, deps: deps(), onRepaint,
+      })
+      expect(props.updateTriggers).toEqual({ renderTile: 0 })
+
+      tileRenders.options.at(-1).onRangeDerived()
+      expect(props.updateTriggers).toEqual({ renderTile: 1 })
+      expect(onRepaint).toHaveBeenCalledOnce()
+    })
+
+    it('keeps the default range for an integer variable', async () => {
+      // A class mask is not a measurement, and its percentiles can collapse to
+      // one value.
+      fake.nodes = goesNodes()
+      fake.nodes['/Power'].dtype = 'int16'
+      const [descriptor] = zarrDescriptors(fireAsset({}), null, null)
+      await open(descriptor)
+      expect(tileRenders.options.at(-1)).toMatchObject({ autoRange: false })
+      expect(warn).toHaveBeenCalledWith(expect.stringContaining('spans 0 to 1'))
     })
 
     it('narrows a render that names more bands than the variable carries', async () => {
@@ -774,6 +889,43 @@ describe('makeZarrLayerProps', () => {
     })
   })
 
+  describe('a codec whose decoder is fetched on demand', () => {
+    const descriptor = {
+      kind: 'zarr',
+      id: 'zarr:data:data',
+      asset: { key: 'data', getKey: () => 'data', href: url, getAbsoluteUrl: () => url },
+      variable: { name: 'data' },
+      title: 'GRIB messages',
+      render: null,
+    }
+
+    it('refuses the store when the decoder will not load', async () => {
+      fake.nodes = {
+        '/': { kind: 'group', attrs: gridAttrs },
+        '/data': {
+          kind: 'array',
+          attrs: {},
+          shape: [512, 512],
+          chunks: [256, 256],
+          dtype: 'float64',
+          dimensionNames: ['y', 'x'],
+        },
+      }
+      fake.documents = {
+        '/data/zarr.json': { zarr_format: 3, node_type: 'array', codecs: [{ name: 'gribberish' }] },
+      }
+      // The codec check passes it — the browser has a decoder for `gribberish`
+      // — and the load then fails, so the refusal carries the same reason and
+      // names the codec.
+      await expect(open(descriptor)).rejects.toMatchObject({
+        name: 'ZarrUnsuitableError',
+        reason: ZARR_NOTICE_CODEC,
+        detail: { codecs: 'gribberish' },
+      })
+      await expect(open(descriptor)).rejects.toThrow(/gribberish/)
+    })
+  })
+
   describe('a failure with no reason of its own', () => {
     // Without a reason the map used to show nothing and say nothing. The
     // generic reason is what MapView turns into mapping.zarr.loadError.
@@ -929,10 +1081,10 @@ describe('makeZarrLayerProps', () => {
         render: { colormap_name: 'viridis', rescale: [[250, 320]] },
       }, { zarr: fakeZarr, bbox, deps: deps() })
 
-      expect(props.node.path).toBe('/temperature')
+      expect(props.source.node.path).toBe('/temperature')
       // The layer opens each level by the corrected path, relative to that
       // same group.
-      expect(props.metadata.multiscales.layout.map(l => l.asset)).toEqual(['0/temp', '1/temp'])
+      expect(props.source.geoZarrMetadata.multiscales.layout.map(l => l.asset)).toEqual(['0/temp', '1/temp'])
       expect(hasOverviews).toBe(true)
       expect(minZoom).toBe(zarrZoomGuard(
         nested, [{ width: 512, height: 512 }, { width: 128, height: 128 }], bbox,
@@ -943,7 +1095,8 @@ describe('makeZarrLayerProps', () => {
       // A self-describing store that lists its levels coarsest first, with
       // every level already an array, so no level path needs rewriting.
       // `withMultiscalesLayout` reorders the levels finest first — which is
-      // the order ZarrLayer maps a tile's zoom onto — but `props.metadata`
+      // the order ZarrLayer maps a tile's zoom onto — but the attributes the
+      // source was opened with
       // stayed undefined, so the layer read the store's own attributes and
       // put a world view on the FULL-RESOLUTION level, while the minimum zoom
       // computed here came from the real coarsest level. A request flood, not
@@ -985,8 +1138,8 @@ describe('makeZarrLayerProps', () => {
         title: 'A coarsest-first pyramid',
         render: { colormap_name: 'viridis', rescale: [[0, 1]] },
       })
-      expect(props.metadata).toBeDefined()
-      expect(props.metadata.multiscales.layout.map(l => l.asset)).toEqual(['fine', 'coarse'])
+      expect(props.source.geoZarrMetadata).toBeDefined()
+      expect(props.source.geoZarrMetadata.multiscales.layout.map(l => l.asset)).toEqual(['fine', 'coarse'])
     })
 
     it('leaves the metadata undefined for a store that needs no rewrite', async () => {
@@ -1021,7 +1174,7 @@ describe('makeZarrLayerProps', () => {
         title: 'A single-level store',
         render: { colormap_name: 'viridis', rescale: [[0, 1]] },
       })
-      expect(props.metadata).toBeUndefined()
+      expect(props.source.geoZarrMetadata).toBeUndefined()
     })
 
     it('describes an ndpyramid store from its levels\' own coordinate arrays', async () => {
@@ -1078,13 +1231,13 @@ describe('makeZarrLayerProps', () => {
       expect(hasOverviews).toBe(true)
       // Finest first, which is the order the layer reads the levels in, and
       // the reverse of the order the store wrote them.
-      expect(props.metadata.multiscales.layout.map(l => l.asset)).toEqual(['1/tavg', '0/tavg'])
-      expect(props.metadata['spatial:shape']).toEqual([8, 8])
-      expect(props.metadata['spatial:dimensions']).toEqual(['lat', 'lon'])
-      expect(props.metadata['proj:code']).toBe('EPSG:4326')
+      expect(props.source.geoZarrMetadata.multiscales.layout.map(l => l.asset)).toEqual(['1/tavg', '0/tavg'])
+      expect(props.source.geoZarrMetadata['spatial:shape']).toEqual([8, 8])
+      expect(props.source.geoZarrMetadata['spatial:dimensions']).toEqual(['lat', 'lon'])
+      expect(props.source.geoZarrMetadata['proj:code']).toBe('EPSG:4326')
       // Each level keeps its own cell size, read from its own coordinates.
-      expect(props.metadata.multiscales.layout[0]['spatial:transform'][0]).toBeCloseTo(22.5, 6)
-      expect(props.metadata.multiscales.layout[1]['spatial:transform'][0]).toBeCloseTo(45, 6)
+      expect(props.source.geoZarrMetadata.multiscales.layout[0]['spatial:transform'][0]).toBeCloseTo(22.5, 6)
+      expect(props.source.geoZarrMetadata.multiscales.layout[1]['spatial:transform'][0]).toBeCloseTo(45, 6)
     })
 
     it('reads the coarsest level\'s own chunking, not the finest level\'s', async () => {

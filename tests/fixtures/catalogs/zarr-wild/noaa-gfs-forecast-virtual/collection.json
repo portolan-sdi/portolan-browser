@@ -1,0 +1,134 @@
+{
+  "type": "Collection",
+  "stac_version": "1.1.0",
+  "stac_extensions": [
+    "https://schemas.portolan-sdi.org/portolan/v0.2.0/schema.json",
+    "https://stac-extensions.github.io/datacube/v2.2.0/schema.json"
+  ],
+  "id": "noaa-gfs-forecast-virtual",
+  "title": "NOAA GFS forecast, virtual (gribberish codec)",
+  "description": "NOAA Global Forecast System (GFS) forecast, processed by dynamical.org, published as a virtual Icechunk repository whose chunks are GRIB messages inside NOAA's own public archive (confirmed from the collection's `icechunk:virtual_chunk_containers`, `url_prefix` `s3://noaa-gfs-bdp-pds/`, a region-less bucket matched at whichever S3 endpoint serves it -- see docs/zarr.md). `temperature_2m` is `[init_time, lead_time, latitude, longitude]`, chunks `[1, 1, 721, 1440]` -- one init time, one lead time, the full global grid -- confirmed from the collection's own `cube:variables`. 274 data variables total, including multiple vertical-level groups.\n\nThe repository's chunks are GRIB messages, decoded by the `gribberish` codec, which zarrita does not ship natively -- the browser fetches it lazily when a store declares the codec (task 2). This is the forecast sibling of `noaa-gfs-analysis-virtual`, already confirmed drawing in tests/fixtures/catalogs/zarr (test(zarr) 7eb5a2b86); its chunking is even better for display, one full-grid slice per read.\n\nLicense confirmed from the collection: CC-BY-4.0.\n\nExpected browser outcome: draws (ramp on temperature_2m) over the whole world.",
+  "license": "CC-BY-4.0",
+  "extent": {
+    "spatial": {
+      "bbox": [
+        [
+          -180,
+          -90,
+          179.75,
+          90
+        ]
+      ]
+    },
+    "temporal": {
+      "interval": [
+        [
+          "2021-05-01T00:00:00Z",
+          null
+        ]
+      ]
+    }
+  },
+  "links": [
+    {
+      "rel": "root",
+      "href": "../catalog.json",
+      "type": "application/json",
+      "title": "Wild Zarr/Icechunk test catalog"
+    },
+    {
+      "rel": "parent",
+      "href": "../catalog.json",
+      "type": "application/json"
+    },
+    {
+      "rel": "via",
+      "href": "https://stac.dynamical.org/noaa-gfs-forecast-virtual/collection.json",
+      "type": "application/json",
+      "title": "dynamical.org STAC collection"
+    }
+  ],
+  "cube:dimensions": {
+    "init_time": {
+      "type": "temporal",
+      "extent": [
+        "2021-05-01T00:00:00Z",
+        null
+      ],
+      "unit": "seconds since 1970-01-01"
+    },
+    "lead_time": {
+      "type": "other",
+      "extent": [
+        0,
+        1382400
+      ],
+      "unit": "seconds",
+      "size": 209
+    },
+    "latitude": {
+      "type": "spatial",
+      "axis": "y",
+      "extent": [
+        -90,
+        90
+      ],
+      "reference_system": 4326,
+      "unit": "degree_north",
+      "size": 721
+    },
+    "longitude": {
+      "type": "spatial",
+      "axis": "x",
+      "extent": [
+        -180,
+        179.75
+      ],
+      "reference_system": 4326,
+      "unit": "degree_east",
+      "size": 1440
+    }
+  },
+  "cube:variables": {
+    "temperature_2m": {
+      "dimensions": [
+        "init_time",
+        "lead_time",
+        "latitude",
+        "longitude"
+      ],
+      "type": "data",
+      "chunks": [
+        1,
+        1,
+        721,
+        1440
+      ],
+      "dtype": "float32",
+      "unit": "degree_Celsius",
+      "long_name": "2 metre temperature",
+      "standard_name": "air_temperature",
+      "short_name": "2t"
+    }
+  },
+  "assets": {
+    "icechunk": {
+      "href": "https://dynamical-noaa-gfs.s3.us-west-2.amazonaws.com/noaa-gfs-forecast-virtual/v0.1.0.icechunk",
+      "type": "application/x-icechunk",
+      "title": "Icechunk v2 repository, virtual over GRIB on noaa-gfs-bdp-pds",
+      "description": "Virtual chunk refs resolve into GRIB messages in the NOAA Open Data Dissemination bucket; the collection declares s3://noaa-gfs-bdp-pds/ (no region) as the allowed container.",
+      "roles": [
+        "data"
+      ],
+      "icechunk:virtual_chunk_containers": [
+        {
+          "url_prefix": "s3://noaa-gfs-bdp-pds/",
+          "credentials": {
+            "type": "s3",
+            "anonymous": true
+          }
+        }
+      ]
+    }
+  }
+}

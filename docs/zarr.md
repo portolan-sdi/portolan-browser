@@ -29,6 +29,53 @@ Zarr v2 and v3 both work. A plain store and an Icechunk repository both work,
 and the browser tries the other reader when the first one fails, because
 catalogs label Icechunk repositories both ways.
 
+### Virtual chunk containers
+
+A virtual Icechunk repository holds no chunk bytes of its own. Its manifests
+name a byte range inside somebody else's file, and a virtual chunk container
+says where that file may be read from. dynamical.org's WeatherNext stores are
+this shape: the repository is on R2 and the chunks are GRIB files on
+`wn.dynamical.org`.
+
+The repository carries its own container list in its config. The browser does
+not trust it.
+
+When the asset declares `icechunk:virtual_chunk_containers`, every virtual
+chunk read is held to those `url_prefix` entries, whatever the repository's
+config resolved the location to, so a repository whose config named another
+host cannot make the browser fetch from it. A store whose chunks live
+somewhere the collection does not name opens, reads its metadata, and then
+fails one tile at a time. An `s3://`, `gs://` or `abfs://` prefix counts: the
+browser compares it in the https form icechunk translates it to before
+fetching, which is the URL that actually reaches the network.
+
+A bucket declared without a region — `s3://noaa-gfs-bdp-pds/`, which is what
+dynamical's NOAA stores declare — is matched by bucket and key prefix instead
+of by host. Nothing in the catalog says which of S3's endpoints the reader
+will use: the region lives in the repository's own config, so the chunks
+arrive from `noaa-gfs-bdp-pds.s3.us-east-1.amazonaws.com` while the prefix
+reads as `noaa-gfs-bdp-pds.s3.amazonaws.com`. The declared bucket and key
+prefix stay the boundary; the endpoint form is transport. Naming a `region`
+or an `endpointUrl` on the container says where the data is, and pins the
+match to that one endpoint.
+
+When the asset declares nothing, there is no list to check a host against, so
+the reader's own resolution stands and the store draws from wherever its
+config points. One rule still holds: the location has to be an http(s) one. A
+`vcc://` reference that resolves to nothing is refused rather than fetched as
+a literal URL.
+
+A declared prefix the browser cannot put in https form — `az://`, which names
+no storage account — is treated the same way, for the whole asset, with a
+console warning saying so. Holding the store to the prefixes that did
+translate would refuse chunks the publisher declared correctly, on the
+strength of a translation table copied from another package; a blank map is
+the worse failure.
+
+So declaring the containers is what buys a publisher the guarantee. Without
+them a virtual store still draws, and is still held to http(s), but nothing
+pins it to a host.
+
 ## One layer per variable
 
 A COG asset is one picture, so it is one map layer. Every variable in a Zarr
@@ -47,6 +94,23 @@ The variable shown first is the one the asset's render was written for, matched
 by its `nodata` value. A render specifies the assets it applies to, and it
 cannot reference a variable inside one, so this is an inference. Declare one render per variable
 to make it exact.
+
+### One store, not two, when a publisher lists it twice
+
+A publisher can list the same store under two assets: dynamical.org does this
+for every Icechunk repository, once as `icechunk` — an `s3://` href with an
+https `alternate` — and once as `icechunk-https` — the same store, written as
+a plain https href. Both resolve to the same fetchable URL, so without
+deduplication a 19-variable store showed 38 rows in the layer picker.
+
+The browser dedupes the asset list by that resolved, trailing-slash-normalized
+href before it builds any layer descriptor. Between two assets naming the
+same store, it keeps the one whose own metadata names its variables
+(`cube:variables`, or `bands`/`raster:bands`), so the surviving rows carry
+titles, units and a `nodata` value rather than a bare variable name; a tie,
+including neither side naming variables, keeps the first one in asset order.
+A collection that genuinely points at two different stores is unaffected —
+the href comparison is exact.
 
 ## Requirements for a Zarr store in a Portolan catalog
 
@@ -130,17 +194,24 @@ The browser reads every nth sample of a chunk that large, which caps the work
 per tile. This keeps the map responsive, but it throws away resolution it paid
 to download. Smaller chunks avoid the trade.
 
+A tile read that way still covers the whole tile. The layer meshes a tile over
+the tile's own pixels and samples the image with normalised texture
+coordinates, so the loader reports the tile's footprint rather than the
+decimated image's size. Reported as the image's size, the tile draws over
+1/nth of its ground in each direction: WeatherNext 3, whose 1801 by 3600 chunk
+is read every second sample, drew the whole world over one quarter of it.
+
 Very small chunks cost the other way: a level of 250-pixel chunks needs 60
 requests to cover a grid the 4096-pixel chunking covers in one.
 
 ### Declare a render, or declare statistics
 
-A colour ramp has to know the range it spans. With neither a `renders` entry
-nor band statistics, the browser stretches 0 to 1, and a Sentinel-2
-reflectance band saturates to one flat colour.
+A colour ramp has to know the range it spans. A declared `renders` entry or
+declared band statistics settle it outright, and either one wins over
+whatever the browser would otherwise work out for itself.
 
-The same FTW store draws as a flat yellow rectangle without a render, and as a
-true-colour Sentinel-2 mosaic with this one:
+Declare one to get an exact, reproducible ramp — a physically meaningful
+range, or one matched to a published colour scheme:
 
 ```json
 {
@@ -154,6 +225,29 @@ true-colour Sentinel-2 mosaic with this one:
   }
 }
 ```
+
+With neither, the browser reads a range from the variable's own samples: the
+2nd to 98th percentile of the first chunk that carries enough of them (at
+least 64 valid samples, and at least 5% of what was read), so one outlier
+pixel cannot own the whole ramp. No-data sentinels, NaN and infinities are
+dropped before the percentiles are taken. The range is derived once per
+variable and kept, so every tile of a session colours the same variable the
+same way — but the exact range depends on whichever chunk happened to
+decode first, which differs by where the map opened, so two sessions over the
+same store can shade a variable slightly differently. Declare statistics
+instead when the exact range matters.
+
+An integer or otherwise discrete variable keeps the default 0 to 1 ramp:
+percentiles of a class mask collapse to one or two values as soon as one
+class covers most of a chunk, which would pin the ramp to a near-zero span.
+A sparse float variable — fire radiative power, say, which holds a value only
+at a fire pixel — can also fail to clear the sample floor in any one chunk and
+keeps the default ramp, which is the same conservative answer a store got
+before this existed.
+
+A Zarr variable coloured this way logs a console warning naming where the
+range came from, so a flat or oddly-shaded layer can be told apart from a
+declared one.
 
 An 8-bit store with three or more bands needs no render: its samples are
 already display values, so the browser composites them as true colour.
@@ -188,13 +282,42 @@ the GOES-R ABI fixed grid, so that store declares WKT2 alone.
 ### Check the codecs have JavaScript implementations
 
 zarrita decodes blosc, lz4, zstd, gzip, zlib, shuffle, delta, sharding and the
-other codecs in its registry. It has no GRIB decoder.
+other codecs in its registry. A store that names a codec outside that registry
+is refused before a chunk is fetched, with the reason, rather than drawing a
+map of failed tiles.
 
 This decides whether a virtual Zarr store can be drawn. The GOES store's
 chunks are byte ranges inside NOAA's netCDF files, compressed with zlib, and
-they read fine. dynamical.org's virtual repositories reference GRIB messages
-decoded by a `gribberish` codec that exists only in Python and Rust, so the
-browser cannot read one chunk of them.
+they read fine.
+
+#### GRIB-backed stores (gribberish)
+
+dynamical.org's virtual repositories reference GRIB messages, decoded by a
+`gribberish` codec that zarrita does not ship. The browser supplies it:
+`utils/zarrSource.js` keeps a short list of codecs it can fetch a decoder for,
+and a store that names `gribberish` gets
+[`@mattnucc/gribberish`](https://www.npmjs.com/package/@mattnucc/gribberish)
+imported and registered into zarrita's registry while the codec check runs.
+The store then passes the check, and every later chunk decodes.
+
+The decoder is a 600 kB WebAssembly module, so it is loaded on demand and only
+then. It sits in its own build chunk behind a dynamic `import()`, which a page
+that opens no GRIB-backed store never requests — the entry chunk carries the
+codec's name and nothing else. The import is made once per page and shared by
+every store that needs it; when it fails, offline or under a content policy
+that blocks it, the store is refused with the same codec notice as any other
+undecodable one.
+
+Two limits are worth knowing. The decoder is read-only, which is all a viewer
+needs. And it reports a projection of its own for the GRIB grid, which is not
+to be trusted — a store's own Zarr attributes say what its grid is, and a
+Lambert-grid store is still refused by the projection guard.
+
+This is ahead of the Portolan Zarr profile. PORTO-ZARR-026 lists the codecs a
+conforming store may use, `gribberish` is not among them, and a virtual store
+is outside the incubating profile's scope altogether. So a GRIB-backed store
+is not a conforming Portolan store; the browser draws it because the data is
+worth seeing, not because the profile says it must.
 
 ### Serve the store with CORS
 
@@ -235,6 +358,22 @@ and the GMGSI geostationary mosaic are both refused for this, and both are in
 `tests/fixtures/catalogs/zarr-wild`. Reprojecting a curvilinear grid in the
 browser is the missing capability, not a metadata fix the publisher can make.
 
+A longitude axis that runs 0 to 360 needs nothing from the publisher. The
+transform states the grid the coordinates describe, and the renderer meshes a
+tile in one piece and cuts the mesh at the world's edge, which puts the cells
+past 180 degrees where the map draws them. Google's WeatherNext and PARDIG
+grids are written this way, and both hemispheres land on the visible world.
+Shifting the origin here instead would place the eastern hemisphere a world to
+the west.
+
+Dimensions named `y` and `x` say nothing about the projection, so a geographic
+grid that uses them has to say so somewhere else. Any of three statements
+does: a `crs_wkt` on the CF grid-mapping array, `degrees_east` and
+`degrees_north` (or the standard names `longitude` and `latitude`) on the
+coordinate arrays, or `grid_mapping_name: latitude_longitude` on that same
+grid-mapping array. A store that makes none of them is refused, because
+reading a UTM grid's metres as degrees puts the data at longitude 499980.
+
 A coordinate array stored as float32 is fine. The spacing is measured across
 the whole axis rather than between its first two cells, because a float32
 value near 90 degrees is quantised to about a thousandth of a 0.01-degree
@@ -272,7 +411,7 @@ There are two local catalogs.
 `tests/fixtures/catalogs/zarr` holds collections built to cover each outcome
 above, one per rule.
 
-`tests/fixtures/catalogs/zarr-wild` holds 22 collections over real public
+`tests/fixtures/catalogs/zarr-wild` holds 26 collections over real public
 stores. No publisher wrote any of them for a demo. The sources are:
 
 - Operational weather models.
@@ -349,3 +488,13 @@ BROWSER_URL=http://localhost:8095 CATALOG_URL=http://localhost:8096 \
 ```
 
 Pass collection directory names to check only those.
+
+`tests/manual/icechunk-virtual-probe.mjs` reads one chunk of a virtual
+Icechunk store through `openZarrRoot` in plain Node, with `fetch` instrumented,
+and reports the requests by host and whether the decoded values are physically
+plausible — which is how to tell a store that never fetched its chunks from one
+that fetched and decoded them wrongly.
+
+```sh
+node tests/manual/icechunk-virtual-probe.mjs
+```

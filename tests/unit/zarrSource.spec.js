@@ -1,4 +1,4 @@
-import { describe, it, expect, vi, afterEach } from 'vitest'
+import { describe, it, expect, vi, afterEach, beforeEach } from 'vitest'
 import * as zarr from 'zarrita'
 import { parseGeoZarrMetadata } from '@developmentseed/geozarr'
 import {
@@ -14,6 +14,8 @@ import {
   unreadableArrayOrder,
   unsupportedCodecs,
   unusableCrs,
+  virtualChunkContainers,
+  virtualChunkFetchClient,
   withMultiscalesLayout,
   zarrMinZoom,
   zarrZoomGuard,
@@ -179,6 +181,10 @@ async function cfStore({
   shape = [5, 4],
   yStep = -0.25,
   xStep = 0.25,
+  yOrigin = 90,
+  xOrigin = -180,
+  yAttributes = undefined,
+  xAttributes = undefined,
   attributes = undefined,
 } = {}) {
   const map = store()
@@ -189,10 +195,16 @@ async function cfStore({
   if (base !== '/') {await zarr.create(root.resolve(base))}
   await writeArray(root.resolve(at), { shape, chunkShape: shape, dimensionNames, attributes })
   await writeArray(beside(dimensionNames[0]), {
-    shape: [shape[0]], chunkShape: [shape[0]], values: descending(shape[0], 90, yStep),
+    shape: [shape[0]],
+    chunkShape: [shape[0]],
+    values: descending(shape[0], yOrigin, yStep),
+    attributes: yAttributes,
   })
   await writeArray(beside(dimensionNames[1]), {
-    shape: [shape[1]], chunkShape: [shape[1]], values: descending(shape[1], -180, xStep),
+    shape: [shape[1]],
+    chunkShape: [shape[1]],
+    values: descending(shape[1], xOrigin, xStep),
+    attributes: xAttributes,
   })
   return { map, root }
 }
@@ -433,6 +445,120 @@ describe('geoZarrAttrsFromCoordinates', () => {
     expect(attrs['proj:code']).toBeUndefined()
   })
 
+  // --- A 0 to 360 longitude axis ---------------------------------------------
+  //
+  // A global weather store states longitude as 0 to 360 rather than -180 to
+  // 180: Google's WeatherNext and PARDIG grids do, and so does most of what
+  // comes out of a GRIB forecast. The affine derived from it runs past the
+  // world's eastern edge, and the renderer is what puts the part past the edge
+  // back on the primary world: `RasterLayer` meshes a tile in one piece and
+  // cuts the mesh at the world's edge, which moves the cells beyond 180
+  // degrees to where the map draws them (see `clipMeshToWorld` in
+  // `@developmentseed/deck.gl-raster`, and docs/zarr.md).
+  //
+  // So the derivation states the grid the store describes and shifts nothing.
+  // Rewriting the origin here would place the eastern hemisphere a world to
+  // the west, which is the one way to get this wrong.
+  it('states a 0 to 360 longitude axis as the store writes it', async () => {
+    const { root } = await cfStore({ xOrigin: 0, xStep: 0.25, shape: [5, 8] })
+    const array = await zarr.open(root.resolve('/tas'), { kind: 'array' })
+    const attrs = await geoZarrAttrsFromCoordinates(root, array)
+    expect(attrs['spatial:transform']).toEqual([0.25, 0, 0, 0, -0.25, 90])
+    expect(attrs['spatial:shape']).toEqual([5, 8])
+  })
+
+  it('states a 0 to 360 axis of odd length, and one offset by half a cell', async () => {
+    const odd = await cfStore({ xOrigin: 0, xStep: 0.25, shape: [5, 7] })
+    const oddArray = await zarr.open(odd.root.resolve('/tas'), { kind: 'array' })
+    expect((await geoZarrAttrsFromCoordinates(odd.root, oddArray))['spatial:transform'])
+      .toEqual([0.25, 0, 0, 0, -0.25, 90])
+
+    // A store whose first cell centre is half a cell east of the meridian.
+    const offset = await cfStore({ xOrigin: 0.125, xStep: 0.25, shape: [5, 8] })
+    const offsetArray = await zarr.open(offset.root.resolve('/tas'), { kind: 'array' })
+    expect((await geoZarrAttrsFromCoordinates(offset.root, offsetArray))['spatial:transform'])
+      .toEqual([0.25, 0, 0.125, 0, -0.25, 90])
+  })
+
+  it('states a 0 to 360 axis over an ascending latitude axis', async () => {
+    // WeatherNext writes latitude south to north, so the y step is positive.
+    const { root } = await cfStore({
+      dimensionNames: ['lat', 'lon'], xOrigin: 0, xStep: 0.25, yOrigin: -90, yStep: 0.25,
+    })
+    const array = await zarr.open(root.resolve('/tas'), { kind: 'array' })
+    const attrs = await geoZarrAttrsFromCoordinates(root, array)
+    expect(attrs['spatial:transform']).toEqual([0.25, 0, 0, 0, 0.25, -90])
+  })
+
+  // --- Degrees on axes named y and x -----------------------------------------
+
+  it('reads degrees from the coordinate arrays when the dimensions are y and x', async () => {
+    // WeatherNext names its dimensions y and x and states the units on the
+    // coordinate arrays, which is what CF asks for. The names alone say
+    // nothing, so the units are what make the grid geographic.
+    const { root } = await cfStore({
+      dimensionNames: ['y', 'x'],
+      xOrigin: 0,
+      xStep: 0.25,
+      yAttributes: { units: 'degrees_north', standard_name: 'latitude' },
+      xAttributes: { units: 'degree_east', standard_name: 'longitude' },
+    })
+    const array = await zarr.open(root.resolve('/tas'), { kind: 'array' })
+    const attrs = await geoZarrAttrsFromCoordinates(root, array)
+    expect(attrs['proj:code']).toBe('EPSG:4326')
+    expect(attrs['spatial:transform']).toEqual([0.25, 0, 0, 0, -0.25, 90])
+  })
+
+  it('keeps a projected grid projected when its coordinates are not degrees', async () => {
+    const { root } = await cfStore({
+      dimensionNames: ['y', 'x'],
+      yStep: -10,
+      xStep: 10,
+      yAttributes: { units: 'm' },
+      xAttributes: { units: 'm' },
+    })
+    const array = await zarr.open(root.resolve('/tas'), { kind: 'array' })
+    expect(await geoZarrAttrsFromCoordinates(root, array)).toBeNull()
+  })
+
+  it('takes a CF latitude_longitude grid mapping as EPSG:4326', async () => {
+    // WeatherNext 3 writes a grid-mapping array that names the projection and
+    // carries no WKT, which is all CF requires of a geographic grid.
+    const { root } = await cfStore({
+      dimensionNames: ['y', 'x'], xOrigin: 0, xStep: 0.25,
+      attributes: { grid_mapping: 'spatial_ref' },
+    })
+    await writeArray(root.resolve('/spatial_ref'), {
+      shape: [1],
+      chunkShape: [1],
+      values: [0],
+      attributes: { grid_mapping_name: 'latitude_longitude' },
+    })
+    const array = await zarr.open(root.resolve('/tas'), { kind: 'array' })
+    const attrs = await geoZarrAttrsFromCoordinates(root, array)
+    expect(attrs['proj:code']).toBe('EPSG:4326')
+    expect(attrs['proj:wkt2']).toBeUndefined()
+  })
+
+  it('prefers the grid mapping\'s own WKT to the name of its projection', async () => {
+    // WeatherNext 2 states both: a sphere the model runs on, and the CF name.
+    // The WKT is the more precise of the two, so it wins.
+    const wkt = 'GEOGCS["unknown",DATUM["unknown",SPHEROID["unknown",6371229,0]]]'
+    const { root } = await cfStore({
+      dimensionNames: ['y', 'x'], xOrigin: 0, xStep: 0.25,
+      attributes: { grid_mapping: 'spatial_ref' },
+    })
+    await writeArray(root.resolve('/spatial_ref'), {
+      shape: [1],
+      chunkShape: [1],
+      values: [0],
+      attributes: { grid_mapping_name: 'latitude_longitude', crs_wkt: wkt },
+    })
+    const array = await zarr.open(root.resolve('/tas'), { kind: 'array' })
+    const attrs = await geoZarrAttrsFromCoordinates(root, array)
+    expect(attrs['proj:wkt2']).toBe(wkt)
+  })
+
   it('keeps a CRS the caller supplies', async () => {
     const { root } = await cfStore({ dimensionNames: ['y', 'x'], yStep: -10, xStep: 10 })
     const array = await zarr.open(root.resolve('/tas'), { kind: 'array' })
@@ -535,6 +661,294 @@ describe('resolveLevelPaths', () => {
   })
 })
 
+describe('virtualChunkContainers', () => {
+  const asset = containers => ({ 'icechunk:virtual_chunk_containers': containers })
+
+  it('reads the declared containers in the shape icechunk-js takes', () => {
+    expect(virtualChunkContainers(asset([
+      { url_prefix: 'https://wn.dynamical.org/chunks/', credentials: { type: 'http' } },
+    ]))).toEqual([{ name: null, urlPrefix: 'https://wn.dynamical.org/chunks/' }])
+  })
+
+  it('keeps the container name a vcc:// reference resolves through', () => {
+    expect(virtualChunkContainers(asset([
+      { name: 'chunks', url_prefix: 'https://example.com/c/' },
+    ]))).toEqual([{ name: 'chunks', urlPrefix: 'https://example.com/c/' }])
+  })
+
+  it('keeps a prefix the reader will translate before it fetches it', () => {
+    // An `s3://` prefix is not a URL the browser fetches, but icechunk turns
+    // the chunk locations under it into https ones that it does. Dropping the
+    // container here would install a gate that then refused exactly those
+    // chunks. See virtualChunkFetchClient.
+    expect(virtualChunkContainers(asset([
+      { url_prefix: 's3://bucket/chunks/' },
+      { url_prefix: 'https://ok.example/c/' },
+    ]))).toEqual([
+      { name: null, urlPrefix: 'https://ok.example/c/' },
+      { name: null, urlPrefix: 's3://bucket/chunks/' },
+    ])
+  })
+
+  it('carries the s3 endpoint configuration of a container through', () => {
+    expect(virtualChunkContainers(asset([
+      { url_prefix: 's3://bucket/c/', s3: { region: 'eu-central-1' } },
+    ]))).toEqual([
+      { name: null, urlPrefix: 's3://bucket/c/', s3: { region: 'eu-central-1' } },
+    ])
+  })
+
+  it('orders the longest prefix first, which is the one that wins a match', () => {
+    expect(virtualChunkContainers(asset([
+      { url_prefix: 'https://h.example/' },
+      { url_prefix: 'https://h.example/deep/chunks/' },
+    ])).map(c => c.urlPrefix)).toEqual([
+      'https://h.example/deep/chunks/', 'https://h.example/',
+    ])
+  })
+
+  it('declares nothing for an asset that states nothing', () => {
+    expect(virtualChunkContainers({})).toEqual([])
+    expect(virtualChunkContainers(null)).toEqual([])
+    expect(virtualChunkContainers(asset('not a list'))).toEqual([])
+  })
+})
+
+describe('virtualChunkFetchClient', () => {
+  const containers = [{ name: 'chunks', urlPrefix: 'https://wn.dynamical.org/chunks/' }]
+
+  it('fetches a chunk under a declared prefix', async () => {
+    const seen = []
+    vi.stubGlobal('fetch', async (url) => { seen.push(url); return new Response('ok') })
+    const client = virtualChunkFetchClient(containers)
+    const response = await client.fetch('https://wn.dynamical.org/chunks/a/0.grib2')
+    expect(await response.text()).toBe('ok')
+    expect(seen).toEqual(['https://wn.dynamical.org/chunks/a/0.grib2'])
+  })
+
+  it('refuses a chunk the catalog declared no container for', async () => {
+    const seen = []
+    vi.stubGlobal('fetch', async (url) => { seen.push(url); return new Response('ok') })
+    const client = virtualChunkFetchClient(containers)
+    await expect(client.fetch('https://elsewhere.example/chunks/a/0.grib2'))
+      .rejects.toThrow(/elsewhere\.example/)
+    expect(seen).toEqual([])
+  })
+
+  it('refuses an unresolved vcc:// location rather than fetching it literally', async () => {
+    const seen = []
+    vi.stubGlobal('fetch', async (url) => { seen.push(url); return new Response('ok') })
+    const client = virtualChunkFetchClient(containers)
+    await expect(client.fetch('vcc://other/a/0.grib2')).rejects.toThrow(/vcc:/)
+    expect(seen).toEqual([])
+  })
+
+  it('matches a prefix that the catalog wrote without its trailing slash', async () => {
+    vi.stubGlobal('fetch', async () => new Response('ok'))
+    const client = virtualChunkFetchClient([{ name: null, urlPrefix: 'https://h.example/c' }])
+    await expect(client.fetch('https://h.example/c/0.grib2')).resolves.toBeDefined()
+    // A sibling path that merely starts with the same characters is not under
+    // the container, so the separator has to be there.
+    await expect(client.fetch('https://h.example/chunks-elsewhere/0')).rejects.toThrow()
+  })
+
+  it('refuses a chunk whose dot segments escape the declared prefix', async () => {
+    const seen = []
+    vi.stubGlobal('fetch', async (url) => { seen.push(url); return new Response('ok') })
+    const client = virtualChunkFetchClient(containers)
+    // `fetch` resolves the dot segments, so the URL that reaches the network is
+    // a different path on the host — not the declared one it begins with.
+    await expect(client.fetch('https://wn.dynamical.org/chunks/../../elsewhere/0.grib2'))
+      .rejects.toThrow(/Refusing to read a virtual chunk/)
+    expect(seen).toEqual([])
+  })
+
+  // --- a declared prefix the reader translates before it fetches -------------
+
+  it('admits the https form of a declared s3:// prefix', async () => {
+    // icechunk resolves a chunk location and translates it to https before the
+    // fetch, so the gate only ever sees the translated URL. A container
+    // declared as `s3://` has to admit that URL or its chunks are refused.
+    vi.stubGlobal('fetch', async () => new Response('ok'))
+    const client = virtualChunkFetchClient([
+      { name: null, urlPrefix: 'https://ok.example/c/' },
+      { name: null, urlPrefix: 's3://bucket/chunks/' },
+    ])
+    await expect(client.fetch('https://bucket.s3.amazonaws.com/chunks/0')).resolves.toBeDefined()
+    await expect(client.fetch('https://ok.example/c/0')).resolves.toBeDefined()
+    await expect(client.fetch('https://other.s3.amazonaws.com/chunks/0')).rejects.toThrow()
+  })
+
+  it('admits a declared s3:// prefix at the region and endpoint it states', async () => {
+    vi.stubGlobal('fetch', async () => new Response('ok'))
+    const regional = virtualChunkFetchClient([
+      { name: null, urlPrefix: 's3://bucket/c/', s3: { region: 'eu-central-1' } },
+    ])
+    await expect(regional.fetch('https://bucket.s3.eu-central-1.amazonaws.com/c/0'))
+      .resolves.toBeDefined()
+
+    const custom = virtualChunkFetchClient([
+      { name: null, urlPrefix: 's3://bucket/c/', s3: { endpointUrl: 'https://minio.example' } },
+    ])
+    await expect(custom.fetch('https://minio.example/bucket/c/0')).resolves.toBeDefined()
+
+    // A dotted bucket name cannot be a subdomain of an https certificate, so
+    // icechunk addresses it path-style.
+    const dotted = virtualChunkFetchClient([{ name: null, urlPrefix: 's3://my.bucket/c/' }])
+    await expect(dotted.fetch('https://s3.amazonaws.com/my.bucket/c/0')).resolves.toBeDefined()
+  })
+
+  it('admits the https form of a declared gs:// prefix', async () => {
+    vi.stubGlobal('fetch', async () => new Response('ok'))
+    const client = virtualChunkFetchClient([{ name: null, urlPrefix: 'gs://bucket/chunks/' }])
+    await expect(client.fetch('https://storage.googleapis.com/bucket/chunks/0'))
+      .resolves.toBeDefined()
+    await expect(client.fetch('https://storage.googleapis.com/other/0')).rejects.toThrow()
+  })
+
+  // --- a bucket declared without a region -----------------------------------
+  //
+  // The case that refused every GRIB chunk of the NOAA stores: the catalog
+  // declares `s3://noaa-gfs-bdp-pds/`, the repository's own config names the
+  // region, and the gate never sees that config. So icechunk fetched from
+  // `...s3.us-east-1.amazonaws.com` while the gate only admitted
+  // `...s3.amazonaws.com`.
+
+  describe('a bucket declared without a region', () => {
+    const client = () => virtualChunkFetchClient([
+      { name: null, urlPrefix: 's3://noaa-gfs-bdp-pds/gfs.2024/' },
+    ])
+
+    beforeEach(() => { vi.stubGlobal('fetch', async () => new Response('ok')) })
+
+    it('admits the regional virtual-host endpoint the reader actually uses', async () => {
+      await expect(client().fetch('https://noaa-gfs-bdp-pds.s3.us-east-1.amazonaws.com/gfs.2024/a.grib2'))
+        .resolves.toBeDefined()
+    })
+
+    it('admits the region-less virtual-host endpoint', async () => {
+      await expect(client().fetch('https://noaa-gfs-bdp-pds.s3.amazonaws.com/gfs.2024/a.grib2'))
+        .resolves.toBeDefined()
+    })
+
+    it('admits the path-style endpoint, with and without a region', async () => {
+      await expect(client().fetch('https://s3.amazonaws.com/noaa-gfs-bdp-pds/gfs.2024/a.grib2'))
+        .resolves.toBeDefined()
+      await expect(client().fetch('https://s3.us-east-1.amazonaws.com/noaa-gfs-bdp-pds/gfs.2024/a.grib2'))
+        .resolves.toBeDefined()
+    })
+
+    it('admits the China partition only for a China region', async () => {
+      const cn = virtualChunkFetchClient([{ name: null, urlPrefix: 's3://b/k/' }])
+      await expect(cn.fetch('https://b.s3.cn-north-1.amazonaws.com.cn/k/0')).resolves.toBeDefined()
+      // A China region on the ordinary suffix, or the reverse, is neither
+      // endpoint S3 serves.
+      await expect(cn.fetch('https://b.s3.cn-north-1.amazonaws.com/k/0')).rejects.toThrow()
+      await expect(cn.fetch('https://b.s3.us-east-1.amazonaws.com.cn/k/0')).rejects.toThrow()
+    })
+
+    it('still refuses another bucket, another key prefix, and a lookalike host', async () => {
+      // The bucket and the key prefix are the boundary the catalog declared.
+      // Only the endpoint form is free.
+      await expect(client().fetch('https://other-bucket.s3.us-east-1.amazonaws.com/gfs.2024/a.grib2'))
+        .rejects.toThrow()
+      await expect(client().fetch('https://s3.us-east-1.amazonaws.com/other-bucket/gfs.2024/a.grib2'))
+        .rejects.toThrow()
+      await expect(client().fetch('https://noaa-gfs-bdp-pds.s3.us-east-1.amazonaws.com/gfs.2023/a.grib2'))
+        .rejects.toThrow()
+      // Anchored on the parsed host, so a name that merely begins with the
+      // real endpoint is a different host.
+      await expect(client().fetch('https://noaa-gfs-bdp-pds.s3.us-east-1.amazonaws.com.evil.example/gfs.2024/a.grib2'))
+        .rejects.toThrow()
+      // And the region has to look like a region, not like anything at all.
+      await expect(client().fetch('https://noaa-gfs-bdp-pds.s3.evil.example/gfs.2024/a.grib2'))
+        .rejects.toThrow()
+    })
+
+    it('holds a prefix declared with an explicit region to that endpoint alone', async () => {
+      // Stating the region is stating where the data is, so the gate keeps
+      // its exact match: nothing has to be inferred.
+      const exact = virtualChunkFetchClient([
+        { name: null, urlPrefix: 's3://bucket/c/', s3: { region: 'eu-central-1' } },
+      ])
+      await expect(exact.fetch('https://bucket.s3.eu-central-1.amazonaws.com/c/0'))
+        .resolves.toBeDefined()
+      await expect(exact.fetch('https://bucket.s3.us-east-1.amazonaws.com/c/0')).rejects.toThrow()
+    })
+  })
+
+  it('admits the https form of a declared abfs:// prefix', async () => {
+    // abfs carries the storage account in its own host, so icechunk
+    // translates it without being told one.
+    vi.stubGlobal('fetch', async () => new Response('ok'))
+    const client = virtualChunkFetchClient([
+      { name: null, urlPrefix: 'https://ok.example/c/' },
+      { name: null, urlPrefix: 'abfs://chunks@acct.dfs.core.windows.net/data/' },
+    ])
+    await expect(client.fetch('https://acct.blob.core.windows.net/chunks/data/0'))
+      .resolves.toBeDefined()
+    await expect(client.fetch('https://ok.example/c/0')).resolves.toBeDefined()
+    await expect(client.fetch('https://other.blob.core.windows.net/chunks/data/0'))
+      .rejects.toThrow()
+  })
+
+  it('does not refuse everything for a store declared only over abfs://', async () => {
+    // Dropping a prefix the gate could not translate used to leave a declared
+    // asset with an empty allowlist, which refused every tile of a store that
+    // drew perfectly well before the gate existed.
+    vi.stubGlobal('fetch', async () => new Response('ok'))
+    const client = virtualChunkFetchClient([
+      { name: null, urlPrefix: 'abfs://chunks@acct.dfs.core.windows.net/data/' },
+    ])
+    await expect(client.fetch('https://acct.blob.core.windows.net/chunks/data/0'))
+      .resolves.toBeDefined()
+  })
+
+  it('stops holding a store to a host when a declared prefix will not translate', async () => {
+    // `az://` needs a storage account the browser never passes, so it has no
+    // https form here. Rather than quietly narrowing the allowlist to the
+    // prefixes that did translate, the gate gives up on the host check and
+    // falls back to allowing http(s) — the same as declaring nothing.
+    const warn = vi.spyOn(console, 'warn').mockImplementation(() => {})
+    vi.stubGlobal('fetch', async () => new Response('ok'))
+    const client = virtualChunkFetchClient([
+      { name: null, urlPrefix: 'https://ok.example/c/' },
+      { name: null, urlPrefix: 'az://container/data/' },
+    ])
+    await expect(client.fetch('https://ok.example/c/0')).resolves.toBeDefined()
+    await expect(client.fetch('https://elsewhere.example/0')).resolves.toBeDefined()
+    // The http(s) rule still holds, so a literal vcc:// is still refused.
+    await expect(client.fetch('vcc://other/0')).rejects.toThrow(/vcc:/)
+    // And it says so, rather than widening the gate in silence.
+    expect(warn).toHaveBeenCalledWith(expect.stringContaining('az://container/data/'))
+    warn.mockRestore()
+  })
+
+  // --- nothing declared ------------------------------------------------------
+
+  it('lets any http(s) chunk through when the catalog declares no container', async () => {
+    const seen = []
+    vi.stubGlobal('fetch', async (url) => { seen.push(url); return new Response('ok') })
+    const client = virtualChunkFetchClient([])
+    await expect(client.fetch('https://anywhere.example/0')).resolves.toBeDefined()
+    await expect(client.fetch('http://anywhere.example/0')).resolves.toBeDefined()
+    expect(seen).toHaveLength(2)
+  })
+
+  it('still refuses a non-http location when the catalog declares no container', async () => {
+    // The case the gate exists for even with nothing declared: icechunk hands
+    // `fetch` the literal `vcc://name/path` when the container list it read is
+    // empty, and that is not a URL to put on the network.
+    const seen = []
+    vi.stubGlobal('fetch', async (url) => { seen.push(url); return new Response('ok') })
+    const client = virtualChunkFetchClient([])
+    await expect(client.fetch('vcc://other/a/0.grib2')).rejects.toThrow(/vcc:/)
+    await expect(client.fetch('file:///etc/passwd')).rejects.toThrow(/file:/)
+    await expect(client.fetch('data:text/plain,hi')).rejects.toThrow(/data:/)
+    expect(seen).toEqual([])
+  })
+})
+
 describe('openZarrRoot', () => {
   afterEach(() => { vi.unstubAllGlobals() })
 
@@ -565,6 +979,51 @@ describe('openZarrRoot', () => {
     const deps = { icechunk: { IcechunkStore: { open: async () => { throw new Error('no repo') } } } }
     const root = await openZarrRoot('https://example.com/repo.icechunk', { icechunk: true, deps })
     expect(root.attrs.marker).toBe('plain')
+  })
+
+  it('limits virtual chunk reads to the containers the catalog declared', async () => {
+    const opened = []
+    const deps = {
+      icechunk: {
+        IcechunkStore: {
+          open: async (url, options) => {
+            opened.push({ url, options })
+            throw new Error('opened far enough')
+          },
+        },
+      },
+    }
+    vi.stubGlobal('fetch', async () => new Response(null, { status: 404 }))
+    await expect(openZarrRoot('https://example.com/repo.icechunk', {
+      icechunk: true,
+      deps,
+      virtualChunkContainers: [{ name: null, urlPrefix: 'https://wn.example/chunks/' }],
+    })).rejects.toThrow()
+    expect(opened).toHaveLength(1)
+    const { fetchClient } = opened[0].options
+    await expect(fetchClient.fetch('https://elsewhere.example/0')).rejects.toThrow()
+  })
+
+  it('gates virtual chunk reads even when the catalog declares no container', async () => {
+    // The gate is installed either way. With nothing declared it cannot hold
+    // reads to a host, but it still keeps a literal `vcc://` off the network.
+    const opened = []
+    const deps = {
+      icechunk: {
+        IcechunkStore: {
+          open: async (url, options) => {
+            opened.push({ url, options })
+            throw new Error('opened far enough')
+          },
+        },
+      },
+    }
+    vi.stubGlobal('fetch', async () => new Response(null, { status: 404 }))
+    await expect(openZarrRoot('https://example.com/repo.icechunk', { icechunk: true, deps }))
+      .rejects.toThrow()
+    const { fetchClient } = opened[0].options
+    await expect(fetchClient.fetch('vcc://name/0')).rejects.toThrow(/vcc:/)
+    await expect(fetchClient.fetch('https://anywhere.example/0')).resolves.toBeDefined()
   })
 })
 
@@ -653,13 +1112,16 @@ describe('unsupportedCodecs', () => {
           chunk_key_encoding: { name: 'default' },
           fill_value: 0,
           attributes: {},
-          codecs: [{ name: 'bytes' }, { name: 'gribberish' }],
+          // `zfpy` has no JavaScript decoder at all, which is what makes it
+          // the codec to name here: a store is refused for it outright, where
+          // `gribberish` is fetched on demand (see below).
+          codecs: [{ name: 'bytes' }, { name: 'zfpy' }],
         })],
       ]).get(key),
     }
     const array = await zarr.open(zarr.root(backing).resolve('/rgb').resolve(''), { kind: 'array' })
     expect(array.path).toBe('/rgb/')
-    expect(await unsupportedCodecs(array)).toEqual(['gribberish'])
+    expect(await unsupportedCodecs(array)).toEqual(['zfpy'])
   })
 
   it('reports nothing when neither metadata document can be read', async () => {
@@ -681,6 +1143,154 @@ describe('unsupportedCodecs', () => {
     const backing = v2Array({ compressor: { id: 'numcodecs.gribberish' } })
     const array = await zarr.open(zarr.root(backing).resolve('/tas'), { kind: 'array' })
     expect(await unsupportedCodecs(array)).toEqual(['numcodecs.gribberish'])
+  })
+
+  // The `gribberish` codec is not in zarrita's registry and is not bundled.
+  // A store that names it gets the decoder fetched on demand, so a page that
+  // never opens a GRIB-backed store downloads none of it. The check says so
+  // without fetching anything; loadCodecDecoders does the fetch, later. These
+  // tests stand in for it: the real decoder is a WebAssembly module, which a
+  // unit test has no business downloading.
+  describe('a gribberish store, whose codec is fetched on demand', () => {
+    // A v3 array compressed with one named codec. Icechunk writes Zarr v3
+    // only, so the v3 spelling is the one a virtual GRIB store uses.
+    async function arrayWithCodec(name) {
+      const backing = {
+        get: async key => new Map([
+          ['/zarr.json', encode({ zarr_format: 3, node_type: 'group', attributes: {} })],
+          ['/tas/zarr.json', encode({
+            zarr_format: 3,
+            node_type: 'array',
+            shape: [4, 4],
+            data_type: 'float64',
+            chunk_grid: { name: 'regular', configuration: { chunk_shape: [4, 4] } },
+            chunk_key_encoding: { name: 'default' },
+            fill_value: 0,
+            attributes: {},
+            codecs: [{ name }],
+          })],
+        ]).get(key),
+      }
+      return zarr.open(zarr.root(backing).resolve('/tas'), { kind: 'array' })
+    }
+
+    // The load is cached for the life of the module, so each test gets its own
+    // copy of the module, with the decoder's package mocked in place of the
+    // real WebAssembly one.
+    async function freshModule(factory) {
+      vi.resetModules()
+      vi.doMock('@mattnucc/gribberish/zarr', factory)
+      return import('../../src/utils/zarrSource.js')
+    }
+
+    afterEach(() => {
+      vi.doUnmock('@mattnucc/gribberish/zarr')
+      vi.resetModules()
+      // Every copy of this module shares one zarrita, so a codec registered
+      // by one test would otherwise be registered for the rest of the file.
+      zarr.registry.delete('gribberish')
+    })
+
+    // A stand-in for `@mattnucc/gribberish/zarr`. `load` is what the real
+    // `loadGribberishCodec` does: fetch and instantiate the WebAssembly
+    // module, which is the step that can fail long after the import did not.
+    function packageMock({ load } = {}) {
+      const registerGribberishCodec = vi.fn(registry => registry.set('gribberish', () => {}))
+      const loadGribberishCodec = vi.fn(load ?? (async () => {}))
+      return { registerGribberishCodec, loadGribberishCodec }
+    }
+
+    it('does not call the codec unsupported, and fetches nothing to say so', async () => {
+      const pkg = packageMock()
+      const { unsupportedCodecs: fresh } = await freshModule(() => pkg)
+      expect(await fresh(await arrayWithCodec('gribberish'))).toEqual([])
+      // The check reads metadata only. Every other guard in the layer builder
+      // relies on that, and the decoder is hundreds of kilobytes.
+      expect(pkg.registerGribberishCodec).not.toHaveBeenCalled()
+      expect(pkg.loadGribberishCodec).not.toHaveBeenCalled()
+    })
+
+    it('registers the codec and readies its decoder when the decoders are loaded', async () => {
+      const pkg = packageMock()
+      const { loadCodecDecoders: fresh } = await freshModule(() => pkg)
+      expect(await fresh(await arrayWithCodec('gribberish'))).toEqual([])
+      expect(pkg.registerGribberishCodec).toHaveBeenCalledTimes(1)
+      // Registered into zarrita's registry, which is where the chunk pipeline
+      // looks the codec up when a tile is decoded.
+      expect(pkg.registerGribberishCodec.mock.calls[0][0].has('gribberish')).toBe(true)
+      // And made ready to decode, rather than left to load inside the first
+      // tile decode, where a failure could not be reported.
+      expect(pkg.loadGribberishCodec).toHaveBeenCalledTimes(1)
+    })
+
+    it('loads the decoder once however many arrays name the codec', async () => {
+      const pkg = packageMock()
+      const { loadCodecDecoders: fresh } = await freshModule(() => pkg)
+      const [first, second] = await Promise.all([
+        fresh(await arrayWithCodec('gribberish')),
+        fresh(await arrayWithCodec('gribberish')),
+      ])
+      expect([first, second]).toEqual([[], []])
+      expect(await fresh(await arrayWithCodec('gribberish'))).toEqual([])
+      expect(pkg.registerGribberishCodec).toHaveBeenCalledTimes(1)
+      expect(pkg.loadGribberishCodec).toHaveBeenCalledTimes(1)
+    })
+
+    it('reports the codec when its package cannot be imported', async () => {
+      // Offline, or a content policy that blocks the chunk. The name comes
+      // back so the layer builder refuses the store with the codec notice,
+      // rather than the import failing as an unhandled rejection.
+      const warn = vi.spyOn(console, 'warn').mockImplementation(() => {})
+      const { loadCodecDecoders: fresh } = await freshModule(() => {
+        throw new Error('failed to fetch dynamically imported module')
+      })
+      expect(await fresh(await arrayWithCodec('gribberish'))).toEqual(['gribberish'])
+      expect(warn).toHaveBeenCalled()
+      warn.mockRestore()
+    })
+
+    it('reports the codec when the WebAssembly module will not load', async () => {
+      // The failure this split exists for: the import succeeds and the wasm
+      // fetch or compile does not. Left to the first tile decode it would be a
+      // blank map with nothing said, because a decode has no route to the
+      // map's notice. Reported here, it is the codec refusal.
+      const warn = vi.spyOn(console, 'warn').mockImplementation(() => {})
+      const pkg = packageMock({
+        load: async () => { throw new Error('CompileError: WebAssembly.instantiate()') },
+      })
+      const { loadCodecDecoders: fresh } = await freshModule(() => pkg)
+      expect(await fresh(await arrayWithCodec('gribberish'))).toEqual(['gribberish'])
+      expect(pkg.registerGribberishCodec).toHaveBeenCalledTimes(1)
+      expect(warn).toHaveBeenCalled()
+      warn.mockRestore()
+    })
+
+    it('asks again after a failed load rather than inheriting the refusal', async () => {
+      let attempts = 0
+      const warn = vi.spyOn(console, 'warn').mockImplementation(() => {})
+      const pkg = packageMock({
+        load: async () => {
+          attempts += 1
+          if (attempts === 1) {throw new Error('offline')}
+        },
+      })
+      const { loadCodecDecoders: fresh } = await freshModule(() => pkg)
+      expect(await fresh(await arrayWithCodec('gribberish'))).toEqual(['gribberish'])
+      expect(await fresh(await arrayWithCodec('gribberish'))).toEqual([])
+      expect(attempts).toBe(2)
+      warn.mockRestore()
+    })
+
+    it('refuses another unknown codec, and loads no decoder for it', async () => {
+      const pkg = packageMock()
+      const { unsupportedCodecs: unsupported, loadCodecDecoders: load } =
+        await freshModule(() => pkg)
+      const array = await arrayWithCodec('zfpy')
+      expect(await unsupported(array)).toEqual(['zfpy'])
+      expect(await load(array)).toEqual([])
+      expect(pkg.registerGribberishCodec).not.toHaveBeenCalled()
+      expect(pkg.loadGribberishCodec).not.toHaveBeenCalled()
+    })
   })
 
   describe('unreadableArrayOrder', () => {

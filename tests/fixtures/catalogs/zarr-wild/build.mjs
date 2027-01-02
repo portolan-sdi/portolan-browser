@@ -1217,6 +1217,203 @@ COLLECTIONS.push({
 });
 
 // ---------------------------------------------------------------------------
+// MUST-RENDER / GUARD TIER, third pass (task 6 closeout)
+//
+// Added to give the wild check entries for the four code paths task 6 closed
+// out: the gated virtual-chunk fetch client (task 1) over two different
+// container forms, the gribberish codec (task 2), the chunk-amplification
+// guard against a real dynamical.org analysis store, and a projected
+// (non-EPSG:4326, non-EPSG:3857) grid. Verified against the live browser on
+// 2027-01-02.
+// ---------------------------------------------------------------------------
+
+// 23. google-weathernext2-forecast-operational-virtual
+COLLECTIONS.push({
+  dir: 'google-weathernext2-forecast-operational-virtual',
+  doc: {
+    ...base('google-weathernext2-forecast-operational-virtual', {
+      title: 'Google WeatherNext 2 forecast, operational (virtual Icechunk)',
+      description: "Google DeepMind's 64-member WeatherNext 2 ensemble forecast, processed by dynamical.org, published as a virtual Icechunk repository on R2 whose chunks are GRIB messages on `wn.dynamical.org` (confirmed from the collection's own `icechunk:virtual_chunk_containers`, `url_prefix` `https://wn.dynamical.org/chunks/`). `temperature_2m` is `[init_time, ensemble_member, lead_time, y, x]`, chunks `[1, 1, 1, 721, 1440]` -- one ensemble member, one lead time, the full grid -- confirmed from the collection's own `cube:variables`. 14 data variables total.\n\nThe grid dimensions are named `y` and `x`, not `lat`/`lon`, and the collection declares no `proj:code` or grid-mapping variable in its STAC metadata; the CRS comes from the coordinate arrays' own CF units (`degrees_east`/`degrees_north`), which is the path task 5 added. `x` runs 0 to 359.75 (0 to 360 convention, not -180 to 180).\n\nLicense is dynamical.org's own split: the GDM real-time terms govern current forecasts, CC-BY-4.0 covers data once it ages into the historical record.\n\nExpected browser outcome: draws (ramp on temperature_2m) over the whole world, both hemispheres landing on the visible map from the 0-360 x axis.",
+      license: 'proprietary',
+      bbox: [-180, -90, 179.75, 90],
+      interval: ['2025-01-01T00:00:00Z', null],
+      extensions: [DATACUBE_EXT],
+      extraLinks: [
+        via('https://stac.dynamical.org/google-weathernext2-forecast-operational-virtual/collection.json', 'dynamical.org STAC collection'),
+        { rel: 'license', href: 'https://storage.googleapis.com/weathernext-public/terms-of-use.pdf', type: 'application/pdf', title: 'GDM Real-Time Weather Forecasting Experimental Data Terms of Use for Real-Time Data & Forecasts' },
+        { rel: 'license', href: 'https://creativecommons.org/licenses/by/4.0/', type: 'text/html', title: 'CC BY 4.0 for Historical Data' },
+      ],
+    }),
+    'cube:dimensions': {
+      init_time: { type: 'temporal', extent: ['2025-01-01T00:00:00Z', null], unit: 'seconds since 1970-01-01' },
+      ensemble_member: { type: 'other', extent: [0, 63], size: 64 },
+      lead_time: { type: 'other', extent: [21600, 1296000], unit: 'seconds', size: 60 },
+      y: { type: 'spatial', axis: 'y', extent: [-90, 90], unit: 'degree_north', size: 721, description: 'Named y, not lat; geographic only by its CF units (task 5).' },
+      x: { type: 'spatial', axis: 'x', extent: [0, 359.75], unit: 'degree_east', size: 1440, description: 'Named x, not lon; 0 to 360 convention, geographic only by its CF units (task 5).' },
+    },
+    'cube:variables': {
+      temperature_2m: {
+        dimensions: ['init_time', 'ensemble_member', 'lead_time', 'y', 'x'],
+        type: 'data',
+        chunks: [1, 1, 1, 721, 1440],
+        dtype: 'float32',
+        unit: 'degree_Celsius',
+        long_name: '2 metre temperature',
+        standard_name: 'air_temperature',
+        short_name: '2t',
+      },
+    },
+    assets: {
+      icechunk: {
+        href: 'https://google-weathernext2.r2.dynamical.org/google-weathernext2-forecast-operational-virtual/v0.1.0.icechunk/',
+        type: 'application/x-icechunk',
+        title: 'Icechunk v2 repository, virtual over GRIB on wn.dynamical.org',
+        description: 'Virtual chunk refs resolve into GRIB messages on https://wn.dynamical.org/chunks/, which the collection declares as the one allowed icechunk:virtual_chunk_containers prefix.',
+        roles: ['data'],
+        'icechunk:virtual_chunk_containers': [
+          { url_prefix: 'https://wn.dynamical.org/chunks/', credentials: { type: 'http' } },
+        ],
+      },
+    },
+  },
+});
+
+// 24. noaa-gfs-forecast-virtual
+COLLECTIONS.push({
+  dir: 'noaa-gfs-forecast-virtual',
+  doc: {
+    ...base('noaa-gfs-forecast-virtual', {
+      title: 'NOAA GFS forecast, virtual (gribberish codec)',
+      description: "NOAA Global Forecast System (GFS) forecast, processed by dynamical.org, published as a virtual Icechunk repository whose chunks are GRIB messages inside NOAA's own public archive (confirmed from the collection's `icechunk:virtual_chunk_containers`, `url_prefix` `s3://noaa-gfs-bdp-pds/`, a region-less bucket matched at whichever S3 endpoint serves it -- see docs/zarr.md). `temperature_2m` is `[init_time, lead_time, latitude, longitude]`, chunks `[1, 1, 721, 1440]` -- one init time, one lead time, the full global grid -- confirmed from the collection's own `cube:variables`. 274 data variables total, including multiple vertical-level groups.\n\nThe repository's chunks are GRIB messages, decoded by the `gribberish` codec, which zarrita does not ship natively -- the browser fetches it lazily when a store declares the codec (task 2). This is the forecast sibling of `noaa-gfs-analysis-virtual`, already confirmed drawing in tests/fixtures/catalogs/zarr (test(zarr) 7eb5a2b86); its chunking is even better for display, one full-grid slice per read.\n\nLicense confirmed from the collection: CC-BY-4.0.\n\nExpected browser outcome: draws (ramp on temperature_2m) over the whole world.",
+      license: 'CC-BY-4.0',
+      bbox: [-180, -90, 179.75, 90],
+      interval: ['2021-05-01T00:00:00Z', null],
+      extensions: [DATACUBE_EXT],
+      extraLinks: [via('https://stac.dynamical.org/noaa-gfs-forecast-virtual/collection.json', 'dynamical.org STAC collection')],
+    }),
+    'cube:dimensions': {
+      init_time: { type: 'temporal', extent: ['2021-05-01T00:00:00Z', null], unit: 'seconds since 1970-01-01' },
+      lead_time: { type: 'other', extent: [0, 1382400], unit: 'seconds', size: 209 },
+      latitude: { type: 'spatial', axis: 'y', extent: [-90, 90], reference_system: 4326, unit: 'degree_north', size: 721 },
+      longitude: { type: 'spatial', axis: 'x', extent: [-180, 179.75], reference_system: 4326, unit: 'degree_east', size: 1440 },
+    },
+    'cube:variables': {
+      temperature_2m: {
+        dimensions: ['init_time', 'lead_time', 'latitude', 'longitude'],
+        type: 'data',
+        chunks: [1, 1, 721, 1440],
+        dtype: 'float32',
+        unit: 'degree_Celsius',
+        long_name: '2 metre temperature',
+        standard_name: 'air_temperature',
+        short_name: '2t',
+      },
+    },
+    assets: {
+      icechunk: {
+        href: 'https://dynamical-noaa-gfs.s3.us-west-2.amazonaws.com/noaa-gfs-forecast-virtual/v0.1.0.icechunk',
+        type: 'application/x-icechunk',
+        title: 'Icechunk v2 repository, virtual over GRIB on noaa-gfs-bdp-pds',
+        description: 'Virtual chunk refs resolve into GRIB messages in the NOAA Open Data Dissemination bucket; the collection declares s3://noaa-gfs-bdp-pds/ (no region) as the allowed container.',
+        roles: ['data'],
+        'icechunk:virtual_chunk_containers': [
+          { url_prefix: 's3://noaa-gfs-bdp-pds/', credentials: { type: 's3', anonymous: true } },
+        ],
+      },
+    },
+  },
+});
+
+// 25. noaa-gfs-analysis
+COLLECTIONS.push({
+  dir: 'noaa-gfs-analysis',
+  doc: {
+    ...base('noaa-gfs-analysis', {
+      title: 'NOAA GFS analysis, native chunking (time-chunked)',
+      description: 'The plain (non-virtual) Icechunk sibling of `noaa-gfs-forecast-virtual`: NOAA GFS analysis, processed by dynamical.org, chunked for time-series analysis rather than map display. `temperature_2m` is `[time, latitude, longitude]`, chunks `[1440, 50, 50]`, shards `[1440, 400, 400]` -- confirmed from the collection\'s own `cube:variables`, and already documented in docs/zarr.md as the reference example for the chunk-amplification guard: one 50 by 50 map tile would read all 1440 time steps to draw one. 25 data variables, all chunked the same way.\n\nLicense confirmed from the collection: CC-BY-4.0.\n\nExpected browser outcome: refused by the chunk-amplification guard (1440x on the time axis), with the chunk-shape notice.',
+      license: 'CC-BY-4.0',
+      bbox: [-180, -90, 179.75, 90],
+      interval: ['2021-05-01T00:00:00Z', null],
+      extensions: [DATACUBE_EXT],
+      extraLinks: [via('https://stac.dynamical.org/noaa-gfs-analysis/collection.json', 'dynamical.org STAC collection')],
+    }),
+    'cube:dimensions': {
+      time: { type: 'temporal', extent: ['2021-05-01T00:00:00Z', null], unit: 'seconds since 1970-01-01' },
+      latitude: { type: 'spatial', axis: 'y', extent: [-90, 90], reference_system: 4326, unit: 'degree_north', size: 721 },
+      longitude: { type: 'spatial', axis: 'x', extent: [-180, 179.75], reference_system: 4326, unit: 'degree_east', size: 1440 },
+    },
+    'cube:variables': {
+      temperature_2m: {
+        dimensions: ['time', 'latitude', 'longitude'],
+        type: 'data',
+        chunks: [1440, 50, 50],
+        shards: [1440, 400, 400],
+        dtype: 'float32',
+        unit: 'degree_Celsius',
+        long_name: '2 metre temperature',
+        standard_name: 'air_temperature',
+        short_name: '2t',
+        description: 'One chunk holds all 1440 time steps for a 50x50 spatial tile -- amplification guard should refuse.',
+      },
+    },
+    assets: {
+      icechunk: {
+        href: 'https://dynamical-noaa-gfs.s3.us-west-2.amazonaws.com/noaa-gfs-analysis/v0.1.0.icechunk',
+        type: 'application/x-icechunk',
+        title: 'Icechunk v2 repository (plain, not virtual)',
+        description: '25 variables, all chunked [1440,50,50] / sharded [1440,400,400] -- amplification guard should refuse.',
+        roles: ['data'],
+      },
+    },
+  },
+});
+
+// 26. noaa-hrrr-analysis-virtual
+COLLECTIONS.push({
+  dir: 'noaa-hrrr-analysis-virtual',
+  doc: {
+    ...base('noaa-hrrr-analysis-virtual', {
+      title: 'NOAA HRRR analysis, virtual (Lambert Conformal Conic)',
+      description: "NOAA High-Resolution Rapid Refresh (HRRR) analysis, processed by dynamical.org, published as a virtual Icechunk repository whose chunks are GRIB messages on `noaa-hrrr-bdp-pds` (confirmed from `icechunk:virtual_chunk_containers`). The grid is CONUS-wide, 3 km, on the model's own projected plane: `x`/`y` are 1-D coordinate arrays in metres, not degrees, and the group carries a CF grid-mapping variable `spatial_ref` whose `crs_wkt` states `PROJCS[...,PROJECTION[\"Lambert_Conformal_Conic_2SP\"],...]` on a 6,371,229 m sphere (confirmed by opening the repository with openZarrRoot and reading the array's own attrs). `temperature_2m` is `[time, y, x]`, chunks `[1, 1059, 1799]` -- the full grid in one chunk per time step, no amplification -- confirmed from the collection's own `cube:variables`.\n\nCORRECTION (browser run, 2027-01): this fixture was written expecting the CRS guard to refuse a Lambert grid outright. It does not. `unusableCrs` parses this WKT with `wkt-parser` and builds a working `proj4` transform from it without help from `registerGeostationary` -- Lambert Conformal Conic is a projection method `wkt-parser` already maps, unlike the GOES geostationary grid that needed a registered alias. The store draws, reprojected to a curved quadrilateral over the CONUS extent, confirmed in a real browser tab. No dynamical.org grid surveyed for this fixture set actually exercises the unreadable-projection path; the projection guard exists for a grid no publisher here writes.\n\nLicense confirmed from the collection: CC-BY-4.0.\n\nExpected browser outcome: draws (ramp on temperature_2m) over the CONUS extent, reprojected from its native Lambert Conformal Conic grid.",
+      license: 'CC-BY-4.0',
+      bbox: [-134.09547424316406, 21.13812255859375, -60.91719436645508, 52.61565399169922],
+      interval: ['2014-10-01T00:00:00Z', null],
+      extensions: [DATACUBE_EXT],
+      extraLinks: [via('https://stac.dynamical.org/noaa-hrrr-analysis-virtual/collection.json', 'dynamical.org STAC collection')],
+    }),
+    'cube:dimensions': {
+      time: { type: 'temporal', extent: ['2014-10-01T00:00:00Z', null], unit: 'seconds since 1970-01-01' },
+      x: { type: 'spatial', axis: 'x', extent: [-2697520.142521929, 2696479.857478071], unit: 'm', size: 1799, description: 'Projected metres, not degrees; CRS comes from the spatial_ref grid-mapping variable\'s crs_wkt (Lambert Conformal Conic 2SP).' },
+      y: { type: 'spatial', axis: 'y', extent: [-1587306.152556665, 1586693.847443335], unit: 'm', size: 1059 },
+    },
+    'cube:variables': {
+      temperature_2m: {
+        dimensions: ['time', 'y', 'x'],
+        type: 'data',
+        chunks: [1, 1059, 1799],
+        dtype: 'float32',
+        unit: 'degree_Celsius',
+        long_name: '2 metre temperature',
+        standard_name: 'air_temperature',
+        short_name: '2t',
+      },
+    },
+    assets: {
+      icechunk: {
+        href: 'https://dynamical-noaa-hrrr.s3.us-west-2.amazonaws.com/noaa-hrrr-analysis-virtual/v0.1.0.icechunk',
+        type: 'application/x-icechunk',
+        title: 'Icechunk v2 repository, virtual over GRIB on noaa-hrrr-bdp-pds',
+        description: 'Virtual chunk refs resolve into GRIB messages in the NOAA Open Data Dissemination bucket; the collection declares s3://noaa-hrrr-bdp-pds/ as the allowed container. Lambert Conformal Conic grid, spatial_ref crs_wkt.',
+        roles: ['data'],
+        'icechunk:virtual_chunk_containers': [
+          { url_prefix: 's3://noaa-hrrr-bdp-pds/', credentials: { type: 's3', anonymous: true } },
+        ],
+      },
+    },
+  },
+});
+
+// ---------------------------------------------------------------------------
 // Write everything out
 // ---------------------------------------------------------------------------
 

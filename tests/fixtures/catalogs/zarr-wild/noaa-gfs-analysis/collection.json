@@ -1,0 +1,120 @@
+{
+  "type": "Collection",
+  "stac_version": "1.1.0",
+  "stac_extensions": [
+    "https://schemas.portolan-sdi.org/portolan/v0.2.0/schema.json",
+    "https://stac-extensions.github.io/datacube/v2.2.0/schema.json"
+  ],
+  "id": "noaa-gfs-analysis",
+  "title": "NOAA GFS analysis, native chunking (time-chunked)",
+  "description": "The plain (non-virtual) Icechunk sibling of `noaa-gfs-forecast-virtual`: NOAA GFS analysis, processed by dynamical.org, chunked for time-series analysis rather than map display. `temperature_2m` is `[time, latitude, longitude]`, chunks `[1440, 50, 50]`, shards `[1440, 400, 400]` -- confirmed from the collection's own `cube:variables`, and already documented in docs/zarr.md as the reference example for the chunk-amplification guard: one 50 by 50 map tile would read all 1440 time steps to draw one. 25 data variables, all chunked the same way.\n\nLicense confirmed from the collection: CC-BY-4.0.\n\nExpected browser outcome: refused by the chunk-amplification guard (1440x on the time axis), with the chunk-shape notice.",
+  "license": "CC-BY-4.0",
+  "extent": {
+    "spatial": {
+      "bbox": [
+        [
+          -180,
+          -90,
+          179.75,
+          90
+        ]
+      ]
+    },
+    "temporal": {
+      "interval": [
+        [
+          "2021-05-01T00:00:00Z",
+          null
+        ]
+      ]
+    }
+  },
+  "links": [
+    {
+      "rel": "root",
+      "href": "../catalog.json",
+      "type": "application/json",
+      "title": "Wild Zarr/Icechunk test catalog"
+    },
+    {
+      "rel": "parent",
+      "href": "../catalog.json",
+      "type": "application/json"
+    },
+    {
+      "rel": "via",
+      "href": "https://stac.dynamical.org/noaa-gfs-analysis/collection.json",
+      "type": "application/json",
+      "title": "dynamical.org STAC collection"
+    }
+  ],
+  "cube:dimensions": {
+    "time": {
+      "type": "temporal",
+      "extent": [
+        "2021-05-01T00:00:00Z",
+        null
+      ],
+      "unit": "seconds since 1970-01-01"
+    },
+    "latitude": {
+      "type": "spatial",
+      "axis": "y",
+      "extent": [
+        -90,
+        90
+      ],
+      "reference_system": 4326,
+      "unit": "degree_north",
+      "size": 721
+    },
+    "longitude": {
+      "type": "spatial",
+      "axis": "x",
+      "extent": [
+        -180,
+        179.75
+      ],
+      "reference_system": 4326,
+      "unit": "degree_east",
+      "size": 1440
+    }
+  },
+  "cube:variables": {
+    "temperature_2m": {
+      "dimensions": [
+        "time",
+        "latitude",
+        "longitude"
+      ],
+      "type": "data",
+      "chunks": [
+        1440,
+        50,
+        50
+      ],
+      "shards": [
+        1440,
+        400,
+        400
+      ],
+      "dtype": "float32",
+      "unit": "degree_Celsius",
+      "long_name": "2 metre temperature",
+      "standard_name": "air_temperature",
+      "short_name": "2t",
+      "description": "One chunk holds all 1440 time steps for a 50x50 spatial tile -- amplification guard should refuse."
+    }
+  },
+  "assets": {
+    "icechunk": {
+      "href": "https://dynamical-noaa-gfs.s3.us-west-2.amazonaws.com/noaa-gfs-analysis/v0.1.0.icechunk",
+      "type": "application/x-icechunk",
+      "title": "Icechunk v2 repository (plain, not virtual)",
+      "description": "25 variables, all chunked [1440,50,50] / sharded [1440,400,400] -- amplification guard should refuse.",
+      "roles": [
+        "data"
+      ]
+    }
+  }
+}

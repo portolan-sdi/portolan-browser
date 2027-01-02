@@ -101,6 +101,313 @@ export function isHttpZarrHref(url) {
   }
 }
 
+// --- Virtual chunk containers ------------------------------------------------
+//
+// A virtual Icechunk repository holds no chunk bytes of its own. Its manifests
+// name a byte range inside somebody else's file, and a container declares
+// where that file may be read from: `url_prefix` matches an absolute location,
+// and `name` resolves a `vcc://name/...` one.
+//
+// The repository carries its own container list in its config, and icechunk-js
+// reads that list by default. The browser does not trust it. A repository is
+// remote data like any other, so a store whose config the publisher lost
+// control of could point a chunk read at any host the reader can reach — an
+// intranet address, a signed URL endpoint — and the reader would fetch it.
+// What the catalog declares is the claim the reader came for, so that is what
+// the fetches are held to: every virtual chunk URL has to fall under one of
+// the asset's own `icechunk:virtual_chunk_containers` prefixes, whatever the
+// repository's config resolved it to. An asset that declares no container
+// cannot be held to a host — there is no list to check against — but the
+// location it resolved still has to be an http(s) one.
+//
+// The gate sits on `fetchClient`, which icechunk-js calls for virtual chunk
+// reads and nothing else, because that is the only place the public API lets a
+// caller reach: `virtualChunkContainers` is an option of `ReadSession.open`,
+// and resolving the snapshot a session needs is private to the library. The
+// gate is the stronger half anyway — it checks the URL the reader actually
+// resolved, rather than the list it resolved it from.
+
+/**
+ * The virtual chunk containers a STAC asset declares, in the shape icechunk-js
+ * names them.
+ *
+ * A container over `s3://` or `gs://` is kept, not dropped. The browser never
+ * fetches such a URL, but it is not the URL that reaches the network either:
+ * icechunk translates a chunk location to https before it fetches one, so a
+ * dropped container would install a gate that then refused the very chunks the
+ * catalog declared. The translation is applied to the prefix instead. See
+ * virtualChunkFetchClient.
+ *
+ * The longest prefix comes first, which is the order a match is looked up in:
+ * a container nested inside another must win over the one that contains it.
+ *
+ * @param asset The STAC asset for the Icechunk repository.
+ * @returns The containers, empty when the asset declares none.
+ */
+export function virtualChunkContainers(asset) {
+  const declared = asset?.['icechunk:virtual_chunk_containers'];
+  if (!Array.isArray(declared)) {return [];}
+  return declared
+    .filter(container => typeof container?.url_prefix === 'string' && container.url_prefix !== '')
+    .map(container => ({
+      name: typeof container.name === 'string' ? container.name : null,
+      urlPrefix: container.url_prefix,
+      // The endpoint, region and addressing style an `s3://` prefix resolves
+      // through. These containers never reach icechunk — they only feed the
+      // gate — but the field is named as icechunk-js names it, because
+      // httpPrefixOf has to resolve the prefix the way icechunk would.
+      ...(container.s3 && typeof container.s3 === 'object' ? { s3: container.s3 } : {}),
+    }))
+    .sort((a, b) => b.urlPrefix.length - a.urlPrefix.length);
+}
+
+// `abfs://container@account.dfs.core.windows.net/path` names its own storage
+// account, so it resolves to `https://account.blob.core.windows.net/container/path`
+// with nothing supplied. A form without the `@` names no account; icechunk
+// leaves that one as it is, so it has no https prefix here either.
+function abfsHttpPrefix(rest) {
+  const at = rest.indexOf('@');
+  if (at === -1) {return null;}
+  const container = rest.slice(0, at);
+  const hostAndPath = rest.slice(at + 1);
+  const cut = hostAndPath.indexOf('/');
+  const host = cut === -1 ? hostAndPath : hostAndPath.slice(0, cut);
+  const path = cut === -1 ? '' : hostAndPath.slice(cut + 1);
+  const dot = host.indexOf('.');
+  const account = dot === -1 ? host : host.slice(0, dot);
+  return `https://${account}.blob.core.windows.net/${path ? `${container}/${path}` : container}`;
+}
+
+function withTrailingSlash(prefix) {
+  return prefix.endsWith('/') ? prefix : `${prefix}/`;
+}
+
+// The bucket and the key prefix of a `<scheme>://bucket/key...` location, with
+// the key as a path that a URL pathname can be tested against.
+function bucketAndKeyPath(rest) {
+  const cut = rest.indexOf('/');
+  const bucket = cut === -1 ? rest : rest.slice(0, cut);
+  const key = cut === -1 ? '' : rest.slice(cut + 1);
+  return { bucket, keyPath: key ? `/${withTrailingSlash(key)}` : '/' };
+}
+
+// The one https prefix a declared container's chunks are fetched from, for a
+// container that states enough to name it: an http(s) prefix, an `abfs://` one
+// (which carries its own account), or an `s3://` one that states a region or
+// an endpoint of its own. A bucket named without either is not in this
+// position — see containerMatcher, which handles that case and never calls
+// this with one.
+//
+// This mirrors icechunk-js's own `translateToHttpUrl`, `buildS3HttpUrl` and
+// the abfs branch (icechunk-js@0.7.1, `dist/index.js:3995-4068`), which are
+// not exported. It has to agree with them, because what the gate compares
+// against is the URL they produced.
+//
+// `az://` and `azure://` are the one scheme left out, and deliberately: they
+// carry only the container name, so icechunk needs an `azureAccount` to build
+// a host, the browser never passes one, and icechunk throws on such a
+// location before the gate would see it.
+//
+// @returns The https prefix, or null when the scheme does not translate.
+function httpPrefixOf({ urlPrefix, s3 }) {
+  if (urlPrefix.startsWith('https://') || urlPrefix.startsWith('http://')) {return urlPrefix;}
+  if (urlPrefix.startsWith('abfs://')) {return abfsHttpPrefix(urlPrefix.slice(7));}
+  if (!urlPrefix.startsWith('s3://')) {return null;}
+  const { bucket, keyPath } = bucketAndKeyPath(urlPrefix.slice(5));
+  const key = keyPath.slice(1);
+  if (s3?.endpointUrl) {return `${s3.endpointUrl.replace(/\/+$/, '')}/${bucket}/${key}`;}
+  // A region outside the default partition has its own endpoint suffix, and a
+  // bucket whose name holds a dot cannot be a subdomain of a wildcard
+  // certificate, so it is addressed path-style.
+  const suffix = s3.region.startsWith('cn-') ? 'amazonaws.com.cn' : 'amazonaws.com';
+  if (s3.forcePathStyle === true || bucket.includes('.')) {
+    return `https://s3.${s3.region}.${suffix}/${bucket}/${key}`;
+  }
+  return `https://${bucket}.s3.${s3.region}.${suffix}/${key}`;
+}
+
+// --- A bucket declared without a region --------------------------------------
+//
+// `s3://noaa-gfs-bdp-pds/` names a bucket and says nothing about which of S3's
+// endpoints to reach it at. The region is in the *repository's* config, which
+// the gate never sees — only the catalog's containers — so there is no way to
+// predict the host: icechunk fetches from
+// `noaa-gfs-bdp-pds.s3.us-east-1.amazonaws.com` while the obvious reading of
+// the prefix gives `noaa-gfs-bdp-pds.s3.amazonaws.com`. Comparing against one
+// host refused every GRIB chunk of the NOAA stores.
+//
+// So a region-less prefix is matched at bucket and key level, across the
+// endpoint forms S3 legitimately serves that bucket from. What the catalog
+// declared is *which objects* may be read, and that is what stays enforced;
+// which endpoint they arrive through is transport. A prefix that does name a
+// region, or an endpoint of its own, says where the data is, so it keeps the
+// exact match — nothing has to be inferred for it.
+//
+// The forms are enumerated rather than pattern-matched loosely, and compared
+// against the parsed host and path rather than as substrings, so a name that
+// merely begins with a real endpoint — `bucket.s3.us-east-1.amazonaws.com.evil.example`
+// — is a different host and is refused.
+
+// A region as it appears in an endpoint host: `us-east-1`, `eu-central-1`,
+// `cn-north-1`, `us-gov-west-1`. A token, not a wildcard.
+const AWS_REGION = /^[a-z]{2}(?:-[a-z]+)+-\d+$/;
+
+// The region of an S3 endpoint host, `''` when it names none, or null when the
+// host is not an S3 endpoint at all.
+function s3EndpointRegion(host) {
+  if (host === 's3.amazonaws.com') {return '';}
+  for (const suffix of ['.amazonaws.com.cn', '.amazonaws.com']) {
+    if (!host.endsWith(suffix)) {continue;}
+    const middle = host.slice(0, -suffix.length);
+    if (!middle.startsWith('s3.')) {return null;}
+    const region = middle.slice(3);
+    if (!AWS_REGION.test(region)) {return null;}
+    // The China partition has its own suffix, and only its regions use it.
+    if (region.startsWith('cn-') !== (suffix === '.amazonaws.com.cn')) {return null;}
+    return region;
+  }
+  return null;
+}
+
+function parsedHttpUrl(location) {
+  try {
+    const url = new URL(location);
+    return url.protocol === 'https:' || url.protocol === 'http:' ? url : null;
+  } catch {
+    return null;
+  }
+}
+
+// An http(s) location with its dot segments resolved, the form `fetch` reads
+// it as, or null when it is not an http(s) URL.
+function normalizedHttpHref(location) {
+  return parsedHttpUrl(location)?.href ?? null;
+}
+
+/** Whether a URL reads an object under `bucket`/`keyPath` at any S3 endpoint. */
+function matchesS3Bucket(location, bucket, keyPath) {
+  const url = parsedHttpUrl(location);
+  if (!url) {return false;}
+  // Virtual-host: `<bucket>.s3[.<region>].amazonaws.com[.cn]/<key>`
+  if (url.host.startsWith(`${bucket}.`)
+    && s3EndpointRegion(url.host.slice(bucket.length + 1)) !== null) {
+    return url.pathname.startsWith(keyPath);
+  }
+  // Path-style: `s3[.<region>].amazonaws.com[.cn]/<bucket>/<key>`
+  if (s3EndpointRegion(url.host) !== null) {
+    return url.pathname.startsWith(`/${bucket}${keyPath}`);
+  }
+  return false;
+}
+
+/** The same for Cloud Storage, which serves a bucket at two hosts. */
+function matchesGcsBucket(location, bucket, keyPath) {
+  const url = parsedHttpUrl(location);
+  if (!url) {return false;}
+  if (url.host === 'storage.googleapis.com') {
+    return url.pathname.startsWith(`/${bucket}${keyPath}`);
+  }
+  if (url.host === `${bucket}.storage.googleapis.com`) {
+    return url.pathname.startsWith(keyPath);
+  }
+  return false;
+}
+
+// What one declared container admits, or null when the browser cannot work it
+// out. `describe` names the container in the refusal message.
+function containerMatcher(container) {
+  const { urlPrefix, s3 } = container;
+  const located = Boolean(s3?.region || s3?.endpointUrl);
+  if (urlPrefix.startsWith('s3://') && !located) {
+    const { bucket, keyPath } = bucketAndKeyPath(urlPrefix.slice(5));
+    if (!bucket) {return null;}
+    return { describe: urlPrefix, test: at => matchesS3Bucket(at, bucket, keyPath) };
+  }
+  for (const [scheme, length] of [['gs://', 5], ['gcs://', 6]]) {
+    if (!urlPrefix.startsWith(scheme)) {continue;}
+    const { bucket, keyPath } = bucketAndKeyPath(urlPrefix.slice(length));
+    if (!bucket) {return null;}
+    return { describe: urlPrefix, test: at => matchesGcsBucket(at, bucket, keyPath) };
+  }
+  const prefix = httpPrefixOf(container);
+  if (!prefix) {return null;}
+  // Compared in resolved form, because `fetch` resolves dot segments before it
+  // reaches the network: `https://host/chunks/../../elsewhere/0` begins with a
+  // declared prefix as a string while fetching a path the catalog never
+  // declared. The s3 and gcs matchers already compare a parsed `pathname`, so
+  // only this branch needed it. A prefix that does not parse keeps the raw
+  // comparison rather than losing its gate.
+  const anchored = normalizedHttpHref(withTrailingSlash(prefix)) ?? withTrailingSlash(prefix);
+  return { describe: prefix, test: at => (normalizedHttpHref(at) ?? at).startsWith(anchored) };
+}
+
+/**
+ * An icechunk-js `FetchClient` that holds virtual chunk reads to what the
+ * catalog declared.
+ *
+ * It is installed on every Icechunk open, because it has something to enforce
+ * either way:
+ *
+ * - With containers declared, a chunk is fetched only from a URL under one of
+ *   their prefixes. That covers a repository config naming a host the catalog
+ *   does not.
+ * - With none declared, or with one declared that has no https form, the
+ *   reader's own resolution stands — there is no list to check a host against
+ *   — but the location still has to be an http(s) one. That covers a `vcc://`
+ *   reference the reader could not resolve: icechunk-js passes the literal
+ *   `vcc://name/...` string through to `fetch` when the container list it read
+ *   is empty, and a URL with that scheme is not one to hand to the network.
+ *
+ * Every prefix is compared in its http form, because icechunk resolves and
+ * translates a location before it fetches it, so the translated URL is all the
+ * gate ever sees. See httpPrefixOf.
+ *
+ * The refusal throws from inside a chunk read, so it surfaces as a tile that
+ * failed to load rather than as a notice on the map. Nothing earlier can see
+ * it: a chunk's location is in the manifest, which is not read until the tile
+ * that needs it is.
+ *
+ * @param containers The containers from virtualChunkContainers.
+ */
+export function virtualChunkFetchClient(containers) {
+  const translated = containers.map(container => [container, containerMatcher(container)]);
+  const matchers = translated.filter(([, matcher]) => matcher).map(([, matcher]) => matcher);
+  // A prefix with no https form is one the gate cannot represent, and
+  // narrowing the allowlist to the rest would refuse chunks the catalog
+  // declared properly — a store declared over one scheme this does not mirror
+  // would lose every tile. So the host check is dropped altogether instead,
+  // leaving the http(s) rule that stops a literal `vcc://`. Failing open is
+  // never worse than the gate not existing, which is where such a store was
+  // before; failing closed is a blank map, and the reason would be a
+  // translation table copied out of another package. It is said out loud
+  // rather than done quietly.
+  const untranslatable = translated.filter(([, matcher]) => !matcher);
+  if (untranslatable.length > 0) {
+    console.warn(
+      'Not holding virtual chunk reads to the declared containers: no https form for '
+      + `${untranslatable.map(([container]) => container.urlPrefix).join(', ')}`,
+    );
+  }
+  const declared = containers.length > 0 && untranslatable.length === 0;
+  return {
+    fetch(url, init) {
+      const location = String(url);
+      const allowed = declared
+        ? matchers.some(matcher => matcher.test(location))
+        : location.startsWith('https://') || location.startsWith('http://');
+      if (!allowed) {
+        const named = matchers.map(matcher => matcher.describe).join(', ');
+        return Promise.reject(new Error(
+          `Refusing to read a virtual chunk from ${location}: ${declared
+            ? `the collection declares no virtual chunk container for it (${named || 'none'})`
+            : 'only an http(s) location can be fetched'}`,
+        ));
+      }
+      return globalThis.fetch(location, init);
+    },
+  };
+}
+
 /**
  * Open a Zarr store for the map and return its root node.
  *
@@ -123,13 +430,21 @@ export function isHttpZarrHref(url) {
  *
  * @param url The store root.
  * @param options.icechunk Try the Icechunk reader first.
+ * @param options.virtualChunkContainers The containers the catalog declared,
+ *   from virtualChunkContainers. Given any, virtual chunk reads are held to
+ *   them. See virtualChunkFetchClient.
  * @param options.deps Injected module loaders, for tests.
  * @returns The opened root `zarr.Group` or `zarr.Array`.
  */
-export async function openZarrRoot(url, { icechunk = false, deps = null } = {}) {
+export async function openZarrRoot(
+  url,
+  { icechunk = false, virtualChunkContainers: containers = [], deps = null } = {},
+) {
   const openIcechunk = async () => {
     const { IcechunkStore } = deps?.icechunk ?? await import('icechunk-js');
-    return zarr.open(await IcechunkStore.open(url));
+    return zarr.open(await IcechunkStore.open(url, {
+      fetchClient: virtualChunkFetchClient(containers),
+    }));
   };
   const openPlain = async () => {
     const store = await zarr.withMaybeConsolidatedMetadata(
@@ -181,6 +496,27 @@ const GEOGRAPHIC_X_DIM_NAMES = ['lon', 'long', 'longitude'];
 // Names a CF grid-mapping variable is written under. The variable carries no
 // data; its attributes hold the CRS. rioxarray writes `spatial_ref`.
 const GRID_MAPPING_NAMES = ['spatial_ref', 'crs'];
+
+// The CF `grid_mapping_name` of an unprojected latitude-longitude grid. A
+// grid-mapping variable that names it and carries no WKT has still said the
+// grid is geographic, which is all the renderer needs. Google's WeatherNext 3
+// stores are written this way.
+const GEOGRAPHIC_GRID_MAPPING = 'latitude_longitude';
+
+// CF units that say a coordinate axis holds degrees of latitude or longitude.
+// The conventions allow `degrees_east`, `degree_east`, `degrees_E` and several
+// more spellings, so the check is on the stem.
+const DEGREE_UNITS = /^degrees?_?(north|south|east|west|[nsew])$/i;
+
+// CF standard names for the two geographic axes.
+const GEOGRAPHIC_STANDARD_NAMES = ['latitude', 'longitude'];
+
+/** Whether a coordinate array's own attributes say it holds degrees. */
+function statesDegrees(attrs) {
+  if (!attrs) {return false;}
+  if (typeof attrs.units === 'string' && DEGREE_UNITS.test(attrs.units.trim())) {return true;}
+  return GEOGRAPHIC_STANDARD_NAMES.includes(String(attrs.standard_name || '').toLowerCase());
+}
 
 // The spacing between coordinates is floating point, so it is never exactly
 // constant. A grid counts as regular when the sampled coordinate lands within
@@ -330,13 +666,23 @@ function childPath(base, name) {
  *
  * Geographic dimension names settle it: `lat` and `lon` hold degrees, so the
  * grid is EPSG:4326. Dimensions named `y` and `x` say nothing about the
- * projection, so the CF grid-mapping variable is read instead. A store that
- * offers neither is left undescribed, because guessing EPSG:4326 for a
- * projected grid draws it on the other side of the world.
+ * projection on their own, so three weaker statements are read in turn: the
+ * WKT of the CF grid-mapping variable, the units of the coordinate arrays
+ * themselves, and the `grid_mapping_name` of that same variable. A store that
+ * offers none is left undescribed, because guessing EPSG:4326 for a projected
+ * grid draws it on the other side of the world.
  *
+ * The WKT comes first because it is the only one of the three that can
+ * describe a grid EPSG has no code for. Google's WeatherNext 2 grid is such a
+ * case: a sphere of radius 6,371,229 m, close to EPSG:4326 but not it.
+ *
+ * @param options.coordinateAttrs The attributes of the y and x coordinate
+ *   arrays, in that order. CF states the units of an axis there, and for a
+ *   store whose dimensions are named `y` and `x` they are the only place that
+ *   says the axis holds degrees. WeatherNext 3 is that store.
  * @returns `{ code }` or `{ wkt2 }`, or null when the CRS is unknown.
  */
-async function inferCrs(root, array, [yName, xName]) {
+async function inferCrs(root, array, [yName, xName], { coordinateAttrs = [] } = {}) {
   const geographic = GEOGRAPHIC_Y_DIM_NAMES.includes(String(yName).toLowerCase())
     && GEOGRAPHIC_X_DIM_NAMES.includes(String(xName).toLowerCase());
   if (geographic) {return { code: 'EPSG:4326' };}
@@ -345,6 +691,7 @@ async function inferCrs(root, array, [yName, xName]) {
   // conventional names are tried after it.
   const declared = typeof array?.attrs?.grid_mapping === 'string' ? [array.attrs.grid_mapping] : [];
   const names = [...new Set([...declared, ...GRID_MAPPING_NAMES])];
+  let namesGeographicGrid = false;
   for (const base of coordinateBases(array)) {
     for (const name of names) {
       try {
@@ -354,12 +701,23 @@ async function inferCrs(root, array, [yName, xName]) {
         const node = await zarr.open(root.resolve(childPath(base, name)), { kind: 'array' });
         const wkt2 = node.attrs?.crs_wkt ?? node.attrs?.spatial_ref;
         if (typeof wkt2 === 'string' && wkt2 !== '') {return { wkt2 };}
+        namesGeographicGrid = namesGeographicGrid
+          || String(node.attrs?.grid_mapping_name || '').toLowerCase() === GEOGRAPHIC_GRID_MAPPING;
       } catch {
         /* no grid-mapping variable under this name: try the next */
       }
     }
   }
-  return null;
+
+  // The axes say they hold degrees. Two statements count, and both are CF's:
+  // the units of each coordinate array, and its standard name.
+  if (coordinateAttrs.length === 2 && coordinateAttrs.every(statesDegrees)) {
+    return { code: 'EPSG:4326' };
+  }
+
+  // A grid-mapping variable that names a latitude-longitude grid and carries
+  // no WKT has still ruled out a projection.
+  return namesGeographicGrid ? { code: 'EPSG:4326' } : null;
 }
 
 /**
@@ -406,9 +764,13 @@ export async function geoZarrAttrsFromCoordinates(root, array, { crs = null } = 
           zarr.get(coord, [zarr.slice(0, 2)]),
           zarr.get(coord, [zarr.slice(n - 1, n)]),
         ]);
-        return spacingFromSamples({
+        const spacing = spacingFromSamples({
           first: head.data[0], second: head.data[1], last: tail.data[0], length: n,
         });
+        // The axis's own attributes travel with its spacing: they are what
+        // says the axis holds degrees, on a store whose dimensions are named
+        // `y` and `x`. See inferCrs.
+        return spacing && { ...spacing, attrs: coord.attrs ?? {} };
       } catch {
         /* no usable coordinate array here: try the next place it may live */
       }
@@ -421,7 +783,9 @@ export async function geoZarrAttrsFromCoordinates(root, array, { crs = null } = 
   const [y, x] = await Promise.all([read(yName, height), read(xName, width)]);
   if (!y || !x) {return null;}
 
-  const projection = (crs?.wkt2 || crs?.code) ? crs : await inferCrs(root, array, names);
+  const projection = (crs?.wkt2 || crs?.code)
+    ? crs
+    : await inferCrs(root, array, names, { coordinateAttrs: [y.attrs, x.attrs] });
   if (!projection) {return null;}
 
   const attrs = {
@@ -494,10 +858,11 @@ export async function unusableCrs(crs) {
 //
 // The case this exists for is virtual Zarr over GRIB. dynamical.org publishes
 // an Icechunk repository whose chunks point into NOAA's GRIB files and are
-// decoded by a `gribberish` codec, which has no JavaScript implementation. The
-// store opens, the metadata parses, and every tile read then fails with
-// "Unknown codec: gribberish". Checked up front, that becomes one message
-// about the store instead of a map of failed tiles.
+// decoded by a `gribberish` codec, which zarrita does not ship. The store
+// opens, the metadata parses, and every tile read then fails with "Unknown
+// codec: gribberish". Checked up front, that becomes one message about the
+// store instead of a map of failed tiles — or, for a codec the browser can
+// fetch a decoder for, the fetch. See LAZY_CODECS.
 //
 // Codecs are not on zarrita's public `Array` — the metadata is a private field
 // and the normalised codec list sits behind an internal symbol — so the
@@ -642,8 +1007,63 @@ export async function unreadableArrayOrder(array) {
 // would refuse the stores this feature exists to draw.
 const BUILT_IN_CODECS = new Set(['sharding_indexed']);
 
+// Codecs the browser can decode, but only after fetching a decoder that is too
+// large to ship to every page.
+//
+// `gribberish` is the one: a virtual Icechunk store over GRIB names it, and
+// the decoder is a 600 kB WebAssembly module. Importing it behind a dynamic
+// `import()` rather than at the top of the file keeps it in its own build
+// chunk, which a page that opens no GRIB-backed store never requests.
+//
+// Each entry both registers the codec into zarrita's registry — where the
+// chunk pipeline looks a codec up while decoding a tile — and makes it ready
+// to decode. Readiness is not a formality: zarrita resolves a codec lazily, so
+// registering alone would leave the WebAssembly module to be fetched by the
+// first decode, inside a tile load, from where a failure (a blocked asset, a
+// content policy that forbids compiling WebAssembly) has no route to the map's
+// notice. It would be a blank map with nothing said. Fetched here, it is still
+// one load per page, and a failure is something the map can state.
+//
+// The key is the Zarr v3 spelling. A v2 store names the same codec
+// `numcodecs.gribberish` and is deliberately not covered: Icechunk writes
+// Zarr v3 only, so there is no such store to have tested against.
+//
+// The browser is ahead of the Portolan Zarr profile here; see docs/zarr.md.
+const LAZY_CODECS = new Map([
+  ['gribberish', async () => {
+    const { loadGribberishCodec, registerGribberishCodec } = await import('@mattnucc/gribberish/zarr');
+    registerGribberishCodec(zarr.registry);
+    await loadGribberishCodec();
+  }],
+]);
+
+// One load per codec per page, shared by every array that asks for it. The
+// promise is cached rather than its result, so two arrays that ask at once
+// wait on one load. A load that failed is dropped from the cache, so a store
+// opened later asks again rather than inheriting the first refusal — though a
+// browser caches a failed module fetch itself, so the second ask usually
+// re-rejects from its module map.
+const lazyCodecLoads = new Map();
+
+function loadLazyCodec(name) {
+  let pending = lazyCodecLoads.get(name);
+  if (!pending) {
+    pending = LAZY_CODECS.get(name)().catch((error) => {
+      lazyCodecLoads.delete(name);
+      throw error;
+    });
+    lazyCodecLoads.set(name, pending);
+  }
+  return pending;
+}
+
 /**
  * The codec names an array uses that zarrita cannot decode.
+ *
+ * A codec the browser can fetch a decoder for is not among them. It is
+ * supported pending a load, and loadCodecDecoders does the load — later, once
+ * the guards that read metadata only have all passed, so that a GRIB store
+ * refused for its grid has not paid for a decoder first.
  *
  * @param array The opened array.
  * @returns The unsupported codec names, empty when every one is available.
@@ -657,7 +1077,40 @@ export async function unsupportedCodecs(array) {
     // than refusing a store that may be fine.
     return [];
   }
-  return names.filter(name => !zarr.registry.has(name) && !BUILT_IN_CODECS.has(name));
+  return names.filter(name => !zarr.registry.has(name)
+    && !BUILT_IN_CODECS.has(name)
+    && !LAZY_CODECS.has(name));
+}
+
+/**
+ * Fetch and ready the on-demand decoders this array's codecs need.
+ *
+ * Call it after the metadata guards have passed and before the layer is built.
+ * A codec with no on-demand decoder is not its business: unsupportedCodecs has
+ * already refused the store for that.
+ *
+ * @param array The opened array.
+ * @returns The codec names whose decoder could not be loaded, empty when every
+ *   one is ready to decode.
+ */
+export async function loadCodecDecoders(array) {
+  let names;
+  try {
+    names = await codecNames(array);
+  } catch {
+    // As above: a store whose metadata will not read back is left to its tile
+    // reads rather than refused here.
+    return [];
+  }
+  const lazy = [...new Set(names.filter(name => LAZY_CODECS.has(name)))];
+  const loaded = await Promise.all(lazy.map(name => loadLazyCodec(name).then(
+    () => true,
+    (error) => {
+      console.warn(`Could not load the "${name}" Zarr codec:`, error);
+      return false;
+    },
+  )));
+  return lazy.filter((_, i) => !loaded[i]);
 }
 
 // --- Multiscale spellings ----------------------------------------------------

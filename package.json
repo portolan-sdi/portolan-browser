@@ -72,6 +72,7 @@
     "@developmentseed/deck.gl-zarr": "^0.10.0",
     "@developmentseed/geotiff": "^0.10.0",
     "@developmentseed/geozarr": "^0.10.0",
+    "@mattnucc/gribberish": "1.13.1",
     "@musement/iso-duration": "^1.0.0",
     "@radiantearth/stac-fields": "~1.9.0",
     "@radiantearth/stac-migrate": "~2.2.0",

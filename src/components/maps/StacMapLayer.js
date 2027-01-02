@@ -269,6 +269,100 @@ function cogKey(asset) {
   return asset.getKey?.() ?? asset.key;
 }
 
+// Whether an asset's own metadata names its variables: `cube:variables` (the
+// datacube extension) or `bands`/`raster:bands` (see assetBands). Used only to
+// rank the two sides of a duplicate pair in dedupeZarrAssets — not a general
+// richness score.
+function hasZarrVariableMetadata(asset) {
+  const cubeVars = asset?.['cube:variables'] ?? asset?.getMetadata?.('cube:variables');
+  if (cubeVars && typeof cubeVars === 'object' && Object.keys(cubeVars).length > 0) {return true;}
+  return assetBands(asset).length > 0;
+}
+
+// Strips a trailing slash so a store root and the same root written with one
+// compare equal.
+function normalizeStoreHref(url) {
+  return url.endsWith('/') ? url.slice(0, -1) : url;
+}
+
+// dynamical.org (and other Icechunk publishers) list the same store twice:
+// once as `icechunk` — an `s3://` href with an https `alternate` — and once as
+// `icechunk-https` — the same store, written as a plain https href. Both
+// resolve to the same fetchable URL through fetchableAssetHref, so without
+// this a 19-variable store showed 38 layer rows (task 4).
+//
+// Callers pass only assets already filtered to a resolvable http(s) href (see
+// _collectZarrAssets) — fetchableAssetHref is not re-checked for null here.
+//
+// Kept: the asset whose resolved href carries the richer metadata — see
+// hasZarrVariableMetadata — so the surviving descriptors have titles/units/
+// nodata rather than a bare variable name. A tie (including neither side
+// having any) keeps the first one in asset order.
+//
+// Two things the dropped twin carried are not the survivor's to lose, because
+// neither is a fact about one listing of the store:
+//
+// - `icechunk:virtual_chunk_containers`. The containers are the collection's
+//   security declaration (see virtualChunkContainers), and a survivor that
+//   declares none would have its chunk reads held to the http(s)-only rule
+//   instead — the gate gone, silently. So a survivor that declares none adopts
+//   the ones its twin declared. The adoption is made on a derived object
+//   rather than by writing to the catalog's asset.
+// - The asset key a declared render names. A collection may key its render to
+//   either twin (`renders: { ..., assets: ["icechunk-https"] }`), and the
+//   declared render has to win whichever one survived, so every key in the
+//   group is reported alongside the survivor. See _buildZarrList.
+//
+// @returns The kept assets in their original order, and survivor -> the keys
+//   of every asset that resolved to the same store.
+function dedupeZarrAssets(assets) {
+  const groups = new Map();
+  for (const asset of assets) {
+    const href = normalizeStoreHref(fetchableAssetHref(asset));
+    const group = groups.get(href);
+    if (group) {group.push(asset);} else {groups.set(href, [asset]);}
+  }
+
+  const replacements = new Map();
+  const aliasKeys = new Map();
+  for (const group of groups.values()) {
+    let best = group[0];
+    for (const asset of group) {
+      if (!hasZarrVariableMetadata(best) && hasZarrVariableMetadata(asset)) {best = asset;}
+    }
+    let survivor = best;
+    const declaredBy = asset => {
+      const declared = asset?.['icechunk:virtual_chunk_containers'];
+      return Array.isArray(declared) && declared.length > 0 ? declared : null;
+    };
+    const declarations = group.map(declaredBy).filter(Boolean);
+    // Compared by value, not by reference: the live dynamical pair declares the
+    // same containers twice, as two equal arrays, and that is no difference.
+    // A twin that declares none against one that declares some is, and it is
+    // the case the adoption below covers.
+    const signatures = new Set(group.map(asset => JSON.stringify(declaredBy(asset))));
+    if (declarations.length > 0 && signatures.size > 1) {
+      console.warn(
+        'The duplicate listings of a Zarr store declare different virtual chunk containers '
+        + `(${group.map(a => cogKey(a)).join(', ')}); keeping the declared gate.`,
+      );
+    }
+    if (declarations.length > 0 && !declaredBy(survivor)) {
+      // Delegates to the asset, so every method and field of it still answers;
+      // the own property is what virtualChunkContainers then reads.
+      survivor = Object.create(survivor);
+      survivor['icechunk:virtual_chunk_containers'] = declarations[0];
+    }
+    replacements.set(best, survivor);
+    aliasKeys.set(survivor, new Set(group.map(asset => cogKey(asset))));
+  }
+
+  return {
+    assets: assets.filter(a => replacements.has(a)).map(a => replacements.get(a)),
+    aliasKeys,
+  };
+}
+
 // The layer picker lists at most this many COG overlays. "Show on map" for a
 // COG beyond the cap swaps it in, evicting the last (non-active) listed entry.
 // Listing is cheap (a descriptor decodes only once it is switched on), so the
@@ -518,6 +612,9 @@ export default class StacMapLayer {
     // Zarr layers held back below their minimum zoom, and the one map listener
     // that re-checks them as the user zooms. See _noticeZarrZoom.
     this._zarrHeld = [];
+    // Surviving Zarr asset -> the keys of every duplicate listing it stands
+    // for, as the last _collectZarrAssets left it. See dedupeZarrAssets.
+    this._zarrAliasKeys = null;
     this._zarrZoomHandler = null;
     this._zarrZoomNoticeShown = false;
     // The same hold for a server-rendered raster tileset, which draws nothing
@@ -2813,17 +2910,27 @@ export default class StacMapLayer {
   // read it, so it is left out rather than listed as a layer that fails —
   // unless the asset names a readable URL in its `alternate`, which is then
   // the one the store opens at (see makeZarrLayerProps).
+  //
+  // A publisher that lists the *readable* form of a store twice — dynamical.org's
+  // `icechunk` + `icechunk-https` pair — is deduped here too, before any
+  // descriptor is built and before the shared COG/Zarr cap sees the list. See
+  // dedupeZarrAssets.
   _collectZarrAssets() {
     const all = typeof this.stac?.getAssets === 'function'
       ? this.stac.getAssets()
       : (this.assets || []);
-    return all.filter(a => {
+    const readable = all.filter(a => {
       const url = fetchableAssetHref(a);
       // A store the tile server renders is left out for the reason a rendered
       // COG is: the tiles already show it. See _collectCogAssets.
       return isZarrAsset(a) && url !== null && isHttpZarrHref(url)
         && !hasServerRaster(a, this._serverRasters);
     });
+    const { assets: kept, aliasKeys } = dedupeZarrAssets(readable);
+    // The keys of the listings each survivor stands for, so _buildZarrList can
+    // match a render the collection keyed to the one that was dropped.
+    this._zarrAliasKeys = aliasKeys;
+    return kept;
   }
 
   async _addCogAssets(assets, epoch) {
@@ -2893,8 +3000,13 @@ export default class StacMapLayer {
     const list = [];
     for (const asset of zarrAssets) {
       const key = cogKey(asset);
+      // A declared render always wins, and a collection that lists the store
+      // twice may have keyed it to either listing — so it is matched against
+      // every key of the deduped group, not the survivor's alone. See
+      // dedupeZarrAssets.
+      const keys = this._zarrAliasKeys?.get(asset) ?? new Set([key]);
       const render = entries.find(([, r]) =>
-        Array.isArray(r.assets) && r.assets.includes(key))?.[1] ?? null;
+        Array.isArray(r.assets) && r.assets.some(named => keys.has(named)))?.[1] ?? null;
       for (const descriptor of zarrDescriptors(asset, this.stac, render)) {
         list.push({
           ...descriptor,
@@ -3025,7 +3137,7 @@ export default class StacMapLayer {
   // out as an overridable seam so unit tests can inject a test double and
   // exercise the reconciliation below without WebGL.
   async _loadDeckDeps() {
-    const [{ MapboxOverlay }, { COGLayer }, { DecoderPool, GeoTIFF }, { default: proj4 }] =
+    const [{ MapboxOverlay }, { COGLayer, COGSource }, { DecoderPool, GeoTIFF }, { default: proj4 }] =
       await Promise.all([
         import('@deck.gl/mapbox'),
         import('@developmentseed/deck.gl-geotiff'),
@@ -3039,7 +3151,7 @@ export default class StacMapLayer {
     // COGLayer reads the EPSG:3857 definition when it opens a COG. See
     // utils/cogProjection for the grids west of -180 that need this.
     allowWebMercatorOverflow();
-    return { MapboxOverlay, COGLayer, DecoderPool, GeoTIFF };
+    return { MapboxOverlay, COGLayer, COGSource, DecoderPool, GeoTIFF };
   }
 
   // The Zarr backend, loaded only when a Zarr layer is actually switched on.
@@ -3108,7 +3220,7 @@ export default class StacMapLayer {
     }
 
     try {
-      const { MapboxOverlay, COGLayer, DecoderPool, GeoTIFF } = await this._loadDeckDeps();
+      const { MapboxOverlay, COGLayer, COGSource, DecoderPool, GeoTIFF } = await this._loadDeckDeps();
       if (stale()) {return SYNC_SUPERSEDED;}
 
       // Drop cached props no longer listed (e.g. evicted by the cap).
@@ -3132,13 +3244,13 @@ export default class StacMapLayer {
       const built = await Promise.all(visible.map(async d => {
         // The entry goes in before the await, so a sync that starts while this
         // open is in flight joins it. Two opens of one COG would read the
-        // header twice and give deck a second `geotiff` object, which makes it
+        // header twice and give deck a second `source` object, which makes it
         // discard the layer's decoded tiles.
         let pending = this._cogLayerCache.get(d.id);
         if (!pending) {
           pending = d.kind === 'zarr'
             ? this._makeZarrLayerProps(d)
-            : this._makeCogLayerProps(d, DecoderPool, GeoTIFF)
+            : this._makeCogLayerProps(d, DecoderPool, GeoTIFF, COGSource)
               .then(props => ({ Layer: COGLayer, props }));
           this._cogLayerCache.set(d.id, pending);
         }
@@ -3204,16 +3316,26 @@ export default class StacMapLayer {
     }
   }
 
-  async _makeCogLayerProps(descriptor, DecoderPool, GeoTIFF) {
+  async _makeCogLayerProps(descriptor, DecoderPool, GeoTIFF, COGSource) {
     const { asset, render } = descriptor;
     const url = asset.getAbsoluteUrl?.() || asset.href;
     const props = {
       id: `stac-cog-${descriptor.id}`,
       // Opened here rather than handed to COGLayer as a URL, so tile reads go
-      // through a source that merges a tile with its adjacent mask tile into
+      // through a GeoTIFF that merges a tile with its adjacent mask tile into
       // one range request. A URL would have COGLayer open it with the raw HTTP
       // source, which costs two requests per masked tile. See utils/cogSource.
-      geotiff: await openCog(GeoTIFF, url),
+      //
+      // The opened GeoTIFF is then wrapped in a `COGSource` here rather than
+      // left to the layer, for the same reason the Zarr path opens its own
+      // source: an open that fails inside the layer fails where nothing is
+      // watching, while one that fails here is caught by `_syncCogLayers` —
+      // which logs it, drops the cache entry so a retry re-opens, and
+      // withholds the asset signature so that retry is not treated as a
+      // no-op. (The on-screen notice is the Zarr path's; a COG failure is
+      // quiet.) The layer takes the opened source as `source`; it has taken
+      // no `geotiff` prop since deck.gl-geotiff 0.10.
+      source: await COGSource.open(await openCog(GeoTIFF, url)),
       // Off-main-thread codec decode via a first-party worker pool (see
       // getDecoderPool). The CPU colormap loop in makeRenderTileLoader still runs
       // on the main thread, so it stays bounded there (see renders.js).
@@ -3248,7 +3370,16 @@ export default class StacMapLayer {
     // guard from the item's own extent to the whole world. See issue #73.
     const bbox = this.stac?.getBoundingBox?.();
     const { ZarrLayer, zarr } = await this._loadZarrDeps();
-    const { props, minZoom, hasOverviews } = await makeZarrLayerProps(descriptor, { zarr, bbox });
+    // A Zarr variable with no declared range reads one from the first chunk
+    // that carries enough data to state one. Tiles drawn before that are held
+    // uncoloured, so settling the range asks for a redraw: the props object is
+    // cached here, its update trigger has already been bumped, and a sync
+    // rebuilds the layer from it without reopening the store.
+    const { props, minZoom, hasOverviews } = await makeZarrLayerProps(descriptor, {
+      zarr,
+      bbox,
+      onRepaint: () => { this._syncCogLayers(); },
+    });
     return { Layer: ZarrLayer, props, minZoom, hasOverviews };
   }
 

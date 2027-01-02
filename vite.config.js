@@ -78,6 +78,15 @@ export default defineConfig(async ({ mode }) => {
         "stac-node-validator/src/baseValidator.js",
         "@musement/iso-duration"
       ],
+      // The GRIB decoder finds its WebAssembly module with
+      // `new URL('gribberish_bg.wasm', import.meta.url)`. Pre-bundled, its
+      // glue is copied into node_modules/.vite/deps/, where that URL points
+      // at a file which is not there, and the dev server answers index.html
+      // — so the module fails to compile and the store is refused. Left
+      // unbundled, the URL resolves inside the package and the module loads.
+      // The production build rewrites the URL to a hashed asset and needs
+      // none of this.
+      exclude: ["@mattnucc/gribberish"],
     },
     plugins: [
       vue({

@@ -22,8 +22,9 @@
 
 import {
   declaresMultiscales, geoZarrAttrsFromCoordinates, geoZarrAttrsFromLevelCoordinates,
-  isIcechunkAsset, openZarrRoot, resolveLevelPaths, spatialAxisFault, unreadableArrayOrder,
-  unsupportedCodecs, unusableCrs, withMultiscalesLayout, zarrZoomGuard,
+  isIcechunkAsset, loadCodecDecoders, openZarrRoot, resolveLevelPaths, spatialAxisFault,
+  unreadableArrayOrder, unsupportedCodecs, unusableCrs, virtualChunkContainers,
+  withMultiscalesLayout, zarrZoomGuard,
 } from './zarrSource.js';
 import { assetBands, makeZarrRenderTileLoader, withAssetEmptiness } from './renders.js';
 import { fetchableAssetHref } from './fetchableHref.js';
@@ -445,14 +446,36 @@ function renderFromStatistics(variable) {
   return { colormap_name: 'viridis', rescale: [[min, max]], nodata };
 }
 
+/**
+ * The data types a display range is read from the data for, when nothing
+ * declares one.
+ *
+ * A float variable is a measurement in physical units: Kelvin, pascals,
+ * millimetres. Its percentiles describe the field, and a range read from them
+ * beats the default 0 to 1 span, which flattens a 250 to 300 Kelvin field to
+ * one colour.
+ *
+ * An integer variable is as often a class mask or a packed code as a
+ * measurement, and the percentiles of a mask collapse to one value as soon as
+ * one class covers most of the grid. So an integer variable keeps the default
+ * range and the warning that says the collection should state a real one.
+ * `uint8` is left out for the same reason it is left out of the warning: its
+ * samples are display values already.
+ */
+const DERIVED_RANGE_DTYPES = new Set(['float32', 'float64']);
+
 // Nothing says how to colour this variable and nothing says what range it
-// spans. It still draws, because a saturated image is more use than a blank
-// map, but the reason is said out loud: the fix belongs in the collection.
+// spans. It still draws, because a range read from the data is more use than
+// a blank map and a saturated one more use than nothing, but the reason is
+// said out loud: the fix belongs in the collection.
 function reportMissingRender(descriptor, array) {
   if (array?.dtype !== 'uint8') {
     console.warn(
       `The Zarr variable "${descriptor.variable?.name ?? descriptor.title}" has no render `
-      + 'and no band statistics, so the colour ramp spans 0 to 1 and the image may saturate. '
+      + 'and no band statistics, so the colour ramp '
+      + (DERIVED_RANGE_DTYPES.has(array?.dtype)
+        ? 'is stretched to a range read from the first chunk of data. '
+        : 'spans 0 to 1 and the image may saturate. ')
       + 'Declare a `renders` entry on the collection, or statistics on the variable.'
     );
   }
@@ -608,14 +631,17 @@ function openLevelArray(zarr, group, path) {
  * notice reason, which the caller turns into a message, rather than failing
  * silently or drawing something wrong.
  *
+ * The store is opened as a `ZarrSource` here rather than left to the layer,
+ * because the layer opens a bare node with the defaults and cannot pass on the
+ * GeoZarr attributes this module derived for a store that declares none.
+ *
  * @param descriptor A descriptor from zarrDescriptors.
- * @param options.ZarrLayer The layer class, for reading its defaults.
  * @param options.zarr The zarrita module.
  * @param options.bbox The item's bounding box in EPSG:4326.
  * @param options.deps Injected loaders, for tests.
  * @returns The props for a `ZarrLayer`.
  */
-export async function makeZarrLayerProps(descriptor, { zarr, bbox, deps = null }) {
+export async function makeZarrLayerProps(descriptor, { zarr, bbox, deps = null, onRepaint = null }) {
   const { asset, variable, render } = descriptor;
   // The store opens at the URL the browser can fetch: the asset's own href, or
   // the https alternate of an `s3://` one (Portolan v0.3). A store with
@@ -624,7 +650,14 @@ export async function makeZarrLayerProps(descriptor, { zarr, bbox, deps = null }
   const url = fetchableAssetHref(asset) || asset.getAbsoluteUrl?.() || asset.href;
   const root = await orZarrError(
     `Could not open the Zarr store at ${url}`,
-    () => openZarrRoot(url, { icechunk: isIcechunkAsset(asset), deps }),
+    () => openZarrRoot(url, {
+      icechunk: isIcechunkAsset(asset),
+      // A virtual repository's chunks are byte ranges in somebody else's
+      // files, and the catalog states which hosts those may be on. See
+      // virtualChunkContainers.
+      virtualChunkContainers: virtualChunkContainers(asset),
+      deps,
+    }),
   );
 
   const parseGeoZarrMetadata = deps?.parseGeoZarrMetadata
@@ -784,14 +817,15 @@ export async function makeZarrLayerProps(descriptor, { zarr, bbox, deps = null }
 
   // Every guard below reads metadata only, so an unsuitable store is refused
   // before a single chunk is fetched.
-  const missing = await unsupportedCodecs(probe);
-  if (missing.length > 0) {
+  const refuseCodecs = (names) => {
     throw new ZarrUnsuitableError(
       ZARR_NOTICE_CODEC,
-      `The Zarr store uses codecs this browser cannot decode: ${missing.join(', ')}`,
-      { codecs: missing.join(', ') },
+      `The Zarr store uses codecs this browser cannot decode: ${names.join(', ')}`,
+      { codecs: names.join(', ') },
     );
-  }
+  };
+  const missing = await unsupportedCodecs(probe);
+  if (missing.length > 0) {refuseCodecs(missing);}
 
   // A column-major array decodes correctly and draws wrongly: the colormap
   // loop walks the trailing two axes as rows of pixels. The stride guard in
@@ -827,6 +861,16 @@ export async function makeZarrLayerProps(descriptor, { zarr, bbox, deps = null }
       { amplification: Math.round(amplification), max: MAX_CHUNK_AMPLIFICATION },
     );
   }
+
+  // The last of the metadata-only guards has passed, so this store is worth a
+  // decoder. A codec the browser fetches on demand is loaded here rather than
+  // in the check above, because the load costs hundreds of kilobytes and the
+  // guards above refuse GRIB stores often — a Lambert grid, a chunking written
+  // for time series. A decoder that will not load is a refusal with the same
+  // notice the check gives, which is the whole reason it is loaded from here
+  // and not from inside a tile decode. See loadCodecDecoders.
+  const unloadable = await loadCodecDecoders(probe);
+  if (unloadable.length > 0) {refuseCodecs(unloadable);}
 
   // A pyramid's levels may be groups holding the array, so the paths parsed
   // from the metadata are corrected before the layer opens them.
@@ -873,19 +917,33 @@ export async function makeZarrLayerProps(descriptor, { zarr, bbox, deps = null }
   // A single-level store whose data sits in a child array is the case the
   // level paths cannot express: there is no `multiscales` layout to correct,
   // so the layer would resolve the level as `.` and try to open the group
-  // itself as an array. `ZarrLayer` takes a pre-opened array for exactly this,
-  // and then never resolves a path — but it reads the GeoZarr attributes off
-  // whatever node it is given, and the spatial conventions live on the parent
-  // group, so they are passed explicitly. The FTW global store is this shape.
+  // itself as an array. `ZarrSource.open` takes a pre-opened array for exactly
+  // this, and then never resolves a path — but it reads the GeoZarr attributes
+  // off whatever node it is given, and the spatial conventions live on the
+  // parent group, so they are passed explicitly. The FTW global store is this
+  // shape.
   const singleLevelChild = meta.levels.length === 1 && !('shape' in group) && probe !== group;
   const node = singleLevelChild ? probe : group;
   const metadataOverride = singleLevelChild
     ? (metadata ?? attrs)
     : correctedMetadata;
 
+  // The layer draws an opened `ZarrSource`, and the source is opened here
+  // rather than left to the layer because the layer cannot pass the
+  // attributes on. `ZarrLayer` opens a bare node with the defaults of
+  // `ZarrSource.open` and nothing else, so a store described from its
+  // coordinate arrays — every CF-style store, which is most of what xarray
+  // writes — would be opened against attributes that describe no grid.
+  const ZarrSource = deps?.ZarrSource
+    ?? (await import('@developmentseed/deck.gl-zarr')).ZarrSource;
+  const source = await orZarrError(
+    'The Zarr store describes a grid the layer cannot open',
+    () => ZarrSource.open(node, metadataOverride ? { geoZarrMetadata: metadataOverride } : {}),
+  );
+
   const props = {
     id: `stac-zarr-${descriptor.id}`,
-    node,
+    source,
     selection,
     opacity: 0.9,
     // Keep the coarser tiles on the map until the finer level decodes.
@@ -912,7 +970,6 @@ export async function makeZarrLayerProps(descriptor, { zarr, bbox, deps = null }
     // chunk of its coarsest level. See zarrMinZoom.
     minZoom,
   };
-  if (metadataOverride) {props.metadata = metadataOverride;}
 
   // What to colour the variable with, when the collection declares nothing.
   //
@@ -971,7 +1028,33 @@ export async function makeZarrLayerProps(descriptor, { zarr, bbox, deps = null }
       ?? fitted);
   const effective = withAssetEmptiness(base, asset)
     ?? reportMissingRender(descriptor, probe);
-  const { getTileData, renderTile } = makeZarrRenderTileLoader(effective, { zarr });
+  // Whether this variable is one to read a display range from, where the
+  // render, the statistics and the synthesized true-colour stretch have all
+  // left the ramp on its default span. The loader reads one only then: a
+  // declared range keeps absolute priority. See derivedDisplayRange.
+  const autoRange = DERIVED_RANGE_DTYPES.has(probe.dtype);
+  // How a tile drawn before the range settled gets repainted once it does.
+  //
+  // A chunk that states no usable range leaves the range pending, and the
+  // loader hands that tile back uncoloured rather than freezing it on the
+  // default span (see makeZarrRenderTileLoader). deck caches the tile and
+  // the sub-layer it rendered, so the recolour needs an update trigger:
+  // `RasterTileLayer` passes `updateTriggers.renderTile` down as the tile
+  // layer's `renderSubLayers` trigger, and deck drops every tile's cached
+  // sub-layer when it changes. `renderTile` then runs again, over the
+  // samples the tiles already hold — no chunk is fetched twice.
+  //
+  // The props object is the one the map caches per descriptor, so replacing
+  // `updateTriggers` on it is what the next layer instance is built from.
+  props.updateTriggers = { renderTile: 0 };
+  const { getTileData, renderTile } = makeZarrRenderTileLoader(effective, {
+    zarr,
+    autoRange,
+    onRangeDerived: () => {
+      props.updateTriggers = { renderTile: props.updateTriggers.renderTile + 1 };
+      onRepaint?.();
+    },
+  });
   props.getTileData = getTileData;
   props.renderTile = renderTile;
 

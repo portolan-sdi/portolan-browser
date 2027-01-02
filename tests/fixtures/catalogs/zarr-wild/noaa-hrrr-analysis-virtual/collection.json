@@ -1,0 +1,122 @@
+{
+  "type": "Collection",
+  "stac_version": "1.1.0",
+  "stac_extensions": [
+    "https://schemas.portolan-sdi.org/portolan/v0.2.0/schema.json",
+    "https://stac-extensions.github.io/datacube/v2.2.0/schema.json"
+  ],
+  "id": "noaa-hrrr-analysis-virtual",
+  "title": "NOAA HRRR analysis, virtual (Lambert Conformal Conic)",
+  "description": "NOAA High-Resolution Rapid Refresh (HRRR) analysis, processed by dynamical.org, published as a virtual Icechunk repository whose chunks are GRIB messages on `noaa-hrrr-bdp-pds` (confirmed from `icechunk:virtual_chunk_containers`). The grid is CONUS-wide, 3 km, on the model's own projected plane: `x`/`y` are 1-D coordinate arrays in metres, not degrees, and the group carries a CF grid-mapping variable `spatial_ref` whose `crs_wkt` states `PROJCS[...,PROJECTION[\"Lambert_Conformal_Conic_2SP\"],...]` on a 6,371,229 m sphere (confirmed by opening the repository with openZarrRoot and reading the array's own attrs). `temperature_2m` is `[time, y, x]`, chunks `[1, 1059, 1799]` -- the full grid in one chunk per time step, no amplification -- confirmed from the collection's own `cube:variables`.\n\nCORRECTION (browser run, 2027-01): this fixture was written expecting the CRS guard to refuse a Lambert grid outright. It does not. `unusableCrs` parses this WKT with `wkt-parser` and builds a working `proj4` transform from it without help from `registerGeostationary` -- Lambert Conformal Conic is a projection method `wkt-parser` already maps, unlike the GOES geostationary grid that needed a registered alias. The store draws, reprojected to a curved quadrilateral over the CONUS extent, confirmed in a real browser tab. No dynamical.org grid surveyed for this fixture set actually exercises the unreadable-projection path; the projection guard exists for a grid no publisher here writes.\n\nLicense confirmed from the collection: CC-BY-4.0.\n\nExpected browser outcome: draws (ramp on temperature_2m) over the CONUS extent, reprojected from its native Lambert Conformal Conic grid.",
+  "license": "CC-BY-4.0",
+  "extent": {
+    "spatial": {
+      "bbox": [
+        [
+          -134.09547424316406,
+          21.13812255859375,
+          -60.91719436645508,
+          52.61565399169922
+        ]
+      ]
+    },
+    "temporal": {
+      "interval": [
+        [
+          "2014-10-01T00:00:00Z",
+          null
+        ]
+      ]
+    }
+  },
+  "links": [
+    {
+      "rel": "root",
+      "href": "../catalog.json",
+      "type": "application/json",
+      "title": "Wild Zarr/Icechunk test catalog"
+    },
+    {
+      "rel": "parent",
+      "href": "../catalog.json",
+      "type": "application/json"
+    },
+    {
+      "rel": "via",
+      "href": "https://stac.dynamical.org/noaa-hrrr-analysis-virtual/collection.json",
+      "type": "application/json",
+      "title": "dynamical.org STAC collection"
+    }
+  ],
+  "cube:dimensions": {
+    "time": {
+      "type": "temporal",
+      "extent": [
+        "2014-10-01T00:00:00Z",
+        null
+      ],
+      "unit": "seconds since 1970-01-01"
+    },
+    "x": {
+      "type": "spatial",
+      "axis": "x",
+      "extent": [
+        -2697520.142521929,
+        2696479.857478071
+      ],
+      "unit": "m",
+      "size": 1799,
+      "description": "Projected metres, not degrees; CRS comes from the spatial_ref grid-mapping variable's crs_wkt (Lambert Conformal Conic 2SP)."
+    },
+    "y": {
+      "type": "spatial",
+      "axis": "y",
+      "extent": [
+        -1587306.152556665,
+        1586693.847443335
+      ],
+      "unit": "m",
+      "size": 1059
+    }
+  },
+  "cube:variables": {
+    "temperature_2m": {
+      "dimensions": [
+        "time",
+        "y",
+        "x"
+      ],
+      "type": "data",
+      "chunks": [
+        1,
+        1059,
+        1799
+      ],
+      "dtype": "float32",
+      "unit": "degree_Celsius",
+      "long_name": "2 metre temperature",
+      "standard_name": "air_temperature",
+      "short_name": "2t"
+    }
+  },
+  "assets": {
+    "icechunk": {
+      "href": "https://dynamical-noaa-hrrr.s3.us-west-2.amazonaws.com/noaa-hrrr-analysis-virtual/v0.1.0.icechunk",
+      "type": "application/x-icechunk",
+      "title": "Icechunk v2 repository, virtual over GRIB on noaa-hrrr-bdp-pds",
+      "description": "Virtual chunk refs resolve into GRIB messages in the NOAA Open Data Dissemination bucket; the collection declares s3://noaa-hrrr-bdp-pds/ as the allowed container. Lambert Conformal Conic grid, spatial_ref crs_wkt.",
+      "roles": [
+        "data"
+      ],
+      "icechunk:virtual_chunk_containers": [
+        {
+          "url_prefix": "s3://noaa-hrrr-bdp-pds/",
+          "credentials": {
+            "type": "s3",
+            "anonymous": true
+          }
+        }
+      ]
+    }
+  }
+}

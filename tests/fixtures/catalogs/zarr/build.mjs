@@ -69,9 +69,11 @@ const SOURCES = [
     dir: 'dynamical-gfs-analysis-virtual',
     source: 'https://stac.dynamical.org/noaa-gfs-analysis-virtual/collection.json',
     title: 'NOAA GFS analysis, virtual (GRIB codec)',
-    // Expected outcome: refused. The chunks are references into NOAA's GRIB
-    // files, decoded by a `gribberish` codec that has no JavaScript build.
-    expect: 'refused: codec',
+    // Expected outcome: draws. The chunks are GRIB messages inside NOAA's
+    // public files, and the browser fetches a `gribberish` decoder when the
+    // store is opened. Verified in a real browser, dev server and production
+    // build alike, on 2027-01-02.
+    expect: 'draws: a global 2 m temperature field, GRIB chunks decoded on demand',
     variables: ['temperature_2m'],
     render: {
       temperature: {

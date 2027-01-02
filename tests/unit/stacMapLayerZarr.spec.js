@@ -37,6 +37,7 @@ import {
   ZARR_NOTICE_CHUNK_SHAPE, ZARR_NOTICE_ERROR, ZARR_NOTICE_ORDER, ZARR_NOTICE_ZOOM_IN,
   ZarrUnsuitableError,
 } from '../../src/utils/zarrLayers.js'
+import { virtualChunkContainers } from '../../src/utils/zarrSource.js'
 
 // A MapLibre double with the three things the Zarr zoom notice needs — a zoom,
 // a zoomend subscription, and a control host for the deck overlay — and
@@ -86,9 +87,17 @@ function fakeDeckDeps() {
   }
   class FakeDecoderPool {}
   class FakeGeoTIFF {}
+  // The real `COGSource` wraps the opened GeoTIFF and exposes it as `geotiff`.
+  // COGLayer has taken the opened source as `source` since deck.gl-geotiff
+  // 0.10, so this is what `props.source` carries.
+  class FakeCOGSource {
+    constructor(geotiff) { this.geotiff = geotiff }
+    static async open(geotiff) { return new FakeCOGSource(geotiff) }
+  }
   return async () => ({
     MapboxOverlay: FakeOverlay,
     COGLayer: FakeZarrLayer,
+    COGSource: FakeCOGSource,
     DecoderPool: FakeDecoderPool,
     GeoTIFF: FakeGeoTIFF,
   })
@@ -449,6 +458,119 @@ describe('StacMapLayer Zarr layers', () => {
       await layer.setAssets([asset])
       expect(layer._cogList).toHaveLength(2)
       expect(layer.getCogOverflowCount()).toBe(0)
+    })
+  })
+
+  describe('doubled Icechunk assets', () => {
+    // dynamical.org lists every Icechunk store twice: once as `icechunk` (an
+    // s3:// href with an https `alternate`, PORTO-CORE-023) and once as
+    // `icechunk-https` (the same store, written as a plain https href).
+    // fetchableAssetHref resolves both to the same URL, so without dedup the
+    // picker doubles every variable (task 4).
+    const icechunkAsset = (bands, store = 'gfs', keySuffix = '') => ({
+      type: 'application/x-icechunk',
+      title: 'GFS',
+      roles: ['data'],
+      bands,
+      getKey: () => `icechunk${keySuffix}`,
+      getAbsoluteUrl: () => `s3://dynamical-bucket/${store}.icechunk`,
+      href: `s3://dynamical-bucket/${store}.icechunk`,
+      alternate: { https: { href: `https://data.dynamical.org/${store}.icechunk` } },
+    })
+
+    const icechunkHttpsAsset = (bands, store = 'gfs', keySuffix = '-https') => ({
+      type: 'application/x-icechunk',
+      title: 'GFS',
+      roles: ['data'],
+      bands,
+      getKey: () => `icechunk${keySuffix}`,
+      getAbsoluteUrl: () => `https://data.dynamical.org/${store}.icechunk`,
+      href: `https://data.dynamical.org/${store}.icechunk`,
+    })
+
+    it('keeps one copy of a store listed as both icechunk and icechunk-https', async () => {
+      layer._makeZarrLayerProps = openAs({})
+      const richer = icechunkAsset(twoVariables) // s3 href + https alternate, carries bands
+      const plain = icechunkHttpsAsset([]) // same store, plain https, no band metadata
+      layer.setStac(fakeStac([richer, plain]))
+      await layer.setAssets([richer, plain])
+
+      expect(layer._collectZarrAssets()).toEqual([richer])
+      expect(layer._cogList).toHaveLength(2)
+      expect(layer._cogList.map(d => d.variable?.name)).toEqual(['A', 'B'])
+    })
+
+    it('prefers whichever of the pair carries the richer metadata', async () => {
+      layer._makeZarrLayerProps = openAs({})
+      const plain = icechunkAsset([]) // s3 href + https alternate, no band metadata
+      const richer = icechunkHttpsAsset(twoVariables) // plain https, carries bands
+      layer.setStac(fakeStac([plain, richer]))
+      await layer.setAssets([plain, richer])
+
+      expect(layer._collectZarrAssets()).toEqual([richer])
+    })
+
+    it('treats a trailing slash on the store root as the same store', async () => {
+      layer._makeZarrLayerProps = openAs({})
+      const richer = icechunkHttpsAsset(twoVariables)
+      richer.getAbsoluteUrl = () => 'https://data.dynamical.org/gfs.icechunk/'
+      richer.href = 'https://data.dynamical.org/gfs.icechunk/'
+      const plain = icechunkAsset([])
+      layer.setStac(fakeStac([richer, plain]))
+      await layer.setAssets([richer, plain])
+
+      expect(layer._collectZarrAssets()).toEqual([richer])
+    })
+
+    // The pair's metadata and its security declaration can sit on different
+    // twins: variables on one, `icechunk:virtual_chunk_containers` on the
+    // other. Keeping only the richer twin would drop the declared gate and
+    // degrade the chunk check to the http(s)-only rule, silently (I1).
+    it('keeps the containers the twin it drops declared', async () => {
+      layer._makeZarrLayerProps = openAs({})
+      const richer = icechunkHttpsAsset(twoVariables)
+      const declaring = icechunkAsset([])
+      declaring['icechunk:virtual_chunk_containers'] = [
+        { name: 'chunks', url_prefix: 'https://wn.dynamical.org/chunks/' },
+      ]
+      const warn = vi.spyOn(console, 'warn').mockImplementation(() => {})
+      layer.setStac(fakeStac([richer, declaring]))
+      await layer.setAssets([richer, declaring])
+
+      const [survivor] = layer._collectZarrAssets()
+      expect(virtualChunkContainers(survivor).map(c => c.urlPrefix))
+        .toEqual(['https://wn.dynamical.org/chunks/'])
+      // And the richer twin's metadata is still what the picker lists.
+      expect(layer._cogList.map(d => d.variable?.name)).toEqual(['A', 'B'])
+      expect(warn).toHaveBeenCalled()
+      warn.mockRestore()
+    })
+
+    // A declared render always wins, and the collection may have keyed it to
+    // whichever twin dedup drops (the repo's own fixtures key theirs to
+    // `icechunk-https`, which loses the tie to `icechunk`) (I2).
+    it('matches a declared render keyed to the twin it drops', async () => {
+      layer._makeZarrLayerProps = openAs({})
+      const survivor = icechunkAsset(twoVariables)
+      const dropped = icechunkHttpsAsset([])
+      const stac = fakeStac([survivor, dropped])
+      stac.renders = { gfs: { assets: ['icechunk-https'], colormap_name: 'magma' } }
+      layer.setStac(stac)
+      await layer.setAssets([survivor, dropped])
+
+      expect(layer._collectZarrAssets()).toEqual([survivor])
+      expect(descriptorFor('A')?.render?.colormap_name).toBe('magma')
+    })
+
+    it('leaves a genuine two-store collection un-deduped', async () => {
+      layer._makeZarrLayerProps = openAs({})
+      const gfs = icechunkAsset(twoVariables, 'gfs', '-gfs')
+      const hrrr = icechunkAsset(twoVariables, 'hrrr', '-hrrr')
+      layer.setStac(fakeStac([gfs, hrrr]))
+      await layer.setAssets([gfs, hrrr])
+
+      expect(layer._collectZarrAssets()).toEqual([gfs, hrrr])
+      expect(layer._cogList).toHaveLength(4)
     })
   })
 })
