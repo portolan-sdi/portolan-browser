@@ -91,6 +91,27 @@ describe('ZarrViewer gating', () => {
     expect(wrapper.find('.zarr-viewer').exists()).toBe(false)
   })
 
+  // dynamical.org lists each Icechunk repository twice: `icechunk`, an s3
+  // href with an https alternate, and `icechunk-https`, the same store
+  // written plainly. Both resolve to one URL, and the map's dedupe says so.
+  it('lists a store listed twice as one store', () => {
+    const wrapper = mountViewer({
+      assets: [
+        zarrAsset({
+          getKey: () => 'icechunk',
+          getAbsoluteUrl: () => 's3://bucket/store.zarr/',
+          href: 's3://bucket/store.zarr/',
+          alternate: { https: { href: 'https://example.com/store.zarr' } },
+          title: 'Icechunk v2 repository',
+        }),
+        zarrAsset({ getKey: () => 'icechunk-https', title: 'Icechunk v2 repository (HTTPS)' }),
+      ],
+      stac: collection({ temperature_2m: forecastVariable() }),
+    })
+    expect(wrapper.vm.zarrAssets).toHaveLength(1)
+    expect(wrapper.find('.zarr-asset-select').exists()).toBe(false)
+  })
+
   // Stacked drawers share one `--pb-drawer-height`, so two of them open at
   // once halve the map and neither is readable.
   it('opens by default when it is the only drawer', () => {
@@ -150,6 +171,33 @@ describe('ZarrViewer variable browser', () => {
     })
     const labels = wrapper.findAll('.zarr-row-name').map(el => el.text())
     expect(labels).toEqual(['2t', 'other'])
+  })
+
+  // `zarrVariables` already folds a variable's `description` into the name the
+  // map's layer control shows. The panel must not show the raw key where the
+  // layer control shows a sentence.
+  it('falls back to the layer control name before the key', () => {
+    const wrapper = mountViewer({
+      stac: collection({ t2: forecastVariable({ description: 'Screen temperature' }) }),
+    })
+    expect(wrapper.find('.zarr-row-name').text()).toBe('Screen temperature')
+  })
+
+  // A store that describes itself with `bands` rather than `cube:variables`
+  // goes down zarrVariables' fallback branch, which must hand the panel the
+  // same fields.
+  it('names the rows of a bands-only store', () => {
+    const wrapper = mountViewer({
+      assets: [zarrAsset({
+        bands: [
+          { name: 'B1', description: 'Blue', unit: 'reflectance' },
+          { name: 'B2', long_name: 'Green band', standard_name: 'toa_reflectance' },
+        ],
+      })],
+      stac: { type: 'Collection', id: 'bands' },
+    })
+    expect(wrapper.findAll('.zarr-row-name').map(el => el.text())).toEqual(['Green band', 'Blue'])
+    expect(groupTitles(wrapper)).toEqual(['toa reflectance', en.zarrViewer.ungrouped])
   })
 
   it('puts variables with no standard_name in one ungrouped group', () => {
@@ -325,6 +373,32 @@ describe('ZarrViewer chunk readout', () => {
     expect(cells[3]).toContain('1,440')
   })
 
+  // GFS's level-last variables keep their grid off the trailing two axes, so
+  // chunkAmplification counts `latitude` as an axis being over-fetched and
+  // returns 721x for a variable that has no tile read at all.
+  it('leaves grid-refused variables out of the readout', () => {
+    const wrapper = mountViewer({
+      stac: collection(
+        {
+          temperature_2m: forecastVariable({ standard_name: 'air_temperature' }),
+          temperature_isobaric: {
+            dimensions: ['init_time', 'lead_time', 'latitude', 'longitude', 'pressure_level'],
+            type: 'data',
+            chunks: [1, 1, 721, 1440, 1],
+            standard_name: 'air_temperature',
+          },
+        },
+        { ...FORECAST_DIMENSIONS, pressure_level: { type: 'other', size: 57 } }
+      ),
+    })
+    // The row still says why it cannot be drawn.
+    expect(wrapper.findAll('.zarr-row-reason').map(el => el.text()))
+      .toEqual([en.readiness.refusal.grid])
+    const rows = wrapper.findAll('.zarr-chunk-table tbody tr')
+    expect(rows).toHaveLength(1)
+    expect(rows[0].find('.zarr-chunk-name').text()).toBe('temperature_2m')
+  })
+
   // A store that writes every variable the same way says that once.
   it('counts variables that share a layout instead of naming each', () => {
     const wrapper = mountViewer({
@@ -465,6 +539,57 @@ describe('ZarrViewer dimension pins', () => {
     await wrapper.findAll('.zarr-row')[1].trigger('click')
     await nextTick()
     expect(wrapper.emitted('update:selection').at(-1)[0].variable).toBe('precipitation_surface')
+  })
+
+  // dynamical.org writes `size: null` on a growing archive's init_time.
+  // Index 0 of that axis is the OLDEST init time, so a concrete default there
+  // would claim the latest and pin the first.
+  describe('an axis whose length the metadata withholds', () => {
+    const GROWING = collection(
+      {
+        temperature_2m: forecastVariable({ standard_name: 'air_temperature' }),
+      },
+      { ...FORECAST_DIMENSIONS, init_time: { type: 'temporal', size: null } }
+    )
+
+    it('pins it to the latest rather than to index 0', () => {
+      const wrapper = mountViewer({ stac: GROWING })
+      expect(wrapper.vm.selection.pins.init_time).toEqual({ index: -1 })
+    })
+
+    it('shows it as latest rather than as a number', () => {
+      const wrapper = mountViewer({ stac: GROWING })
+      const init = wrapper.findAll('.zarr-pin-index')[0]
+      expect(init.element.value).toBe('')
+      expect(init.attributes('placeholder')).toBe(en.zarrViewer.latest)
+      // Nothing to bound it by, so nothing is claimed about its length.
+      expect(init.attributes('max')).toBeUndefined()
+      expect(wrapper.findAll('.zarr-pin-of')).toHaveLength(1)
+    })
+
+    it('takes a concrete index, and gives it back on a clear', async () => {
+      const wrapper = mountViewer({ stac: GROWING })
+      const init = wrapper.findAll('.zarr-pin-index')[0]
+      await init.setValue('4')
+      expect(wrapper.vm.selection.pins.init_time).toEqual({ index: 3 })
+      await init.setValue('')
+      expect(wrapper.vm.selection.pins.init_time).toEqual({ index: -1 })
+    })
+  })
+
+  // `selection` allocates a new object on every recompute, so a watcher on
+  // the object re-emits on any upstream invalidation. In task 12 that is a
+  // layer rebuild and a refetch of a selection that did not change.
+  it('does not re-emit an unchanged selection', async () => {
+    const stac = collection({ temperature_2m: forecastVariable() })
+    const wrapper = mountViewer({ stac })
+    await nextTick()
+    const before = wrapper.emitted('update:selection').length
+    // A new document that says exactly the same thing: every computed
+    // downstream of `stac` invalidates, and the selection does not change.
+    await wrapper.setProps({ stac: { ...stac } })
+    await nextTick()
+    expect(wrapper.emitted('update:selection')).toHaveLength(before)
   })
 
   // A store whose only axes are the grid has nothing to pin, and an empty

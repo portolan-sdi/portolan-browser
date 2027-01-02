@@ -185,6 +185,51 @@ function declaredCodecNames(variable) {
 }
 
 /**
+ * What one variable's tile read would cost, from metadata alone: the chunk
+ * shape it is written in, the array shape it covers, and the amplification
+ * factor between them.
+ *
+ * This is the arithmetic `zarrVariableRefusal` refuses a `heavy` variable on,
+ * and it is the only copy of it: the refusal calls this, so a panel that shows
+ * the reader the numbers and a chip that shows them the verdict cannot name
+ * different factors for one variable, whoever edits which.
+ *
+ * `cube:variables` carries no shape, so the length of each dimension comes
+ * from `cube:dimensions`. zarrSelection turns those into the `used` counts
+ * chunkAmplification wants: 1 for a dimension the renderer pins, the whole
+ * axis for the band dimension it composites.
+ *
+ * A variable with no `chunks` of its own falls back to the collection's
+ * `dynamical-org:chunking`, one shape describing the store as a whole — the
+ * same fallback drawableVariables makes for a collection that describes no
+ * variable at all.
+ *
+ * @param variable A variable as `zarrVariables` returns it.
+ * @param stac The item or collection the variable belongs to.
+ * @param asset The Zarr asset, when one is at hand.
+ * @returns {?{dimensions: string[], shape: Array, chunks: ?Array, factor: ?number}}
+ *   null when the variable declares no dimensions at all. `shape` entries are
+ *   undefined where `cube:dimensions` gives neither a size nor values, and
+ *   `chunks`/`factor` are null where no chunk shape is declared.
+ */
+export function zarrVariableChunking(variable, stac, asset = null) {
+  const dimensions = variable?.dimensions;
+  if (!Array.isArray(dimensions) || dimensions.length === 0) {
+    return null;
+  }
+  const cubeDimensions = cubeField('cube:dimensions', stac, asset);
+  const shape = dimensions.map(name => dimensionLength(cubeDimensions?.[name]));
+  const chunks = Array.isArray(variable.chunks)
+    ? variable.chunks
+    : cubeField('dynamical-org:chunking', stac, asset)?.chunk?.shape;
+  if (!Array.isArray(chunks)) {
+    return { dimensions, shape, chunks: null, factor: null };
+  }
+  const { used } = zarrSelection(dimensions, shape);
+  return { dimensions, shape, chunks, factor: chunkAmplification(chunks, used) };
+}
+
+/**
  * Why the map will refuse to draw this variable, from metadata alone, or null
  * when nothing in the metadata says it will.
  *
@@ -244,24 +289,13 @@ export function zarrVariableRefusal(variable, stac, asset = null) {
     return { reason: 'grid' };
   }
 
-  // `cube:variables` carries no shape, so the length of each dimension comes
-  // from `cube:dimensions`. zarrSelection turns those into the `used` counts
-  // chunkAmplification wants: 1 for a dimension the renderer pins, the whole
-  // axis for the band dimension it composites.
-  const shape = dimensions.map(name => dimensionLength(cubeDimensions?.[name]));
-  const { used } = zarrSelection(dimensions, shape);
-  // A variable with no `chunks` of its own falls back to the collection's
-  // `dynamical-org:chunking`, one shape describing the store as a whole —
-  // the same fallback drawableVariables makes for a collection that describes
-  // no variable at all.
-  const chunks = Array.isArray(variable.chunks)
-    ? variable.chunks
-    : cubeField('dynamical-org:chunking', stac, asset)?.chunk?.shape;
-  if (Array.isArray(chunks)) {
-    const factor = chunkAmplification(chunks, used);
-    if (factor > MAX_CHUNK_AMPLIFICATION) {
-      return { reason: 'heavy', factor };
-    }
+  // What a tile read of this variable would cost. The arithmetic lives in
+  // zarrVariableChunking, which a panel also calls to show the reader the
+  // numbers — one implementation, so the verdict here and the numbers there
+  // cannot drift apart.
+  const { factor } = zarrVariableChunking(variable, stac, asset) ?? {};
+  if (factor != null && factor > MAX_CHUNK_AMPLIFICATION) {
+    return { reason: 'heavy', factor };
   }
 
   const assets = asset ? [asset] : Object.values(stac?.assets ?? {});
@@ -273,44 +307,6 @@ export function zarrVariableRefusal(variable, stac, asset = null) {
   }
 
   return null;
-}
-
-/**
- * What one variable's tile read would cost, from metadata alone: the chunk
- * shape it is written in, the array shape it covers, and the amplification
- * factor between them.
- *
- * This is the arithmetic `zarrVariableRefusal` refuses a `heavy` variable on,
- * pulled out so a panel can show the reader the numbers behind the refusal
- * rather than only its verdict. Both read the same `cube:dimensions` sizes
- * through the same helpers, so the table and the chip cannot name different
- * factors for one variable.
- *
- * @param variable A variable as `zarrVariables` returns it.
- * @param stac The item or collection the variable belongs to.
- * @param asset The Zarr asset, when one is at hand.
- * @returns {?{dimensions: string[], shape: Array, chunks: ?Array, factor: ?number}}
- *   null when the variable declares no dimensions at all. `shape` entries are
- *   undefined where `cube:dimensions` gives neither a size nor values, and
- *   `chunks`/`factor` are null where no chunk shape is declared.
- */
-export function zarrVariableChunking(variable, stac, asset = null) {
-  const dimensions = variable?.dimensions;
-  if (!Array.isArray(dimensions) || dimensions.length === 0) {
-    return null;
-  }
-  const cubeDimensions = cubeField('cube:dimensions', stac, asset);
-  const shape = dimensions.map(name => dimensionLength(cubeDimensions?.[name]));
-  // Same fallback as zarrVariableRefusal: a variable with no chunks of its own
-  // is described by the store-wide `dynamical-org:chunking` shape.
-  const chunks = Array.isArray(variable.chunks)
-    ? variable.chunks
-    : cubeField('dynamical-org:chunking', stac, asset)?.chunk?.shape;
-  if (!Array.isArray(chunks)) {
-    return { dimensions, shape, chunks: null, factor: null };
-  }
-  const { used } = zarrSelection(dimensions, shape);
-  return { dimensions, shape, chunks, factor: chunkAmplification(chunks, used) };
 }
 
 /**

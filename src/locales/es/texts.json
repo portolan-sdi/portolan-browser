@@ -940,6 +940,7 @@
     "chunkShape": "Fragmento",
     "factor": "{factor}\u00d7",
     "hidePanel": "Ocultar el panel del almac\u00e9n",
+    "latest": "\u00faltimo",
     "levelLabel": "{name} (nivel vertical)",
     "noMatches": "Ninguna variable coincide con esa b\u00fasqueda.",
     "noVariables": "Los metadatos de este almac\u00e9n no nombran ninguna variable.",

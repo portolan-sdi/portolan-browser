@@ -940,6 +940,7 @@
     "chunkShape": "Chunk",
     "factor": "{factor}\u00d7",
     "hidePanel": "Hide the store panel",
+    "latest": "latest",
     "levelLabel": "{name} (vertical level)",
     "noMatches": "No variable matches that search.",
     "noVariables": "This store's metadata names no variables.",

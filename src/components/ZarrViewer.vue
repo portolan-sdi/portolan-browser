@@ -75,12 +75,16 @@
               <template v-else>
                 <!-- Counted from one, because "208 of 209" reads as an
                      off-by-one to everyone who is not holding the array. The
-                     pin itself stays the zero-based index the renderer takes. -->
+                     pin itself stays the zero-based index the renderer takes.
+                     Empty means the latest, which is the only honest reading
+                     an axis of unknown length can open on; clearing the box
+                     goes back to it. -->
                 <input
                   :id="`zarr-pin-${dim.name}`"
                   type="number" min="1" :max="dim.size != null ? dim.size : undefined"
                   class="form-control form-control-sm zarr-pin-index"
-                  :value="dim.index + 1"
+                  :value="dim.index < 0 ? '' : dim.index + 1"
+                  :placeholder="$t('zarrViewer.latest')"
                   @change="setPin(dim.name, Number($event.target.value) - 1)"
                 >
                 <span v-if="dim.size != null" class="zarr-pin-of">
@@ -136,12 +140,30 @@
 // Neither is recomputed here from the raw JSON, so a row and the panel above
 // it cannot name different reasons for one store.
 //
-// The selection this emits is display only as of this task. Task 12 wires it
-// to the map.
+// ## The emitted selection
+//
+// `update:selection` carries `{ variable, pins }`, and nothing consumes it as
+// of this task — the map is wired in task 12. The contract:
+//
+//  - `variable` is the `cube:variables` key, or null when no variable of the
+//    store can be drawn. Never a component object.
+//  - `pins` is `{ [dimensionName]: { index, value? } }`, one entry per
+//    non-spatial, non-band axis of that variable, in no particular order.
+//    `index` is a plain number, which a consumer uses as-is; `value` is
+//    present only for an axis whose `cube:dimensions` entry lists literal
+//    `values`, and is that list's entry at `index`.
+//  - `index` is absolute from the start of the axis, except for the one
+//    sentinel: **-1 means the last index**, for an axis whose length the
+//    metadata does not give (dynamical.org writes `init_time.size: null` on a
+//    growing archive). A consumer resolves -1 against the opened array's real
+//    shape. Defaulting such an axis to 0 would pin the *oldest* init time
+//    while claiming to show the latest, so the panel says "latest" and means
+//    it rather than guessing a number.
+//
+// The event fires only when that object actually changes.
 import { BCollapse } from 'bootstrap-vue-next';
 import BIconChevronDown from '~icons/bi/chevron-down';
-import { isHttpZarrHref, isZarrAsset } from '../utils/zarrSource.js';
-import { fetchableAssetHref } from '../utils/fetchableHref.js';
+import { readableZarrAssets } from '../utils/zarrAssets.js';
 import { zarrSelection, zarrVariables } from '../utils/zarrLayers.js';
 import {
   zarrDisplayReadiness, zarrVariableChunking, zarrVariableRefusal,
@@ -153,6 +175,10 @@ import { formatCount } from '../utils/format';
 // Where a group with no `standard_name` of its own sorts: last, under the
 // fallback heading. A real standard name never collides with it.
 const UNGROUPED = '\uffff';
+
+// The pin index that means "the last one", for an axis whose length the
+// metadata does not give. See the contract at the top of this file.
+const LATEST = -1;
 
 // A vertical level written into a variable's key, which is how a store that
 // keeps no level dimension tells `temperature_2m` from `temperature_500hPa`.
@@ -238,13 +264,12 @@ export default {
     };
   },
   computed: {
-    // The same three tests StacMapLayer's _collectZarrAssets applies: a Zarr
-    // media type, and an href the browser can actually fetch from.
+    // The stores the reader is offered, from utils/zarrAssets — the same
+    // readable test and the same dedupe the map's layer control applies, so
+    // dynamical.org's `icechunk` + `icechunk-https` pair is one store here
+    // too rather than two identically titled rows in the select.
     zarrAssets() {
-      return this.assets.filter(asset => {
-        const url = fetchableAssetHref(asset);
-        return isZarrAsset(asset) && url !== null && isHttpZarrHref(url);
-      });
+      return readableZarrAssets(this.assets).assets;
     },
     selectedAsset() {
       const byKey = this.zarrAssets.find(asset => asset.getKey?.() === this.selectedAssetKey);
@@ -262,7 +287,11 @@ export default {
           ...variable,
           refusal,
           chunking: zarrVariableChunking(variable, this.stac, this.selectedAsset),
-          label: variable.longName || variable.shortName || variable.name,
+          // `title` is the name the map's layer control shows, and it already
+          // folds in a variable's `description` and its band's title. It sits
+          // behind the CF names rather than in front of them, so a store that
+          // declares both gets the human name here and there.
+          label: variable.longName || variable.shortName || variable.title || variable.name,
           // A level the key spells out. Shown only where a sibling of the same
           // standard name would otherwise read identically — see `groups`.
           level: levelFromKey(variable.name),
@@ -344,8 +373,8 @@ export default {
             ? this.$t('zarrViewer.levelLabel', { name: name.replaceAll('_', ' ') })
             : name.replaceAll('_', ' '),
           values,
-          size: chunking.shape?.[at],
-          index: this.pins[name]?.index ?? 0
+          size: this.axisLength(name, chunking),
+          index: this.pins[name]?.index ?? LATEST
         });
       }
       return pins;
@@ -358,17 +387,26 @@ export default {
         ?? this.stac?.properties?.['cube:dimensions']
         ?? null;
     },
-    // Which index of each pinned axis the selection stands on. The defaults are
-    // `zarrSelection`'s own — the last index of every non-band axis, which for
-    // an archive that grows forward in time is the most recent slice — so the
-    // panel opens on what the map would draw rather than on a guess of its own.
+    // Which index of each pinned axis the selection stands on.
+    //
+    // The defaults are `zarrSelection`'s own — the last index of every
+    // non-band axis, which for an archive that grows forward in time is the
+    // most recent slice — so the panel opens on what the map would draw
+    // rather than on a guess of its own.
+    //
+    // With one divergence, and it is a correction rather than a difference of
+    // opinion. `zarrSelection` reads an axis whose length the metadata
+    // withholds as one, so its default there is index 0. dynamical.org writes
+    // `init_time.size: null` on every growing archive, and index 0 of that
+    // axis is the *oldest* init time — the opposite of the latest slice the
+    // rule means. Such an axis gets LATEST instead, which says what is meant
+    // and leaves the number to whoever opens the store.
     pins() {
       const chunking = this.variable?.chunking;
       if (!chunking) {
         return {};
       }
       const { selection } = zarrSelection(chunking.dimensions, chunking.shape);
-      const cubeDimensions = this.cubeDimensions;
       const pins = {};
       for (const [name, fallback] of Object.entries(selection)) {
         // A band axis, which zarrSelection marks with null: composited, not
@@ -376,22 +414,29 @@ export default {
         if (fallback === null) {
           continue;
         }
-        const values = cubeDimensions?.[name]?.values;
-        const length = Array.isArray(values)
-          ? values.length
-          : (cubeDimensions?.[name]?.size ?? fallback + 1);
+        const values = this.cubeDimensions?.[name]?.values;
+        const length = this.axisLength(name, chunking);
+        const remembered = this.pinIndexes[name];
         // A remembered pin outlives the variable it was set on, so it is
-        // clamped to the axis of the variable it is read for.
-        const index = Math.min(
-          Math.max(0, this.pinIndexes[name] ?? fallback),
-          Math.max(0, length - 1)
-        );
+        // clamped to the axis of the variable it is read for. An axis of
+        // unknown length has nothing to clamp against and nothing to resolve
+        // LATEST into, so both pass through untouched.
+        let index = remembered ?? (length === null ? LATEST : fallback);
+        if (length !== null) {
+          index = Math.min(Math.max(0, index === LATEST ? length - 1 : index), length - 1);
+        }
         pins[name] = Array.isArray(values) ? { index, value: values[index] } : { index };
       }
       return pins;
     },
     selection() {
       return { variable: this.selectedVariable, pins: this.pins };
+    },
+    // What makes one emitted selection different from the last. `pins` is
+    // built by walking the variable's dimensions in array order, so two equal
+    // selections always serialize the same way.
+    selectionKey() {
+      return JSON.stringify(this.selection);
     },
     // The store's layout: the chunk shape each variable is written in against
     // the array shape it covers, and what a tile read of it costs.
@@ -405,6 +450,17 @@ export default {
       for (const variable of this.variables) {
         const chunking = variable.chunking;
         if (!chunking?.chunks) {
+          continue;
+        }
+        // A variable with no y/x grid has no map tile to read, so there is no
+        // tile read to price. `chunkAmplification` would still return a
+        // number for it — it counts the trailing two axes as the grid, which
+        // for GFS's level-last variables makes `latitude` look like an axis
+        // being over-fetched, and prints a 721x against variables the row
+        // beside it has just called undrawable. A heading that claims to say
+        // what the store is optimized for must not carry a figure that means
+        // nothing.
+        if (variable.refusal?.reason === 'grid') {
           continue;
         }
         const chunks = this.shapeText(chunking.chunks);
@@ -437,11 +493,17 @@ export default {
     }
   },
   watch: {
-    selection: {
+    // Watched through its serialization, not through the object: `selection`
+    // allocates a fresh one on every recompute, so a watcher on the object
+    // itself fires whenever anything upstream invalidates — a locale change,
+    // any touch of `stac` — and re-emits a selection that has not changed. In
+    // task 12 each emit is a layer rebuild, so an identical one costs a
+    // refetch. The keys are a handful of names and small numbers, so the
+    // stringify is cheaper than what it saves.
+    selectionKey: {
       immediate: true,
-      deep: true,
-      handler(selection) {
-        this.$emit('update:selection', selection);
+      handler() {
+        this.$emit('update:selection', this.selection);
       }
     },
     // A store with nothing refused opens on the variable the map would draw
@@ -490,11 +552,28 @@ export default {
     selectVariable(name) {
       this.selectedVariable = name;
     },
+    // How long an axis is, or null where the metadata says neither a `size`
+    // nor a list of `values` — dynamical.org's growing `init_time`. Taken
+    // from the chunking's own shape, which is where `zarrVariableChunking`
+    // already read `cube:dimensions` for it, so one read of the metadata
+    // answers the refusal, the chunk table and this.
+    axisLength(name, chunking) {
+      const values = this.cubeDimensions?.[name]?.values;
+      if (Array.isArray(values)) {
+        return values.length;
+      }
+      const at = chunking.dimensions.indexOf(name);
+      const length = chunking.shape?.[at];
+      return typeof length === 'number' ? length : null;
+    },
+    // A cleared index input means "the latest", which is also what a negative
+    // one means: the reader has asked for the end of the axis rather than a
+    // place on it.
     setPin(name, index) {
       if (!Number.isFinite(index)) {
         return;
       }
-      this.pinIndexes = { ...this.pinIndexes, [name]: Math.max(0, Math.trunc(index)) };
+      this.pinIndexes = { ...this.pinIndexes, [name]: index < 0 ? LATEST : Math.trunc(index) };
     },
     refusalText(refusal) {
       if (!refusal) {

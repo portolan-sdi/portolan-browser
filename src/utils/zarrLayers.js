@@ -153,9 +153,9 @@ export function zarrVariables(asset, stac) {
           // `title` above is the layer control's name for the variable and
           // already falls back to the key, so it cannot say whether a
           // `long_name` was declared at all — hence these three beside it.
-          longName: v.long_name,
-          standardName: v.standard_name,
-          shortName: v.short_name,
+          longName: v.long_name ?? band.long_name,
+          standardName: v.standard_name ?? band.standard_name,
+          shortName: v.short_name ?? band.short_name,
         };
       });
   }
@@ -170,6 +170,11 @@ export function zarrVariables(asset, stac) {
         nodata: b.nodata,
         dataType: b.data_type,
         statistics: b.statistics,
+        // A band may carry the CF names too, and a consumer that reads them
+        // must not have to know which branch its variable came from.
+        longName: b.long_name,
+        standardName: b.standard_name,
+        shortName: b.short_name,
       }));
   }
   return [];

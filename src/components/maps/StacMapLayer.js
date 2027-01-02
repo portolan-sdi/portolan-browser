@@ -21,7 +21,8 @@ import {
 } from '../../utils/renders.js';
 import { orderedRenderLayers } from '../../utils/renderOrder.js';
 import { acceptMultiGeometries, unbandGeojsonLayer } from '../../utils/portolanStyles.js';
-import { isHttpZarrHref, isZarrAsset } from '../../utils/zarrSource.js';
+import { isZarrAsset } from '../../utils/zarrSource.js';
+import { readableZarrAssets } from '../../utils/zarrAssets.js';
 import { zarrVariableRefusal } from '../../utils/displayReadiness.js';
 import { fetchableAssetHref } from '../../utils/fetchableHref.js';
 import { registerGeostationary } from '../../utils/projGeostationary.js';
@@ -271,99 +272,6 @@ function cogKey(asset) {
   return asset.getKey?.() ?? asset.key;
 }
 
-// Whether an asset's own metadata names its variables: `cube:variables` (the
-// datacube extension) or `bands`/`raster:bands` (see assetBands). Used only to
-// rank the two sides of a duplicate pair in dedupeZarrAssets — not a general
-// richness score.
-function hasZarrVariableMetadata(asset) {
-  const cubeVars = asset?.['cube:variables'] ?? asset?.getMetadata?.('cube:variables');
-  if (cubeVars && typeof cubeVars === 'object' && Object.keys(cubeVars).length > 0) {return true;}
-  return assetBands(asset).length > 0;
-}
-
-// Strips a trailing slash so a store root and the same root written with one
-// compare equal.
-function normalizeStoreHref(url) {
-  return url.endsWith('/') ? url.slice(0, -1) : url;
-}
-
-// dynamical.org (and other Icechunk publishers) list the same store twice:
-// once as `icechunk` — an `s3://` href with an https `alternate` — and once as
-// `icechunk-https` — the same store, written as a plain https href. Both
-// resolve to the same fetchable URL through fetchableAssetHref, so without
-// this a 19-variable store showed 38 layer rows (task 4).
-//
-// Callers pass only assets already filtered to a resolvable http(s) href (see
-// _collectZarrAssets) — fetchableAssetHref is not re-checked for null here.
-//
-// Kept: the asset whose resolved href carries the richer metadata — see
-// hasZarrVariableMetadata — so the surviving descriptors have titles/units/
-// nodata rather than a bare variable name. A tie (including neither side
-// having any) keeps the first one in asset order.
-//
-// Two things the dropped twin carried are not the survivor's to lose, because
-// neither is a fact about one listing of the store:
-//
-// - `icechunk:virtual_chunk_containers`. The containers are the collection's
-//   security declaration (see virtualChunkContainers), and a survivor that
-//   declares none would have its chunk reads held to the http(s)-only rule
-//   instead — the gate gone, silently. So a survivor that declares none adopts
-//   the ones its twin declared. The adoption is made on a derived object
-//   rather than by writing to the catalog's asset.
-// - The asset key a declared render names. A collection may key its render to
-//   either twin (`renders: { ..., assets: ["icechunk-https"] }`), and the
-//   declared render has to win whichever one survived, so every key in the
-//   group is reported alongside the survivor. See _buildZarrList.
-//
-// @returns The kept assets in their original order, and survivor -> the keys
-//   of every asset that resolved to the same store.
-function dedupeZarrAssets(assets) {
-  const groups = new Map();
-  for (const asset of assets) {
-    const href = normalizeStoreHref(fetchableAssetHref(asset));
-    const group = groups.get(href);
-    if (group) {group.push(asset);} else {groups.set(href, [asset]);}
-  }
-
-  const replacements = new Map();
-  const aliasKeys = new Map();
-  for (const group of groups.values()) {
-    let best = group[0];
-    for (const asset of group) {
-      if (!hasZarrVariableMetadata(best) && hasZarrVariableMetadata(asset)) {best = asset;}
-    }
-    let survivor = best;
-    const declaredBy = asset => {
-      const declared = asset?.['icechunk:virtual_chunk_containers'];
-      return Array.isArray(declared) && declared.length > 0 ? declared : null;
-    };
-    const declarations = group.map(declaredBy).filter(Boolean);
-    // Compared by value, not by reference: the live dynamical pair declares the
-    // same containers twice, as two equal arrays, and that is no difference.
-    // A twin that declares none against one that declares some is, and it is
-    // the case the adoption below covers.
-    const signatures = new Set(group.map(asset => JSON.stringify(declaredBy(asset))));
-    if (declarations.length > 0 && signatures.size > 1) {
-      console.warn(
-        'The duplicate listings of a Zarr store declare different virtual chunk containers '
-        + `(${group.map(a => cogKey(a)).join(', ')}); keeping the declared gate.`,
-      );
-    }
-    if (declarations.length > 0 && !declaredBy(survivor)) {
-      // Delegates to the asset, so every method and field of it still answers;
-      // the own property is what virtualChunkContainers then reads.
-      survivor = Object.create(survivor);
-      survivor['icechunk:virtual_chunk_containers'] = declarations[0];
-    }
-    replacements.set(best, survivor);
-    aliasKeys.set(survivor, new Set(group.map(asset => cogKey(asset))));
-  }
-
-  return {
-    assets: assets.filter(a => replacements.has(a)).map(a => replacements.get(a)),
-    aliasKeys,
-  };
-}
 
 // The layer picker lists at most this many COG overlays. "Show on map" for a
 // COG beyond the cap swaps it in, evicting the last (non-active) listed entry.
@@ -2921,14 +2829,11 @@ export default class StacMapLayer {
     const all = typeof this.stac?.getAssets === 'function'
       ? this.stac.getAssets()
       : (this.assets || []);
-    const readable = all.filter(a => {
-      const url = fetchableAssetHref(a);
-      // A store the tile server renders is left out for the reason a rendered
-      // COG is: the tiles already show it. See _collectCogAssets.
-      return isZarrAsset(a) && url !== null && isHttpZarrHref(url)
-        && !hasServerRaster(a, this._serverRasters);
-    });
-    const { assets: kept, aliasKeys } = dedupeZarrAssets(readable);
+    // A store the tile server renders is left out for the reason a rendered
+    // COG is: the tiles already show it. See _collectCogAssets. The readable
+    // test and the dedupe are utils/zarrAssets's, shared with the drawer.
+    const own = all.filter(a => !hasServerRaster(a, this._serverRasters));
+    const { assets: kept, aliasKeys } = readableZarrAssets(own);
     // The keys of the listings each survivor stands for, so _buildZarrList can
     // match a render the collection keyed to the one that was dropped.
     this._zarrAliasKeys = aliasKeys;
