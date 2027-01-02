@@ -95,6 +95,23 @@ by its `nodata` value. A render specifies the assets it applies to, and it
 cannot reference a variable inside one, so this is an inference. Declare one render per variable
 to make it exact.
 
+### One store, not two, when a publisher lists it twice
+
+A publisher can list the same store under two assets: dynamical.org does this
+for every Icechunk repository, once as `icechunk` — an `s3://` href with an
+https `alternate` — and once as `icechunk-https` — the same store, written as
+a plain https href. Both resolve to the same fetchable URL, so without
+deduplication a 19-variable store showed 38 rows in the layer picker.
+
+The browser dedupes the asset list by that resolved, trailing-slash-normalized
+href before it builds any layer descriptor. Between two assets naming the
+same store, it keeps the one whose own metadata names its variables
+(`cube:variables`, or `bands`/`raster:bands`), so the surviving rows carry
+titles, units and a `nodata` value rather than a bare variable name; a tie,
+including neither side naming variables, keeps the first one in asset order.
+A collection that genuinely points at two different stores is unaffected —
+the href comparison is exact.
+
 ## Requirements for a Zarr store in a Portolan catalog
 
 The browser checks these properties before it draws a store. They also govern
@@ -189,12 +206,12 @@ requests to cover a grid the 4096-pixel chunking covers in one.
 
 ### Declare a render, or declare statistics
 
-A colour ramp has to know the range it spans. With neither a `renders` entry
-nor band statistics, the browser stretches 0 to 1, and a Sentinel-2
-reflectance band saturates to one flat colour.
+A colour ramp has to know the range it spans. A declared `renders` entry or
+declared band statistics settle it outright, and either one wins over
+whatever the browser would otherwise work out for itself.
 
-The same FTW store draws as a flat yellow rectangle without a render, and as a
-true-colour Sentinel-2 mosaic with this one:
+Declare one to get an exact, reproducible ramp — a physically meaningful
+range, or one matched to a published colour scheme:
 
 ```json
 {
@@ -208,6 +225,29 @@ true-colour Sentinel-2 mosaic with this one:
   }
 }
 ```
+
+With neither, the browser reads a range from the variable's own samples: the
+2nd to 98th percentile of the first chunk that carries enough of them (at
+least 64 valid samples, and at least 5% of what was read), so one outlier
+pixel cannot own the whole ramp. No-data sentinels, NaN and infinities are
+dropped before the percentiles are taken. The range is derived once per
+variable and kept, so every tile of a session colours the same variable the
+same way — but the exact range depends on whichever chunk happened to
+decode first, which differs by where the map opened, so two sessions over the
+same store can shade a variable slightly differently. Declare statistics
+instead when the exact range matters.
+
+An integer or otherwise discrete variable keeps the default 0 to 1 ramp:
+percentiles of a class mask collapse to one or two values as soon as one
+class covers most of a chunk, which would pin the ramp to a near-zero span.
+A sparse float variable — fire radiative power, say, which holds a value only
+at a fire pixel — can also fail to clear the sample floor in any one chunk and
+keeps the default ramp, which is the same conservative answer a store got
+before this existed.
+
+A Zarr variable coloured this way logs a console warning naming where the
+range came from, so a flat or oddly-shaded layer can be told apart from a
+declared one.
 
 An 8-bit store with three or more bands needs no render: its samples are
 already display values, so the browser composites them as true colour.
@@ -371,7 +411,7 @@ There are two local catalogs.
 `tests/fixtures/catalogs/zarr` holds collections built to cover each outcome
 above, one per rule.
 
-`tests/fixtures/catalogs/zarr-wild` holds 22 collections over real public
+`tests/fixtures/catalogs/zarr-wild` holds 26 collections over real public
 stores. No publisher wrote any of them for a demo. The sources are:
 
 - Operational weather models.

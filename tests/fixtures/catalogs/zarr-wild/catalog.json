@@ -142,6 +142,30 @@
       "href": "./ftw-predictions-zarr/collection.json",
       "type": "application/json",
       "title": "Fields of The World: global field prediction probabilities (Zarr V3, 14 levels)"
+    },
+    {
+      "rel": "child",
+      "href": "./google-weathernext2-forecast-operational-virtual/collection.json",
+      "type": "application/json",
+      "title": "Google WeatherNext 2 forecast, operational (virtual Icechunk)"
+    },
+    {
+      "rel": "child",
+      "href": "./noaa-gfs-forecast-virtual/collection.json",
+      "type": "application/json",
+      "title": "NOAA GFS forecast, virtual (gribberish codec)"
+    },
+    {
+      "rel": "child",
+      "href": "./noaa-gfs-analysis/collection.json",
+      "type": "application/json",
+      "title": "NOAA GFS analysis, native chunking (time-chunked)"
+    },
+    {
+      "rel": "child",
+      "href": "./noaa-hrrr-analysis-virtual/collection.json",
+      "type": "application/json",
+      "title": "NOAA HRRR analysis, virtual (Lambert Conformal Conic)"
     }
   ]
 }

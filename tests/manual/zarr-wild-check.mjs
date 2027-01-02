@@ -2,7 +2,7 @@
 // browser, and report what the map did with each one.
 //
 // tests/manual/zarr-render-check.mjs does this for the hand-built fixture
-// catalog. This script does it for tests/fixtures/catalogs/zarr-wild, whose 18
+// catalog. This script does it for tests/fixtures/catalogs/zarr-wild, whose 26
 // collections are real public stores, and it adds the two things a wild run
 // needs that a fixture run does not:
 //
@@ -73,6 +73,9 @@ const CASES = [
   { name: 'mur-sst', tier: 'draws', zoomIn: 4 },
   { name: 'ctrees-agb-icechunk', tier: 'draws', zoomIn: 7 },
   { name: 'nasa-rasi-icechunk-virtual', tier: 'draws' },
+  { name: 'google-weathernext2-forecast-operational-virtual', tier: 'draws' },
+  { name: 'noaa-gfs-forecast-virtual', tier: 'draws' },
+  { name: 'noaa-hrrr-analysis-virtual', tier: 'draws' },
   // --- guards: the right notice, and no large fetch -------------------------
   { name: 'carbonplan-4d-climate', tier: 'notice:not chunked for map display', guard: true },
   { name: 'tessera-global-rgb', tier: 'notice:cannot transpose', guard: true },
@@ -81,6 +84,7 @@ const CASES = [
   { name: 'cmip6-gfdl-tas', tier: 'notice:not chunked for map display', guard: true },
   { name: 'its-live-velocity', tier: 'notice:not chunked for map display', guard: true },
   { name: 'noaa-gefs-analysis', tier: 'notice:not chunked for map display', guard: true },
+  { name: 'noaa-gfs-analysis', tier: 'notice:not chunked for map display', guard: true },
   { name: 'nwm-streamflow', tier: 'notice:', guard: true },
   { name: 'tessera-utm30-embeddings', tier: 'notice:', guard: true },
   { name: 'eopf-s2-l2a-v2-band', tier: 'notice:', guard: true },
