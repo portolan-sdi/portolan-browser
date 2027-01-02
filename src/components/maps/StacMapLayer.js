@@ -298,17 +298,69 @@ function normalizeStoreHref(url) {
 // hasZarrVariableMetadata — so the surviving descriptors have titles/units/
 // nodata rather than a bare variable name. A tie (including neither side
 // having any) keeps the first one in asset order.
+//
+// Two things the dropped twin carried are not the survivor's to lose, because
+// neither is a fact about one listing of the store:
+//
+// - `icechunk:virtual_chunk_containers`. The containers are the collection's
+//   security declaration (see virtualChunkContainers), and a survivor that
+//   declares none would have its chunk reads held to the http(s)-only rule
+//   instead — the gate gone, silently. So a survivor that declares none adopts
+//   the ones its twin declared. The adoption is made on a derived object
+//   rather than by writing to the catalog's asset.
+// - The asset key a declared render names. A collection may key its render to
+//   either twin (`renders: { ..., assets: ["icechunk-https"] }`), and the
+//   declared render has to win whichever one survived, so every key in the
+//   group is reported alongside the survivor. See _buildZarrList.
+//
+// @returns The kept assets in their original order, and survivor -> the keys
+//   of every asset that resolved to the same store.
 function dedupeZarrAssets(assets) {
-  const bestByHref = new Map();
+  const groups = new Map();
   for (const asset of assets) {
-    const key = normalizeStoreHref(fetchableAssetHref(asset));
-    const current = bestByHref.get(key);
-    if (!current || (!hasZarrVariableMetadata(current) && hasZarrVariableMetadata(asset))) {
-      bestByHref.set(key, asset);
-    }
+    const href = normalizeStoreHref(fetchableAssetHref(asset));
+    const group = groups.get(href);
+    if (group) {group.push(asset);} else {groups.set(href, [asset]);}
   }
-  const kept = new Set(bestByHref.values());
-  return assets.filter(a => kept.has(a));
+
+  const replacements = new Map();
+  const aliasKeys = new Map();
+  for (const group of groups.values()) {
+    let best = group[0];
+    for (const asset of group) {
+      if (!hasZarrVariableMetadata(best) && hasZarrVariableMetadata(asset)) {best = asset;}
+    }
+    let survivor = best;
+    const declaredBy = asset => {
+      const declared = asset?.['icechunk:virtual_chunk_containers'];
+      return Array.isArray(declared) && declared.length > 0 ? declared : null;
+    };
+    const declarations = group.map(declaredBy).filter(Boolean);
+    // Compared by value, not by reference: the live dynamical pair declares the
+    // same containers twice, as two equal arrays, and that is no difference.
+    // A twin that declares none against one that declares some is, and it is
+    // the case the adoption below covers.
+    const signatures = new Set(group.map(asset => JSON.stringify(declaredBy(asset))));
+    if (declarations.length > 0 && signatures.size > 1) {
+      console.warn(
+        'The duplicate listings of a Zarr store declare different virtual chunk containers '
+        + `(${group.map(a => cogKey(a)).join(', ')}); keeping the declared gate.`,
+      );
+    }
+    if (declarations.length > 0 && !declaredBy(survivor)) {
+      // Delegates to the asset, so every method and field of it still answers;
+      // the own property is what virtualChunkContainers then reads.
+      survivor = Object.create(survivor);
+      survivor['icechunk:virtual_chunk_containers'] = declarations[0];
+    }
+    replacements.set(best, survivor);
+    aliasKeys.set(survivor, new Set(group.map(asset => cogKey(asset))));
+  }
+
+  return {
+    assets: assets.filter(a => replacements.has(a)).map(a => replacements.get(a)),
+    aliasKeys,
+  };
 }
 
 // The layer picker lists at most this many COG overlays. "Show on map" for a
@@ -560,6 +612,9 @@ export default class StacMapLayer {
     // Zarr layers held back below their minimum zoom, and the one map listener
     // that re-checks them as the user zooms. See _noticeZarrZoom.
     this._zarrHeld = [];
+    // Surviving Zarr asset -> the keys of every duplicate listing it stands
+    // for, as the last _collectZarrAssets left it. See dedupeZarrAssets.
+    this._zarrAliasKeys = null;
     this._zarrZoomHandler = null;
     this._zarrZoomNoticeShown = false;
     // The same hold for a server-rendered raster tileset, which draws nothing
@@ -2871,7 +2926,11 @@ export default class StacMapLayer {
       return isZarrAsset(a) && url !== null && isHttpZarrHref(url)
         && !hasServerRaster(a, this._serverRasters);
     });
-    return dedupeZarrAssets(readable);
+    const { assets: kept, aliasKeys } = dedupeZarrAssets(readable);
+    // The keys of the listings each survivor stands for, so _buildZarrList can
+    // match a render the collection keyed to the one that was dropped.
+    this._zarrAliasKeys = aliasKeys;
+    return kept;
   }
 
   async _addCogAssets(assets, epoch) {
@@ -2941,8 +3000,13 @@ export default class StacMapLayer {
     const list = [];
     for (const asset of zarrAssets) {
       const key = cogKey(asset);
+      // A declared render always wins, and a collection that lists the store
+      // twice may have keyed it to either listing — so it is matched against
+      // every key of the deduped group, not the survivor's alone. See
+      // dedupeZarrAssets.
+      const keys = this._zarrAliasKeys?.get(asset) ?? new Set([key]);
       const render = entries.find(([, r]) =>
-        Array.isArray(r.assets) && r.assets.includes(key))?.[1] ?? null;
+        Array.isArray(r.assets) && r.assets.some(named => keys.has(named)))?.[1] ?? null;
       for (const descriptor of zarrDescriptors(asset, this.stac, render)) {
         list.push({
           ...descriptor,

@@ -37,6 +37,7 @@ import {
   ZARR_NOTICE_CHUNK_SHAPE, ZARR_NOTICE_ERROR, ZARR_NOTICE_ORDER, ZARR_NOTICE_ZOOM_IN,
   ZarrUnsuitableError,
 } from '../../src/utils/zarrLayers.js'
+import { virtualChunkContainers } from '../../src/utils/zarrSource.js'
 
 // A MapLibre double with the three things the Zarr zoom notice needs — a zoom,
 // a zoomend subscription, and a control host for the deck overlay — and
@@ -519,6 +520,46 @@ describe('StacMapLayer Zarr layers', () => {
       await layer.setAssets([richer, plain])
 
       expect(layer._collectZarrAssets()).toEqual([richer])
+    })
+
+    // The pair's metadata and its security declaration can sit on different
+    // twins: variables on one, `icechunk:virtual_chunk_containers` on the
+    // other. Keeping only the richer twin would drop the declared gate and
+    // degrade the chunk check to the http(s)-only rule, silently (I1).
+    it('keeps the containers the twin it drops declared', async () => {
+      layer._makeZarrLayerProps = openAs({})
+      const richer = icechunkHttpsAsset(twoVariables)
+      const declaring = icechunkAsset([])
+      declaring['icechunk:virtual_chunk_containers'] = [
+        { name: 'chunks', url_prefix: 'https://wn.dynamical.org/chunks/' },
+      ]
+      const warn = vi.spyOn(console, 'warn').mockImplementation(() => {})
+      layer.setStac(fakeStac([richer, declaring]))
+      await layer.setAssets([richer, declaring])
+
+      const [survivor] = layer._collectZarrAssets()
+      expect(virtualChunkContainers(survivor).map(c => c.urlPrefix))
+        .toEqual(['https://wn.dynamical.org/chunks/'])
+      // And the richer twin's metadata is still what the picker lists.
+      expect(layer._cogList.map(d => d.variable?.name)).toEqual(['A', 'B'])
+      expect(warn).toHaveBeenCalled()
+      warn.mockRestore()
+    })
+
+    // A declared render always wins, and the collection may have keyed it to
+    // whichever twin dedup drops (the repo's own fixtures key theirs to
+    // `icechunk-https`, which loses the tie to `icechunk`) (I2).
+    it('matches a declared render keyed to the twin it drops', async () => {
+      layer._makeZarrLayerProps = openAs({})
+      const survivor = icechunkAsset(twoVariables)
+      const dropped = icechunkHttpsAsset([])
+      const stac = fakeStac([survivor, dropped])
+      stac.renders = { gfs: { assets: ['icechunk-https'], colormap_name: 'magma' } }
+      layer.setStac(stac)
+      await layer.setAssets([survivor, dropped])
+
+      expect(layer._collectZarrAssets()).toEqual([survivor])
+      expect(descriptorFor('A')?.render?.colormap_name).toBe('magma')
     })
 
     it('leaves a genuine two-store collection un-deduped', async () => {
