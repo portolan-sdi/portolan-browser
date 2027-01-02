@@ -696,6 +696,12 @@
     "less": "Read less",
     "more": "Read more"
   },
+  "readiness": {
+    "heavyNotice": "Optimized for time-series access, not map display \u2014 one tile would read about {factor}\u00d7 more data than it draws.",
+    "mapReady": "Map ready",
+    "portolan": "Portolan",
+    "timeSeries": "Time-series optimized"
+  },
   "reset": "Reset",
   "sceneSearch": {
     "add": "Add the scene {scene} to the map",

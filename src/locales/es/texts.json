@@ -696,6 +696,12 @@
     "less": "Leer menos",
     "more": "Leer más"
   },
+  "readiness": {
+    "heavyNotice": "Optimizado para el acceso a series temporales, no para mostrarlo en el mapa: una tesela leer\u00eda unas {factor}\u00d7 m\u00e1s datos de los que dibuja.",
+    "mapReady": "Listo para el mapa",
+    "portolan": "Portolan",
+    "timeSeries": "Optimizado para series temporales"
+  },
   "reset": "Restablecer",
   "sceneSearch": {
     "add": "Añadir la escena {scene} al mapa",

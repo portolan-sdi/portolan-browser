@@ -6,6 +6,7 @@
     </span>
     <span class="tile-text">
       <StacLink :data="[data, catalog]" hideIcon class="stretched-link tile-title" />
+      <span v-if="readinessChip" class="pb-mark readiness-chip">{{ readinessChip }}</span>
       <small v-if="summary" class="tile-summary">{{ summary }}</small>
       <small v-if="countText" class="tile-count">{{ countText }}</small>
     </span>
@@ -17,6 +18,7 @@ import { mapGetters, mapState } from 'vuex';
 import { STAC } from 'stac-js';
 import AuthImage from '../AuthImage.vue';
 import CardMixin from '../CardMixin';
+import ReadinessChipMixin from './ReadinessChipMixin';
 import StacLink from '../StacLink.vue';
 import Utils from '../../utils';
 import { getDisplayTitle } from '../../models/stac';
@@ -83,7 +85,7 @@ export default {
     AuthImage,
     StacLink
   },
-  mixins: [CardMixin],
+  mixins: [CardMixin, ReadinessChipMixin],
   props: {
     catalog: { type: Object, required: true },
     // Show the whole description, not only its first sentence.
@@ -237,6 +239,11 @@ export default {
   &:hover {
     text-decoration: none;
   }
+}
+
+.readiness-chip {
+  align-self: flex-start;
+  margin: 2px 0 1px;
 }
 
 .tile-summary {
