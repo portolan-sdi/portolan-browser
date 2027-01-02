@@ -127,11 +127,11 @@ the same chip and refusal sentence `zarrVariableRefusal` gives the layer
 control, and the same call a collection listing's readiness notice makes
 (`zarrDisplayReadiness`), so the drawer and the chip elsewhere cannot name
 different reasons for one store. When the whole store is graded `heavy` —
-every drawable row refused the same way — the notice above the chunk table
-already says so once, with the same factor, and the rows do not repeat it
-underneath. A store refused for more than one reason (some rows heavy, some
-codec-refused) keeps each row's own sentence, because the notice does not
-speak for those.
+every drawable row refused, at least one of them for its weight — the notice
+above the chunk table already says so once, with the same factor, and the
+heavy rows do not repeat it underneath. A row the same store refuses for
+another reason (an undecodable codec, say) keeps its own sentence, because the
+notice does not speak for that one.
 
 Picking a variable offers one pin per non-spatial, non-band axis, which the
 map itself would otherwise default to its last index. A dimension with literal
@@ -156,9 +156,11 @@ A growing archive pre-allocates the slice it is about to write, and sometimes
 the one after it. A map pinned to "the latest" by default draws that
 pre-allocated slice, which decodes to NaN everywhere. The render loader
 notices a chunk that decoded nothing, waits 400 ms for a sibling chunk of the
-same slice to prove the ground is actually written, and if none does, reads
-one reference chunk at the start of the axis to ask whether the variable holds
-data *anywhere* on this ground.
+same slice to prove the ground is actually written, and if none does, reads a
+reference chunk at the start of the axis to ask whether the variable holds
+data *anywhere* on this ground. A reference that holds nothing either answers
+nothing, so the watch arms again and the layer reads up to three of them
+before it gives the question up.
 
 That reference read is the discrimination the walk depends on: a regional
 forecast viewed from outside its footprint, or a land-only variable over open
